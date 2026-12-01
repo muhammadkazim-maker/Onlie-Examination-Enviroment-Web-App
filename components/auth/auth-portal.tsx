@@ -1,0 +1,589 @@
+"use client";
+
+import * as React from "react";
+import { useRouter } from "next/navigation";
+import {
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  Eye,
+  GraduationCap,
+  Loader2,
+  Lock,
+  Radio,
+  ScanFace,
+  ShieldCheck,
+  Sparkles,
+  UserCheck,
+} from "lucide-react";
+import { useAuth } from "@/components/providers/auth-provider";
+import { FaceCaptureCard } from "@/components/auth/face-capture-card";
+import { SetupBanner } from "@/components/shared/setup-banner";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { ThemeToggle } from "@/components/ui/theme-toggle";
+import type { UserRole } from "@/types/exam";
+
+export function AuthPortal() {
+  const router = useRouter();
+  const { profile, loading, isConfigured, signIn, register, signOut } = useAuth();
+
+  const [role, setRole] = React.useState<UserRole>("student");
+  const [mode, setMode] = React.useState<"login" | "register">("login");
+  const [studentStep, setStudentStep] = React.useState<1 | 2>(1);
+
+  const [name, setName] = React.useState("");
+  const [email, setEmail] = React.useState("");
+  const [password, setPassword] = React.useState("");
+  const [instituteId, setInstituteId] = React.useState("");
+  const [capturedFace, setCapturedFace] = React.useState<{
+    photoDataUrl: string;
+    faceDescriptor: number[];
+    confidence: number;
+  } | null>(null);
+
+  const [submitting, setSubmitting] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (!loading && profile) {
+      router.replace(profile.role === "teacher" ? "/teacher" : "/student");
+    }
+  }, [loading, profile, router]);
+
+  const resetMessages = () => {
+    setError(null);
+  };
+
+  const handleRoleChange = (nextRole: string) => {
+    setRole(nextRole as UserRole);
+    setStudentStep(1);
+    setError(null);
+  };
+
+  const handleModeChange = (nextMode: "login" | "register") => {
+    setMode(nextMode);
+    setStudentStep(1);
+    setError(null);
+  };
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isConfigured) {
+      setError("Please configure Firebase keys in .env.local first.");
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    try {
+      const userProfile = await signIn(email, password);
+      if (!userProfile) {
+        setError(
+          "Authenticated, but no user profile was found in Firestore users/{uid}."
+        );
+        return;
+      }
+      if (userProfile.role !== role) {
+        setError(
+          `This account is registered as a ${userProfile.role}. Switched to the ${userProfile.role} portal.`
+        );
+        setRole(userProfile.role);
+      }
+      router.push(userProfile.role === "teacher" ? "/teacher" : "/student");
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to sign in. Check credentials."
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleStudentStep1 = (e: React.FormEvent) => {
+    e.preventDefault();
+    resetMessages();
+    if (!name.trim() || !email.trim() || password.length < 6) {
+      setError("Enter your full name, valid email, and a password (6+ chars).");
+      return;
+    }
+    setStudentStep(2);
+  };
+
+  const handleRegisterSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isConfigured) {
+      setError("Please configure Firebase keys in .env.local first.");
+      return;
+    }
+    if (role === "student" && !capturedFace) {
+      setError("Please capture your live Face ID before completing registration.");
+      return;
+    }
+    if (!name.trim() || !email.trim() || password.length < 6) {
+      setError("Please fill all required fields (password min 6 characters).");
+      return;
+    }
+
+    setSubmitting(true);
+    setError(null);
+    try {
+      const created = await register({
+        name,
+        email,
+        password,
+        role,
+        instituteId,
+        photoDataUrl: capturedFace?.photoDataUrl,
+        faceDescriptor: capturedFace?.faceDescriptor,
+      });
+      router.push(created.role === "teacher" ? "/teacher" : "/student");
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Registration failed. Please try again."
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen flex flex-col bg-gradient-to-b from-slate-50 via-white to-indigo-50/40 dark:from-slate-950 dark:via-slate-950 dark:to-indigo-950/20">
+      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/80 backdrop-blur-md dark:border-slate-800/80 dark:bg-slate-950/80">
+        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-sm shadow-indigo-500/30">
+              <ShieldCheck className="h-5 w-5" />
+            </div>
+            <div>
+              <span className="text-base font-bold tracking-tight text-slate-900 dark:text-white sm:text-lg">
+                SentinelExam AI
+              </span>
+              <p className="hidden text-[11px] text-slate-500 dark:text-slate-400 sm:block">
+                Automated Proctoring & Assessment Suite
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 sm:gap-3">
+            <Badge variant="default" className="hidden sm:inline-flex">
+              Web + Android Shared Firebase
+            </Badge>
+            <ThemeToggle />
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col justify-center gap-8 px-4 py-8 sm:px-6 lg:grid lg:grid-cols-12 lg:items-center lg:gap-12 lg:px-8 lg:py-12">
+        <section className="space-y-6 lg:col-span-6">
+          <Badge variant="default" className="px-3 py-1 text-xs">
+            <Sparkles className="h-3.5 w-3.5" />
+            Next-Gen Institute Assessment Platform
+          </Badge>
+
+          <div className="space-y-3">
+            <h1 className="text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white sm:text-4xl lg:text-5xl">
+              Fair, intelligent online exams on{" "}
+              <span className="bg-gradient-to-r from-indigo-600 to-violet-600 bg-clip-text text-transparent dark:from-indigo-400 dark:to-violet-400">
+                any device.
+              </span>
+            </h1>
+            <p className="max-w-xl text-base leading-relaxed text-slate-600 dark:text-slate-400">
+              Convert exam PDFs to interactive assessments in seconds with Gemini
+              AI, verify student identity via facial vectors, and monitor live
+              sessions in a real-time WebRTC War Room.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {[
+              {
+                icon: Sparkles,
+                title: "Gemini PDF-to-MCQ",
+                desc: "Strict JSON extraction with interactive question editing.",
+              },
+              {
+                icon: ScanFace,
+                title: "Biometric Face Match",
+                desc: "128-D face descriptors stored securely in shared Firestore.",
+              },
+              {
+                icon: Eye,
+                title: "Gaze & Object Vision",
+                desc: "MediaPipe iris tracking + TensorFlow phone & person alerts.",
+              },
+              {
+                icon: Radio,
+                title: "LiveKit War Room",
+                desc: "Real-time video feeds, selective audio listen & remote submit.",
+              },
+            ].map((item) => (
+              <div
+                key={item.title}
+                className="flex items-start gap-3 rounded-2xl border border-slate-200/80 bg-white/80 p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900/70"
+              >
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-950/70 dark:text-indigo-400">
+                  <item.icon className="h-4.5 w-4.5" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    {item.title}
+                  </h2>
+                  <p className="mt-0.5 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                    {item.desc}
+                  </p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="lg:col-span-6">
+          <div className="mx-auto w-full max-w-lg space-y-4">
+            {!isConfigured && <SetupBanner />}
+
+            {loading ? (
+              <Card>
+                <CardContent className="flex flex-col items-center justify-center py-16">
+                  <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
+                  <p className="mt-3 text-sm text-slate-500">
+                    Restoring your session...
+                  </p>
+                </CardContent>
+              </Card>
+            ) : profile ? (
+              <Card>
+                <CardHeader>
+                  <CardTitle className="flex items-center gap-2">
+                    <CheckCircle2 className="h-5 w-5 text-emerald-500" />
+                    Signed in as {profile.name}
+                  </CardTitle>
+                  <CardDescription>
+                    Role: <strong className="capitalize">{profile.role}</strong> (
+                    {profile.email})
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="flex flex-col gap-3 sm:flex-row">
+                  <Button
+                    className="flex-1"
+                    onClick={() =>
+                      router.push(
+                        profile.role === "teacher" ? "/teacher" : "/student"
+                      )
+                    }
+                  >
+                    Open {profile.role === "teacher" ? "Teacher" : "Student"}{" "}
+                    Portal
+                    <ArrowRight className="h-4 w-4" />
+                  </Button>
+                  <Button variant="outline" onClick={signOut}>
+                    Sign Out
+                  </Button>
+                </CardContent>
+              </Card>
+            ) : (
+              <Card className="border-slate-200/90 shadow-lg shadow-slate-200/50 dark:border-slate-800 dark:shadow-none">
+                <CardHeader className="space-y-4 pb-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <CardTitle className="text-xl">Portal Access</CardTitle>
+                      <CardDescription>
+                        Choose your institute role to sign in or register
+                      </CardDescription>
+                    </div>
+                  </div>
+
+                  <Tabs value={role} onValueChange={handleRoleChange}>
+                    <TabsList className="grid w-full grid-cols-2">
+                      <TabsTrigger value="student" className="gap-1.5">
+                        <GraduationCap className="h-4 w-4" />
+                        Student Portal
+                      </TabsTrigger>
+                      <TabsTrigger value="teacher" className="gap-1.5">
+                        <UserCheck className="h-4 w-4" />
+                        Teacher / Admin
+                      </TabsTrigger>
+                    </TabsList>
+                  </Tabs>
+
+                  <div className="flex rounded-xl border border-slate-200 bg-slate-50 p-1 dark:border-slate-800 dark:bg-slate-950">
+                    <button
+                      type="button"
+                      onClick={() => handleModeChange("login")}
+                      className={`flex-1 rounded-lg py-1.5 text-xs font-semibold transition-all cursor-pointer ${
+                        mode === "login"
+                          ? "bg-white text-indigo-600 shadow-xs dark:bg-slate-900 dark:text-indigo-400"
+                          : "text-slate-600 hover:text-slate-900 dark:text-slate-400"
+                      }`}
+                    >
+                      Sign In
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleModeChange("register")}
+                      className={`flex-1 rounded-lg py-1.5 text-xs font-semibold transition-all cursor-pointer ${
+                        mode === "register"
+                          ? "bg-white text-indigo-600 shadow-xs dark:bg-slate-900 dark:text-indigo-400"
+                          : "text-slate-600 hover:text-slate-900 dark:text-slate-400"
+                      }`}
+                    >
+                      Create Account
+                    </button>
+                  </div>
+                </CardHeader>
+
+                <CardContent className="space-y-4">
+                  {error && (
+                    <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+                      {error}
+                    </div>
+                  )}
+
+                  {mode === "login" ? (
+                    <form onSubmit={handleLogin} className="space-y-4">
+                      <div className="space-y-1.5">
+                        <Label htmlFor="login-email">Email Address</Label>
+                        <Input
+                          id="login-email"
+                          type="email"
+                          required
+                          placeholder={
+                            role === "teacher"
+                              ? "faculty@institute.edu"
+                              : "student@institute.edu"
+                          }
+                          value={email}
+                          onChange={(e) => setEmail(e.target.value)}
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <Label htmlFor="login-password">Password</Label>
+                        <Input
+                          id="login-password"
+                          type="password"
+                          required
+                          placeholder="Enter your password"
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                        />
+                      </div>
+
+                      <Button
+                        type="submit"
+                        disabled={submitting}
+                        className="w-full"
+                        size="lg"
+                      >
+                        {submitting ? (
+                          <>
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                            Signing In...
+                          </>
+                        ) : (
+                          <>
+                            <Lock className="h-4 w-4" />
+                            Sign In to{" "}
+                            {role === "teacher" ? "Teacher Portal" : "Student Portal"}
+                          </>
+                        )}
+                      </Button>
+                    </form>
+                  ) : role === "student" && studentStep === 1 ? (
+                    <form onSubmit={handleStudentStep1} className="space-y-3.5">
+                      <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                        <span className="font-semibold text-indigo-600 dark:text-indigo-400">
+                          Step 1 of 2: Student Account Details
+                        </span>
+                        <span>Next: Live Face ID</span>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <Label htmlFor="reg-name">Full Name</Label>
+                        <Input
+                          id="reg-name"
+                          required
+                          placeholder="Aarav Sharma"
+                          value={name}
+                          onChange={(e) => setName(e.target.value)}
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div className="space-y-1.5">
+                          <Label htmlFor="reg-email">Student Email</Label>
+                          <Input
+                            id="reg-email"
+                            type="email"
+                            required
+                            placeholder="student@institute.edu"
+                            value={email}
+                            onChange={(e) => setEmail(e.target.value)}
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label htmlFor="reg-roll">Roll / ID (Optional)</Label>
+                          <Input
+                            id="reg-roll"
+                            placeholder="CS-2026-041"
+                            value={instituteId}
+                            onChange={(e) => setInstituteId(e.target.value)}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <Label htmlFor="reg-pass">Password</Label>
+                        <Input
+                          id="reg-pass"
+                          type="password"
+                          required
+                          minLength={6}
+                          placeholder="Minimum 6 characters"
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                        />
+                      </div>
+
+                      <Button type="submit" className="w-full" size="lg">
+                        Continue to Face ID Setup
+                        <ArrowRight className="h-4 w-4" />
+                      </Button>
+                    </form>
+                  ) : role === "student" && studentStep === 2 ? (
+                    <form onSubmit={handleRegisterSubmit} className="space-y-4">
+                      <div className="flex items-center justify-between text-xs">
+                        <button
+                          type="button"
+                          onClick={() => setStudentStep(1)}
+                          className="inline-flex items-center gap-1 font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                        >
+                          <ArrowLeft className="h-3.5 w-3.5" />
+                          Back to Details
+                        </button>
+                        <span className="font-semibold text-indigo-600 dark:text-indigo-400">
+                          Step 2 of 2: Biometric Face Enrollment
+                        </span>
+                      </div>
+
+                      <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                        Your live photo is uploaded to Firebase Storage and your
+                        128-point facial descriptor is saved in Firestore for
+                        exam-day identity verification across Web & Android.
+                      </p>
+
+                      <FaceCaptureCard
+                        capturedPreview={capturedFace?.photoDataUrl ?? null}
+                        onCaptured={(res) => {
+                          setError(null);
+                          setCapturedFace(res);
+                        }}
+                        onReset={() => setCapturedFace(null)}
+                      />
+
+                      <Button
+                        type="submit"
+                        disabled={!capturedFace || submitting}
+                        className="w-full"
+                        size="lg"
+                      >
+                        {submitting ? (
+                          <>
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                            Creating Student Profile...
+                          </>
+                        ) : (
+                          <>
+                            <CheckCircle2 className="h-4 w-4" />
+                            Complete Student Registration
+                          </>
+                        )}
+                      </Button>
+                    </form>
+                  ) : (
+                    <form onSubmit={handleRegisterSubmit} className="space-y-3.5">
+                      <div className="space-y-1.5">
+                        <Label htmlFor="t-name">Instructor / Admin Name</Label>
+                        <Input
+                          id="t-name"
+                          required
+                          placeholder="Prof. Elena Vance"
+                          value={name}
+                          onChange={(e) => setName(e.target.value)}
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div className="space-y-1.5">
+                          <Label htmlFor="t-email">Faculty Email</Label>
+                          <Input
+                            id="t-email"
+                            type="email"
+                            required
+                            placeholder="faculty@institute.edu"
+                            value={email}
+                            onChange={(e) => setEmail(e.target.value)}
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <Label htmlFor="t-dept">Department (Optional)</Label>
+                          <Input
+                            id="t-dept"
+                            placeholder="Computer Science"
+                            value={instituteId}
+                            onChange={(e) => setInstituteId(e.target.value)}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <Label htmlFor="t-pass">Password</Label>
+                        <Input
+                          id="t-pass"
+                          type="password"
+                          required
+                          minLength={6}
+                          placeholder="Minimum 6 characters"
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                        />
+                      </div>
+
+                      <Button
+                        type="submit"
+                        disabled={submitting}
+                        className="w-full"
+                        size="lg"
+                      >
+                        {submitting ? (
+                          <>
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                            Creating Teacher Account...
+                          </>
+                        ) : (
+                          <>
+                            <UserCheck className="h-4 w-4" />
+                            Register Teacher Account
+                          </>
+                        )}
+                      </Button>
+                    </form>
+                  )}
+                </CardContent>
+              </Card>
+            )}
+          </div>
+        </section>
+      </main>
+    </div>
+  );
+}

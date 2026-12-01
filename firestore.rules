@@ -1,0 +1,61 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function isTeacher() {
+      return isSignedIn() && userDoc().data.role == 'teacher';
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    match /users/{uid} {
+      allow read: if isOwner(uid) || isTeacher();
+      allow create: if isOwner(uid)
+        && request.resource.data.uid == uid
+        && request.resource.data.role in ['student', 'teacher'];
+      allow update: if isOwner(uid)
+        && request.resource.data.uid == uid
+        && request.resource.data.role == resource.data.role;
+      allow delete: if false;
+    }
+
+    match /exams/{examId} {
+      allow read: if isTeacher() || (isSignedIn() && resource.data.status == 'published');
+      allow create: if isTeacher()
+        && request.resource.data.createdBy == request.auth.uid;
+      allow update, delete: if isTeacher()
+        && resource.data.createdBy == request.auth.uid;
+    }
+
+    match /attempts/{attemptId} {
+      allow read: if isTeacher() || (isSignedIn() && resource.data.studentId == request.auth.uid);
+      allow create: if isSignedIn()
+        && request.resource.data.studentId == request.auth.uid
+        && request.resource.data.status == 'in_progress';
+      allow update: if isTeacher()
+        || (
+          isSignedIn()
+          && resource.data.studentId == request.auth.uid
+          && resource.data.status == 'in_progress'
+        );
+      allow delete: if false;
+    }
+
+    match /violations/{violationId} {
+      allow read: if isTeacher() || (isSignedIn() && resource.data.studentId == request.auth.uid);
+      allow create: if isSignedIn()
+        && request.resource.data.studentId == request.auth.uid;
+      allow update, delete: if false;
+    }
+  }
+}

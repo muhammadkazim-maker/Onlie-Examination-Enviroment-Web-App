@@ -1,0 +1,542 @@
+"use client";
+
+import * as React from "react";
+import { useSearchParams } from "next/navigation";
+import {
+  Award,
+  CheckCircle2,
+  Download,
+  Eye,
+  FileSpreadsheet,
+  Loader2,
+  ShieldAlert,
+  TrendingUp,
+  Users,
+  XCircle,
+} from "lucide-react";
+import { useAuth } from "@/components/providers/auth-provider";
+import { TeacherShell } from "@/components/teacher/teacher-shell";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  getAttemptViolations,
+  subscribeExamAttempts,
+  subscribeTeacherExams,
+} from "@/lib/firebase-db";
+import { formatDateTime } from "@/lib/utils";
+import {
+  VIOLATION_LABELS,
+  type ExamAttempt,
+  type ExamDoc,
+  type ViolationDoc,
+} from "@/types/exam";
+
+function csvEscape(value: unknown): string {
+  const str = String(value ?? "");
+  if (/[",\n\r]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+export function ResultsAnalyticsContent() {
+  const searchParams = useSearchParams();
+  const initialExamId = searchParams.get("examId") ?? "";
+  const { profile, isConfigured } = useAuth();
+
+  const [exams, setExams] = React.useState<ExamDoc[]>([]);
+  const [selectedExamId, setSelectedExamId] = React.useState(initialExamId);
+  const [attempts, setAttempts] = React.useState<ExamAttempt[]>([]);
+  const [loading, setLoading] = React.useState(true);
+
+  const [selectedAttempt, setSelectedAttempt] =
+    React.useState<ExamAttempt | null>(null);
+  const [attemptViolations, setAttemptViolations] = React.useState<
+    ViolationDoc[]
+  >([]);
+  const [loadingViolations, setLoadingViolations] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!profile || !isConfigured) {
+      return;
+    }
+    const unsub = subscribeTeacherExams(profile.uid, (list) => {
+      setExams(list);
+      setSelectedExamId((prev) => {
+        if (prev && list.some((e) => e.id === prev)) return prev;
+        return list[0]?.id ?? "";
+      });
+      setLoading(false);
+    });
+    return () => unsub();
+  }, [profile, isConfigured]);
+
+  React.useEffect(() => {
+    if (!selectedExamId || !isConfigured) {
+      return;
+    }
+    const unsub = subscribeExamAttempts(selectedExamId, setAttempts);
+    return () => unsub();
+  }, [selectedExamId, isConfigured]);
+
+  const effectiveLoading = Boolean(profile && isConfigured) && loading;
+  const displayedAttempts =
+    selectedExamId && isConfigured ? attempts : [];
+  const selectedExam = exams.find((e) => e.id === selectedExamId);
+
+  const completedAttempts = displayedAttempts.filter(
+    (a) => a.status !== "in_progress"
+  );
+  const avgScore =
+    completedAttempts.length > 0
+      ? Math.round(
+          completedAttempts.reduce((acc, a) => acc + (a.score ?? 0), 0) /
+            completedAttempts.length
+        )
+      : 0;
+  const passCount = completedAttempts.filter((a) => a.passed).length;
+  const passRate =
+    completedAttempts.length > 0
+      ? Math.round((passCount / completedAttempts.length) * 100)
+      : 0;
+  const terminatedCount = displayedAttempts.filter(
+    (a) => a.status === "terminated"
+  ).length;
+
+  const inspectAttempt = async (attempt: ExamAttempt) => {
+    setSelectedAttempt(attempt);
+    setLoadingViolations(true);
+    try {
+      const list = await getAttemptViolations(attempt.id);
+      setAttemptViolations(list);
+    } finally {
+      setLoadingViolations(false);
+    }
+  };
+
+  const handleExportCsv = () => {
+    if (!selectedExam || displayedAttempts.length === 0) return;
+
+    const headers = [
+      "Student Name",
+      "Email",
+      "Student ID",
+      "Attempt ID",
+      "Status",
+      "Score (%)",
+      "Correct Answers",
+      "Total Questions",
+      "Passed",
+      "Strikes",
+      "Started At",
+      "Submitted At",
+      "Termination Reason",
+    ];
+
+    const rows = displayedAttempts.map((a) => [
+      a.studentName || "",
+      a.studentEmail || "",
+      a.studentId,
+      a.id,
+      a.status,
+      a.score ?? 0,
+      a.correctCount ?? 0,
+      a.totalQuestions ?? selectedExam.questions.length,
+      a.passed ? "Yes" : "No",
+      a.strikeCount ?? 0,
+      formatDateTime(a.startedAt),
+      formatDateTime(a.submittedAt),
+      a.terminatedReason || "",
+    ]);
+
+    const csvString = [
+      headers.map(csvEscape).join(","),
+      ...rows.map((r) => r.map(csvEscape).join(",")),
+    ].join("\r\n");
+
+    const blob = new Blob([csvString], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    const slug = selectedExam.title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "");
+    link.href = url;
+    link.download = `${slug || "exam"}-results.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  return (
+    <TeacherShell
+      title="Results & Integrity Analytics"
+      subtitle="Auto-graded scoreboards, per-question breakdowns, violation logs, and CSV export"
+      actions={
+        <div className="flex items-center gap-2">
+          <div className="w-44 sm:w-60">
+            <Select value={selectedExamId} onValueChange={setSelectedExamId}>
+              <SelectTrigger className="h-9 text-xs sm:text-sm">
+                <SelectValue placeholder="Select an exam..." />
+              </SelectTrigger>
+              <SelectContent>
+                {exams.map((exam) => (
+                  <SelectItem key={exam.id} value={exam.id}>
+                    {exam.title}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={displayedAttempts.length === 0}
+            onClick={handleExportCsv}
+          >
+            <Download className="h-4 w-4" />
+            <span className="hidden sm:inline">Export CSV</span>
+          </Button>
+        </div>
+      }
+    >
+      {/* KPI Metrics */}
+      <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+        {[
+          { label: "Total Attempts", value: displayedAttempts.length, icon: Users },
+          { label: "Average Score", value: `${avgScore}%`, icon: TrendingUp },
+          { label: "Pass Rate", value: `${passRate}%`, icon: Award },
+          {
+            label: "Terminated",
+            value: terminatedCount,
+            icon: ShieldAlert,
+          },
+        ].map((kpi) => (
+          <Card key={kpi.label}>
+            <CardContent className="flex items-center justify-between p-4 sm:p-5">
+              <div>
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  {kpi.label}
+                </p>
+                <p className="mt-1 text-2xl font-bold text-slate-900 dark:text-white">
+                  {kpi.value}
+                </p>
+              </div>
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400">
+                <kpi.icon className="h-5 w-5" />
+              </div>
+            </CardContent>
+          </Card>
+        ))}
+      </div>
+
+      {/* Scoreboard */}
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between">
+          <div>
+            <CardTitle className="text-base">
+              {selectedExam
+                ? `${selectedExam.title} — Candidate Scoreboard`
+                : "Candidate Scoreboard"}
+            </CardTitle>
+            <CardDescription className="text-xs">
+              Click Inspect on any student to review answer choices and
+              proctoring evidence.
+            </CardDescription>
+          </div>
+          <FileSpreadsheet className="hidden h-5 w-5 text-slate-400 sm:block" />
+        </CardHeader>
+
+        <CardContent>
+          {effectiveLoading ? (
+            <div className="flex items-center justify-center py-12">
+              <Loader2 className="h-7 w-7 animate-spin text-indigo-600" />
+            </div>
+          ) : displayedAttempts.length === 0 ? (
+            <p className="py-12 text-center text-sm text-slate-500 dark:text-slate-400">
+              No student submissions recorded for this exam yet.
+            </p>
+          ) : (
+            <>
+              {/* Desktop Table */}
+              <div className="hidden overflow-x-auto md:block">
+                <table className="w-full text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-xs uppercase text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                      <th className="py-3 pr-4">Student</th>
+                      <th className="py-3 pr-4">Status</th>
+                      <th className="py-3 pr-4">Score</th>
+                      <th className="py-3 pr-4">Strikes</th>
+                      <th className="py-3 pr-4">Submitted</th>
+                      <th className="py-3 text-right">Details</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {displayedAttempts.map((a) => (
+                      <tr
+                        key={a.id}
+                        className="hover:bg-slate-50/70 dark:hover:bg-slate-900/50"
+                      >
+                        <td className="py-3.5 pr-4">
+                          <p className="font-semibold text-slate-900 dark:text-white">
+                            {a.studentName || a.studentId}
+                          </p>
+                          <p className="text-xs text-slate-500">
+                            {a.studentEmail || a.studentId}
+                          </p>
+                        </td>
+                        <td className="py-3.5 pr-4">
+                          <Badge
+                            variant={
+                              a.status === "terminated"
+                                ? "destructive"
+                                : a.status === "in_progress"
+                                  ? "warning"
+                                  : a.passed
+                                    ? "success"
+                                    : "secondary"
+                            }
+                          >
+                            {a.status === "terminated"
+                              ? "Terminated"
+                              : a.status === "in_progress"
+                                ? "In Progress"
+                                : a.passed
+                                  ? "Passed"
+                                  : "Submitted"}
+                          </Badge>
+                        </td>
+                        <td className="py-3.5 pr-4 font-bold text-slate-900 dark:text-white">
+                          {a.score ?? 0}%{" "}
+                          <span className="text-xs font-normal text-slate-400">
+                            ({a.correctCount ?? 0}/
+                            {a.totalQuestions ??
+                              selectedExam?.questions.length ??
+                              0}
+                            )
+                          </span>
+                        </td>
+                        <td className="py-3.5 pr-4">
+                          <Badge
+                            variant={
+                              a.strikeCount > 0 ? "warning" : "secondary"
+                            }
+                          >
+                            {a.strikeCount ?? 0}
+                          </Badge>
+                        </td>
+                        <td className="py-3.5 pr-4 text-xs text-slate-500">
+                          {formatDateTime(a.submittedAt ?? a.startedAt)}
+                        </td>
+                        <td className="py-3.5 text-right">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => inspectAttempt(a)}
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            Inspect
+                          </Button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Mobile Stacked Cards */}
+              <div className="space-y-3 md:hidden">
+                {displayedAttempts.map((a) => (
+                  <div
+                    key={a.id}
+                    className="rounded-xl border border-slate-200 p-4 dark:border-slate-800"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="font-semibold text-slate-900 dark:text-white">
+                          {a.studentName || a.studentId}
+                        </p>
+                        <p className="text-xs text-slate-500">
+                          {a.studentEmail}
+                        </p>
+                      </div>
+                      <Badge
+                        variant={
+                          a.status === "terminated"
+                            ? "destructive"
+                            : a.passed
+                              ? "success"
+                              : "secondary"
+                        }
+                      >
+                        {a.score ?? 0}%
+                      </Badge>
+                    </div>
+                    <div className="mt-3 flex items-center justify-between text-xs text-slate-500">
+                      <span>Strikes: {a.strikeCount ?? 0}</span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => inspectAttempt(a)}
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        Inspect
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Per-Student Answer & Violation Breakdown Dialog */}
+      <Dialog
+        open={Boolean(selectedAttempt)}
+        onOpenChange={(open) => !open && setSelectedAttempt(null)}
+      >
+        <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>
+              {selectedAttempt?.studentName || "Candidate"} — Detailed Report
+            </DialogTitle>
+            <DialogDescription>
+              Score: {selectedAttempt?.score ?? 0}% • Strikes:{" "}
+              {selectedAttempt?.strikeCount ?? 0} • Status:{" "}
+              {selectedAttempt?.status}
+            </DialogDescription>
+          </DialogHeader>
+
+          <Tabs defaultValue="answers" className="w-full">
+            <TabsList className="grid w-full grid-cols-2">
+              <TabsTrigger value="answers">
+                Answer Breakdown ({selectedExam?.questions.length ?? 0})
+              </TabsTrigger>
+              <TabsTrigger value="violations">
+                Violation History ({attemptViolations.length})
+              </TabsTrigger>
+            </TabsList>
+
+            <TabsContent value="answers" className="space-y-3 pt-2">
+              {selectedExam?.questions.map((q, idx) => {
+                const chosenIdx = selectedAttempt?.answers?.[q.id];
+                const isCorrect = chosenIdx === q.correctOptionIndex;
+                return (
+                  <div
+                    key={q.id}
+                    className="rounded-xl border border-slate-200 p-3.5 text-xs dark:border-slate-800"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="font-semibold text-slate-900 dark:text-white">
+                        {idx + 1}. {q.text}
+                      </p>
+                      {isCorrect ? (
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
+                      ) : (
+                        <XCircle className="h-4 w-4 shrink-0 text-red-500" />
+                      )}
+                    </div>
+                    <p className="mt-2 text-slate-600 dark:text-slate-300">
+                      Student Choice:{" "}
+                      <strong
+                        className={
+                          isCorrect ? "text-emerald-600" : "text-red-500"
+                        }
+                      >
+                        {chosenIdx !== undefined
+                          ? q.options[chosenIdx] ?? "Invalid"
+                          : "Unanswered"}
+                      </strong>
+                    </p>
+                    {!isCorrect && (
+                      <p className="mt-1 text-emerald-700 dark:text-emerald-400">
+                        Correct Answer:{" "}
+                        <strong>{q.options[q.correctOptionIndex]}</strong>
+                      </p>
+                    )}
+                    {q.explanation && (
+                      <p className="mt-1.5 text-[11px] text-slate-500">
+                        Note: {q.explanation}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+            </TabsContent>
+
+            <TabsContent value="violations" className="space-y-3 pt-2">
+              {loadingViolations ? (
+                <div className="flex justify-center py-8">
+                  <Loader2 className="h-6 w-6 animate-spin text-indigo-600" />
+                </div>
+              ) : attemptViolations.length === 0 ? (
+                <p className="py-8 text-center text-sm text-slate-500">
+                  No violations recorded for this attempt.
+                </p>
+              ) : (
+                attemptViolations.map((v) => (
+                  <div
+                    key={v.id}
+                    className="flex flex-col gap-3 rounded-xl border border-slate-200 p-3.5 sm:flex-row dark:border-slate-800"
+                  >
+                    {v.snapshotUrl && (
+                      <img
+                        src={v.snapshotUrl}
+                        alt={v.type}
+                        className="h-24 w-32 rounded-lg object-cover border border-slate-200 dark:border-slate-700"
+                      />
+                    )}
+                    <div className="space-y-1 text-xs">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge
+                          variant={
+                            v.severity === "critical" || v.severity === "high"
+                              ? "destructive"
+                              : "warning"
+                          }
+                        >
+                          {VIOLATION_LABELS[v.type] ?? v.type}
+                        </Badge>
+                        <span className="text-slate-400">
+                          {formatDateTime(v.timestamp)}
+                        </span>
+                      </div>
+                      <p className="text-slate-700 dark:text-slate-300">
+                        {v.description}
+                      </p>
+                    </div>
+                  </div>
+                ))
+              )}
+            </TabsContent>
+          </Tabs>
+        </DialogContent>
+      </Dialog>
+    </TeacherShell>
+  );
+}

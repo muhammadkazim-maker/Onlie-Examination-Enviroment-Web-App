@@ -1,0 +1,140 @@
+"use client";
+
+import * as React from "react";
+import { useParams, useRouter } from "next/navigation";
+import { Loader2, ArrowLeft } from "lucide-react";
+import { useAuth } from "@/components/providers/auth-provider";
+import { PreFlightCheck } from "@/components/student/pre-flight-check";
+import { SecureExamRoom } from "@/components/student/secure-exam-room";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { getExamById, startOrResumeAttempt } from "@/lib/firebase-db";
+import type { ExamAttempt, ExamDoc } from "@/types/exam";
+
+export default function StudentExamPage() {
+  const params = useParams<{ examId: string }>();
+  const router = useRouter();
+  const { profile, loading: authLoading, isConfigured } = useAuth();
+
+  const [exam, setExam] = React.useState<ExamDoc | null>(null);
+  const [attempt, setAttempt] = React.useState<ExamAttempt | null>(null);
+  const [unlockedStream, setUnlockedStream] =
+    React.useState<MediaStream | null>(null);
+  const [fullscreenSupported, setFullscreenSupported] = React.useState(true);
+  const [loading, setLoading] = React.useState(true);
+  const [error, setError] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (!authLoading && isConfigured) {
+      if (!profile) {
+        router.replace("/");
+      } else if (profile.role !== "student") {
+        router.replace("/teacher");
+      }
+    }
+  }, [authLoading, isConfigured, profile, router]);
+
+  React.useEffect(() => {
+    if (!profile || !isConfigured) return;
+    let active = true;
+
+    (async () => {
+      try {
+        const fetched = await getExamById(params.examId);
+        if (!active) return;
+        if (!fetched) {
+          setError("Exam not found.");
+        } else if (fetched.status !== "published") {
+          setError("This exam is not currently published.");
+        } else {
+          setExam(fetched);
+        }
+      } catch (err) {
+        if (active) {
+          setError(
+            err instanceof Error ? err.message : "Failed to load exam details."
+          );
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [params.examId, profile, isConfigured]);
+
+  const handleUnlockExam = async ({
+    stream,
+    fullscreenSupported: fsSupported,
+  }: {
+    stream: MediaStream;
+    fullscreenSupported: boolean;
+  }) => {
+    if (!exam || !profile) return;
+    setError(null);
+    try {
+      const createdAttempt = await startOrResumeAttempt({
+        exam,
+        student: profile,
+      });
+      setFullscreenSupported(fsSupported);
+      setAttempt(createdAttempt);
+      setUnlockedStream(stream);
+    } catch (err) {
+      stream.getTracks().forEach((t) => t.stop());
+      setError(
+        err instanceof Error ? err.message : "Unable to start exam attempt."
+      );
+    }
+  };
+
+  if (authLoading || loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
+        <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
+      </div>
+    );
+  }
+
+  if (error || !exam || !profile) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 px-4 dark:bg-slate-950">
+        <Card className="w-full max-w-md text-center">
+          <CardContent className="space-y-4 py-8">
+            <p className="text-sm font-medium text-red-600 dark:text-red-400">
+              {error || "Unable to load exam."}
+            </p>
+            <Button variant="outline" onClick={() => router.push("/student")}>
+              <ArrowLeft className="h-4 w-4" />
+              Back to Student Portal
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  if (!unlockedStream || !attempt) {
+    return (
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950">
+        <PreFlightCheck
+          exam={exam}
+          student={profile}
+          onUnlock={handleUnlockExam}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <SecureExamRoom
+      exam={exam}
+      student={profile}
+      initialAttempt={attempt}
+      stream={unlockedStream}
+      fullscreenSupported={fullscreenSupported}
+    />
+  );
+}

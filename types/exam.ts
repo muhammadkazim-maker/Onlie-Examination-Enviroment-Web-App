@@ -1,0 +1,128 @@
+export type UserRole = "teacher" | "student";
+
+export interface UserProfile {
+  uid: string;
+  name: string;
+  email: string;
+  role: UserRole;
+  photoUrl: string | null;
+  faceDescriptor: number[] | null;
+  instituteId?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface ExamQuestion {
+  id: string;
+  text: string;
+  options: string[];
+  correctOptionIndex: number;
+  explanation?: string;
+}
+
+export type ExamStatus = "draft" | "published" | "archived";
+
+export interface ExamDoc {
+  id: string;
+  title: string;
+  description?: string;
+  createdBy: string;
+  createdByName?: string;
+  durationMinutes: number;
+  passingScorePercent: number;
+  maxStrikes: number;
+  gracePeriodSec: number;
+  status: ExamStatus;
+  shuffleQuestions?: boolean;
+  shuffleOptions?: boolean;
+  questions: ExamQuestion[];
+  createdAt: unknown;
+  updatedAt?: unknown;
+}
+
+export type AttemptStatus = "in_progress" | "submitted" | "terminated";
+export type ProctoringLiveState = "safe" | "warning" | "violation";
+
+export interface TeacherWarning {
+  message: string;
+  sentAt: number;
+}
+
+export interface ExamAttempt {
+  id: string;
+  examId: string;
+  examTitle?: string;
+  studentId: string;
+  studentName?: string;
+  studentEmail?: string;
+  studentPhotoUrl?: string | null;
+  status: AttemptStatus;
+  answers: Record<string, number>;
+  score: number;
+  correctCount?: number;
+  totalQuestions?: number;
+  passed?: boolean;
+  strikeCount: number;
+  currentQuestionIndex?: number;
+  markedForReview?: string[];
+  questionOrder?: string[];
+  optionOrders?: Record<string, number[]>;
+  proctoringStatus?: ProctoringLiveState;
+  lastHeartbeatAt?: unknown;
+  teacherWarning?: TeacherWarning | null;
+  terminatedReason?: string;
+  startedAt: unknown;
+  submittedAt: unknown;
+}
+
+export type ViolationType =
+  | "look_away"
+  | "head_turn"
+  | "no_face"
+  | "multiple_faces"
+  | "phone_detected"
+  | "book_detected"
+  | "voice_detected"
+  | "tab_switch"
+  | "window_blur"
+  | "fullscreen_exit"
+  | "shortcut_blocked"
+  | "face_mismatch";
+
+export type ViolationSeverity = "low" | "medium" | "high" | "critical";
+
+export interface ViolationDoc {
+  id: string;
+  attemptId: string;
+  examId: string;
+  studentId: string;
+  studentName?: string;
+  type: ViolationType;
+  severity: ViolationSeverity;
+  description?: string;
+  snapshotUrl: string | null;
+  timestamp: unknown;
+}
+
+export interface ParsedPdfQuestion {
+  id: string;
+  text: string;
+  options: string[];
+  correctOptionIndex: number;
+  explanation?: string;
+}
+
+export const VIOLATION_LABELS: Record<ViolationType, string> = {
+  look_away: "Looked Away from Screen",
+  head_turn: "Head Turned / Profile Detected",
+  no_face: "Face Not Visible",
+  multiple_faces: "Multiple People Detected",
+  phone_detected: "Mobile Phone Detected",
+  book_detected: "Book / Notes Detected",
+  voice_detected: "Speech / Voice Activity Detected",
+  tab_switch: "Tab / App Switched",
+  window_blur: "Window Focus Lost",
+  fullscreen_exit: "Exited Fullscreen Mode",
+  shortcut_blocked: "Restricted Shortcut Attempted",
+  face_mismatch: "Identity Mismatch Detected",
+};
