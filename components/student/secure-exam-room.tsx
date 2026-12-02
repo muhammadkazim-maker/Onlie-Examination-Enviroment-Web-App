@@ -282,7 +282,7 @@ export function SecureExamRoom({
 
   const effectiveMaxStrikes = exam.maxStrikes > 0 ? exam.maxStrikes : 3;
 
-  // AI Proctoring Hook
+  // AI Proctoring Hook (Step 1: dedicated 3-strike face counter + 2.5s fullscreen grace)
   const proctoring = useProctoring({
     enabled: !finalResult,
     examId: exam.id,
@@ -290,13 +290,11 @@ export function SecureExamRoom({
     studentId: student.uid,
     studentName: student.name,
     maxStrikes: effectiveMaxStrikes,
-    gracePeriodSec: exam.gracePeriodSec,
-    gazeGracePeriod: (exam as { gazeGracePeriod?: number }).gazeGracePeriod,
     fullscreenSupported,
     stream,
     videoRef,
-    initialStrikes: attempt.strikeCount ?? 0,
-    onMaxStrikesReached: ({ reason, strikes, violationLog }) => {
+    initialFaceStrikes: attempt.faceStrikes ?? 0,
+    onMaxFaceStrikesReached: ({ reason, strikes, violationLog }) => {
       void handleFinishExam("terminated_violation", reason, {
         strikes,
         violationLog,
@@ -346,7 +344,7 @@ export function SecureExamRoom({
     const wasTerminated = isAttemptTerminated(finalResult.status);
     const totalLoggedStrikes =
       finalResult.strikes ??
-      Math.max(attempt.strikeCount, proctoring.localStrikes);
+      Math.max(attempt.faceStrikes ?? 0, proctoring.faceStrikes);
 
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 px-4 py-10 dark:bg-slate-950">
@@ -450,7 +448,10 @@ export function SecureExamRoom({
   }
 
   const answeredCount = Object.keys(answers).length;
-  const activeStrikes = Math.max(attempt.strikeCount, proctoring.localStrikes);
+  const activeFaceStrikes = Math.max(
+    attempt.faceStrikes ?? 0,
+    proctoring.faceStrikes
+  );
   const optionOrderForCurrent =
     (currentQuestion && attempt.optionOrders?.[currentQuestion.id]) ||
     currentQuestion?.options.map((_, i) => i) ||
@@ -458,62 +459,85 @@ export function SecureExamRoom({
 
   return (
     <div className="exam-lockdown-surface min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950">
-      {/* Mandatory Violation / Blur Overlay */}
-      {proctoring.blockedOverlay && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/88 p-4 backdrop-blur-md">
-          <Card className="w-full max-w-md border-red-500/70 bg-slate-900 text-white shadow-2xl">
+      {/* Smooth Face Violation Overlay (Strikes 1 & 2, pauses counting until Continue Exam) */}
+      {proctoring.faceOverlay && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm transition-all duration-200">
+          <Card className="w-full max-w-md border-amber-500/70 bg-slate-900/95 text-white shadow-2xl">
             <CardHeader className="text-center space-y-3">
-              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-red-500/20 text-red-400">
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-red-500/20 text-red-400 ring-1 ring-red-500/40">
                 <ShieldAlert className="h-8 w-8" />
               </div>
-              <Badge variant="destructive" className="mx-auto">
-                Strikes: {activeStrikes}/{effectiveMaxStrikes}
-                {proctoring.gazeCountdownSec !== null &&
-                  ` • Counting strike in ${proctoring.gazeCountdownSec.toFixed(1)}s`}
+              <Badge variant="destructive" className="mx-auto px-3 py-1">
+                Face Violation {proctoring.faceOverlay.strikeNumber} of{" "}
+                {proctoring.faceOverlay.maxStrikes}
               </Badge>
               <CardTitle className="text-xl text-white">
-                ⚠️ {proctoring.blockedOverlay.title}
+                {proctoring.faceOverlay.title}
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-4 text-center">
-              <p className="text-sm font-medium leading-relaxed text-amber-200">
-                {proctoring.blockedOverlay.message}
+              <p className="text-sm leading-relaxed text-slate-200">
+                {proctoring.faceOverlay.message}
               </p>
 
-              <div className="rounded-xl bg-slate-950/85 p-3 text-xs text-slate-300">
-                Detected:{" "}
-                <span className="font-semibold text-white">
-                  {proctoring.blockedOverlay.detail ||
-                    proctoring.gazeTelemetry.reason}
+              <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3 text-xs text-slate-300">
+                Reason:{" "}
+                <span className="font-semibold text-amber-300">
+                  {proctoring.faceOverlay.detail}
                 </span>
               </div>
 
-              {proctoring.blockedOverlay.requiresFullscreenRestore ||
-              !proctoring.blockedOverlay.requiresFaceCenter ? (
-                <Button
-                  type="button"
-                  size="lg"
-                  onClick={proctoring.dismissOverlay}
-                  className="w-full bg-indigo-600 hover:bg-indigo-500"
-                >
-                  {proctoring.blockedOverlay.requiresFullscreenRestore ? (
-                    <>
-                      <Maximize2 className="h-4 w-4" />
-                      Re-enter Fullscreen &amp; Resume
-                    </>
-                  ) : (
-                    <>
-                      <Eye className="h-4 w-4" />
-                      I Am Centered — Resume Exam
-                    </>
-                  )}
-                </Button>
-              ) : (
-                <p className="text-xs text-slate-400">
-                  Keep your face centered toward the camera for 0.5 seconds to
-                  automatically unblur and continue.
-                </p>
-              )}
+              <Button
+                type="button"
+                size="lg"
+                onClick={proctoring.continueFromFaceViolation}
+                className="w-full bg-indigo-600 text-white hover:bg-indigo-500"
+              >
+                <Eye className="h-4 w-4" />
+                Continue Exam
+              </Button>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* Separate Browser / Fullscreen Overlay (never increments Face Strikes) */}
+      {!proctoring.faceOverlay && proctoring.browserOverlay && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm transition-all duration-200">
+          <Card className="w-full max-w-md border-indigo-500/60 bg-slate-900/95 text-white shadow-2xl">
+            <CardHeader className="text-center space-y-3">
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-500/20 text-amber-400">
+                <AlertTriangle className="h-8 w-8" />
+              </div>
+              <Badge variant="warning" className="mx-auto">
+                Environment Alert
+              </Badge>
+              <CardTitle className="text-xl text-white">
+                {proctoring.browserOverlay.title}
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4 text-center">
+              <p className="text-sm leading-relaxed text-slate-300">
+                {proctoring.browserOverlay.message}
+              </p>
+              <Button
+                type="button"
+                size="lg"
+                onClick={proctoring.dismissBrowserOverlay}
+                className="w-full bg-indigo-600 text-white hover:bg-indigo-500"
+              >
+                {proctoring.browserOverlay.requiresFullscreenRestore ? (
+                  <>
+                    <Maximize2 className="h-4 w-4" />
+                    Re-enter Fullscreen &amp; Continue
+                  </>
+                ) : (
+                  <>
+                    <Eye className="h-4 w-4" />
+                    Continue Exam
+                  </>
+                )}
+              </Button>
             </CardContent>
           </Card>
         </div>
@@ -587,9 +611,9 @@ export function SecureExamRoom({
                   ? "destructive"
                   : proctoring.visionStatus === "loading"
                     ? "secondary"
-                    : activeStrikes >= effectiveMaxStrikes - 1
+                    : activeFaceStrikes >= effectiveMaxStrikes - 1
                       ? "destructive"
-                      : activeStrikes > 0
+                      : activeFaceStrikes > 0
                         ? "warning"
                         : "success"
               }
@@ -605,21 +629,18 @@ export function SecureExamRoom({
                 <span>AI Proctoring Error</span>
               ) : proctoring.visionStatus === "loading" ? (
                 <span>
-                  AI Loading... | Strikes: {activeStrikes}/{effectiveMaxStrikes}
+                  AI Loading... | Face Strikes: {activeFaceStrikes}/
+                  {effectiveMaxStrikes}
                 </span>
               ) : (
                 <span>
-                  <span className="hidden sm:inline">AI Proctoring Active | </span>
-                  Strikes: {activeStrikes}/{effectiveMaxStrikes}
+                  <span className="hidden sm:inline">
+                    AI Proctoring Active |{" "}
+                  </span>
+                  Face Strikes: {activeFaceStrikes}/{effectiveMaxStrikes}
                 </span>
               )}
             </Badge>
-
-            {proctoring.gazeCountdownSec !== null && (
-              <Badge variant="warning" className="animate-pulse hidden md:inline-flex">
-                Look straight ({proctoring.gazeCountdownSec.toFixed(1)}s)
-              </Badge>
-            )}
 
             <div
               className={`flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 font-mono text-xs font-bold sm:px-3 sm:text-sm ${
@@ -672,7 +693,7 @@ export function SecureExamRoom({
           </div>
         </div>
       )}
-      {proctoring.recentAlert && !proctoring.blockedOverlay && (
+      {proctoring.recentAlert && !proctoring.isBlurred && (
         <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
           <div className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-medium text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
             <AlertTriangle className="h-4 w-4 shrink-0" />
@@ -683,7 +704,7 @@ export function SecureExamRoom({
 
       {/* Split Desktop / Thumb-Friendly Mobile Main Area */}
       <main
-        className={`mx-auto grid w-full max-w-7xl flex-1 grid-cols-1 gap-6 px-3 py-4 sm:px-6 sm:py-6 lg:grid-cols-12 transition-all ${
+        className={`mx-auto grid w-full max-w-7xl flex-1 grid-cols-1 gap-6 px-3 py-4 sm:px-6 sm:py-6 lg:grid-cols-12 transition-all duration-200 ${
           proctoring.isBlurred ? "blur-xl pointer-events-none select-none" : ""
         }`}
       >

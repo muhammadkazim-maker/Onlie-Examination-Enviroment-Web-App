@@ -1,6 +1,5 @@
 import type {
   FaceLandmarker,
-  Matrix,
   NormalizedLandmark,
 } from "@mediapipe/tasks-vision";
 
@@ -17,9 +16,7 @@ const CDN_MODEL_ASSET =
 export type GazeStatus =
   | "ok"
   | "no_face"
-  | "multiple_faces"
-  | "head_turn"
-  | "look_away";
+  | "head_turn";
 
 export type Step1ViolationCode = "FACE_MISSING" | "HEAD_TURNED";
 
@@ -28,10 +25,8 @@ export interface GazeTelemetry {
   status: GazeStatus;
   violationCode: Step1ViolationCode | null;
   reason: string;
-  yawDeg: number;
+  noseRatio: number;
   yawOffset: number;
-  pitchOffset: number;
-  irisOffset: number;
 }
 
 export async function loadHeadGazeTracker(
@@ -70,10 +65,10 @@ export async function loadHeadGazeTracker(
           runningMode: "VIDEO",
           numFaces: 1,
           outputFaceBlendshapes: false,
-          outputFacialTransformationMatrixes: true,
-          minFaceDetectionConfidence: 0.5,
-          minFacePresenceConfidence: 0.5,
-          minTrackingConfidence: 0.5,
+          outputFacialTransformationMatrixes: false,
+          minFaceDetectionConfidence: 0.35,
+          minFacePresenceConfidence: 0.35,
+          minTrackingConfidence: 0.35,
         });
 
       onProgress?.("Initializing FaceLandmarker model...");
@@ -105,42 +100,85 @@ export async function loadHeadGazeTracker(
   return landmarkerPromise;
 }
 
-export function extractYawDegreesFromMatrix(matrix?: Matrix): number | null {
-  const d = matrix?.data;
-  if (!d || d.length < 16) return null;
-
-  // MediaPipe FaceGeometry emits a 4x4 column-major transform (translation at d[12..14]);
-  // handle row-major defensively if an alternative runtime outputs d[3,7,11].
-  const isRowMajor = Math.abs(d[11]) > 0.5 && Math.abs(d[14]) < 0.01;
-  const zx = isRowMajor ? d[2] : d[8];
-  const zy = isRowMajor ? d[6] : d[9];
-  const zz = d[10];
-
-  const rad = Math.atan2(zx, Math.hypot(zy, zz));
-  if (!Number.isFinite(rad)) return null;
-  return Number(((rad * 180) / Math.PI).toFixed(1));
+function isNearFrameBorder(pt?: NormalizedLandmark): boolean {
+  if (!pt) return true;
+  return pt.x < 0.04 || pt.x > 0.96 || pt.y < 0.04 || pt.y > 0.96;
 }
 
-function getFaceBounds(landmarks: NormalizedLandmark[]) {
-  let minX = 1;
-  let maxX = 0;
-  let minY = 1;
-  let maxY = 0;
-  for (const pt of landmarks) {
-    if (pt.x < minX) minX = pt.x;
-    if (pt.x > maxX) maxX = pt.x;
-    if (pt.y < minY) minY = pt.y;
-    if (pt.y > maxY) maxY = pt.y;
+export function evaluateLandmarksForFrame(
+  landmarks: NormalizedLandmark[]
+): GazeTelemetry {
+  const noseTip = landmarks[1];
+  const leftEye = landmarks[33];
+  const rightEye = landmarks[263];
+  const leftCheek = landmarks[234];
+  const rightCheek = landmarks[454];
+
+  if (!noseTip || !leftCheek || !rightCheek) {
+    return {
+      faceCount: 1,
+      status: "no_face",
+      violationCode: "FACE_MISSING",
+      reason: "Face landmarks incomplete inside frame",
+      noseRatio: 0.5,
+      yawOffset: 0,
+    };
   }
+
+  // Out-of-frame check based on face center (nose tip) and eye visibility,
+  // ignoring forehead/chin proximity so natural tall framing never misfires.
+  const noseOutHorizontally = noseTip.x < 0.12 || noseTip.x > 0.88;
+  const noseOutVertically = noseTip.y < 0.10 || noseTip.y > 0.90;
+  const bothEyesCutOff =
+    isNearFrameBorder(leftEye) && isNearFrameBorder(rightEye);
+
+  if (noseOutHorizontally || noseOutVertically || bothEyesCutOff) {
+    return {
+      faceCount: 1,
+      status: "no_face",
+      violationCode: "FACE_MISSING",
+      reason: "Your face moved out of the camera frame",
+      noseRatio: 0.5,
+      yawOffset: 0,
+    };
+  }
+
+  // 2D cheek/head-turn calculation (centered ~ 0.50; sideways cheek turn < 0.24 or > 0.76)
+  const faceWidth = Math.abs(rightCheek.x - leftCheek.x);
+  if (faceWidth < 0.02) {
+    return {
+      faceCount: 1,
+      status: "head_turn",
+      violationCode: "HEAD_TURNED",
+      reason: "Head turned sharply sideways (cheek facing camera)",
+      noseRatio: 0.5,
+      yawOffset: 0.5,
+    };
+  }
+
+  const minCheekX = Math.min(leftCheek.x, rightCheek.x);
+  const noseRatio = (noseTip.x - minCheekX) / faceWidth;
+  const roundedRatio = Number(noseRatio.toFixed(3));
+  const yawOffset = Number((noseRatio - 0.5).toFixed(3));
+
+  if (noseRatio < 0.24 || noseRatio > 0.76) {
+    return {
+      faceCount: 1,
+      status: "head_turn",
+      violationCode: "HEAD_TURNED",
+      reason: "Head turned sideways (cheek facing camera)",
+      noseRatio: roundedRatio,
+      yawOffset,
+    };
+  }
+
   return {
-    minX,
-    maxX,
-    minY,
-    maxY,
-    centerX: (minX + maxX) / 2,
-    centerY: (minY + maxY) / 2,
-    width: maxX - minX,
-    height: maxY - minY,
+    faceCount: 1,
+    status: "ok",
+    violationCode: null,
+    reason: "Centered & attentive",
+    noseRatio: roundedRatio,
+    yawOffset,
   };
 }
 
@@ -149,106 +187,34 @@ export function analyzeHeadAndGaze(
   video: HTMLVideoElement,
   timestampMs: number
 ): GazeTelemetry {
-  if (video.readyState < 2 || video.videoWidth === 0) {
+  if (
+    video.readyState < 2 ||
+    video.videoWidth <= 0 ||
+    video.videoHeight <= 0
+  ) {
     return {
       faceCount: 0,
       status: "ok",
       violationCode: null,
       reason: "Waiting for camera frame",
-      yawDeg: 0,
+      noseRatio: 0.5,
       yawOffset: 0,
-      pitchOffset: 0,
-      irisOffset: 0,
     };
   }
 
   const result = landmarker.detectForVideo(video, timestampMs);
   const faceCount = result.faceLandmarks?.length ?? 0;
 
-  // 1. Face missing check
   if (faceCount === 0) {
     return {
       faceCount: 0,
       status: "no_face",
       violationCode: "FACE_MISSING",
-      reason: "Face out of frame or missing",
-      yawDeg: 0,
+      reason: "No face visible in camera frame",
+      noseRatio: 0.5,
       yawOffset: 0,
-      pitchOffset: 0,
-      irisOffset: 0,
     };
   }
 
-  const landmarks = result.faceLandmarks[0];
-  const bounds = getFaceBounds(landmarks);
-
-  if (
-    bounds.centerX < 0.08 ||
-    bounds.centerX > 0.92 ||
-    bounds.centerY < 0.08 ||
-    bounds.centerY > 0.92 ||
-    bounds.maxX < 0.16 ||
-    bounds.minX > 0.84 ||
-    bounds.maxY < 0.16 ||
-    bounds.minY > 0.84 ||
-    bounds.width < 0.07 ||
-    bounds.height < 0.08
-  ) {
-    return {
-      faceCount,
-      status: "no_face",
-      violationCode: "FACE_MISSING",
-      reason: "Face moved outside visible camera frame",
-      yawDeg: 0,
-      yawOffset: 0,
-      pitchOffset: 0,
-      irisOffset: 0,
-    };
-  }
-
-  // 2a. Primary Head Yaw from 4x4 facialTransformationMatrixes (|yaw| > 24 deg)
-  const matrixYawDeg = extractYawDegreesFromMatrix(
-    result.facialTransformationMatrixes?.[0]
-  );
-
-  // 2b. Fallback horizontal landmark ratio: nose tip (1) vs left (234) & right (454) cheeks
-  const noseTip = landmarks[1];
-  const leftCheek = landmarks[234];
-  const rightCheek = landmarks[454];
-  const distLeft = Math.abs(noseTip.x - leftCheek.x);
-  const distRight = Math.abs(rightCheek.x - noseTip.x);
-  const leftRatio = distLeft / (distLeft + distRight + 1e-6);
-  const yawOffset = Number(
-    ((distRight - distLeft) / (distRight + distLeft + 1e-6)).toFixed(3)
-  );
-  const fallbackYawDeg = Number((yawOffset * 55).toFixed(1));
-  const yawDeg = matrixYawDeg ?? fallbackYawDeg;
-
-  const isMatrixTurned =
-    matrixYawDeg !== null && Math.abs(matrixYawDeg) > 24;
-  const isRatioTurned = leftRatio > 0.68 || leftRatio < 0.32;
-
-  if (isMatrixTurned || isRatioTurned) {
-    return {
-      faceCount,
-      status: "head_turn",
-      violationCode: "HEAD_TURNED",
-      reason: `Head turned sideways (${Math.round(Math.abs(yawDeg))}°)`,
-      yawDeg,
-      yawOffset,
-      pitchOffset: 0,
-      irisOffset: 0,
-    };
-  }
-
-  return {
-    faceCount,
-    status: "ok",
-    violationCode: null,
-    reason: "Centered & attentive",
-    yawDeg,
-    yawOffset,
-    pitchOffset: 0,
-    irisOffset: 0,
-  };
+  return evaluateLandmarksForFrame(result.faceLandmarks[0]);
 }

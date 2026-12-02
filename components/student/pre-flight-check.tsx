@@ -234,7 +234,7 @@ export function PreFlightCheck({
     }
   };
 
-  const launchExam = () => {
+  const launchExam = async () => {
     if (
       !cameraGranted ||
       !micGranted ||
@@ -245,6 +245,14 @@ export function PreFlightCheck({
     ) {
       setError("Complete all 4 pre-flight security checks to unlock the exam.");
       return;
+    }
+
+    if (
+      fullscreenSupported &&
+      !document.fullscreenElement &&
+      typeof document.documentElement.requestFullscreen === "function"
+    ) {
+      await document.documentElement.requestFullscreen().catch(() => {});
     }
 
     const combined = new MediaStream([

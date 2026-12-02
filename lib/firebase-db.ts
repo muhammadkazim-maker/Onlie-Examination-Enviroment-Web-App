@@ -513,7 +513,11 @@ export async function finalizeAttempt(params: {
           terminatedReason: params.terminatedReason ?? null,
           terminationReason: params.terminatedReason ?? null,
           ...(typeof params.strikes === "number"
-            ? { strikeCount: params.strikes, strikes: params.strikes }
+            ? {
+                strikeCount: params.strikes,
+                strikes: params.strikes,
+                faceStrikes: params.strikes,
+              }
             : {}),
           ...(params.violationLog ? { violationLog: params.violationLog } : {}),
           submittedAt: serverTimestamp(),

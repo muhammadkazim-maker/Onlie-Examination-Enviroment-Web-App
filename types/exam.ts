@@ -79,6 +79,7 @@ export interface ExamAttempt {
   passed?: boolean;
   strikeCount: number;
   strikes?: number;
+  faceStrikes?: number;
   currentQuestionIndex?: number;
   markedForReview?: string[];
   questionOrder?: string[];
