@@ -71,6 +71,7 @@ export function SecureExamRoom({
   );
   const [mobilePaletteOpen, setMobilePaletteOpen] = React.useState(false);
   const [submitting, setSubmitting] = React.useState(false);
+  const [submitError, setSubmitError] = React.useState<string | null>(null);
   const [finalResult, setFinalResult] = React.useState<{
     status: "submitted" | "terminated";
     score: number;
@@ -130,6 +131,7 @@ export function SecureExamRoom({
       if (submitLockRef.current) return;
       submitLockRef.current = true;
       setSubmitting(true);
+      setSubmitError(null);
       try {
         const res = await finalizeAttempt({
           attemptId: attempt.id,
@@ -148,7 +150,12 @@ export function SecureExamRoom({
           reason,
         });
       } catch (err) {
-        console.error("Failed to finalize attempt:", err);
+        console.warn("Failed to finalize attempt:", err);
+        setSubmitError(
+          err instanceof Error
+            ? err.message
+            : "Could not submit exam to Firestore. Please retry."
+        );
         submitLockRef.current = false;
       } finally {
         setSubmitting(false);
@@ -513,6 +520,23 @@ export function SecureExamRoom({
       </header>
 
       {/* Non-blocking Live Alert Toast */}
+      {submitError && (
+        <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
+            <span className="flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              {submitError}
+            </span>
+            <button
+              type="button"
+              onClick={() => setSubmitError(null)}
+              className="font-semibold underline"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
       {proctoring.recentAlert && !proctoring.blockedOverlay && (
         <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
           <div className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-medium text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">

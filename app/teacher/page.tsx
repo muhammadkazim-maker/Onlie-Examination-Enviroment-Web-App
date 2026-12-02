@@ -40,6 +40,7 @@ export default function TeacherOverviewPage() {
   const [exams, setExams] = React.useState<ExamDoc[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [copiedId, setCopiedId] = React.useState<string | null>(null);
+  const [actionError, setActionError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     if (!profile || !isConfigured) {
@@ -51,7 +52,10 @@ export default function TeacherOverviewPage() {
         setExams(list);
         setLoading(false);
       },
-      () => setLoading(false)
+      (err) => {
+        setActionError(err.message);
+        setLoading(false);
+      }
     );
     return () => unsub();
   }, [profile, isConfigured]);
@@ -63,15 +67,29 @@ export default function TeacherOverviewPage() {
   const totalQuestions = exams.reduce((acc, e) => acc + e.questions.length, 0);
 
   const togglePublish = async (exam: ExamDoc) => {
+    setActionError(null);
     const nextStatus = exam.status === "published" ? "draft" : "published";
-    await createOrUpdateExam({ ...exam, status: nextStatus }, false);
+    try {
+      await createOrUpdateExam({ ...exam, status: nextStatus }, false);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Failed to update exam status."
+      );
+    }
   };
 
   const handleDelete = async (examId: string) => {
     if (!window.confirm("Delete this exam permanently? Attempts remain archived.")) {
       return;
     }
-    await deleteExam(examId);
+    setActionError(null);
+    try {
+      await deleteExam(examId);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Failed to delete exam."
+      );
+    }
   };
 
   const copyStudentLink = (examId: string) => {
@@ -96,6 +114,18 @@ export default function TeacherOverviewPage() {
       }
     >
       {/* KPI Cards */}
+      {actionError && (
+        <div className="flex items-start justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300">
+          <span>{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="font-semibold underline"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
       <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
         {[
           {

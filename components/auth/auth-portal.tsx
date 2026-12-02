@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   ArrowRight,
+  Camera,
   CheckCircle2,
   Eye,
   GraduationCap,
@@ -33,6 +34,11 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
+import {
+  getCameraPermissionStatus,
+  requestCameraStream,
+  type CameraPermissionState,
+} from "@/lib/proctoring/media";
 import type { UserRole } from "@/types/exam";
 
 export function AuthPortal() {
@@ -67,6 +73,41 @@ export function AuthPortal() {
   const [clearingSession, setClearingSession] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
+  const [cameraPermission, setCameraPermission] =
+    React.useState<CameraPermissionState>("unknown");
+  const [requestingCamera, setRequestingCamera] = React.useState(false);
+  const [cameraError, setCameraError] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    let active = true;
+    void getCameraPermissionStatus().then((status) => {
+      if (active) setCameraPermission(status);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleRequestCameraPermission = React.useCallback(async (): Promise<boolean> => {
+    setRequestingCamera(true);
+    setCameraError(null);
+    try {
+      const stream = await requestCameraStream();
+      stream.getTracks().forEach((t) => t.stop());
+      setCameraPermission("granted");
+      return true;
+    } catch (err) {
+      setCameraPermission("denied");
+      setCameraError(
+        err instanceof Error
+          ? err.message
+          : "Camera access denied. Allow camera permission in browser settings."
+      );
+      return false;
+    } finally {
+      setRequestingCamera(false);
+    }
+  }, []);
 
   const handleResetAll = React.useCallback(async () => {
     setClearingSession(true);
@@ -136,6 +177,12 @@ export function AuthPortal() {
     setSubmitting(true);
     setError(null);
     setNotice(null);
+
+    // Trigger mobile/desktop browser camera permission right inside the user tap gesture on Student Sign In
+    if (role === "student" && cameraPermission !== "granted") {
+      await handleRequestCameraPermission();
+    }
+
     try {
       const userProfile = await signIn(email, password, role);
       if (userProfile.role !== role) {
@@ -146,10 +193,10 @@ export function AuthPortal() {
       }
       router.push(userProfile.role === "teacher" ? "/teacher" : "/student");
     } catch (err) {
-      console.error("Sign in error:", err);
-      setError(
-        err instanceof Error ? err.message : "Failed to sign in. Check credentials."
-      );
+      const msg =
+        err instanceof Error ? err.message : "Failed to sign in. Check credentials.";
+      console.warn("Sign in error:", msg);
+      setError(msg);
     } finally {
       setSubmitting(false);
     }
@@ -195,16 +242,10 @@ export function AuthPortal() {
       });
       router.push(created.role === "teacher" ? "/teacher" : "/student");
     } catch (err) {
-      console.error("Account registration error:", err);
       const msg =
         err instanceof Error ? err.message : "Registration failed. Please try again.";
-      if (msg.includes("auth/email-already-in-use")) {
-        setError(
-          "This email already exists in Firebase Auth (likely from a prior incomplete signup). Switch to 'Sign In' with your password to automatically recover and sync your profile."
-        );
-      } else {
-        setError(msg);
-      }
+      console.warn("Account registration error:", msg);
+      setError(msg);
     } finally {
       setSubmitting(false);
     }
@@ -462,6 +503,50 @@ export function AuthPortal() {
                         />
                       </div>
 
+                      {role === "student" && (
+                        <div className="rounded-xl border border-slate-200 bg-slate-50/90 p-3 dark:border-slate-800 dark:bg-slate-950/60">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 text-xs">
+                              <Camera
+                                className={`h-4 w-4 shrink-0 ${
+                                  cameraPermission === "granted"
+                                    ? "text-emerald-500"
+                                    : "text-indigo-500"
+                                }`}
+                              />
+                              <span className="font-medium text-slate-700 dark:text-slate-200">
+                                {cameraPermission === "granted"
+                                  ? "Camera permission granted"
+                                  : "Camera permission for AI proctoring"}
+                              </span>
+                            </div>
+                            {cameraPermission === "granted" ? (
+                              <Badge variant="success">Ready</Badge>
+                            ) : (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={requestingCamera}
+                                onClick={handleRequestCameraPermission}
+                                className="h-7 px-2.5 text-xs"
+                              >
+                                {requestingCamera ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  "Allow Camera"
+                                )}
+                              </Button>
+                            )}
+                          </div>
+                          {cameraError && (
+                            <p className="mt-1.5 text-[11px] text-amber-700 dark:text-amber-400">
+                              {cameraError}
+                            </p>
+                          )}
+                        </div>
+                      )}
+
                       <Button
                         type="submit"
                         disabled={submitting}
@@ -560,9 +645,9 @@ export function AuthPortal() {
                       </div>
 
                       <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                        Your live photo is uploaded to Firebase Storage and your
-                        128-point facial descriptor is saved in Firestore for
-                        exam-day identity verification across Web & Android.
+                        Your compressed reference photo and 128-point facial
+                        descriptor are saved securely in Firestore for exam-day
+                        identity verification across Web &amp; Mobile.
                       </p>
 
                       <FaceCaptureCard

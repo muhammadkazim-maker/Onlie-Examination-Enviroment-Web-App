@@ -306,7 +306,7 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
       ]);
       router.push("/teacher");
     } catch (err) {
-      console.error("Failed to publish/save exam:", err);
+      console.warn("Failed to publish/save exam:", err);
       setPublishError(
         err instanceof Error
           ? err.message

@@ -77,6 +77,7 @@ export function ResultsAnalyticsContent() {
     ViolationDoc[]
   >([]);
   const [loadingViolations, setLoadingViolations] = React.useState(false);
+  const [actionError, setActionError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     if (!profile || !isConfigured) {
@@ -128,9 +129,15 @@ export function ResultsAnalyticsContent() {
   const inspectAttempt = async (attempt: ExamAttempt) => {
     setSelectedAttempt(attempt);
     setLoadingViolations(true);
+    setActionError(null);
     try {
       const list = await getAttemptViolations(attempt.id);
       setAttemptViolations(list);
+    } catch (err) {
+      setAttemptViolations([]);
+      setActionError(
+        err instanceof Error ? err.message : "Failed to load violation log."
+      );
     } finally {
       setLoadingViolations(false);
     }
@@ -223,6 +230,18 @@ export function ResultsAnalyticsContent() {
       }
     >
       {/* KPI Metrics */}
+      {actionError && (
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300">
+          <span>{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="font-semibold underline"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
       <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
         {[
           { label: "Total Attempts", value: displayedAttempts.length, icon: Users },

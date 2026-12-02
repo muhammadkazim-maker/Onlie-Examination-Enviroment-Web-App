@@ -1,10 +1,19 @@
 "use client";
 
 import * as React from "react";
-import { Camera, CheckCircle2, Loader2, RefreshCw, AlertCircle } from "lucide-react";
+import {
+  AlertCircle,
+  Camera,
+  CheckCircle2,
+  Loader2,
+  RefreshCw,
+  ShieldAlert,
+  Smartphone,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   extractSingleFaceDescriptor,
+  extractSingleFaceDescriptorFromFile,
   loadFaceApiModels,
 } from "@/lib/proctoring/face-recognition";
 
@@ -18,6 +27,8 @@ interface FaceCaptureCardProps {
   onReset?: () => void;
 }
 
+type CameraPermState = "granted" | "denied" | "prompt" | "unknown";
+
 export function FaceCaptureCard({
   onCaptured,
   capturedPreview,
@@ -25,9 +36,16 @@ export function FaceCaptureCard({
 }: FaceCaptureCardProps) {
   const videoRef = React.useRef<HTMLVideoElement | null>(null);
   const streamRef = React.useRef<MediaStream | null>(null);
+  const fileInputRef = React.useRef<HTMLInputElement | null>(null);
 
   const [cameraReady, setCameraReady] = React.useState(false);
-  const [modelStatus, setModelStatus] = React.useState<string>("Loading AI face models...");
+  const [startingCamera, setStartingCamera] = React.useState(false);
+  const [processingSelfie, setProcessingSelfie] = React.useState(false);
+  const [permissionState, setPermissionState] =
+    React.useState<CameraPermState>("unknown");
+  const [modelStatus, setModelStatus] = React.useState<string>(
+    "Loading AI face models..."
+  );
   const [modelsReady, setModelsReady] = React.useState(false);
   const [capturing, setCapturing] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
@@ -39,37 +57,33 @@ export function FaceCaptureCard({
       }
       streamRef.current = null;
     }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
     setCameraReady(false);
   }, []);
 
-  const startCamera = React.useCallback(async () => {
+  const queryCameraPermission = React.useCallback(async (): Promise<CameraPermState> => {
+    if (typeof navigator === "undefined" || !navigator.permissions?.query) {
+      return "unknown";
+    }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: "user",
-          width: { ideal: 640 },
-          height: { ideal: 480 },
-        },
-        audio: false,
+      const status = await navigator.permissions.query({
+        name: "camera" as PermissionName,
       });
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play().catch(() => {});
-      }
-      setError(null);
-      setCameraReady(true);
-    } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : "Unable to access webcam. Please allow camera permission.";
-      setError(msg);
+      const state = status.state as CameraPermState;
+      setPermissionState(state);
+      return state;
+    } catch {
+      // Safari and some browsers do not support querying "camera" permission
+      return "unknown";
     }
   }, []);
 
+  // Preload Face API models and attach stream immediately ONLY if permission is already granted
   React.useEffect(() => {
     let active = true;
+    let permStatusObj: PermissionStatus | null = null;
 
     (async () => {
       try {
@@ -91,15 +105,31 @@ export function FaceCaptureCard({
       }
     })();
 
-    if (!capturedPreview) {
-      (async () => {
-        try {
+    (async () => {
+      if (typeof navigator === "undefined" || !navigator.permissions?.query) {
+        return;
+      }
+      try {
+        const status = await navigator.permissions.query({
+          name: "camera" as PermissionName,
+        });
+        if (!active) return;
+        permStatusObj = status;
+        const currentState = status.state as CameraPermState;
+        setPermissionState(currentState);
+        status.onchange = () => {
+          if (active) {
+            setPermissionState(status.state as CameraPermState);
+          }
+        };
+
+        if (
+          currentState === "granted" &&
+          !capturedPreview &&
+          navigator.mediaDevices?.getUserMedia
+        ) {
           const stream = await navigator.mediaDevices.getUserMedia({
-            video: {
-              facingMode: "user",
-              width: { ideal: 640 },
-              height: { ideal: 480 },
-            },
+            video: { facingMode: "user" },
             audio: false,
           });
           if (!active) {
@@ -113,23 +143,85 @@ export function FaceCaptureCard({
           }
           setError(null);
           setCameraReady(true);
-        } catch (err) {
-          if (active) {
-            setError(
-              err instanceof Error
-                ? err.message
-                : "Unable to access webcam. Please allow camera permission."
-            );
-          }
         }
-      })();
-    }
+      } catch {
+        // Ignore in Safari / unsupported Permissions API browsers
+      }
+    })();
 
     return () => {
       active = false;
+      if (permStatusObj) {
+        permStatusObj.onchange = null;
+      }
       stopCamera();
     };
   }, [capturedPreview, stopCamera]);
+
+  // Directly invokes getUserMedia inside user click gesture (required by iOS Safari & Chrome Mobile)
+  const handleStartCameraClick = async () => {
+    setError(null);
+
+    if (typeof window === "undefined" || !window.isSecureContext) {
+      setError(
+        "Live camera requires HTTPS. Open the https:// link directly in Chrome or Safari, or use 'Use Phone Camera App (Selfie)' below."
+      );
+      return;
+    }
+
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== "function"
+    ) {
+      setError(
+        "Live camera stream is blocked in this browser/WebView. Open in Chrome or Safari, or tap 'Use Phone Camera App (Selfie)' below."
+      );
+      return;
+    }
+
+    setStartingCamera(true);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: "user" },
+        audio: false,
+      });
+
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play().catch(() => {});
+      }
+      setPermissionState("granted");
+      setCameraReady(true);
+    } catch (err) {
+      const perm = await queryCameraPermission();
+      const errName =
+        err && typeof err === "object" && "name" in err
+          ? String((err as { name?: unknown }).name)
+          : "";
+      if (
+        perm === "denied" ||
+        errName === "NotAllowedError" ||
+        errName === "PermissionDeniedError"
+      ) {
+        setPermissionState("denied");
+        setError(
+          "Camera permission is blocked. Tap the lock/tune icon in your browser address bar → Permissions → Camera → Allow, then retry or use 'Use Phone Camera App (Selfie)'."
+        );
+      } else {
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Could not start live camera. Try 'Use Phone Camera App (Selfie)' below."
+        );
+      }
+      setCameraReady(false);
+    } finally {
+      setStartingCamera(false);
+    }
+  };
 
   const handleCapture = async () => {
     if (!videoRef.current || !modelsReady) return;
@@ -154,14 +246,51 @@ export function FaceCaptureCard({
     }
   };
 
+  const handleSelfieFileChange = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+
+    setProcessingSelfie(true);
+    setError(null);
+    try {
+      const res = await extractSingleFaceDescriptorFromFile(file);
+      stopCamera();
+      onCaptured({
+        photoDataUrl: res.snapshotDataUrl,
+        faceDescriptor: res.descriptor,
+        confidence: res.confidence,
+      });
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Could not detect a clear single face in that photo. Retake in good lighting."
+      );
+    } finally {
+      setProcessingSelfie(false);
+    }
+  };
+
   const handleRetake = () => {
     setError(null);
     onReset?.();
-    startCamera();
   };
 
   return (
     <div className="space-y-3">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        capture="user"
+        onChange={handleSelfieFileChange}
+        className="hidden"
+        aria-label="Capture selfie with phone camera app"
+      />
+
       <div className="relative aspect-[4/3] w-full overflow-hidden rounded-2xl border border-slate-200 bg-slate-950 dark:border-slate-800">
         {capturedPreview ? (
           <img
@@ -192,8 +321,22 @@ export function FaceCaptureCard({
             </>
           ) : modelsReady ? (
             <>
-              <span className="h-2 w-2 rounded-full bg-emerald-400" />
-              {cameraReady ? "Align face inside frame" : "Starting camera..."}
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  cameraReady
+                    ? "bg-emerald-400"
+                    : permissionState === "denied"
+                      ? "bg-red-400"
+                      : "bg-amber-400"
+                }`}
+              />
+              {cameraReady
+                ? "Align face inside frame"
+                : startingCamera
+                  ? "Requesting camera access..."
+                  : permissionState === "denied"
+                    ? "Camera blocked — unlock or use Selfie"
+                    : "Tap 'Allow / Start Camera' below"}
             </>
           ) : (
             <>
@@ -203,6 +346,22 @@ export function FaceCaptureCard({
           )}
         </div>
       </div>
+
+      {permissionState === "denied" && !capturedPreview && (
+        <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+          <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+          <div className="space-y-1">
+            <p className="font-semibold">Camera Permission Blocked</p>
+            <p>
+              Tap the icon in your browser address bar →{" "}
+              <strong>Permissions</strong> → <strong>Camera</strong> →{" "}
+              <strong>Allow</strong>, then tap{" "}
+              <strong>Allow / Start Camera</strong> again — or use your{" "}
+              <strong>Phone Camera App (Selfie)</strong> below.
+            </p>
+          </div>
+        </div>
+      )}
 
       {error && (
         <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
@@ -222,24 +381,67 @@ export function FaceCaptureCard({
           Retake Face Photo
         </Button>
       ) : (
-        <Button
-          type="button"
-          onClick={handleCapture}
-          disabled={!cameraReady || !modelsReady || capturing}
-          className="w-full"
-        >
-          {capturing ? (
-            <>
-              <Loader2 className="h-4 w-4 animate-spin" />
-              Extracting Facial Vector...
-            </>
+        <div className="space-y-2">
+          {!cameraReady ? (
+            <Button
+              type="button"
+              onClick={handleStartCameraClick}
+              disabled={startingCamera || processingSelfie}
+              className="w-full"
+            >
+              {startingCamera ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Starting Camera...
+                </>
+              ) : (
+                <>
+                  <Camera className="h-4 w-4" />
+                  Allow / Start Camera
+                </>
+              )}
+            </Button>
           ) : (
-            <>
-              <Camera className="h-4 w-4" />
-              Capture & Register Face ID
-            </>
+            <Button
+              type="button"
+              onClick={handleCapture}
+              disabled={!modelsReady || capturing || processingSelfie}
+              className="w-full"
+            >
+              {capturing ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Extracting Facial Vector...
+                </>
+              ) : (
+                <>
+                  <Camera className="h-4 w-4" />
+                  Capture & Register Face ID
+                </>
+              )}
+            </Button>
           )}
-        </Button>
+
+          <Button
+            type="button"
+            variant="outline"
+            disabled={processingSelfie}
+            onClick={() => fileInputRef.current?.click()}
+            className="w-full"
+          >
+            {processingSelfie ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Extracting Face ID from Selfie...
+              </>
+            ) : (
+              <>
+                <Smartphone className="h-4 w-4" />
+                Use Phone Camera App (Selfie)
+              </>
+            )}
+          </Button>
+        </div>
       )}
     </div>
   );

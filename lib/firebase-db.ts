@@ -13,8 +13,11 @@ import {
   where,
   type Unsubscribe,
 } from "firebase/firestore";
-import { getDownloadURL, ref, uploadBytes } from "firebase/storage";
-import { getFirebaseDb, getFirebaseStorage } from "@/lib/firebase";
+import {
+  detectWorkingFirestoreDatabaseId,
+  getConfiguredDatabaseId,
+  getFirebaseDb,
+} from "@/lib/firebase";
 import { generateId, shuffleArray, toEpochMs } from "@/lib/utils";
 import type {
   AttemptStatus,
@@ -28,19 +31,85 @@ import type {
   ViolationType,
 } from "@/types/exam";
 
-export function dataUrlToBlob(dataUrl: string): Blob {
-  const [header, base64] = dataUrl.split(",");
-  const mimeMatch = header?.match(/data:(.*?);base64/);
-  const mimeType = mimeMatch?.[1] ?? "image/jpeg";
-  const binary = atob(base64 ?? "");
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
+const MAX_INLINE_IMAGE_CHARS = 180_000;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== "object") return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * Recursively strips `undefined` properties and undefined array entries while
+ * leaving `null`, primitives, `Date`, and Firestore `FieldValue` sentinels intact.
+ */
+export function sanitizeForFirestore<T>(data: T): T {
+  if (data === undefined) {
+    return null as unknown as T;
   }
-  return new Blob([bytes], { type: mimeType });
+  if (data === null || typeof data !== "object") {
+    return data;
+  }
+  if (Array.isArray(data)) {
+    const cleaned = data
+      .filter((item) => item !== undefined)
+      .map((item) => sanitizeForFirestore(item));
+    return cleaned as unknown as T;
+  }
+  if (!isPlainObject(data)) {
+    return data;
+  }
+
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(data)) {
+    if (val === undefined) continue;
+    out[key] = sanitizeForFirestore(val);
+  }
+  return out as T;
+}
+
+function clampInlineImageDataUrl(
+  dataUrl?: string | null,
+  maxChars: number = MAX_INLINE_IMAGE_CHARS
+): string | null {
+  if (!dataUrl || typeof dataUrl !== "string") return null;
+  const trimmed = dataUrl.trim();
+  if (!trimmed) return null;
+  return trimmed.length <= maxChars ? trimmed : null;
+}
+
+export function formatAuthError(err: unknown): string {
+  const rawCode =
+    err && typeof err === "object" && "code" in err
+      ? String((err as { code?: unknown }).code ?? "")
+      : "";
+  const rawMsg =
+    err instanceof Error ? err.message : String(err ?? "Authentication failed.");
+  const matchedCode =
+    rawCode || rawMsg.match(/(auth\/[a-z0-9-]+)/i)?.[1]?.toLowerCase() || "";
+
+  switch (matchedCode) {
+    case "auth/invalid-credential":
+    case "auth/wrong-password":
+    case "auth/user-not-found":
+      return "Incorrect email or password. If you haven't registered yet, switch to Create Account.";
+    case "auth/email-already-in-use":
+      return "This email is already registered. Please switch to Sign In.";
+    case "auth/weak-password":
+      return "Password must be at least 6 characters.";
+    case "auth/invalid-email":
+      return "Please enter a valid email address.";
+    case "auth/too-many-requests":
+      return "Too many failed attempts. Please wait a minute and try again.";
+    case "auth/network-request-failed":
+      return "Network error reaching Firebase Auth. Check your internet connection.";
+    default:
+      return rawMsg;
+  }
 }
 
 export function formatFirestoreError(err: unknown, context: string): Error {
+  const activeDbId = getConfiguredDatabaseId();
   const rawCode =
     err && typeof err === "object" && "code" in err
       ? String((err as { code?: unknown }).code ?? "")
@@ -48,25 +117,25 @@ export function formatFirestoreError(err: unknown, context: string): Error {
   const rawMsg =
     err instanceof Error ? err.message : String(err ?? "Unknown Firestore error");
 
-  console.error(
-    `[Firestore] ${context}:`,
+  console.warn(
+    `[Firestore:${activeDbId}] ${context}:`,
     rawCode ? `code=${rawCode}` : "code=unknown",
     rawMsg
   );
 
   if (rawCode === "permission-denied") {
     return new Error(
-      `Firestore permission-denied while ${context}. Verify your published Firestore Security Rules allow this operation.`
+      `Firestore permission-denied on database "${activeDbId}" while ${context}. Verify your published Firestore Security Rules allow this operation.`
     );
   }
   if (rawCode === "unavailable" || rawMsg.toLowerCase().includes("offline")) {
     return new Error(
-      `Firestore unavailable (${rawCode || "offline"}) while ${context}. Ensure the (default) Firestore database exists in Firebase Console and check your network.`
+      `Firestore unavailable (${rawCode || "offline"}) on database "${activeDbId}" while ${context}. Verify the Firestore database exists and check your network.`
     );
   }
   if (rawCode === "not-found") {
     return new Error(
-      `Firestore not-found while ${context}. Confirm the (default) Firestore database is created in Firebase Console.`
+      `Firestore not-found on database "${activeDbId}" while ${context}. Verify NEXT_PUBLIC_FIREBASE_DATABASE_ID matches your Firebase Console database ID ("(default)" vs "default").`
     );
   }
   return new Error(rawCode ? `[${rawCode}] ${rawMsg}` : rawMsg);
@@ -82,7 +151,12 @@ async function withTimeout<T>(
     return await Promise.race([
       promise,
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(timeoutMessage)), timeoutMs);
+        timer = setTimeout(() => {
+          if (getConfiguredDatabaseId() === "(default)") {
+            void detectWorkingFirestoreDatabaseId().catch(() => null);
+          }
+          reject(new Error(timeoutMessage));
+        }, timeoutMs);
       }),
     ]);
   } finally {
@@ -90,32 +164,14 @@ async function withTimeout<T>(
   }
 }
 
-export async function uploadImageDataUrl(
-  storagePath: string,
-  dataUrl: string
-): Promise<string> {
-  const storage = getFirebaseStorage();
-  const storageRef = ref(storage, storagePath);
-  const blob = dataUrlToBlob(dataUrl);
-  await withTimeout(
-    uploadBytes(storageRef, blob, { contentType: blob.type || "image/jpeg" }),
-    4000,
-    "Firebase Storage upload timed out."
-  );
-  return withTimeout(
-    getDownloadURL(storageRef),
-    4000,
-    "Firebase Storage URL fetch timed out."
-  );
-}
-
 export async function getUserProfile(uid: string): Promise<UserProfile | null> {
   const db = getFirebaseDb();
+  const activeDbId = getConfiguredDatabaseId();
   try {
     const snap = await withTimeout(
       getDoc(doc(db, "users", uid)),
       20_000,
-      "Loading user profile from Firestore timed out after 20 seconds."
+      `Loading user profile from Firestore database "${activeDbId}" timed out after 20 seconds.`
     );
     if (!snap.exists()) return null;
     return snap.data() as UserProfile;
@@ -128,32 +184,25 @@ export async function saveUserProfile(
   profile: Omit<UserProfile, "createdAt" | "updatedAt">
 ): Promise<void> {
   const db = getFirebaseDb();
+  const activeDbId = getConfiguredDatabaseId();
   const trimmedInstituteId = profile.instituteId?.trim();
-  const sanitized = JSON.parse(
-    JSON.stringify({
-      uid: profile.uid,
-      name: profile.name.trim(),
-      email: profile.email.trim().toLowerCase(),
-      role: profile.role,
-      photoUrl: profile.photoUrl ?? null,
-      faceDescriptor: profile.faceDescriptor ?? null,
-      instituteId: trimmedInstituteId ? trimmedInstituteId : null,
-    })
-  ) as Record<string, unknown>;
+  const safePayload = sanitizeForFirestore({
+    uid: profile.uid,
+    name: profile.name.trim(),
+    email: profile.email.trim().toLowerCase(),
+    role: profile.role,
+    photoUrl: clampInlineImageDataUrl(profile.photoUrl),
+    faceDescriptor: profile.faceDescriptor ?? null,
+    instituteId: trimmedInstituteId ? trimmedInstituteId : null,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
 
   try {
     await withTimeout(
-      setDoc(
-        doc(db, "users", profile.uid),
-        {
-          ...sanitized,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      ),
+      setDoc(doc(db, "users", profile.uid), safePayload, { merge: true }),
       20_000,
-      "Saving user profile to Firestore timed out after 20 seconds. Verify the (default) Firestore database exists and security rules allow writes."
+      `Saving user profile to Firestore database "${activeDbId}" timed out after 20 seconds. Verify Firestore database ID and security rules.`
     );
   } catch (err) {
     throw formatFirestoreError(err, "saving user profile");
@@ -166,18 +215,24 @@ export async function updateUserFaceProfile(
   faceDescriptor: number[]
 ): Promise<string> {
   const db = getFirebaseDb();
-  let photoUrl = photoDataUrl;
+  const inlinePhotoUrl = clampInlineImageDataUrl(photoDataUrl) ?? "";
   try {
-    photoUrl = await uploadImageDataUrl(`users/${uid}/face_${Date.now()}.jpg`, photoDataUrl);
+    await withTimeout(
+      updateDoc(
+        doc(db, "users", uid),
+        sanitizeForFirestore({
+          photoUrl: inlinePhotoUrl || null,
+          faceDescriptor,
+          updatedAt: serverTimestamp(),
+        })
+      ),
+      20_000,
+      "Updating face profile in Firestore timed out after 20 seconds."
+    );
+    return inlinePhotoUrl;
   } catch (err) {
-    console.warn("Storage upload unavailable, falling back to compressed thumbnail:", err);
+    throw formatFirestoreError(err, "updating face enrollment");
   }
-  await updateDoc(doc(db, "users", uid), {
-    photoUrl,
-    faceDescriptor,
-    updatedAt: serverTimestamp(),
-  });
-  return photoUrl;
 }
 
 export async function createOrUpdateExam(
@@ -185,38 +240,32 @@ export async function createOrUpdateExam(
   isNew: boolean
 ): Promise<string> {
   const db = getFirebaseDb();
+  const activeDbId = getConfiguredDatabaseId();
   const id = exam.id || generateId("exam");
-  const sanitized = JSON.parse(
-    JSON.stringify({
-      ...exam,
-      id,
-      description: exam.description?.trim() ?? "",
-      createdByName: exam.createdByName?.trim() ?? "",
-      questions: exam.questions.map((q) => ({
-        id: q.id,
-        text: q.text.trim(),
-        options: q.options.map((o) => o.trim()),
-        correctOptionIndex: Number.isInteger(q.correctOptionIndex)
-          ? q.correctOptionIndex
-          : 0,
-        explanation: q.explanation?.trim() ?? "",
-      })),
-    })
-  ) as Record<string, unknown>;
-
-  const payload: Record<string, unknown> = {
-    ...sanitized,
+  const normalized = sanitizeForFirestore({
+    ...exam,
+    id,
+    title: exam.title.trim(),
+    description: exam.description?.trim() ?? "",
+    createdByName: exam.createdByName?.trim() ?? "",
+    questions: exam.questions.map((q) => ({
+      id: q.id,
+      text: q.text.trim(),
+      options: q.options.map((o) => o.trim()),
+      correctOptionIndex: Number.isInteger(q.correctOptionIndex)
+        ? q.correctOptionIndex
+        : 0,
+      explanation: q.explanation?.trim() ?? "",
+    })),
     updatedAt: serverTimestamp(),
-  };
-  if (isNew) {
-    payload.createdAt = serverTimestamp();
-  }
+    ...(isNew ? { createdAt: serverTimestamp() } : {}),
+  });
 
   try {
     await withTimeout(
-      setDoc(doc(db, "exams", id), payload, { merge: true }),
+      setDoc(doc(db, "exams", id), normalized, { merge: true }),
       20_000,
-      "Saving exam to Firestore timed out after 20 seconds. Check that the (default) Firestore database exists and security rules allow writes."
+      `Saving exam to Firestore database "${activeDbId}" timed out after 20 seconds. Check database setup and security rules.`
     );
     return id;
   } catch (err) {
@@ -226,14 +275,30 @@ export async function createOrUpdateExam(
 
 export async function deleteExam(examId: string): Promise<void> {
   const db = getFirebaseDb();
-  await deleteDoc(doc(db, "exams", examId));
+  try {
+    await withTimeout(
+      deleteDoc(doc(db, "exams", examId)),
+      20_000,
+      "Deleting exam timed out after 20 seconds."
+    );
+  } catch (err) {
+    throw formatFirestoreError(err, "deleting exam");
+  }
 }
 
 export async function getExamById(examId: string): Promise<ExamDoc | null> {
   const db = getFirebaseDb();
-  const snap = await getDoc(doc(db, "exams", examId));
-  if (!snap.exists()) return null;
-  return { ...(snap.data() as ExamDoc), id: snap.id };
+  try {
+    const snap = await withTimeout(
+      getDoc(doc(db, "exams", examId)),
+      20_000,
+      "Loading exam from Firestore timed out after 20 seconds."
+    );
+    if (!snap.exists()) return null;
+    return { ...(snap.data() as ExamDoc), id: snap.id };
+  } catch (err) {
+    throw formatFirestoreError(err, "loading exam");
+  }
 }
 
 export function subscribeTeacherExams(
@@ -308,64 +373,79 @@ export async function startOrResumeAttempt(params: {
   const db = getFirebaseDb();
   const { exam, student } = params;
 
-  const existingQ = query(
-    collection(db, "attempts"),
-    where("studentId", "==", student.uid),
-    where("examId", "==", exam.id)
-  );
-  const existingSnap = await getDocs(existingQ);
-  const existingInProgress = existingSnap.docs
-    .map((d) => ({ ...(d.data() as ExamAttempt), id: d.id }))
-    .find((a) => a.status === "in_progress");
+  try {
+    const existingQ = query(
+      collection(db, "attempts"),
+      where("studentId", "==", student.uid),
+      where("examId", "==", exam.id)
+    );
+    const existingSnap = await withTimeout(
+      getDocs(existingQ),
+      20_000,
+      "Checking existing exam attempts timed out after 20 seconds."
+    );
+    const existingInProgress = existingSnap.docs
+      .map((d) => ({ ...(d.data() as ExamAttempt), id: d.id }))
+      .find((a) => a.status === "in_progress");
 
-  if (existingInProgress) {
-    return existingInProgress;
+    if (existingInProgress) {
+      return existingInProgress;
+    }
+
+    const questionIds = exam.questions.map((q) => q.id);
+    const questionOrder =
+      exam.shuffleQuestions !== false ? shuffleArray(questionIds) : questionIds;
+
+    const optionOrders: Record<string, number[]> = {};
+    for (const q of exam.questions) {
+      const indices = q.options.map((_, idx) => idx);
+      optionOrders[q.id] =
+        exam.shuffleOptions !== false ? shuffleArray(indices) : indices;
+    }
+
+    const attemptId = generateId("att");
+    const newAttempt: ExamAttempt = {
+      id: attemptId,
+      examId: exam.id,
+      examTitle: exam.title,
+      studentId: student.uid,
+      studentName: student.name,
+      studentEmail: student.email,
+      studentPhotoUrl: clampInlineImageDataUrl(student.photoUrl),
+      status: "in_progress",
+      answers: {},
+      score: 0,
+      correctCount: 0,
+      totalQuestions: exam.questions.length,
+      passed: false,
+      strikeCount: 0,
+      currentQuestionIndex: 0,
+      markedForReview: [],
+      questionOrder,
+      optionOrders,
+      proctoringStatus: "safe",
+      teacherWarning: null,
+      startedAt: Date.now(),
+      submittedAt: null,
+    };
+
+    await withTimeout(
+      setDoc(
+        doc(db, "attempts", attemptId),
+        sanitizeForFirestore({
+          ...newAttempt,
+          startedAt: serverTimestamp(),
+          lastHeartbeatAt: serverTimestamp(),
+        })
+      ),
+      20_000,
+      "Starting exam attempt timed out after 20 seconds."
+    );
+
+    return newAttempt;
+  } catch (err) {
+    throw formatFirestoreError(err, "starting exam attempt");
   }
-
-  const questionIds = exam.questions.map((q) => q.id);
-  const questionOrder =
-    exam.shuffleQuestions !== false ? shuffleArray(questionIds) : questionIds;
-
-  const optionOrders: Record<string, number[]> = {};
-  for (const q of exam.questions) {
-    const indices = q.options.map((_, idx) => idx);
-    optionOrders[q.id] =
-      exam.shuffleOptions !== false ? shuffleArray(indices) : indices;
-  }
-
-  const attemptId = generateId("att");
-  const newAttempt: ExamAttempt = {
-    id: attemptId,
-    examId: exam.id,
-    examTitle: exam.title,
-    studentId: student.uid,
-    studentName: student.name,
-    studentEmail: student.email,
-    studentPhotoUrl: student.photoUrl,
-    status: "in_progress",
-    answers: {},
-    score: 0,
-    correctCount: 0,
-    totalQuestions: exam.questions.length,
-    passed: false,
-    strikeCount: 0,
-    currentQuestionIndex: 0,
-    markedForReview: [],
-    questionOrder,
-    optionOrders,
-    proctoringStatus: "safe",
-    teacherWarning: null,
-    startedAt: Date.now(),
-    submittedAt: null,
-  };
-
-  await setDoc(doc(db, "attempts", attemptId), {
-    ...newAttempt,
-    startedAt: serverTimestamp(),
-    lastHeartbeatAt: serverTimestamp(),
-  });
-
-  return newAttempt;
 }
 
 export async function syncAttemptProgress(
@@ -378,10 +458,21 @@ export async function syncAttemptProgress(
   }
 ): Promise<void> {
   const db = getFirebaseDb();
-  await updateDoc(doc(db, "attempts", attemptId), {
-    ...updates,
-    lastHeartbeatAt: serverTimestamp(),
-  });
+  try {
+    await withTimeout(
+      updateDoc(
+        doc(db, "attempts", attemptId),
+        sanitizeForFirestore({
+          ...updates,
+          lastHeartbeatAt: serverTimestamp(),
+        })
+      ),
+      15_000,
+      "Syncing exam progress timed out."
+    );
+  } catch (err) {
+    throw formatFirestoreError(err, "syncing attempt progress");
+  }
 }
 
 export async function finalizeAttempt(params: {
@@ -398,20 +489,30 @@ export async function finalizeAttempt(params: {
     params.exam.passingScorePercent ?? 50
   );
 
-  await updateDoc(doc(db, "attempts", params.attemptId), {
-    answers: params.answers,
-    status: params.status,
-    score: graded.score,
-    correctCount: graded.correctCount,
-    totalQuestions: graded.totalQuestions,
-    passed: graded.passed,
-    proctoringStatus: params.status === "terminated" ? "violation" : "safe",
-    terminatedReason: params.terminatedReason ?? null,
-    submittedAt: serverTimestamp(),
-    lastHeartbeatAt: serverTimestamp(),
-  });
-
-  return graded;
+  try {
+    await withTimeout(
+      updateDoc(
+        doc(db, "attempts", params.attemptId),
+        sanitizeForFirestore({
+          answers: params.answers,
+          status: params.status,
+          score: graded.score,
+          correctCount: graded.correctCount,
+          totalQuestions: graded.totalQuestions,
+          passed: graded.passed,
+          proctoringStatus: params.status === "terminated" ? "violation" : "safe",
+          terminatedReason: params.terminatedReason ?? null,
+          submittedAt: serverTimestamp(),
+          lastHeartbeatAt: serverTimestamp(),
+        })
+      ),
+      20_000,
+      "Submitting exam attempt timed out after 20 seconds."
+    );
+    return graded;
+  } catch (err) {
+    throw formatFirestoreError(err, "submitting exam attempt");
+  }
 }
 
 export async function sendTeacherWarning(
@@ -419,20 +520,42 @@ export async function sendTeacherWarning(
   message: string
 ): Promise<void> {
   const db = getFirebaseDb();
-  await updateDoc(doc(db, "attempts", attemptId), {
-    teacherWarning: {
-      message,
-      sentAt: Date.now(),
-    },
-    proctoringStatus: "warning",
-  });
+  try {
+    await withTimeout(
+      updateDoc(
+        doc(db, "attempts", attemptId),
+        sanitizeForFirestore({
+          teacherWarning: {
+            message,
+            sentAt: Date.now(),
+          },
+          proctoringStatus: "warning",
+        })
+      ),
+      15_000,
+      "Sending proctor warning timed out."
+    );
+  } catch (err) {
+    throw formatFirestoreError(err, "sending teacher warning");
+  }
 }
 
 export async function dismissTeacherWarning(attemptId: string): Promise<void> {
   const db = getFirebaseDb();
-  await updateDoc(doc(db, "attempts", attemptId), {
-    teacherWarning: null,
-  });
+  try {
+    await withTimeout(
+      updateDoc(
+        doc(db, "attempts", attemptId),
+        sanitizeForFirestore({
+          teacherWarning: null,
+        })
+      ),
+      15_000,
+      "Dismissing warning timed out."
+    );
+  } catch (err) {
+    throw formatFirestoreError(err, "dismissing warning");
+  }
 }
 
 export async function forceTerminateAttempt(
@@ -454,16 +577,27 @@ export async function forceTerminateAttempt(
         passed: false,
       };
 
-  await updateDoc(doc(db, "attempts", attempt.id), {
-    status: "terminated",
-    score: graded.score,
-    correctCount: graded.correctCount,
-    totalQuestions: graded.totalQuestions,
-    passed: graded.passed,
-    proctoringStatus: "violation",
-    terminatedReason: reason,
-    submittedAt: serverTimestamp(),
-  });
+  try {
+    await withTimeout(
+      updateDoc(
+        doc(db, "attempts", attempt.id),
+        sanitizeForFirestore({
+          status: "terminated",
+          score: graded.score,
+          correctCount: graded.correctCount,
+          totalQuestions: graded.totalQuestions,
+          passed: graded.passed,
+          proctoringStatus: "violation",
+          terminatedReason: reason,
+          submittedAt: serverTimestamp(),
+        })
+      ),
+      20_000,
+      "Force-terminating exam timed out."
+    );
+  } catch (err) {
+    throw formatFirestoreError(err, "terminating attempt");
+  }
 }
 
 export async function recordViolation(params: {
@@ -479,49 +613,54 @@ export async function recordViolation(params: {
 }): Promise<{ violationId: string; snapshotUrl: string | null }> {
   const db = getFirebaseDb();
   const violationId = generateId("vio");
-  let snapshotUrl: string | null = null;
+  const snapshotUrl = clampInlineImageDataUrl(params.snapshotDataUrl);
 
-  if (params.snapshotDataUrl) {
-    try {
-      snapshotUrl = await uploadImageDataUrl(
-        `violations/${params.examId}/${params.attemptId}/${Date.now()}_${violationId}.jpg`,
-        params.snapshotDataUrl
-      );
-    } catch (err) {
-      console.warn("Violation snapshot Storage upload failed; storing inline preview:", err);
-      snapshotUrl =
-        params.snapshotDataUrl.length < 180_000 ? params.snapshotDataUrl : null;
+  try {
+    await withTimeout(
+      setDoc(
+        doc(db, "violations", violationId),
+        sanitizeForFirestore({
+          id: violationId,
+          attemptId: params.attemptId,
+          examId: params.examId,
+          studentId: params.studentId,
+          studentName: params.studentName ?? "Student",
+          type: params.type,
+          severity: params.severity,
+          description: params.description,
+          snapshotUrl,
+          timestamp: serverTimestamp(),
+        })
+      ),
+      15_000,
+      "Recording violation timed out."
+    );
+
+    const attemptUpdate: Record<string, unknown> = {
+      proctoringStatus:
+        params.severity === "high" || params.severity === "critical"
+          ? "violation"
+          : "warning",
+      lastHeartbeatAt: serverTimestamp(),
+    };
+
+    if (params.incrementStrike !== false) {
+      attemptUpdate.strikeCount = increment(1);
     }
+
+    await withTimeout(
+      updateDoc(
+        doc(db, "attempts", params.attemptId),
+        sanitizeForFirestore(attemptUpdate)
+      ),
+      15_000,
+      "Updating strike count timed out."
+    );
+
+    return { violationId, snapshotUrl };
+  } catch (err) {
+    throw formatFirestoreError(err, "recording proctoring violation");
   }
-
-  await setDoc(doc(db, "violations", violationId), {
-    id: violationId,
-    attemptId: params.attemptId,
-    examId: params.examId,
-    studentId: params.studentId,
-    studentName: params.studentName ?? "Student",
-    type: params.type,
-    severity: params.severity,
-    description: params.description,
-    snapshotUrl,
-    timestamp: serverTimestamp(),
-  });
-
-  const attemptUpdate: Record<string, unknown> = {
-    proctoringStatus:
-      params.severity === "high" || params.severity === "critical"
-        ? "violation"
-        : "warning",
-    lastHeartbeatAt: serverTimestamp(),
-  };
-
-  if (params.incrementStrike !== false) {
-    attemptUpdate.strikeCount = increment(1);
-  }
-
-  await updateDoc(doc(db, "attempts", params.attemptId), attemptUpdate);
-
-  return { violationId, snapshotUrl };
 }
 
 export function subscribeAttempt(

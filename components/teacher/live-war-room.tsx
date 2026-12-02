@@ -206,6 +206,7 @@ export function LiveWarRoomContent() {
   const [sendingWarn, setSendingWarn] = React.useState(false);
   const [snapshotPreview, setSnapshotPreview] =
     React.useState<ViolationDoc | null>(null);
+  const [actionError, setActionError] = React.useState<string | null>(null);
 
   // Load teacher's exams
   React.useEffect(() => {
@@ -379,9 +380,14 @@ export function LiveWarRoomContent() {
   const handleSendWarning = async () => {
     if (!warnTarget || !warnMessage.trim()) return;
     setSendingWarn(true);
+    setActionError(null);
     try {
       await sendTeacherWarning(warnTarget.id, warnMessage.trim());
       setWarnTarget(null);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Failed to send proctor warning."
+      );
     } finally {
       setSendingWarn(false);
     }
@@ -395,11 +401,18 @@ export function LiveWarRoomContent() {
     ) {
       return;
     }
-    await forceTerminateAttempt(
-      attempt,
-      selectedExam,
-      "Terminated remotely by instructor from Live War Room."
-    );
+    setActionError(null);
+    try {
+      await forceTerminateAttempt(
+        attempt,
+        selectedExam,
+        "Terminated remotely by instructor from Live War Room."
+      );
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Failed to terminate attempt."
+      );
+    }
   };
 
   return (
@@ -424,6 +437,18 @@ export function LiveWarRoomContent() {
       }
     >
       {/* Status Bar */}
+      {actionError && (
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300">
+          <span>{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="font-semibold underline"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center gap-2.5 text-xs sm:text-sm">
           <span

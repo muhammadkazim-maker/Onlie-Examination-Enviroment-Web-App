@@ -86,21 +86,37 @@ export async function loadFaceApiModels(
   return modelsLoadingPromise;
 }
 
+export function captureSourceFrameDataUrl(
+  source: HTMLVideoElement | HTMLCanvasElement,
+  sourceWidth: number,
+  sourceHeight: number,
+  maxWidth = 640,
+  quality = 0.78
+): string {
+  const width = sourceWidth || 640;
+  const height = sourceHeight || 480;
+  const scale = Math.min(1, maxWidth / width);
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(width * scale));
+  canvas.height = Math.max(1, Math.round(height * scale));
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return "";
+  ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL("image/jpeg", quality);
+}
+
 export function captureVideoFrameDataUrl(
   video: HTMLVideoElement,
   maxWidth = 640,
   quality = 0.78
 ): string {
-  const width = video.videoWidth || 640;
-  const height = video.videoHeight || 480;
-  const scale = Math.min(1, maxWidth / width);
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.round(width * scale);
-  canvas.height = Math.round(height * scale);
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return "";
-  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL("image/jpeg", quality);
+  return captureSourceFrameDataUrl(
+    video,
+    video.videoWidth || 640,
+    video.videoHeight || 480,
+    maxWidth,
+    quality
+  );
 }
 
 export interface FaceExtractionResult {
@@ -109,23 +125,21 @@ export interface FaceExtractionResult {
   snapshotDataUrl: string;
 }
 
-export async function extractSingleFaceDescriptor(
-  video: HTMLVideoElement
+async function extractDescriptorFromInput(
+  input: HTMLVideoElement | HTMLCanvasElement,
+  snapshotWidth: number,
+  snapshotHeight: number
 ): Promise<FaceExtractionResult> {
   await loadFaceApiModels();
   const faceapi = await getFaceApi();
 
-  if (video.readyState < 2 || video.videoWidth === 0) {
-    throw new Error("Camera stream is still initializing. Please wait a moment.");
-  }
-
   const options = new faceapi.TinyFaceDetectorOptions({
     inputSize: 320,
-    scoreThreshold: 0.5,
+    scoreThreshold: 0.45,
   });
 
   const detections = await faceapi
-    .detectAllFaces(video, options)
+    .detectAllFaces(input, options)
     .withFaceLandmarks()
     .withFaceDescriptors();
 
@@ -136,18 +150,87 @@ export async function extractSingleFaceDescriptor(
   }
   if (detections.length > 1) {
     throw new Error(
-      "Multiple faces detected in frame. Ensure only you are visible in the camera."
+      "Multiple faces detected in frame. Ensure only you are visible in the photo."
     );
   }
 
   const [single] = detections;
-  const snapshotDataUrl = captureVideoFrameDataUrl(video, 360, 0.68);
+  const snapshotDataUrl = captureSourceFrameDataUrl(
+    input,
+    snapshotWidth,
+    snapshotHeight,
+    360,
+    0.68
+  );
 
   return {
     descriptor: Array.from(single.descriptor),
     confidence: Number(single.detection.score.toFixed(3)),
     snapshotDataUrl,
   };
+}
+
+export async function extractSingleFaceDescriptor(
+  video: HTMLVideoElement
+): Promise<FaceExtractionResult> {
+  if (video.readyState < 2 || video.videoWidth === 0) {
+    throw new Error("Camera stream is still initializing. Please wait a moment.");
+  }
+
+  return extractDescriptorFromInput(
+    video,
+    video.videoWidth,
+    video.videoHeight
+  );
+}
+
+async function fileToScaledCanvas(file: File, maxDimension = 720): Promise<HTMLCanvasElement> {
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    throw new Error("Unable to initialize image canvas in browser.");
+  }
+
+  // Prefer createImageBitmap so mobile EXIF portrait orientation is preserved
+  if (typeof createImageBitmap === "function") {
+    const bitmap = await createImageBitmap(file);
+    try {
+      const scale = Math.min(1, maxDimension / Math.max(bitmap.width, bitmap.height));
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      return canvas;
+    } finally {
+      bitmap.close();
+    }
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error("Could not read selected photo."));
+      image.src = objectUrl;
+    });
+    const scale = Math.min(1, maxDimension / Math.max(img.naturalWidth, img.naturalHeight));
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return canvas;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+export async function extractSingleFaceDescriptorFromFile(
+  file: File
+): Promise<FaceExtractionResult> {
+  if (!file.type.startsWith("image/") && !/\.(jpe?g|png|webp|heic|heif)$/i.test(file.name)) {
+    throw new Error("Please select or capture a valid image selfie.");
+  }
+  const canvas = await fileToScaledCanvas(file, 720);
+  return extractDescriptorFromInput(canvas, canvas.width, canvas.height);
 }
 
 export async function verifyFaceAgainstStoredDescriptor(

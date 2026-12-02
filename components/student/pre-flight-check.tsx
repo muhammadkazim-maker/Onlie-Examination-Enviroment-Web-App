@@ -25,6 +25,10 @@ import {
   loadFaceApiModels,
   verifyFaceAgainstStoredDescriptor,
 } from "@/lib/proctoring/face-recognition";
+import {
+  requestCameraStream,
+  requestMicrophoneStream,
+} from "@/lib/proctoring/media";
 import type { ExamDoc, UserProfile } from "@/types/exam";
 
 interface PreFlightCheckProps {
@@ -134,14 +138,7 @@ export function PreFlightCheck({
     setError(null);
     setBusyStep(1);
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: "user",
-          width: { ideal: 640 },
-          height: { ideal: 480 },
-        },
-        audio: false,
-      });
+      const stream = await requestCameraStream();
       videoStreamRef.current?.getTracks().forEach((t) => t.stop());
       videoStreamRef.current = stream;
       setCameraGranted(true);
@@ -160,13 +157,7 @@ export function PreFlightCheck({
     setError(null);
     setBusyStep(2);
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-        },
-        video: false,
-      });
+      const stream = await requestMicrophoneStream();
       audioStreamRef.current?.getTracks().forEach((t) => t.stop());
       audioStreamRef.current = stream;
       setMicGranted(true);
