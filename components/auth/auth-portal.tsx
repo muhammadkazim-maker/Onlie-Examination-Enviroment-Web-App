@@ -11,6 +11,7 @@ import {
   Loader2,
   Lock,
   Radio,
+  RotateCcw,
   ScanFace,
   ShieldCheck,
   Sparkles,
@@ -36,7 +37,17 @@ import type { UserRole } from "@/types/exam";
 
 export function AuthPortal() {
   const router = useRouter();
-  const { profile, loading, isConfigured, signIn, register, signOut } = useAuth();
+  const {
+    firebaseUser,
+    profile,
+    profileError,
+    loading,
+    isConfigured,
+    signIn,
+    register,
+    signOut,
+    clearLocalSession,
+  } = useAuth();
 
   const [role, setRole] = React.useState<UserRole>("student");
   const [mode, setMode] = React.useState<"login" | "register">("login");
@@ -53,7 +64,46 @@ export function AuthPortal() {
   } | null>(null);
 
   const [submitting, setSubmitting] = React.useState(false);
+  const [clearingSession, setClearingSession] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const [notice, setNotice] = React.useState<string | null>(null);
+
+  const handleResetAll = React.useCallback(async () => {
+    setClearingSession(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await clearLocalSession();
+      setName("");
+      setEmail("");
+      setPassword("");
+      setInstituteId("");
+      setCapturedFace(null);
+      setStudentStep(1);
+      setNotice("Browser session, Firebase IndexedDB cache, and form fields cleared.");
+    } finally {
+      setClearingSession(false);
+    }
+  }, [clearLocalSession]);
+
+  const urlResetDoneRef = React.useRef(false);
+
+  React.useEffect(() => {
+    if (urlResetDoneRef.current) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("reset") !== "1") return;
+    urlResetDoneRef.current = true;
+    clearLocalSession().then(() => {
+      setName("");
+      setEmail("");
+      setPassword("");
+      setInstituteId("");
+      setCapturedFace(null);
+      setStudentStep(1);
+      setError(null);
+      setNotice("Browser session, Firebase IndexedDB cache, and form fields cleared.");
+    });
+  }, [clearLocalSession]);
 
   React.useEffect(() => {
     if (!loading && profile) {
@@ -85,22 +135,18 @@ export function AuthPortal() {
     }
     setSubmitting(true);
     setError(null);
+    setNotice(null);
     try {
-      const userProfile = await signIn(email, password);
-      if (!userProfile) {
-        setError(
-          "Authenticated, but no user profile was found in Firestore users/{uid}."
-        );
-        return;
-      }
+      const userProfile = await signIn(email, password, role);
       if (userProfile.role !== role) {
-        setError(
-          `This account is registered as a ${userProfile.role}. Switched to the ${userProfile.role} portal.`
+        setNotice(
+          `Signed in as ${userProfile.role}. Routing to your ${userProfile.role} portal.`
         );
         setRole(userProfile.role);
       }
       router.push(userProfile.role === "teacher" ? "/teacher" : "/student");
     } catch (err) {
+      console.error("Sign in error:", err);
       setError(
         err instanceof Error ? err.message : "Failed to sign in. Check credentials."
       );
@@ -136,6 +182,7 @@ export function AuthPortal() {
 
     setSubmitting(true);
     setError(null);
+    setNotice(null);
     try {
       const created = await register({
         name,
@@ -148,9 +195,16 @@ export function AuthPortal() {
       });
       router.push(created.role === "teacher" ? "/teacher" : "/student");
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Registration failed. Please try again."
-      );
+      console.error("Account registration error:", err);
+      const msg =
+        err instanceof Error ? err.message : "Registration failed. Please try again.";
+      if (msg.includes("auth/email-already-in-use")) {
+        setError(
+          "This email already exists in Firebase Auth (likely from a prior incomplete signup). Switch to 'Sign In' with your password to automatically recover and sync your profile."
+        );
+      } else {
+        setError(msg);
+      }
     } finally {
       setSubmitting(false);
     }
@@ -342,6 +396,36 @@ export function AuthPortal() {
                 </CardHeader>
 
                 <CardContent className="space-y-4">
+                  {firebaseUser && !profile && (
+                    <div className="flex flex-col gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+                      <p>
+                        A previous browser session ({firebaseUser.email || firebaseUser.uid}) is still cached without a Firestore profile.
+                      </p>
+                      {profileError && (
+                        <p className="font-medium text-red-700 dark:text-red-300">
+                          {profileError}
+                        </p>
+                      )}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={clearingSession}
+                        onClick={handleResetAll}
+                        className="w-fit"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        Clear Cached Session & Start Fresh
+                      </Button>
+                    </div>
+                  )}
+
+                  {notice && (
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300">
+                      {notice}
+                    </div>
+                  )}
+
                   {error && (
                     <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
                       {error}
@@ -578,6 +662,22 @@ export function AuthPortal() {
                       </Button>
                     </form>
                   )}
+
+                  <div className="border-t border-slate-100 pt-3 dark:border-slate-800">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={clearingSession}
+                      onClick={handleResetAll}
+                      className="w-full text-xs text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      {clearingSession
+                        ? "Clearing Session & Cache..."
+                        : "Clear Cached Session & Reset Form"}
+                    </Button>
+                  </div>
                 </CardContent>
               </Card>
             )}

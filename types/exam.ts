@@ -7,7 +7,7 @@ export interface UserProfile {
   role: UserRole;
   photoUrl: string | null;
   faceDescriptor: number[] | null;
-  instituteId?: string;
+  instituteId?: string | null;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -17,7 +17,7 @@ export interface ExamQuestion {
   text: string;
   options: string[];
   correctOptionIndex: number;
-  explanation?: string;
+  explanation?: string | null;
 }
 
 export type ExamStatus = "draft" | "published" | "archived";
@@ -25,9 +25,9 @@ export type ExamStatus = "draft" | "published" | "archived";
 export interface ExamDoc {
   id: string;
   title: string;
-  description?: string;
+  description?: string | null;
   createdBy: string;
-  createdByName?: string;
+  createdByName?: string | null;
   durationMinutes: number;
   passingScorePercent: number;
   maxStrikes: number;

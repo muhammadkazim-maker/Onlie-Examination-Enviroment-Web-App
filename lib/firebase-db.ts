@@ -40,6 +40,56 @@ export function dataUrlToBlob(dataUrl: string): Blob {
   return new Blob([bytes], { type: mimeType });
 }
 
+export function formatFirestoreError(err: unknown, context: string): Error {
+  const rawCode =
+    err && typeof err === "object" && "code" in err
+      ? String((err as { code?: unknown }).code ?? "")
+      : "";
+  const rawMsg =
+    err instanceof Error ? err.message : String(err ?? "Unknown Firestore error");
+
+  console.error(
+    `[Firestore] ${context}:`,
+    rawCode ? `code=${rawCode}` : "code=unknown",
+    rawMsg
+  );
+
+  if (rawCode === "permission-denied") {
+    return new Error(
+      `Firestore permission-denied while ${context}. Verify your published Firestore Security Rules allow this operation.`
+    );
+  }
+  if (rawCode === "unavailable" || rawMsg.toLowerCase().includes("offline")) {
+    return new Error(
+      `Firestore unavailable (${rawCode || "offline"}) while ${context}. Ensure the (default) Firestore database exists in Firebase Console and check your network.`
+    );
+  }
+  if (rawCode === "not-found") {
+    return new Error(
+      `Firestore not-found while ${context}. Confirm the (default) Firestore database is created in Firebase Console.`
+    );
+  }
+  return new Error(rawCode ? `[${rawCode}] ${rawMsg}` : rawMsg);
+}
+
+async function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  timeoutMessage: string
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(timeoutMessage)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export async function uploadImageDataUrl(
   storagePath: string,
   dataUrl: string
@@ -47,30 +97,67 @@ export async function uploadImageDataUrl(
   const storage = getFirebaseStorage();
   const storageRef = ref(storage, storagePath);
   const blob = dataUrlToBlob(dataUrl);
-  await uploadBytes(storageRef, blob, { contentType: blob.type || "image/jpeg" });
-  return getDownloadURL(storageRef);
+  await withTimeout(
+    uploadBytes(storageRef, blob, { contentType: blob.type || "image/jpeg" }),
+    4000,
+    "Firebase Storage upload timed out."
+  );
+  return withTimeout(
+    getDownloadURL(storageRef),
+    4000,
+    "Firebase Storage URL fetch timed out."
+  );
 }
 
 export async function getUserProfile(uid: string): Promise<UserProfile | null> {
   const db = getFirebaseDb();
-  const snap = await getDoc(doc(db, "users", uid));
-  if (!snap.exists()) return null;
-  return snap.data() as UserProfile;
+  try {
+    const snap = await withTimeout(
+      getDoc(doc(db, "users", uid)),
+      20_000,
+      "Loading user profile from Firestore timed out after 20 seconds."
+    );
+    if (!snap.exists()) return null;
+    return snap.data() as UserProfile;
+  } catch (err) {
+    throw formatFirestoreError(err, "loading user profile");
+  }
 }
 
 export async function saveUserProfile(
   profile: Omit<UserProfile, "createdAt" | "updatedAt">
 ): Promise<void> {
   const db = getFirebaseDb();
-  await setDoc(
-    doc(db, "users", profile.uid),
-    {
-      ...profile,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    },
-    { merge: true }
-  );
+  const trimmedInstituteId = profile.instituteId?.trim();
+  const sanitized = JSON.parse(
+    JSON.stringify({
+      uid: profile.uid,
+      name: profile.name.trim(),
+      email: profile.email.trim().toLowerCase(),
+      role: profile.role,
+      photoUrl: profile.photoUrl ?? null,
+      faceDescriptor: profile.faceDescriptor ?? null,
+      instituteId: trimmedInstituteId ? trimmedInstituteId : null,
+    })
+  ) as Record<string, unknown>;
+
+  try {
+    await withTimeout(
+      setDoc(
+        doc(db, "users", profile.uid),
+        {
+          ...sanitized,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      ),
+      20_000,
+      "Saving user profile to Firestore timed out after 20 seconds. Verify the (default) Firestore database exists and security rules allow writes."
+    );
+  } catch (err) {
+    throw formatFirestoreError(err, "saving user profile");
+  }
 }
 
 export async function updateUserFaceProfile(
@@ -99,16 +186,42 @@ export async function createOrUpdateExam(
 ): Promise<string> {
   const db = getFirebaseDb();
   const id = exam.id || generateId("exam");
+  const sanitized = JSON.parse(
+    JSON.stringify({
+      ...exam,
+      id,
+      description: exam.description?.trim() ?? "",
+      createdByName: exam.createdByName?.trim() ?? "",
+      questions: exam.questions.map((q) => ({
+        id: q.id,
+        text: q.text.trim(),
+        options: q.options.map((o) => o.trim()),
+        correctOptionIndex: Number.isInteger(q.correctOptionIndex)
+          ? q.correctOptionIndex
+          : 0,
+        explanation: q.explanation?.trim() ?? "",
+      })),
+    })
+  ) as Record<string, unknown>;
+
   const payload: Record<string, unknown> = {
-    ...exam,
-    id,
+    ...sanitized,
     updatedAt: serverTimestamp(),
   };
   if (isNew) {
     payload.createdAt = serverTimestamp();
   }
-  await setDoc(doc(db, "exams", id), payload, { merge: true });
-  return id;
+
+  try {
+    await withTimeout(
+      setDoc(doc(db, "exams", id), payload, { merge: true }),
+      20_000,
+      "Saving exam to Firestore timed out after 20 seconds. Check that the (default) Firestore database exists and security rules allow writes."
+    );
+    return id;
+  } catch (err) {
+    throw formatFirestoreError(err, "saving exam");
+  }
 }
 
 export async function deleteExam(examId: string): Promise<void> {

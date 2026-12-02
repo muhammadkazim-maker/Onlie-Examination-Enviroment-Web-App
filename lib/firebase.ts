@@ -1,6 +1,11 @@
 import { getApp, getApps, initializeApp, type FirebaseApp } from "firebase/app";
 import { getAuth, type Auth } from "firebase/auth";
-import { getFirestore, type Firestore } from "firebase/firestore";
+import {
+  getFirestore,
+  initializeFirestore,
+  terminate,
+  type Firestore,
+} from "firebase/firestore";
 import { getStorage, type FirebaseStorage } from "firebase/storage";
 
 const firebaseConfig = {
@@ -20,10 +25,12 @@ export const isFirebaseConfigured = Boolean(
     !firebaseConfig.apiKey.startsWith("your_")
 );
 
-let cachedApp: FirebaseApp | null = null;
-let cachedAuth: Auth | null = null;
-let cachedDb: Firestore | null = null;
-let cachedStorage: FirebaseStorage | null = null;
+const globalForFirebase = globalThis as unknown as {
+  __sentinelApp?: FirebaseApp;
+  __sentinelAuth?: Auth;
+  __sentinelDb?: Firestore;
+  __sentinelStorage?: FirebaseStorage;
+};
 
 export function getFirebaseApp(): FirebaseApp {
   if (!isFirebaseConfigured) {
@@ -31,29 +38,53 @@ export function getFirebaseApp(): FirebaseApp {
       "Firebase is not configured. Add NEXT_PUBLIC_FIREBASE_* keys to .env.local."
     );
   }
-  if (!cachedApp) {
-    cachedApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+  if (!globalForFirebase.__sentinelApp) {
+    globalForFirebase.__sentinelApp =
+      getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
   }
-  return cachedApp;
+  return globalForFirebase.__sentinelApp;
 }
 
 export function getFirebaseAuth(): Auth {
-  if (!cachedAuth) {
-    cachedAuth = getAuth(getFirebaseApp());
+  if (!globalForFirebase.__sentinelAuth) {
+    globalForFirebase.__sentinelAuth = getAuth(getFirebaseApp());
   }
-  return cachedAuth;
+  return globalForFirebase.__sentinelAuth;
 }
 
 export function getFirebaseDb(): Firestore {
-  if (!cachedDb) {
-    cachedDb = getFirestore(getFirebaseApp());
+  if (!globalForFirebase.__sentinelDb) {
+    const app = getFirebaseApp();
+    try {
+      globalForFirebase.__sentinelDb = initializeFirestore(app, {
+        experimentalForceLongPolling: true,
+        experimentalLongPollingOptions: { timeoutSeconds: 15 },
+        ignoreUndefinedProperties: true,
+      });
+    } catch {
+      globalForFirebase.__sentinelDb = getFirestore(app);
+    }
   }
-  return cachedDb;
+  return globalForFirebase.__sentinelDb;
+}
+
+export async function resetFirebaseDbInstance(): Promise<void> {
+  const db = globalForFirebase.__sentinelDb;
+  globalForFirebase.__sentinelDb = undefined;
+  if (!db) return;
+  try {
+    await Promise.race([
+      terminate(db),
+      new Promise<void>((resolve) => setTimeout(resolve, 400)),
+    ]);
+  } catch {
+    // Ignore terminate errors
+  }
 }
 
 export function getFirebaseStorage(): FirebaseStorage {
-  if (!cachedStorage) {
-    cachedStorage = getStorage(getFirebaseApp());
+  if (!globalForFirebase.__sentinelStorage) {
+    globalForFirebase.__sentinelStorage = getStorage(getFirebaseApp());
   }
-  return cachedStorage;
+  return globalForFirebase.__sentinelStorage;
 }

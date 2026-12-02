@@ -44,7 +44,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({
       examTitle: result.examTitle ?? file.name.replace(/\.pdf$/i, ""),
       questions: result.questions,
-      model: "gemini-4-hydrogen",
+      model: result.model,
     });
   } catch (err) {
     console.error("PDF-to-MCQ extraction failed:", err);

@@ -141,7 +141,7 @@ export async function extractSingleFaceDescriptor(
   }
 
   const [single] = detections;
-  const snapshotDataUrl = captureVideoFrameDataUrl(video, 640, 0.82);
+  const snapshotDataUrl = captureVideoFrameDataUrl(video, 360, 0.68);
 
   return {
     descriptor: Array.from(single.descriptor),

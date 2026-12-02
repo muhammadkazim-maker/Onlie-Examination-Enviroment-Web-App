@@ -77,10 +77,12 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
   const [saving, setSaving] = React.useState(false);
   const [pdfFileName, setPdfFileName] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+  const [publishError, setPublishError] = React.useState<string | null>(null);
   const [successMsg, setSuccessMsg] = React.useState<string | null>(null);
 
   const handlePdfUpload = async (file: File) => {
     setError(null);
+    setPublishError(null);
     setSuccessMsg(null);
     setPdfFileName(file.name);
     setExtracting(true);
@@ -102,11 +104,27 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
         setTitle(data.examTitle);
       }
       if (Array.isArray(data.questions) && data.questions.length > 0) {
+        const sanitizedQuestions = JSON.parse(
+          JSON.stringify(
+            data.questions.map((q: ExamQuestion) => ({
+              id: q.id || generateId("q"),
+              text: String(q.text ?? "").trim(),
+              options: Array.isArray(q.options)
+                ? q.options.map((o) => String(o ?? "").trim())
+                : ["", ""],
+              correctOptionIndex: Number.isInteger(q.correctOptionIndex)
+                ? q.correctOptionIndex
+                : 0,
+              explanation: q.explanation ? String(q.explanation).trim() : null,
+            }))
+          )
+        ) as ExamQuestion[];
+
         setQuestions((prev) =>
-          prev.length === 0 ? data.questions : [...prev, ...data.questions]
+          prev.length === 0 ? sanitizedQuestions : [...prev, ...sanitizedQuestions]
         );
         setSuccessMsg(
-          `Extracted ${data.questions.length} MCQs from ${file.name} via ${data.model}. Review and edit below before publishing.`
+          `Extracted ${sanitizedQuestions.length} MCQs from ${file.name} via ${data.model}. Review and edit below before publishing.`
         );
       } else {
         setError("Gemini did not detect any MCQ items in this PDF.");
@@ -193,68 +211,109 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
   };
 
   const handleSaveExam = async (targetStatus: "draft" | "published") => {
-    setError(null);
+    setPublishError(null);
     setSuccessMsg(null);
 
     if (!profile) {
-      setError("You must be signed in as a teacher to save an exam.");
+      setPublishError(
+        "Validation Error: You must be signed in as a teacher to save or publish an exam."
+      );
       return;
     }
     if (!title.trim()) {
-      setError("Please enter an exam title.");
+      setPublishError(
+        "Validation Error: Exam Title is required before saving or publishing."
+      );
+      document.getElementById("exam-title")?.focus();
       return;
     }
     if (questions.length === 0) {
-      setError("Add or extract at least 1 multiple-choice question.");
+      setPublishError(
+        "Validation Error: Add or extract at least 1 multiple-choice question before publishing."
+      );
       return;
     }
 
     for (let i = 0; i < questions.length; i++) {
       const q = questions[i];
       if (!q.text.trim()) {
-        setError(`Question #${i + 1} cannot have empty question text.`);
+        setPublishError(
+          `Validation Error: Question #${i + 1} is missing its question text.`
+        );
         return;
       }
       if (q.options.some((o) => !o.trim())) {
-        setError(`Question #${i + 1} has an empty answer option.`);
+        setPublishError(
+          `Validation Error: Question #${i + 1} has an empty answer option.`
+        );
+        return;
+      }
+      if (
+        !Number.isInteger(q.correctOptionIndex) ||
+        q.correctOptionIndex < 0 ||
+        q.correctOptionIndex >= q.options.length
+      ) {
+        setPublishError(
+          `Validation Error: Question #${i + 1} must have a valid correct answer option selected.`
+        );
         return;
       }
     }
 
+    const sanitizedPayload = JSON.parse(
+      JSON.stringify({
+        id: examId,
+        title: title.trim(),
+        description: description.trim() ?? "",
+        createdBy: initialExam?.createdBy ?? profile.uid,
+        createdByName: initialExam?.createdByName ?? profile.name ?? "",
+        durationMinutes: Math.max(1, Number(durationMinutes) || 30),
+        passingScorePercent: Math.min(
+          100,
+          Math.max(1, Number(passingScorePercent) || 50)
+        ),
+        maxStrikes: Math.max(1, Number(maxStrikes) || 3),
+        gracePeriodSec: Math.max(1, Number(gracePeriodSec) || 2),
+        status: targetStatus,
+        shuffleQuestions: Boolean(shuffleQuestions),
+        shuffleOptions: Boolean(shuffleOptions),
+        questions: questions.map((q) => ({
+          id: q.id || generateId("q"),
+          text: q.text.trim(),
+          options: q.options.map((o) => o.trim()),
+          correctOptionIndex: Number(q.correctOptionIndex),
+          explanation: q.explanation?.trim() ?? "",
+        })),
+      })
+    ) as Omit<ExamDoc, "createdAt" | "updatedAt">;
+
     setSaving(true);
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
     try {
-      await createOrUpdateExam(
-        {
-          id: examId,
-          title: title.trim(),
-          description: description.trim() || undefined,
-          createdBy: initialExam?.createdBy ?? profile.uid,
-          createdByName: initialExam?.createdByName ?? profile.name,
-          durationMinutes: Math.max(1, Number(durationMinutes) || 30),
-          passingScorePercent: Math.min(
-            100,
-            Math.max(1, Number(passingScorePercent) || 50)
-          ),
-          maxStrikes: Math.max(1, Number(maxStrikes) || 3),
-          gracePeriodSec: Math.max(1, Number(gracePeriodSec) || 2),
-          status: targetStatus,
-          shuffleQuestions,
-          shuffleOptions,
-          questions: questions.map((q) => ({
-            ...q,
-            text: q.text.trim(),
-            options: q.options.map((o) => o.trim()),
-            explanation: q.explanation?.trim() || undefined,
-          })),
-        },
-        !initialExam
-      );
+      await Promise.race([
+        createOrUpdateExam(sanitizedPayload, !initialExam),
+        new Promise<never>((_, reject) => {
+          timeoutId = setTimeout(
+            () =>
+              reject(
+                new Error(
+                  "Publish timed out after 20 seconds. Check your internet connection, Firestore database setup, and security rules."
+                )
+              ),
+            20_000
+          );
+        }),
+      ]);
       router.push("/teacher");
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to save exam to Firestore."
+      console.error("Failed to publish/save exam:", err);
+      setPublishError(
+        err instanceof Error
+          ? err.message
+          : "Failed to save exam to Firestore. Please try again."
       );
     } finally {
+      if (timeoutId) clearTimeout(timeoutId);
       setSaving(false);
     }
   };
@@ -633,40 +692,51 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
       </div>
 
       {/* Sticky Action Bar */}
-      <div className="sticky bottom-16 z-20 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white/95 p-4 shadow-lg backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/95 lg:bottom-4">
-        <div className="text-xs text-slate-500 dark:text-slate-400">
-          <strong className="text-slate-800 dark:text-slate-200">
-            {questions.length}
-          </strong>{" "}
-          questions • {durationMinutes} mins • Max {maxStrikes} strikes •{" "}
-          {gracePeriodSec}s grace
-        </div>
-        <div className="flex flex-wrap items-center gap-2.5">
-          <Button
-            type="button"
-            variant="outline"
-            disabled={saving}
-            onClick={() => handleSaveExam("draft")}
+      <div className="sticky bottom-16 z-20 space-y-3 rounded-2xl border border-slate-200 bg-white/95 p-4 shadow-lg backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/95 lg:bottom-4">
+        {publishError && (
+          <div
+            role="alert"
+            className="flex items-start gap-2.5 rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:border-red-900/70 dark:bg-red-950/60 dark:text-red-300"
           >
-            {saving ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <Save className="h-4 w-4" />
-            )}
-            Save as Draft
-          </Button>
-          <Button
-            type="button"
-            disabled={saving}
-            onClick={() => handleSaveExam("published")}
-          >
-            {saving ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <Send className="h-4 w-4" />
-            )}
-            Publish Exam Now
-          </Button>
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{publishError}</span>
+          </div>
+        )}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-slate-500 dark:text-slate-400">
+            <strong className="text-slate-800 dark:text-slate-200">
+              {questions.length}
+            </strong>{" "}
+            questions • {durationMinutes} mins • Max {maxStrikes} strikes •{" "}
+            {gracePeriodSec}s grace
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={saving}
+              onClick={() => handleSaveExam("draft")}
+            >
+              {saving ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Save className="h-4 w-4" />
+              )}
+              Save as Draft
+            </Button>
+            <Button
+              type="button"
+              disabled={saving}
+              onClick={() => handleSaveExam("published")}
+            >
+              {saving ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Send className="h-4 w-4" />
+              )}
+              {saving ? "Publishing..." : "Publish Exam Now"}
+            </Button>
+          </div>
         </div>
       </div>
     </div>
