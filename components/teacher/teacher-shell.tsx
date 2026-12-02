@@ -9,6 +9,7 @@ import {
   ChevronRight,
   FileUp,
   LayoutDashboard,
+  Loader2,
   LogOut,
   Menu,
   Radio,
@@ -55,6 +56,14 @@ export function TeacherShell({
       }
     }
   }, [loading, isConfigured, profile, router]);
+
+  if (isConfigured && (loading || !profile || profile.role !== "teacher")) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
+        <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen flex bg-slate-50 dark:bg-slate-950">

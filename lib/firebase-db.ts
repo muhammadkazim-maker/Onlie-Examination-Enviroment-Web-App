@@ -11,6 +11,7 @@ import {
   setDoc,
   updateDoc,
   where,
+  type QueryConstraint,
   type Unsubscribe,
 } from "firebase/firestore";
 import {
@@ -18,6 +19,13 @@ import {
   getConfiguredDatabaseId,
   getFirebaseDb,
 } from "@/lib/firebase";
+import {
+  restCommitDocumentWrite,
+  restDeleteDocument,
+  restGetDocument,
+  restQueryCollection,
+  type RestWhereFilter,
+} from "@/lib/firebase-rest";
 import { generateId, shuffleArray, toEpochMs } from "@/lib/utils";
 import {
   isAttemptTerminated,
@@ -35,6 +43,43 @@ import {
 } from "@/types/exam";
 
 const MAX_INLINE_IMAGE_CHARS = 180_000;
+const SDK_FAST_RACE_MS = 3_500;
+const SNAPSHOT_FALLBACK_DELAY_MS = 1_500;
+const SNAPSHOT_POLL_INTERVAL_MS = 5_000;
+const PREFER_REST_STORAGE_KEY = "sentelexam_prefer_rest";
+
+/**
+ * Once a streaming channel (Write/channel or Listen/channel) stalls inside a
+ * restricted proxy/mobile network during the current browser session, persist the
+ * hint in sessionStorage so hard reloads (F5) also resolve in <1s via REST v1.
+ */
+let preferRestTransport = false;
+
+function shouldPreferRest(): boolean {
+  if (preferRestTransport) return true;
+  if (typeof window !== "undefined") {
+    try {
+      if (window.sessionStorage.getItem(PREFER_REST_STORAGE_KEY) === "1") {
+        preferRestTransport = true;
+        return true;
+      }
+    } catch {
+      // Ignore storage access restrictions
+    }
+  }
+  return false;
+}
+
+function markPreferRest(): void {
+  preferRestTransport = true;
+  if (typeof window !== "undefined") {
+    try {
+      window.sessionStorage.setItem(PREFER_REST_STORAGE_KEY, "1");
+    } catch {
+      // Ignore storage access restrictions
+    }
+  }
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== "object") return false;
@@ -144,6 +189,14 @@ export function formatFirestoreError(err: unknown, context: string): Error {
   return new Error(rawCode ? `[${rawCode}] ${rawMsg}` : rawMsg);
 }
 
+function isNonRetryableFirestoreError(err: unknown): boolean {
+  const rawCode =
+    err && typeof err === "object" && "code" in err
+      ? String((err as { code?: unknown }).code ?? "")
+      : "";
+  return rawCode === "permission-denied" || rawCode === "invalid-argument";
+}
+
 async function withTimeout<T>(
   promise: Promise<T>,
   timeoutMs: number,
@@ -167,17 +220,194 @@ async function withTimeout<T>(
   }
 }
 
-export async function getUserProfile(uid: string): Promise<UserProfile | null> {
-  const db = getFirebaseDb();
-  const activeDbId = getConfiguredDatabaseId();
+async function raceFast<T>(promise: Promise<T>, fastMs: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const snap = await withTimeout(
-      getDoc(doc(db, "users", uid)),
-      20_000,
-      `Loading user profile from Firestore database "${activeDbId}" timed out after 20 seconds.`
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("SDK_FAST_TIMEOUT")), fastMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function resilientGetDoc<T>(
+  collectionPath: string,
+  docId: string,
+  timeoutMessage: string,
+  explicitIdToken?: string
+): Promise<T | null> {
+  if (shouldPreferRest()) {
+    return restGetDocument<T>(collectionPath, docId, 15_000, explicitIdToken);
+  }
+
+  const db = getFirebaseDb();
+  try {
+    const snap = await raceFast(
+      getDoc(doc(db, collectionPath, docId)),
+      SDK_FAST_RACE_MS
     );
     if (!snap.exists()) return null;
-    return snap.data() as UserProfile;
+    return { ...(snap.data() as T), id: snap.id };
+  } catch (err) {
+    if (isNonRetryableFirestoreError(err)) throw err;
+    markPreferRest();
+    return withTimeout(
+      restGetDocument<T>(collectionPath, docId, 15_000, explicitIdToken),
+      15_000,
+      timeoutMessage
+    );
+  }
+}
+
+async function resilientQueryDocs<T>(
+  collectionId: string,
+  filters: RestWhereFilter[],
+  timeoutMessage: string
+): Promise<T[]> {
+  if (shouldPreferRest()) {
+    return restQueryCollection<T>(collectionId, filters, 15_000);
+  }
+
+  const db = getFirebaseDb();
+  const constraints: QueryConstraint[] = filters.map((f) =>
+    where(f.field, "==", f.value)
+  );
+  const q = query(collection(db, collectionId), ...constraints);
+
+  try {
+    const snap = await raceFast(getDocs(q), SDK_FAST_RACE_MS);
+    return snap.docs.map((d) => ({ ...(d.data() as T), id: d.id }));
+  } catch (err) {
+    if (isNonRetryableFirestoreError(err)) throw err;
+    markPreferRest();
+    return withTimeout(
+      restQueryCollection<T>(collectionId, filters, 15_000),
+      15_000,
+      timeoutMessage
+    );
+  }
+}
+
+interface ResilientWriteParams {
+  collectionPath: string;
+  docId: string;
+  mode: "set_replace" | "set_merge" | "update";
+  fields: Record<string, unknown>;
+  serverTimestampFields?: string[];
+  incrementFields?: Record<string, number>;
+  timeoutMessage: string;
+}
+
+async function resilientWriteDoc(params: ResilientWriteParams): Promise<void> {
+  const cleanFields = sanitizeForFirestore(params.fields);
+  const serverTsList = params.serverTimestampFields ?? [];
+  const incMap = params.incrementFields ?? {};
+
+  const buildRestSpec = () => ({
+    fields: cleanFields,
+    ...(params.mode === "set_replace"
+      ? {}
+      : { updateMaskPaths: Object.keys(cleanFields) }),
+    serverTimestampFields: serverTsList,
+    incrementFields: incMap,
+  });
+
+  if (shouldPreferRest()) {
+    await withTimeout(
+      restCommitDocumentWrite(
+        params.collectionPath,
+        params.docId,
+        buildRestSpec(),
+        15_000
+      ),
+      16_000,
+      params.timeoutMessage
+    );
+    return;
+  }
+
+  const sdkPayload: Record<string, unknown> = { ...cleanFields };
+  for (const k of serverTsList) {
+    sdkPayload[k] = serverTimestamp();
+  }
+  for (const [k, delta] of Object.entries(incMap)) {
+    sdkPayload[k] = increment(delta);
+  }
+
+  const db = getFirebaseDb();
+  const ref = doc(db, params.collectionPath, params.docId);
+  const sdkOp =
+    params.mode === "update"
+      ? updateDoc(ref, sanitizeForFirestore(sdkPayload))
+      : params.mode === "set_merge"
+        ? setDoc(ref, sanitizeForFirestore(sdkPayload), { merge: true })
+        : setDoc(ref, sanitizeForFirestore(sdkPayload));
+
+  try {
+    await raceFast(sdkOp, SDK_FAST_RACE_MS);
+  } catch (err) {
+    if (isNonRetryableFirestoreError(err)) throw err;
+    markPreferRest();
+    await withTimeout(
+      restCommitDocumentWrite(
+        params.collectionPath,
+        params.docId,
+        buildRestSpec(),
+        15_000
+      ),
+      16_000,
+      params.timeoutMessage
+    );
+  }
+}
+
+async function resilientDelete(
+  collectionPath: string,
+  docId: string,
+  timeoutMessage: string
+): Promise<void> {
+  if (shouldPreferRest()) {
+    await withTimeout(
+      restDeleteDocument(collectionPath, docId, 15_000),
+      16_000,
+      timeoutMessage
+    );
+    return;
+  }
+
+  const db = getFirebaseDb();
+  try {
+    await raceFast(
+      deleteDoc(doc(db, collectionPath, docId)),
+      SDK_FAST_RACE_MS
+    );
+  } catch (err) {
+    if (isNonRetryableFirestoreError(err)) throw err;
+    markPreferRest();
+    await withTimeout(
+      restDeleteDocument(collectionPath, docId, 15_000),
+      16_000,
+      timeoutMessage
+    );
+  }
+}
+
+export async function getUserProfile(
+  uid: string,
+  explicitIdToken?: string
+): Promise<UserProfile | null> {
+  const activeDbId = getConfiguredDatabaseId();
+  try {
+    return await resilientGetDoc<UserProfile>(
+      "users",
+      uid,
+      `Loading user profile from Firestore database "${activeDbId}" timed out.`,
+      explicitIdToken
+    );
   } catch (err) {
     throw formatFirestoreError(err, "loading user profile");
   }
@@ -186,10 +416,9 @@ export async function getUserProfile(uid: string): Promise<UserProfile | null> {
 export async function saveUserProfile(
   profile: Omit<UserProfile, "createdAt" | "updatedAt">
 ): Promise<void> {
-  const db = getFirebaseDb();
   const activeDbId = getConfiguredDatabaseId();
   const trimmedInstituteId = profile.instituteId?.trim();
-  const safePayload = sanitizeForFirestore({
+  const safeFields = sanitizeForFirestore({
     uid: profile.uid,
     name: profile.name.trim(),
     email: profile.email.trim().toLowerCase(),
@@ -197,16 +426,17 @@ export async function saveUserProfile(
     photoUrl: clampInlineImageDataUrl(profile.photoUrl),
     faceDescriptor: profile.faceDescriptor ?? null,
     instituteId: trimmedInstituteId ? trimmedInstituteId : null,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
   });
 
   try {
-    await withTimeout(
-      setDoc(doc(db, "users", profile.uid), safePayload, { merge: true }),
-      20_000,
-      `Saving user profile to Firestore database "${activeDbId}" timed out after 20 seconds. Verify Firestore database ID and security rules.`
-    );
+    await resilientWriteDoc({
+      collectionPath: "users",
+      docId: profile.uid,
+      mode: "set_merge",
+      fields: safeFields,
+      serverTimestampFields: ["createdAt", "updatedAt"],
+      timeoutMessage: `Saving user profile to Firestore database "${activeDbId}" timed out. Verify database setup and security rules.`,
+    });
   } catch (err) {
     throw formatFirestoreError(err, "saving user profile");
   }
@@ -217,21 +447,19 @@ export async function updateUserFaceProfile(
   photoDataUrl: string,
   faceDescriptor: number[]
 ): Promise<string> {
-  const db = getFirebaseDb();
   const inlinePhotoUrl = clampInlineImageDataUrl(photoDataUrl) ?? "";
   try {
-    await withTimeout(
-      updateDoc(
-        doc(db, "users", uid),
-        sanitizeForFirestore({
-          photoUrl: inlinePhotoUrl || null,
-          faceDescriptor,
-          updatedAt: serverTimestamp(),
-        })
-      ),
-      20_000,
-      "Updating face profile in Firestore timed out after 20 seconds."
-    );
+    await resilientWriteDoc({
+      collectionPath: "users",
+      docId: uid,
+      mode: "update",
+      fields: {
+        photoUrl: inlinePhotoUrl || null,
+        faceDescriptor,
+      },
+      serverTimestampFields: ["updatedAt"],
+      timeoutMessage: "Updating face profile in Firestore timed out.",
+    });
     return inlinePhotoUrl;
   } catch (err) {
     throw formatFirestoreError(err, "updating face enrollment");
@@ -242,7 +470,6 @@ export async function createOrUpdateExam(
   exam: Omit<ExamDoc, "createdAt" | "updatedAt">,
   isNew: boolean
 ): Promise<string> {
-  const db = getFirebaseDb();
   const activeDbId = getConfiguredDatabaseId();
   const id = exam.id || generateId("exam");
   const normalized = sanitizeForFirestore({
@@ -260,16 +487,17 @@ export async function createOrUpdateExam(
         : 0,
       explanation: q.explanation?.trim() ?? "",
     })),
-    updatedAt: serverTimestamp(),
-    ...(isNew ? { createdAt: serverTimestamp() } : {}),
   });
 
   try {
-    await withTimeout(
-      setDoc(doc(db, "exams", id), normalized, { merge: true }),
-      20_000,
-      `Saving exam to Firestore database "${activeDbId}" timed out after 20 seconds. Check database setup and security rules.`
-    );
+    await resilientWriteDoc({
+      collectionPath: "exams",
+      docId: id,
+      mode: "set_merge",
+      fields: normalized,
+      serverTimestampFields: isNew ? ["createdAt", "updatedAt"] : ["updatedAt"],
+      timeoutMessage: `Saving exam to Firestore database "${activeDbId}" timed out. Check database setup and security rules.`,
+    });
     return id;
   } catch (err) {
     throw formatFirestoreError(err, "saving exam");
@@ -277,31 +505,108 @@ export async function createOrUpdateExam(
 }
 
 export async function deleteExam(examId: string): Promise<void> {
-  const db = getFirebaseDb();
   try {
-    await withTimeout(
-      deleteDoc(doc(db, "exams", examId)),
-      20_000,
-      "Deleting exam timed out after 20 seconds."
-    );
+    await resilientDelete("exams", examId, "Deleting exam timed out.");
   } catch (err) {
     throw formatFirestoreError(err, "deleting exam");
   }
 }
 
 export async function getExamById(examId: string): Promise<ExamDoc | null> {
-  const db = getFirebaseDb();
   try {
-    const snap = await withTimeout(
-      getDoc(doc(db, "exams", examId)),
-      20_000,
-      "Loading exam from Firestore timed out after 20 seconds."
+    return await resilientGetDoc<ExamDoc>(
+      "exams",
+      examId,
+      "Loading exam from Firestore timed out."
     );
-    if (!snap.exists()) return null;
-    return { ...(snap.data() as ExamDoc), id: snap.id };
   } catch (err) {
     throw formatFirestoreError(err, "loading exam");
   }
+}
+
+function subscribeCollectionResilient<T>(params: {
+  collectionId: string;
+  filters: RestWhereFilter[];
+  sortItems: (items: T[]) => T[];
+  onData: (items: T[]) => void;
+  onError?: (err: Error) => void;
+}): Unsubscribe {
+  const db = getFirebaseDb();
+  const q = query(
+    collection(db, params.collectionId),
+    ...params.filters.map((f) => where(f.field, "==", f.value))
+  );
+
+  let unsubscribed = false;
+  let sdkEmitted = false;
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
+
+  const fetchViaRest = async () => {
+    if (unsubscribed || sdkEmitted) return;
+    try {
+      const items = await restQueryCollection<T>(
+        params.collectionId,
+        params.filters,
+        12_000
+      );
+      if (unsubscribed || sdkEmitted) return;
+      params.onData(params.sortItems(items));
+    } catch (err) {
+      if (!unsubscribed && !sdkEmitted) {
+        params.onError?.(
+          err instanceof Error ? err : new Error(String(err))
+        );
+      }
+    }
+  };
+
+  const fallbackDelay = shouldPreferRest() ? 50 : SNAPSHOT_FALLBACK_DELAY_MS;
+  const seedTimer = setTimeout(() => {
+    if (unsubscribed || sdkEmitted) return;
+    void fetchViaRest();
+    if (!pollTimer) {
+      pollTimer = setInterval(() => {
+        if (!unsubscribed && !sdkEmitted) {
+          void fetchViaRest();
+        }
+      }, SNAPSHOT_POLL_INTERVAL_MS);
+    }
+  }, fallbackDelay);
+
+  const sdkUnsub = onSnapshot(
+    q,
+    (snapshot) => {
+      if (snapshot.metadata.fromCache) return;
+      sdkEmitted = true;
+      clearTimeout(seedTimer);
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      const items = snapshot.docs.map((d) => ({
+        ...(d.data() as T),
+        id: d.id,
+      }));
+      params.onData(params.sortItems(items));
+    },
+    (error) => {
+      if (!sdkEmitted) {
+        void fetchViaRest();
+      } else {
+        params.onError?.(error);
+      }
+    }
+  );
+
+  return () => {
+    unsubscribed = true;
+    clearTimeout(seedTimer);
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    sdkUnsub();
+  };
 }
 
 export function subscribeTeacherExams(
@@ -309,40 +614,28 @@ export function subscribeTeacherExams(
   onData: (exams: ExamDoc[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  const db = getFirebaseDb();
-  const q = query(collection(db, "exams"), where("createdBy", "==", teacherUid));
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const items = snapshot.docs.map((d) => ({
-        ...(d.data() as ExamDoc),
-        id: d.id,
-      }));
-      items.sort((a, b) => toEpochMs(b.createdAt) - toEpochMs(a.createdAt));
-      onData(items);
-    },
-    (error) => onError?.(error)
-  );
+  return subscribeCollectionResilient<ExamDoc>({
+    collectionId: "exams",
+    filters: [{ field: "createdBy", value: teacherUid }],
+    sortItems: (items) =>
+      items.sort((a, b) => toEpochMs(b.createdAt) - toEpochMs(a.createdAt)),
+    onData,
+    onError,
+  });
 }
 
 export function subscribePublishedExams(
   onData: (exams: ExamDoc[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  const db = getFirebaseDb();
-  const q = query(collection(db, "exams"), where("status", "==", "published"));
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const items = snapshot.docs.map((d) => ({
-        ...(d.data() as ExamDoc),
-        id: d.id,
-      }));
-      items.sort((a, b) => toEpochMs(b.createdAt) - toEpochMs(a.createdAt));
-      onData(items);
-    },
-    (error) => onError?.(error)
-  );
+  return subscribeCollectionResilient<ExamDoc>({
+    collectionId: "exams",
+    filters: [{ field: "status", value: "published" }],
+    sortItems: (items) =>
+      items.sort((a, b) => toEpochMs(b.createdAt) - toEpochMs(a.createdAt)),
+    onData,
+    onError,
+  });
 }
 
 export function gradeAttempt(
@@ -374,30 +667,30 @@ export async function startOrResumeAttempt(params: {
   student: UserProfile;
   baselineLocation?: BaselineLocation | null;
 }): Promise<ExamAttempt> {
-  const db = getFirebaseDb();
   const { exam, student, baselineLocation = null } = params;
 
   try {
-    const existingQ = query(
-      collection(db, "attempts"),
-      where("studentId", "==", student.uid),
-      where("examId", "==", exam.id)
+    const existingList = await resilientQueryDocs<ExamAttempt>(
+      "attempts",
+      [
+        { field: "studentId", value: student.uid },
+        { field: "examId", value: exam.id },
+      ],
+      "Checking existing exam attempts timed out."
     );
-    const existingSnap = await withTimeout(
-      getDocs(existingQ),
-      20_000,
-      "Checking existing exam attempts timed out after 20 seconds."
+    const existingInProgress = existingList.find(
+      (a) => a.status === "in_progress"
     );
-    const existingInProgress = existingSnap.docs
-      .map((d) => ({ ...(d.data() as ExamAttempt), id: d.id }))
-      .find((a) => a.status === "in_progress");
 
     if (existingInProgress) {
       if (baselineLocation && !existingInProgress.baselineLocation) {
-        updateDoc(
-          doc(db, "attempts", existingInProgress.id),
-          sanitizeForFirestore({ baselineLocation })
-        ).catch(() => {});
+        void resilientWriteDoc({
+          collectionPath: "attempts",
+          docId: existingInProgress.id,
+          mode: "update",
+          fields: { baselineLocation },
+          timeoutMessage: "Updating baseline location timed out.",
+        }).catch(() => {});
         return { ...existingInProgress, baselineLocation };
       }
       return existingInProgress;
@@ -446,18 +739,14 @@ export async function startOrResumeAttempt(params: {
       submittedAt: null,
     };
 
-    await withTimeout(
-      setDoc(
-        doc(db, "attempts", attemptId),
-        sanitizeForFirestore({
-          ...newAttempt,
-          startedAt: serverTimestamp(),
-          lastHeartbeatAt: serverTimestamp(),
-        })
-      ),
-      20_000,
-      "Starting exam attempt timed out after 20 seconds."
-    );
+    await resilientWriteDoc({
+      collectionPath: "attempts",
+      docId: attemptId,
+      mode: "set_replace",
+      fields: newAttempt as unknown as Record<string, unknown>,
+      serverTimestampFields: ["startedAt", "lastHeartbeatAt"],
+      timeoutMessage: "Starting exam attempt timed out.",
+    });
 
     return newAttempt;
   } catch (err) {
@@ -474,19 +763,15 @@ export async function syncAttemptProgress(
     proctoringStatus?: ProctoringLiveState;
   }
 ): Promise<void> {
-  const db = getFirebaseDb();
   try {
-    await withTimeout(
-      updateDoc(
-        doc(db, "attempts", attemptId),
-        sanitizeForFirestore({
-          ...updates,
-          lastHeartbeatAt: serverTimestamp(),
-        })
-      ),
-      15_000,
-      "Syncing exam progress timed out."
-    );
+    await resilientWriteDoc({
+      collectionPath: "attempts",
+      docId: attemptId,
+      mode: "update",
+      fields: updates as Record<string, unknown>,
+      serverTimestampFields: ["lastHeartbeatAt"],
+      timeoutMessage: "Syncing exam progress timed out.",
+    });
   } catch (err) {
     throw formatFirestoreError(err, "syncing attempt progress");
   }
@@ -508,7 +793,6 @@ export async function finalizeAttempt(params: {
   locationStrikes?: number;
   violationLog?: ViolationLogEntry[];
 }): Promise<{ score: number; correctCount: number; totalQuestions: number; passed: boolean }> {
-  const db = getFirebaseDb();
   const graded = gradeAttempt(
     params.exam.questions,
     params.answers,
@@ -516,47 +800,45 @@ export async function finalizeAttempt(params: {
   );
 
   try {
-    await withTimeout(
-      updateDoc(
-        doc(db, "attempts", params.attemptId),
-        sanitizeForFirestore({
-          answers: params.answers,
-          status: params.status,
-          score: graded.score,
-          correctCount: graded.correctCount,
-          totalQuestions: graded.totalQuestions,
-          passed: graded.passed,
-          proctoringStatus: isAttemptTerminated(params.status)
-            ? "violation"
-            : "safe",
-          terminatedReason: params.terminatedReason ?? null,
-          terminationReason: params.terminatedReason ?? null,
-          ...(typeof params.strikes === "number"
-            ? {
-                strikeCount: params.strikes,
-                strikes: params.strikes,
-              }
-            : {}),
-          ...(typeof params.faceStrikes === "number"
-            ? { faceStrikes: params.faceStrikes }
-            : {}),
-          ...(typeof params.audioStrikes === "number"
-            ? { audioStrikes: params.audioStrikes }
-            : {}),
-          ...(typeof params.deviceStrikes === "number"
-            ? { deviceStrikes: params.deviceStrikes }
-            : {}),
-          ...(typeof params.locationStrikes === "number"
-            ? { locationStrikes: params.locationStrikes }
-            : {}),
-          ...(params.violationLog ? { violationLog: params.violationLog } : {}),
-          submittedAt: serverTimestamp(),
-          lastHeartbeatAt: serverTimestamp(),
-        })
-      ),
-      20_000,
-      "Submitting exam attempt timed out after 20 seconds."
-    );
+    await resilientWriteDoc({
+      collectionPath: "attempts",
+      docId: params.attemptId,
+      mode: "update",
+      fields: {
+        answers: params.answers,
+        status: params.status,
+        score: graded.score,
+        correctCount: graded.correctCount,
+        totalQuestions: graded.totalQuestions,
+        passed: graded.passed,
+        proctoringStatus: isAttemptTerminated(params.status)
+          ? "violation"
+          : "safe",
+        terminatedReason: params.terminatedReason ?? null,
+        terminationReason: params.terminatedReason ?? null,
+        ...(typeof params.strikes === "number"
+          ? {
+              strikeCount: params.strikes,
+              strikes: params.strikes,
+            }
+          : {}),
+        ...(typeof params.faceStrikes === "number"
+          ? { faceStrikes: params.faceStrikes }
+          : {}),
+        ...(typeof params.audioStrikes === "number"
+          ? { audioStrikes: params.audioStrikes }
+          : {}),
+        ...(typeof params.deviceStrikes === "number"
+          ? { deviceStrikes: params.deviceStrikes }
+          : {}),
+        ...(typeof params.locationStrikes === "number"
+          ? { locationStrikes: params.locationStrikes }
+          : {}),
+        ...(params.violationLog ? { violationLog: params.violationLog } : {}),
+      },
+      serverTimestampFields: ["submittedAt", "lastHeartbeatAt"],
+      timeoutMessage: "Submitting exam attempt timed out.",
+    });
     return graded;
   } catch (err) {
     throw formatFirestoreError(err, "submitting exam attempt");
@@ -567,40 +849,34 @@ export async function sendTeacherWarning(
   attemptId: string,
   message: string
 ): Promise<void> {
-  const db = getFirebaseDb();
   try {
-    await withTimeout(
-      updateDoc(
-        doc(db, "attempts", attemptId),
-        sanitizeForFirestore({
-          teacherWarning: {
-            message,
-            sentAt: Date.now(),
-          },
-          proctoringStatus: "warning",
-        })
-      ),
-      15_000,
-      "Sending proctor warning timed out."
-    );
+    await resilientWriteDoc({
+      collectionPath: "attempts",
+      docId: attemptId,
+      mode: "update",
+      fields: {
+        teacherWarning: {
+          message,
+          sentAt: Date.now(),
+        },
+        proctoringStatus: "warning",
+      },
+      timeoutMessage: "Sending proctor warning timed out.",
+    });
   } catch (err) {
     throw formatFirestoreError(err, "sending teacher warning");
   }
 }
 
 export async function dismissTeacherWarning(attemptId: string): Promise<void> {
-  const db = getFirebaseDb();
   try {
-    await withTimeout(
-      updateDoc(
-        doc(db, "attempts", attemptId),
-        sanitizeForFirestore({
-          teacherWarning: null,
-        })
-      ),
-      15_000,
-      "Dismissing warning timed out."
-    );
+    await resilientWriteDoc({
+      collectionPath: "attempts",
+      docId: attemptId,
+      mode: "update",
+      fields: { teacherWarning: null },
+      timeoutMessage: "Dismissing warning timed out.",
+    });
   } catch (err) {
     throw formatFirestoreError(err, "dismissing warning");
   }
@@ -611,7 +887,6 @@ export async function forceTerminateAttempt(
   exam: ExamDoc | undefined,
   reason: string
 ): Promise<void> {
-  const db = getFirebaseDb();
   const graded = exam
     ? gradeAttempt(
         exam.questions,
@@ -626,23 +901,22 @@ export async function forceTerminateAttempt(
       };
 
   try {
-    await withTimeout(
-      updateDoc(
-        doc(db, "attempts", attempt.id),
-        sanitizeForFirestore({
-          status: "terminated",
-          score: graded.score,
-          correctCount: graded.correctCount,
-          totalQuestions: graded.totalQuestions,
-          passed: graded.passed,
-          proctoringStatus: "violation",
-          terminatedReason: reason,
-          submittedAt: serverTimestamp(),
-        })
-      ),
-      20_000,
-      "Force-terminating exam timed out."
-    );
+    await resilientWriteDoc({
+      collectionPath: "attempts",
+      docId: attempt.id,
+      mode: "update",
+      fields: {
+        status: "terminated",
+        score: graded.score,
+        correctCount: graded.correctCount,
+        totalQuestions: graded.totalQuestions,
+        passed: graded.passed,
+        proctoringStatus: "violation",
+        terminatedReason: reason,
+      },
+      serverTimestampFields: ["submittedAt"],
+      timeoutMessage: "Force-terminating exam timed out.",
+    });
   } catch (err) {
     throw formatFirestoreError(err, "terminating attempt");
   }
@@ -660,52 +934,44 @@ export async function recordViolation(params: {
   incrementStrike?: boolean;
   extraAttemptFields?: Record<string, unknown>;
 }): Promise<{ violationId: string; snapshotUrl: string | null }> {
-  const db = getFirebaseDb();
   const violationId = generateId("vio");
   const snapshotUrl = clampInlineImageDataUrl(params.snapshotDataUrl);
 
   try {
-    await withTimeout(
-      setDoc(
-        doc(db, "violations", violationId),
-        sanitizeForFirestore({
-          id: violationId,
-          attemptId: params.attemptId,
-          examId: params.examId,
-          studentId: params.studentId,
-          studentName: params.studentName ?? "Student",
-          type: params.type,
-          severity: params.severity,
-          description: params.description,
-          snapshotUrl,
-          timestamp: serverTimestamp(),
-        })
-      ),
-      15_000,
-      "Recording violation timed out."
-    );
+    await resilientWriteDoc({
+      collectionPath: "violations",
+      docId: violationId,
+      mode: "set_replace",
+      fields: {
+        id: violationId,
+        attemptId: params.attemptId,
+        examId: params.examId,
+        studentId: params.studentId,
+        studentName: params.studentName ?? "Student",
+        type: params.type,
+        severity: params.severity,
+        description: params.description,
+        snapshotUrl,
+      },
+      serverTimestampFields: ["timestamp"],
+      timeoutMessage: "Recording violation timed out.",
+    });
 
-    const attemptUpdate: Record<string, unknown> = {
-      ...(params.extraAttemptFields ?? {}),
-      proctoringStatus:
-        params.severity === "high" || params.severity === "critical"
-          ? "violation"
-          : "warning",
-      lastHeartbeatAt: serverTimestamp(),
-    };
-
-    if (params.incrementStrike !== false) {
-      attemptUpdate.strikeCount = increment(1);
-    }
-
-    await withTimeout(
-      updateDoc(
-        doc(db, "attempts", params.attemptId),
-        sanitizeForFirestore(attemptUpdate)
-      ),
-      15_000,
-      "Updating strike count timed out."
-    );
+    await resilientWriteDoc({
+      collectionPath: "attempts",
+      docId: params.attemptId,
+      mode: "update",
+      fields: {
+        ...(params.extraAttemptFields ?? {}),
+        proctoringStatus:
+          params.severity === "high" || params.severity === "critical"
+            ? "violation"
+            : "warning",
+      },
+      serverTimestampFields: ["lastHeartbeatAt"],
+      incrementFields: params.incrementStrike !== false ? { strikeCount: 1 } : {},
+      timeoutMessage: "Updating strike count timed out.",
+    });
 
     return { violationId, snapshotUrl };
   } catch (err) {
@@ -719,17 +985,69 @@ export function subscribeAttempt(
   onError?: (err: Error) => void
 ): Unsubscribe {
   const db = getFirebaseDb();
-  return onSnapshot(
+  let unsubscribed = false;
+  let sdkEmitted = false;
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
+
+  const fetchViaRest = async () => {
+    if (unsubscribed || sdkEmitted) return;
+    try {
+      const item = await restGetDocument<ExamAttempt>(
+        "attempts",
+        attemptId,
+        12_000
+      );
+      if (unsubscribed || sdkEmitted) return;
+      onData(item);
+    } catch (err) {
+      if (!unsubscribed && !sdkEmitted) {
+        onError?.(err instanceof Error ? err : new Error(String(err)));
+      }
+    }
+  };
+
+  const fallbackDelay = shouldPreferRest() ? 50 : SNAPSHOT_FALLBACK_DELAY_MS;
+  const seedTimer = setTimeout(() => {
+    if (unsubscribed || sdkEmitted) return;
+    void fetchViaRest();
+    if (!pollTimer) {
+      pollTimer = setInterval(() => {
+        if (!unsubscribed && !sdkEmitted) void fetchViaRest();
+      }, SNAPSHOT_POLL_INTERVAL_MS);
+    }
+  }, fallbackDelay);
+
+  const sdkUnsub = onSnapshot(
     doc(db, "attempts", attemptId),
     (snap) => {
+      if (snap.metadata.fromCache) return;
+      sdkEmitted = true;
+      clearTimeout(seedTimer);
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
       if (!snap.exists()) {
         onData(null);
         return;
       }
       onData({ ...(snap.data() as ExamAttempt), id: snap.id });
     },
-    (err) => onError?.(err)
+    (err) => {
+      if (!sdkEmitted) void fetchViaRest();
+      else onError?.(err);
+    }
   );
+
+  return () => {
+    unsubscribed = true;
+    clearTimeout(seedTimer);
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    sdkUnsub();
+  };
 }
 
 export function subscribeStudentAttempts(
@@ -737,20 +1055,14 @@ export function subscribeStudentAttempts(
   onData: (attempts: ExamAttempt[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  const db = getFirebaseDb();
-  const q = query(collection(db, "attempts"), where("studentId", "==", studentId));
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const items = snapshot.docs.map((d) => ({
-        ...(d.data() as ExamAttempt),
-        id: d.id,
-      }));
-      items.sort((a, b) => toEpochMs(b.startedAt) - toEpochMs(a.startedAt));
-      onData(items);
-    },
-    (err) => onError?.(err)
-  );
+  return subscribeCollectionResilient<ExamAttempt>({
+    collectionId: "attempts",
+    filters: [{ field: "studentId", value: studentId }],
+    sortItems: (items) =>
+      items.sort((a, b) => toEpochMs(b.startedAt) - toEpochMs(a.startedAt)),
+    onData,
+    onError,
+  });
 }
 
 export function subscribeExamAttempts(
@@ -758,20 +1070,14 @@ export function subscribeExamAttempts(
   onData: (attempts: ExamAttempt[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  const db = getFirebaseDb();
-  const q = query(collection(db, "attempts"), where("examId", "==", examId));
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const items = snapshot.docs.map((d) => ({
-        ...(d.data() as ExamAttempt),
-        id: d.id,
-      }));
-      items.sort((a, b) => toEpochMs(b.startedAt) - toEpochMs(a.startedAt));
-      onData(items);
-    },
-    (err) => onError?.(err)
-  );
+  return subscribeCollectionResilient<ExamAttempt>({
+    collectionId: "attempts",
+    filters: [{ field: "examId", value: examId }],
+    sortItems: (items) =>
+      items.sort((a, b) => toEpochMs(b.startedAt) - toEpochMs(a.startedAt)),
+    onData,
+    onError,
+  });
 }
 
 export function subscribeExamViolations(
@@ -779,35 +1085,45 @@ export function subscribeExamViolations(
   onData: (violations: ViolationDoc[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  const db = getFirebaseDb();
-  const q = query(collection(db, "violations"), where("examId", "==", examId));
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const items = snapshot.docs.map((d) => ({
-        ...(d.data() as ViolationDoc),
-        id: d.id,
-      }));
-      items.sort((a, b) => toEpochMs(b.timestamp) - toEpochMs(a.timestamp));
-      onData(items);
-    },
-    (err) => onError?.(err)
-  );
+  return subscribeCollectionResilient<ViolationDoc>({
+    collectionId: "violations",
+    filters: [{ field: "examId", value: examId }],
+    sortItems: (items) =>
+      items.sort((a, b) => toEpochMs(b.timestamp) - toEpochMs(a.timestamp)),
+    onData,
+    onError,
+  });
+}
+
+export async function saveAttemptBaselineLocation(
+  attemptId: string,
+  baselineLocation: BaselineLocation
+): Promise<void> {
+  try {
+    await resilientWriteDoc({
+      collectionPath: "attempts",
+      docId: attemptId,
+      mode: "update",
+      fields: { baselineLocation },
+      timeoutMessage: "Saving baseline location timed out.",
+    });
+  } catch (err) {
+    throw formatFirestoreError(err, "saving baseline location");
+  }
 }
 
 export async function getAttemptViolations(
   attemptId: string
 ): Promise<ViolationDoc[]> {
-  const db = getFirebaseDb();
-  const q = query(
-    collection(db, "violations"),
-    where("attemptId", "==", attemptId)
-  );
-  const snapshot = await getDocs(q);
-  const items = snapshot.docs.map((d) => ({
-    ...(d.data() as ViolationDoc),
-    id: d.id,
-  }));
-  items.sort((a, b) => toEpochMs(b.timestamp) - toEpochMs(a.timestamp));
-  return items;
+  try {
+    const items = await resilientQueryDocs<ViolationDoc>(
+      "violations",
+      [{ field: "attemptId", value: attemptId }],
+      "Loading exam violations timed out."
+    );
+    items.sort((a, b) => toEpochMs(b.timestamp) - toEpochMs(a.timestamp));
+    return items;
+  } catch (err) {
+    throw formatFirestoreError(err, "loading exam violations");
+  }
 }

@@ -91,14 +91,17 @@ export function captureSourceFrameDataUrl(
   sourceWidth: number,
   sourceHeight: number,
   maxWidth = 640,
-  quality = 0.78
+  quality = 0.78,
+  reusableCanvas?: HTMLCanvasElement | null
 ): string {
   const width = sourceWidth || 640;
   const height = sourceHeight || 480;
   const scale = Math.min(1, maxWidth / width);
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(width * scale));
-  canvas.height = Math.max(1, Math.round(height * scale));
+  const canvas = reusableCanvas ?? document.createElement("canvas");
+  const targetW = Math.max(1, Math.round(width * scale));
+  const targetH = Math.max(1, Math.round(height * scale));
+  if (canvas.width !== targetW) canvas.width = targetW;
+  if (canvas.height !== targetH) canvas.height = targetH;
   const ctx = canvas.getContext("2d");
   if (!ctx) return "";
   ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
@@ -108,14 +111,16 @@ export function captureSourceFrameDataUrl(
 export function captureVideoFrameDataUrl(
   video: HTMLVideoElement,
   maxWidth = 640,
-  quality = 0.78
+  quality = 0.78,
+  reusableCanvas?: HTMLCanvasElement | null
 ): string {
   return captureSourceFrameDataUrl(
     video,
     video.videoWidth || 640,
     video.videoHeight || 480,
     maxWidth,
-    quality
+    quality,
+    reusableCanvas
   );
 }
 

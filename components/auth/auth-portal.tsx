@@ -398,12 +398,12 @@ export function AuthPortal() {
                   </div>
 
                   <Tabs value={role} onValueChange={handleRoleChange}>
-                    <TabsList className="grid w-full grid-cols-2">
-                      <TabsTrigger value="student" className="gap-1.5">
+                    <TabsList className="grid h-auto w-full grid-cols-2 p-1">
+                      <TabsTrigger value="student" className="min-h-[42px] gap-1.5 py-2">
                         <GraduationCap className="h-4 w-4" />
                         Student Portal
                       </TabsTrigger>
-                      <TabsTrigger value="teacher" className="gap-1.5">
+                      <TabsTrigger value="teacher" className="min-h-[42px] gap-1.5 py-2">
                         <UserCheck className="h-4 w-4" />
                         Teacher / Admin
                       </TabsTrigger>
@@ -414,7 +414,7 @@ export function AuthPortal() {
                     <button
                       type="button"
                       onClick={() => handleModeChange("login")}
-                      className={`flex-1 rounded-lg py-1.5 text-xs font-semibold transition-all cursor-pointer ${
+                      className={`min-h-[42px] flex-1 rounded-lg py-2 text-xs font-semibold transition-all cursor-pointer ${
                         mode === "login"
                           ? "bg-white text-indigo-600 shadow-xs dark:bg-slate-900 dark:text-indigo-400"
                           : "text-slate-600 hover:text-slate-900 dark:text-slate-400"
@@ -425,7 +425,7 @@ export function AuthPortal() {
                     <button
                       type="button"
                       onClick={() => handleModeChange("register")}
-                      className={`flex-1 rounded-lg py-1.5 text-xs font-semibold transition-all cursor-pointer ${
+                      className={`min-h-[42px] flex-1 rounded-lg py-2 text-xs font-semibold transition-all cursor-pointer ${
                         mode === "register"
                           ? "bg-white text-indigo-600 shadow-xs dark:bg-slate-900 dark:text-indigo-400"
                           : "text-slate-600 hover:text-slate-900 dark:text-slate-400"
@@ -437,7 +437,7 @@ export function AuthPortal() {
                 </CardHeader>
 
                 <CardContent className="space-y-4">
-                  {firebaseUser && !profile && (
+                  {!submitting && !loading && firebaseUser && !profile && (
                     <div className="flex flex-col gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
                       <p>
                         A previous browser session ({firebaseUser.email || firebaseUser.uid}) is still cached without a Firestore profile.
@@ -453,7 +453,7 @@ export function AuthPortal() {
                         variant="outline"
                         disabled={clearingSession}
                         onClick={handleResetAll}
-                        className="w-fit"
+                        className="min-h-[42px] w-fit"
                       >
                         <RotateCcw className="h-3.5 w-3.5" />
                         Clear Cached Session & Start Fresh
@@ -634,7 +634,7 @@ export function AuthPortal() {
                         <button
                           type="button"
                           onClick={() => setStudentStep(1)}
-                          className="inline-flex items-center gap-1 font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                          className="inline-flex min-h-[42px] items-center gap-1 rounded-lg px-2 font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white cursor-pointer"
                         >
                           <ArrowLeft className="h-3.5 w-3.5" />
                           Back to Details
@@ -752,10 +752,10 @@ export function AuthPortal() {
                     <Button
                       type="button"
                       variant="ghost"
-                      size="sm"
+                      size="default"
                       disabled={clearingSession}
                       onClick={handleResetAll}
-                      className="w-full text-xs text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+                      className="min-h-[42px] w-full text-xs text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
                       {clearingSession

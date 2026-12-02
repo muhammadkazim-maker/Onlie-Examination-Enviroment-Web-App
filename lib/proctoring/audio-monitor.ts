@@ -25,7 +25,7 @@ export interface AudioEvaluationResult {
   durationMs: number;
 }
 
-export const AUDIO_SAMPLE_INTERVAL_MS = 100;
+export const AUDIO_SAMPLE_INTERVAL_MS = 120;
 export const AUDIO_CALIBRATION_MS = 2000;
 export const AUDIO_VIOLATION_CONTINUOUS_MS = 1000;
 export const AUDIO_QUIET_RESET_MS = 250;
@@ -197,7 +197,8 @@ export function evaluateAudioSample(
 }
 
 export interface AudioMonitorController {
-  stop: () => void;
+  stop: (closeAudioContext?: boolean) => void;
+  tick: (nowMs?: number) => void;
   getLevel: () => number;
   setPaused: (paused: boolean) => void;
   applyCooldown: (cooldownMs: number) => void;
@@ -206,6 +207,7 @@ export interface AudioMonitorController {
 export function startVoiceActivityMonitor(params: {
   stream: MediaStream;
   existingAudioContext?: AudioContext | null;
+  useExternalScheduler?: boolean;
   onVolumeChange?: (percent: number) => void;
   onCalibrationChange?: (calibrating: boolean) => void;
   onMicStatusChange?: (status: MicStreamStatus, reason?: string) => void;
@@ -219,6 +221,7 @@ export function startVoiceActivityMonitor(params: {
     );
     return {
       stop: () => {},
+      tick: () => {},
       getLevel: () => 0,
       setPaused: () => {},
       applyCooldown: () => {},
@@ -230,6 +233,9 @@ export function startVoiceActivityMonitor(params: {
     (window as unknown as { webkitAudioContext: typeof AudioContext })
       .webkitAudioContext;
 
+  const ownsContext =
+    !params.existingAudioContext ||
+    params.existingAudioContext.state === "closed";
   const audioCtx =
     params.existingAudioContext && params.existingAudioContext.state !== "closed"
       ? params.existingAudioContext
@@ -260,29 +266,37 @@ export function startVoiceActivityMonitor(params: {
   let peakDuringEpisode = 0;
   let stopped = false;
   let wasCalibrating = true;
+  let lastTrackStatus: MicStreamStatus | null = null;
+
+  const reportTrackStatus = (status: MicStreamStatus, reason?: string) => {
+    if (lastTrackStatus !== status) {
+      lastTrackStatus = status;
+      params.onMicStatusChange?.(status, reason);
+    }
+  };
 
   const inspectTracks = () => {
     const tracks = params.stream.getAudioTracks();
     if (tracks.length === 0) {
-      params.onMicStatusChange?.("missing", "No microphone input connected.");
+      reportTrackStatus("missing", "No microphone input connected.");
       return false;
     }
     const primary = tracks[0];
     if (primary.readyState === "ended") {
-      params.onMicStatusChange?.(
+      reportTrackStatus(
         "ended",
         "Microphone was disconnected. Re-enable your microphone to continue."
       );
       return false;
     }
     if (!primary.enabled || primary.muted) {
-      params.onMicStatusChange?.(
+      reportTrackStatus(
         "muted",
         "Microphone is muted. Unmute your microphone so audio proctoring stays active."
       );
       return false;
     }
-    params.onMicStatusChange?.("active");
+    reportTrackStatus("active");
     return true;
   };
 
@@ -311,8 +325,8 @@ export function startVoiceActivityMonitor(params: {
 
   params.onCalibrationChange?.(true);
 
-  const intervalId = window.setInterval(() => {
-    if (stopped) return;
+  const tick = (nowMs: number = Date.now()) => {
+    if (stopped || state.paused) return;
     if (audioCtx.state === "suspended") {
       void audioCtx.resume().catch(() => {});
     }
@@ -336,7 +350,7 @@ export function startVoiceActivityMonitor(params: {
     currentPercent = metrics.levelPercent;
     params.onVolumeChange?.(currentPercent);
 
-    const res = evaluateAudioSample(state, metrics, Date.now());
+    const res = evaluateAudioSample(state, metrics, nowMs);
     if (wasCalibrating !== res.calibrating) {
       wasCalibrating = res.calibrating;
       params.onCalibrationChange?.(res.calibrating);
@@ -356,23 +370,32 @@ export function startVoiceActivityMonitor(params: {
         durationMs: res.durationMs,
       });
     }
-  }, AUDIO_SAMPLE_INTERVAL_MS);
+  };
+
+  const intervalId = params.useExternalScheduler
+    ? null
+    : window.setInterval(() => {
+        tick(Date.now());
+      }, AUDIO_SAMPLE_INTERVAL_MS);
 
   return {
-    stop: () => {
+    stop: (closeAudioContext: boolean = ownsContext) => {
       stopped = true;
-      window.clearInterval(intervalId);
+      if (intervalId !== null) {
+        window.clearInterval(intervalId);
+      }
       for (const unsub of cleanupListeners) unsub();
       try {
         source.disconnect();
         analyser.disconnect();
-        if (audioCtx.state !== "closed") {
+        if (closeAudioContext && audioCtx.state !== "closed") {
           void audioCtx.close().catch(() => {});
         }
       } catch {
         // Ignore cleanup errors
       }
     },
+    tick,
     getLevel: () => currentPercent,
     setPaused: (paused: boolean) => {
       state.paused = paused;
@@ -380,6 +403,8 @@ export function startVoiceActivityMonitor(params: {
         state.speechStartAt = null;
         state.lastVoiceActiveAt = null;
         peakDuringEpisode = 0;
+        currentPercent = 0;
+        params.onVolumeChange?.(0);
       }
     },
     applyCooldown: (cooldownMs: number) => {

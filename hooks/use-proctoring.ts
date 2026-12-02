@@ -2,10 +2,12 @@
 
 import * as React from "react";
 import type { FaceLandmarker, ObjectDetector } from "@mediapipe/tasks-vision";
-import { recordViolation, sanitizeForFirestore } from "@/lib/firebase-db";
-import { doc, updateDoc } from "firebase/firestore";
-import { getFirebaseDb } from "@/lib/firebase";
 import {
+  recordViolation,
+  saveAttemptBaselineLocation,
+} from "@/lib/firebase-db";
+import {
+  AUDIO_SAMPLE_INTERVAL_MS,
   startVoiceActivityMonitor,
   type AudioMonitorController,
   type MicStreamStatus,
@@ -13,6 +15,7 @@ import {
 import { captureVideoFrameDataUrl } from "@/lib/proctoring/face-recognition";
 import {
   analyzeHeadAndGaze,
+  closeHeadGazeTracker,
   loadHeadGazeTracker,
   type GazeTelemetry,
   type Step1ViolationCode,
@@ -31,9 +34,9 @@ import {
 } from "@/lib/proctoring/location-monitor";
 import { requestMicrophoneStream } from "@/lib/proctoring/media";
 import {
+  closeObjectDetector,
   createDeviceConsecutiveTracker,
   detectProhibitedObjects,
-  DEVICE_SCAN_INTERVAL_MS,
   loadObjectDetector,
   stepDeviceConsecutiveTracker,
   type DetectedProhibitedDevice,
@@ -128,9 +131,10 @@ interface UseProctoringOptions {
   onMaxStrikesReached?: (payload: MaxStrikesTerminationPayload) => void;
 }
 
-const DETECTION_INTERVAL_MS = 100; // ~10 FPS face check
+const FACE_DETECTION_INTERVAL_MS = 120; // ~8 FPS
+const OBJECT_DETECTION_INTERVAL_MS = 600; // ~1.6 FPS
 const VIOLATION_CONTINUOUS_MS = 1000; // 1.0s sustained face violation
-const CONSECUTIVE_OK_RESET_FRAMES = 2; // 2 consecutive valid centered frames
+const CONSECUTIVE_OK_RESET_FRAMES = 2; // 2 consecutive centered frames reset violation timer
 const CONTINUE_COOLDOWN_MS = 2000; // 2.0s cooldown after clicking Continue Exam
 const FULLSCREEN_STARTUP_GRACE_MS = 2500; // 2.5s startup grace for fullscreen
 
@@ -161,7 +165,7 @@ export function useProctoring(options: UseProctoringOptions) {
 
   const effectiveMaxStrikes = maxStrikes > 0 ? maxStrikes : 3;
 
-  // Step 1 Face model state
+  // Coarse UI status states (never updated on every video/audio frame)
   const [visionStatus, setVisionStatus] =
     React.useState<VisionEngineStatus>("loading");
   const [visionError, setVisionError] = React.useState<string | null>(null);
@@ -179,21 +183,24 @@ export function useProctoring(options: UseProctoringOptions) {
     yawOffset: 0,
   });
 
-  // Step 2 Mic & Audio proctoring state
-  const [micLevel, setMicLevel] = React.useState(0);
+  // Mic status (high-frequency level goes through ref + pub-sub listeners -> zero React re-renders)
   const [micStatus, setMicStatus] = React.useState<MicStreamStatus>("active");
   const [micWarning, setMicWarning] = React.useState<string | null>(null);
   const [audioCalibrating, setAudioCalibrating] = React.useState(true);
   const [micEpoch, setMicEpoch] = React.useState(0);
+  const micLevelRef = React.useRef(0);
+  const micLevelListenersRef = React.useRef<Set<(level: number) => void>>(
+    new Set()
+  );
 
-  // Step 3 Feature A: Device Detector state
+  // Step 3 Feature A: Device Detector status
   const [deviceDetectorStatus, setDeviceDetectorStatus] =
     React.useState<VisionEngineStatus>("loading");
   const [deviceDetectorError, setDeviceDetectorError] = React.useState<
     string | null
   >(null);
 
-  // Step 3 Feature B: Dual Location Lock state
+  // Step 3 Feature B: Dual Location Lock status
   const [locationStatus, setLocationStatus] =
     React.useState<LocationLockStatus>(
       initialLocationDenied ? "denied" : "calibrating"
@@ -230,7 +237,7 @@ export function useProctoring(options: UseProctoringOptions) {
   );
   const [recentAlert, setRecentAlert] = React.useState<string | null>(null);
 
-  // Synchronous strike refs
+  // Synchronous strike, timer & high-frequency telemetry refs
   const faceStrikeCountRef = React.useRef(initialFaceStrikes);
   const audioStrikeCountRef = React.useRef(initialAudioStrikes);
   const deviceStrikeCountRef = React.useRef(initialDeviceStrikes);
@@ -239,12 +246,25 @@ export function useProctoring(options: UseProctoringOptions) {
   const cooldownMapRef = React.useRef<Record<string, number>>({});
   const examStartedAtRef = React.useRef<number>(0);
   const lastFocusViolationAtRef = React.useRef<number>(0);
+  const recentAlertTimerRef = React.useRef<number | null>(null);
 
-  // Face / shared transient gating refs
+  // High-frequency video/audio telemetry refs
+  const gazeTelemetryRef = React.useRef<GazeTelemetry>({
+    faceCount: 1,
+    status: "ok",
+    violationCode: null,
+    reason: "Centered & attentive",
+    noseRatio: 0.5,
+    yawOffset: 0,
+  });
   const violationStartTimeRef = React.useRef<number | null>(null);
   const consecutiveOkFramesRef = React.useRef<number>(0);
   const continueCooldownUntilRef = React.useRef<number>(0);
   const maxStrikeTriggeredRef = React.useRef(false);
+
+  // Reusable offscreen canvases (allocated once, never inside loops)
+  const sceneCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
+  const snapshotCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
 
   // Step 3 refs
   const deviceTrackerRef = React.useRef(createDeviceConsecutiveTracker());
@@ -256,12 +276,15 @@ export function useProctoring(options: UseProctoringOptions) {
   const sceneStartedWithValidVideoRef = React.useRef(false);
 
   // Hardware / model refs
+  const visionStatusRef = React.useRef<VisionEngineStatus>("loading");
+  const deviceDetectorStatusRef = React.useRef<VisionEngineStatus>("loading");
   const landmarkerRef = React.useRef<FaceLandmarker | null>(null);
   const objectDetectorRef = React.useRef<ObjectDetector | null>(null);
   const audioControllerRef = React.useRef<AudioMonitorController | null>(null);
   const stopLocationWatchersRef = React.useRef<(() => void) | null>(null);
+  const unifiedRafIdRef = React.useRef<number>(0);
 
-  // Overlay refs (prevent stale closures inside rAF/setInterval/watchPosition)
+  // Overlay refs (synchronous checks prevent race double-fires)
   const faceOverlayRef = React.useRef<FaceViolationOverlayState | null>(null);
   const audioOverlayRef = React.useRef<AudioViolationOverlayState | null>(null);
   const deviceOverlayRef = React.useRef<DeviceViolationOverlayState | null>(null);
@@ -323,20 +346,29 @@ export function useProctoring(options: UseProctoringOptions) {
   }, [initialBaselineLocation]);
 
   React.useEffect(() => {
-    faceOverlayRef.current = faceOverlay;
-  }, [faceOverlay]);
+    visionStatusRef.current = visionStatus;
+  }, [visionStatus]);
+
   React.useEffect(() => {
-    audioOverlayRef.current = audioOverlay;
-  }, [audioOverlay]);
+    deviceDetectorStatusRef.current = deviceDetectorStatus;
+  }, [deviceDetectorStatus]);
+
   React.useEffect(() => {
-    deviceOverlayRef.current = deviceOverlay;
-  }, [deviceOverlay]);
-  React.useEffect(() => {
-    locationOverlayRef.current = locationOverlay;
-  }, [locationOverlay]);
-  React.useEffect(() => {
-    browserOverlayRef.current = browserOverlay;
-  }, [browserOverlay]);
+    if (enabled) {
+      examStartedAtRef.current = Date.now();
+    }
+  }, [enabled]);
+
+  const subscribeMicLevel = React.useCallback(
+    (listener: (level: number) => void) => {
+      micLevelListenersRef.current.add(listener);
+      listener(micLevelRef.current);
+      return () => {
+        micLevelListenersRef.current.delete(listener);
+      };
+    },
+    []
+  );
 
   const hasAnyOverlayOpen = React.useCallback(() => {
     return Boolean(
@@ -348,7 +380,7 @@ export function useProctoring(options: UseProctoringOptions) {
     );
   }, []);
 
-  // Pause audio monitoring whenever any violation overlay is open
+  // Sync audio pause state whenever any overlay opens/closes
   React.useEffect(() => {
     audioControllerRef.current?.setPaused(
       Boolean(
@@ -361,16 +393,42 @@ export function useProctoring(options: UseProctoringOptions) {
     );
   }, [audioOverlay, browserOverlay, deviceOverlay, faceOverlay, locationOverlay]);
 
-  React.useEffect(() => {
-    if (enabled) {
-      examStartedAtRef.current = Date.now();
-    }
-  }, [enabled]);
-
-  const clearAllOverlaysAndMonitors = React.useCallback(() => {
+  // Complete teardown of rAF, timers, watchers, MediaPipe models, AudioContext & tracks
+  const shutdownAllResources = React.useCallback(() => {
     maxStrikeTriggeredRef.current = true;
-    audioControllerRef.current?.stop();
+    if (unifiedRafIdRef.current) {
+      window.cancelAnimationFrame(unifiedRafIdRef.current);
+      unifiedRafIdRef.current = 0;
+    }
+    if (recentAlertTimerRef.current !== null) {
+      window.clearTimeout(recentAlertTimerRef.current);
+      recentAlertTimerRef.current = null;
+    }
+
+    audioControllerRef.current?.stop(true);
+    audioControllerRef.current = null;
+
     stopLocationWatchersRef.current?.();
+    stopLocationWatchersRef.current = null;
+
+    landmarkerRef.current = null;
+    objectDetectorRef.current = null;
+    closeHeadGazeTracker();
+    closeObjectDetector();
+
+    if (stream) {
+      stream.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {
+          // Ignore track stop errors
+        }
+      });
+    }
+    if (audioContext && audioContext.state !== "closed") {
+      void audioContext.close().catch(() => {});
+    }
+
     faceOverlayRef.current = null;
     audioOverlayRef.current = null;
     deviceOverlayRef.current = null;
@@ -381,15 +439,40 @@ export function useProctoring(options: UseProctoringOptions) {
     setDeviceOverlay(null);
     setLocationOverlay(null);
     setBrowserOverlay(null);
-  }, []);
+  }, [audioContext, stream]);
+
+  // Deferred unmount cleanup (safe against React 19 StrictMode simulated unmount in dev,
+  // guaranteed cleanup on actual navigation/unmount)
+  const unmountCleanupTimerRef = React.useRef<number | null>(null);
+  React.useEffect(() => {
+    if (unmountCleanupTimerRef.current !== null) {
+      window.clearTimeout(unmountCleanupTimerRef.current);
+      unmountCleanupTimerRef.current = null;
+    }
+    return () => {
+      unmountCleanupTimerRef.current = window.setTimeout(() => {
+        unmountCleanupTimerRef.current = null;
+        shutdownAllResources();
+      }, 80);
+    };
+  }, [shutdownAllResources]);
 
   const captureSnapshot = React.useCallback(() => {
     if (
       videoRef.current &&
       videoRef.current.readyState >= 2 &&
-      videoRef.current.videoWidth > 0
+      videoRef.current.videoWidth > 0 &&
+      typeof document !== "undefined"
     ) {
-      return captureVideoFrameDataUrl(videoRef.current, 360, 0.68);
+      if (!snapshotCanvasRef.current) {
+        snapshotCanvasRef.current = document.createElement("canvas");
+      }
+      return captureVideoFrameDataUrl(
+        videoRef.current,
+        360,
+        0.68,
+        snapshotCanvasRef.current
+      );
     }
     return null;
   }, [videoRef]);
@@ -431,7 +514,13 @@ export function useProctoring(options: UseProctoringOptions) {
         setBrowserOverlay(params.overlay);
       }
       setRecentAlert(params.description);
-      window.setTimeout(() => setRecentAlert(null), 5000);
+      if (recentAlertTimerRef.current !== null) {
+        window.clearTimeout(recentAlertTimerRef.current);
+      }
+      recentAlertTimerRef.current = window.setTimeout(() => {
+        recentAlertTimerRef.current = null;
+        setRecentAlert(null);
+      }, 5000);
 
       try {
         await recordViolation({
@@ -482,15 +571,17 @@ export function useProctoring(options: UseProctoringOptions) {
       const snapshotDataUrl = captureSnapshot();
 
       if (nextFaceStrikes >= effectiveMaxStrikes) {
-        clearAllOverlaysAndMonitors();
+        const finalLog = [...violationLogRef.current];
+        const total = computeMaxStrikesUsed();
+        shutdownAllResources();
         onMaxStrikesReachedRef.current?.({
           reason: `Exceeded ${effectiveMaxStrikes} face proctoring violations (Face out of frame / Head turned)`,
-          strikes: computeMaxStrikesUsed(),
+          strikes: total,
           faceStrikes: faceStrikeCountRef.current,
           audioStrikes: audioStrikeCountRef.current,
           deviceStrikes: deviceStrikeCountRef.current,
           locationStrikes: locationStrikeCountRef.current,
-          violationLog: [...violationLogRef.current],
+          violationLog: finalLog,
         });
       } else {
         const nextOverlay: FaceViolationOverlayState = {
@@ -526,12 +617,12 @@ export function useProctoring(options: UseProctoringOptions) {
     [
       attemptId,
       captureSnapshot,
-      clearAllOverlaysAndMonitors,
       computeMaxStrikesUsed,
       effectiveMaxStrikes,
       enabled,
       examId,
       hasAnyOverlayOpen,
+      shutdownAllResources,
       studentId,
       studentName,
     ]
@@ -563,15 +654,17 @@ export function useProctoring(options: UseProctoringOptions) {
       const snapshotDataUrl = captureSnapshot();
 
       if (nextAudioStrikes >= effectiveMaxStrikes) {
-        clearAllOverlaysAndMonitors();
+        const finalLog = [...violationLogRef.current];
+        const total = computeMaxStrikesUsed();
+        shutdownAllResources();
         onMaxStrikesReachedRef.current?.({
           reason: `Exceeded ${effectiveMaxStrikes} audio/microphone proctoring violations`,
-          strikes: computeMaxStrikesUsed(),
+          strikes: total,
           faceStrikes: faceStrikeCountRef.current,
           audioStrikes: audioStrikeCountRef.current,
           deviceStrikes: deviceStrikeCountRef.current,
           locationStrikes: locationStrikeCountRef.current,
-          violationLog: [...violationLogRef.current],
+          violationLog: finalLog,
         });
       } else {
         const nextOverlay: AudioViolationOverlayState = {
@@ -606,12 +699,12 @@ export function useProctoring(options: UseProctoringOptions) {
     [
       attemptId,
       captureSnapshot,
-      clearAllOverlaysAndMonitors,
       computeMaxStrikesUsed,
       effectiveMaxStrikes,
       enabled,
       examId,
       hasAnyOverlayOpen,
+      shutdownAllResources,
       studentId,
       studentName,
     ]
@@ -644,15 +737,17 @@ export function useProctoring(options: UseProctoringOptions) {
       const snapshotDataUrl = captureSnapshot();
 
       if (nextDeviceStrikes >= effectiveMaxStrikes) {
-        clearAllOverlaysAndMonitors();
+        const finalLog = [...violationLogRef.current];
+        const total = computeMaxStrikesUsed();
+        shutdownAllResources();
         onMaxStrikesReachedRef.current?.({
           reason: `Exceeded ${effectiveMaxStrikes} unauthorized device violations (${device.label} detected)`,
-          strikes: computeMaxStrikesUsed(),
+          strikes: total,
           faceStrikes: faceStrikeCountRef.current,
           audioStrikes: audioStrikeCountRef.current,
           deviceStrikes: deviceStrikeCountRef.current,
           locationStrikes: locationStrikeCountRef.current,
-          violationLog: [...violationLogRef.current],
+          violationLog: finalLog,
         });
       } else {
         const nextOverlay: DeviceViolationOverlayState = {
@@ -688,12 +783,12 @@ export function useProctoring(options: UseProctoringOptions) {
     [
       attemptId,
       captureSnapshot,
-      clearAllOverlaysAndMonitors,
       computeMaxStrikesUsed,
       effectiveMaxStrikes,
       enabled,
       examId,
       hasAnyOverlayOpen,
+      shutdownAllResources,
       studentId,
       studentName,
     ]
@@ -726,15 +821,17 @@ export function useProctoring(options: UseProctoringOptions) {
       const snapshotDataUrl = captureSnapshot();
 
       if (nextLocationStrikes >= effectiveMaxStrikes) {
-        clearAllOverlaysAndMonitors();
+        const finalLog = [...violationLogRef.current];
+        const total = computeMaxStrikesUsed();
+        shutdownAllResources();
         onMaxStrikesReachedRef.current?.({
           reason: `Exceeded ${effectiveMaxStrikes} location / environment lock violations (${params.detail})`,
-          strikes: computeMaxStrikesUsed(),
+          strikes: total,
           faceStrikes: faceStrikeCountRef.current,
           audioStrikes: audioStrikeCountRef.current,
           deviceStrikes: deviceStrikeCountRef.current,
           locationStrikes: locationStrikeCountRef.current,
-          violationLog: [...violationLogRef.current],
+          violationLog: finalLog,
         });
       } else {
         const nextOverlay: LocationViolationOverlayState = {
@@ -772,12 +869,12 @@ export function useProctoring(options: UseProctoringOptions) {
     [
       attemptId,
       captureSnapshot,
-      clearAllOverlaysAndMonitors,
       computeMaxStrikesUsed,
       effectiveMaxStrikes,
       enabled,
       examId,
       hasAnyOverlayOpen,
+      shutdownAllResources,
       studentId,
       studentName,
     ]
@@ -790,6 +887,7 @@ export function useProctoring(options: UseProctoringOptions) {
 
     (async () => {
       setModelsLoading(true);
+      visionStatusRef.current = "loading";
       setVisionStatus("loading");
       setVisionError(null);
 
@@ -799,6 +897,7 @@ export function useProctoring(options: UseProctoringOptions) {
         });
         if (!active) return;
         landmarkerRef.current = landmarker;
+        visionStatusRef.current = "active";
         setVisionStatus("active");
         setModelStatus("AI Proctoring Active");
       } catch (err) {
@@ -808,6 +907,7 @@ export function useProctoring(options: UseProctoringOptions) {
             ? err.message
             : "Unable to initialize MediaPipe FaceLandmarker.";
         console.warn("FaceLandmarker load error:", msg);
+        visionStatusRef.current = "error";
         setVisionStatus("error");
         setVisionError(msg);
         setModelStatus("AI Proctoring Error");
@@ -819,12 +919,14 @@ export function useProctoring(options: UseProctoringOptions) {
     })();
 
     (async () => {
+      deviceDetectorStatusRef.current = "loading";
       setDeviceDetectorStatus("loading");
       setDeviceDetectorError(null);
       try {
         const detector = await loadObjectDetector();
         if (!active) return;
         objectDetectorRef.current = detector;
+        deviceDetectorStatusRef.current = "active";
         setDeviceDetectorStatus("active");
       } catch (err) {
         if (!active) return;
@@ -833,6 +935,7 @@ export function useProctoring(options: UseProctoringOptions) {
             ? err.message
             : "Unable to load MediaPipe ObjectDetector model.";
         console.warn("MediaPipe ObjectDetector load error:", msg);
+        deviceDetectorStatusRef.current = "error";
         setDeviceDetectorStatus("error");
         setDeviceDetectorError(msg);
         setFallbackNotices((prev) =>
@@ -848,13 +951,19 @@ export function useProctoring(options: UseProctoringOptions) {
     };
   }, [enabled]);
 
-  // 2. Step 2 Web Audio API Continuous Mic Monitor
+  // 2. Step 2 Web Audio API Setup (driven cleanly by Unified Scheduler below, zero React re-renders)
   React.useEffect(() => {
     if (!enabled || !stream) return;
     const controller = startVoiceActivityMonitor({
       stream,
       existingAudioContext: audioContext,
-      onVolumeChange: (level) => setMicLevel(level),
+      useExternalScheduler: true,
+      onVolumeChange: (level) => {
+        if (micLevelRef.current !== level) {
+          micLevelRef.current = level;
+          micLevelListenersRef.current.forEach((cb) => cb(level));
+        }
+      },
       onCalibrationChange: (cal) => setAudioCalibrating(cal),
       onMicStatusChange: (status, reason) => {
         setMicStatus(status);
@@ -871,7 +980,7 @@ export function useProctoring(options: UseProctoringOptions) {
 
     return () => {
       audioControllerRef.current = null;
-      controller.stop();
+      controller.stop(false);
     };
   }, [
     audioContext,
@@ -882,175 +991,225 @@ export function useProctoring(options: UseProctoringOptions) {
     stream,
   ]);
 
-  // 3. Step 1 Continuous ~10 FPS Face & Cheek-Turn Detection Loop
+  // 3. SINGLE UNIFIED STAGGERED SCHEDULER:
+  // - FaceLandmarker: every 120ms (~8 FPS)
+  // - ObjectDetector: every 600ms (~1.6 FPS), offset to separate frames from FaceLandmarker
+  // - Background Scene Diff: every 1500ms (reusing one offscreen canvas ref)
+  // - Web Audio RMS/speech evaluation: every 120ms (never sharing a frame with heavy WASM)
   React.useEffect(() => {
-    if (!enabled || visionStatus !== "active") return;
+    if (!enabled) return;
 
     let cancelled = false;
-    let rafId = 0;
-    let lastFramePerf = 0;
-    let lastMonotonicTimestamp = 0;
+    let lastFacePerf = -FACE_DETECTION_INTERVAL_MS;
+    let lastObjectPerf = -300; // staggered 300ms away from initial FaceLandmarker frame
+    let lastScenePerf = 0;
+    let lastAudioPerf = -60;
+    let lastFaceMonoMs = 0;
+    let lastObjectMonoMs = 0;
+
+    sceneStartedWithValidVideoRef.current = false;
+    sceneLockRef.current = createSceneLockState(Date.now());
+    deviceTrackerRef.current = createDeviceConsecutiveTracker();
 
     const step = (nowPerf: number) => {
       if (cancelled || maxStrikeTriggeredRef.current) return;
 
-      if (nowPerf - lastFramePerf >= DETECTION_INTERVAL_MS) {
-        lastFramePerf = nowPerf;
+      const nowMs = Date.now();
+      const isPaused =
+        hasAnyOverlayOpen() || nowMs < continueCooldownUntilRef.current;
 
-        if (hasAnyOverlayOpen() || Date.now() < continueCooldownUntilRef.current) {
-          violationStartTimeRef.current = null;
-          consecutiveOkFramesRef.current = 0;
-          rafId = window.requestAnimationFrame(step);
-          return;
-        }
+      if (isPaused) {
+        violationStartTimeRef.current = null;
+        consecutiveOkFramesRef.current = 0;
+        deviceTrackerRef.current = createDeviceConsecutiveTracker();
+        resetSceneMismatchWindow(sceneLockRef.current);
+        unifiedRafIdRef.current = window.requestAnimationFrame(step);
+        return;
+      }
 
-        const nowMs = Date.now();
-        const landmarker = landmarkerRef.current;
-        const video = videoRef.current;
-
-        if (
-          landmarker &&
-          video &&
+      const video = videoRef.current;
+      const videoReady = Boolean(
+        video &&
           video.readyState >= 2 &&
           video.videoWidth > 0 &&
           video.videoHeight > 0
-        ) {
-          const monotonicMs = Math.max(
-            lastMonotonicTimestamp + 1,
-            Math.round(nowPerf)
+      );
+
+      let didHeavyVideoInference = false;
+
+      // Task A: FaceLandmarker (120ms)
+      if (
+        !didHeavyVideoInference &&
+        videoReady &&
+        video &&
+        visionStatusRef.current === "active" &&
+        landmarkerRef.current &&
+        nowPerf - lastFacePerf >= FACE_DETECTION_INTERVAL_MS
+      ) {
+        lastFacePerf = nowPerf;
+        didHeavyVideoInference = true;
+
+        const monotonicMs = Math.max(lastFaceMonoMs + 1, Math.round(nowPerf));
+        lastFaceMonoMs = monotonicMs;
+
+        try {
+          const telemetry = analyzeHeadAndGaze(
+            landmarkerRef.current,
+            video,
+            monotonicMs
           );
-          lastMonotonicTimestamp = monotonicMs;
+          const prev = gazeTelemetryRef.current;
+          gazeTelemetryRef.current = telemetry;
 
-          try {
-            const telemetry = analyzeHeadAndGaze(landmarker, video, monotonicMs);
+          // Only update React state when visible status or reason actually changes
+          if (
+            prev.status !== telemetry.status ||
+            prev.reason !== telemetry.reason
+          ) {
             setGazeTelemetry(telemetry);
+          }
 
-            if (
-              telemetry.status === "no_face" ||
-              telemetry.status === "head_turn"
-            ) {
-              consecutiveOkFramesRef.current = 0;
-              if (violationStartTimeRef.current === null) {
-                violationStartTimeRef.current = nowMs;
-              }
-              const elapsedMs = nowMs - violationStartTimeRef.current;
-              if (elapsedMs >= VIOLATION_CONTINUOUS_MS) {
-                violationStartTimeRef.current = null;
-                void recordFaceViolationStrike(telemetry);
-              }
-            } else {
-              consecutiveOkFramesRef.current += 1;
-              if (
-                consecutiveOkFramesRef.current >= CONSECUTIVE_OK_RESET_FRAMES
-              ) {
-                violationStartTimeRef.current = null;
-              }
+          if (
+            telemetry.status === "no_face" ||
+            telemetry.status === "head_turn"
+          ) {
+            consecutiveOkFramesRef.current = 0;
+            if (violationStartTimeRef.current === null) {
+              violationStartTimeRef.current = nowMs;
             }
-          } catch (err) {
-            console.warn("FaceLandmarker frame analysis error:", err);
+            if (nowMs - violationStartTimeRef.current >= VIOLATION_CONTINUOUS_MS) {
+              violationStartTimeRef.current = null;
+              void recordFaceViolationStrike(telemetry);
+            }
+          } else {
+            consecutiveOkFramesRef.current += 1;
+            if (
+              consecutiveOkFramesRef.current >= CONSECUTIVE_OK_RESET_FRAMES
+            ) {
+              violationStartTimeRef.current = null;
+            }
+          }
+        } catch (err) {
+          console.warn("FaceLandmarker frame analysis error:", err);
+        }
+      }
+
+      // Task B: MediaPipe ObjectDetector (600ms, never same frame as FaceLandmarker)
+      if (
+        !didHeavyVideoInference &&
+        videoReady &&
+        video &&
+        deviceDetectorStatusRef.current === "active" &&
+        objectDetectorRef.current &&
+        nowPerf - lastObjectPerf >= OBJECT_DETECTION_INTERVAL_MS
+      ) {
+        lastObjectPerf = nowPerf;
+        didHeavyVideoInference = true;
+
+        const monotonicMs = Math.max(lastObjectMonoMs + 1, Math.round(nowPerf));
+        lastObjectMonoMs = monotonicMs;
+
+        try {
+          const scanResult = detectProhibitedObjects(
+            objectDetectorRef.current,
+            video,
+            monotonicMs
+          );
+          const objStep = stepDeviceConsecutiveTracker(
+            deviceTrackerRef.current,
+            scanResult
+          );
+          if (objStep.triggered && objStep.device) {
+            deviceTrackerRef.current = createDeviceConsecutiveTracker();
+            void recordDeviceViolationStrike(objStep.device);
+          }
+        } catch (err) {
+          console.warn("MediaPipe ObjectDetector scan error:", err);
+        }
+      }
+
+      // Task C: Outer-Border Room Scene Diff (1500ms, reusing single offscreen canvas)
+      if (
+        !didHeavyVideoInference &&
+        videoReady &&
+        video &&
+        nowPerf - lastScenePerf >= SCENE_POLL_INTERVAL_MS
+      ) {
+        lastScenePerf = nowPerf;
+        didHeavyVideoInference = true;
+
+        if (!sceneStartedWithValidVideoRef.current) {
+          sceneStartedWithValidVideoRef.current = true;
+          sceneLockRef.current = createSceneLockState(nowMs);
+        }
+        if (!sceneCanvasRef.current && typeof document !== "undefined") {
+          sceneCanvasRef.current = document.createElement("canvas");
+        }
+
+        const frame = captureGrayscaleSceneFrame(video, sceneCanvasRef.current);
+        if (frame) {
+          const evalRes = evaluateSceneSample(
+            sceneLockRef.current,
+            frame,
+            nowMs
+          );
+          if (evalRes.phase === "monitoring") {
+            setLocationStatus((prev) =>
+              prev === "calibrating" ? "locked" : prev
+            );
+          }
+          if (evalRes.triggered) {
+            resetSceneMismatchWindow(sceneLockRef.current);
+            const shiftPct = Math.round(evalRes.diffScore * 100);
+            void recordLocationViolationStrike({
+              source: "scene",
+              detail: `Background room scene shifted continuously for 3s+ (${shiftPct}% border change)`,
+            });
           }
         }
       }
 
-      rafId = window.requestAnimationFrame(step);
-    };
-
-    rafId = window.requestAnimationFrame(step);
-    return () => {
-      cancelled = true;
-      if (rafId) window.cancelAnimationFrame(rafId);
-    };
-  }, [
-    enabled,
-    hasAnyOverlayOpen,
-    recordFaceViolationStrike,
-    videoRef,
-    visionStatus,
-  ]);
-
-  // 4. Step 3 Feature A: Throttled 500ms (~2 FPS) MediaPipe ObjectDetector Scan
-  React.useEffect(() => {
-    if (!enabled || deviceDetectorStatus !== "active") return;
-    let cancelled = false;
-    let lastDeviceTs = 0;
-    deviceTrackerRef.current = createDeviceConsecutiveTracker();
-
-    const timerId = window.setInterval(() => {
-      if (cancelled || maxStrikeTriggeredRef.current) return;
-
-      if (hasAnyOverlayOpen() || Date.now() < continueCooldownUntilRef.current) {
-        deviceTrackerRef.current = createDeviceConsecutiveTracker();
-        return;
-      }
-
-      const detector = objectDetectorRef.current;
-      const video = videoRef.current;
+      // Task D: Web Audio RMS/speech check (120ms, deferred off heavy WASM frames)
       if (
-        !detector ||
-        !video ||
-        video.readyState < 2 ||
-        video.videoWidth === 0 ||
-        video.videoHeight === 0
+        !didHeavyVideoInference &&
+        nowPerf - lastAudioPerf >= AUDIO_SAMPLE_INTERVAL_MS
       ) {
-        return;
+        lastAudioPerf = nowPerf;
+        audioControllerRef.current?.tick(nowMs);
       }
 
-      const nowPerf = Math.round(performance.now());
-      const monotonicMs = Math.max(lastDeviceTs + 1, nowPerf);
-      lastDeviceTs = monotonicMs;
+      unifiedRafIdRef.current = window.requestAnimationFrame(step);
+    };
 
-      try {
-        const scanResult = detectProhibitedObjects(detector, video, monotonicMs);
-        const step = stepDeviceConsecutiveTracker(
-          deviceTrackerRef.current,
-          scanResult
-        );
-        if (step.triggered && step.device) {
-          deviceTrackerRef.current = createDeviceConsecutiveTracker();
-          void recordDeviceViolationStrike(step.device);
-        }
-      } catch (err) {
-        console.warn("MediaPipe ObjectDetector scan error:", err);
-      }
-    }, DEVICE_SCAN_INTERVAL_MS);
-
+    unifiedRafIdRef.current = window.requestAnimationFrame(step);
     return () => {
       cancelled = true;
-      window.clearInterval(timerId);
+      if (unifiedRafIdRef.current) {
+        window.cancelAnimationFrame(unifiedRafIdRef.current);
+        unifiedRafIdRef.current = 0;
+      }
     };
   }, [
-    deviceDetectorStatus,
     enabled,
     hasAnyOverlayOpen,
     recordDeviceViolationStrike,
+    recordFaceViolationStrike,
+    recordLocationViolationStrike,
     videoRef,
   ]);
 
-  // 5. Step 3 Feature B: Dual Location Lock (GPS Geofence + 32x24 Outer-Border Scene Check)
+  // 4. Step 3 Feature B Layer 1: GPS Geofence Watch + 15s Fallback Poll
   React.useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
     let watchId: number | null = null;
     let gpsPollId: number | null = null;
-    let sceneTimerId: number | null = null;
     let permStatusObj: PermissionStatus | null = null;
 
     gpsTrackerRef.current = createGpsTrackerState();
-    sceneStartedWithValidVideoRef.current = false;
-    sceneLockRef.current = createSceneLockState(Date.now());
-    const offscreenCanvas =
-      typeof document !== "undefined" ? document.createElement("canvas") : null;
 
     const persistBaselineToAttempt = (loc: BaselineLocation) => {
-      try {
-        const db = getFirebaseDb();
-        updateDoc(
-          doc(db, "attempts", attemptId),
-          sanitizeForFirestore({ baselineLocation: loc })
-        ).catch(() => {});
-      } catch {
-        // Non-blocking best-effort metadata update
-      }
+      void saveAttemptBaselineLocation(attemptId, loc).catch(() => {});
     };
 
     const handleGeoSuccess = (pos: GeolocationPosition) => {
@@ -1085,18 +1244,18 @@ export function useProctoring(options: UseProctoringOptions) {
         return;
       }
 
-      const step = stepGpsConsecutiveCheck(
+      const gpsStep = stepGpsConsecutiveCheck(
         gpsTrackerRef.current,
         baselineLocationRef.current,
         reading
       );
-      gpsTrackerRef.current = step.nextState;
+      gpsTrackerRef.current = gpsStep.nextState;
 
-      if (step.triggered) {
+      if (gpsStep.triggered) {
         gpsTrackerRef.current.consecutiveOutOfBounds = 0;
         void recordLocationViolationStrike({
           source: "gps",
-          detail: `GPS moved ${Math.round(step.distanceMeters)}m from baseline (allowed ${Math.round(step.allowedMeters)}m radius)`,
+          detail: `GPS moved ${Math.round(gpsStep.distanceMeters)}m from baseline (allowed ${Math.round(gpsStep.allowedMeters)}m radius)`,
         });
       }
     };
@@ -1128,17 +1287,12 @@ export function useProctoring(options: UseProctoringOptions) {
         window.clearInterval(gpsPollId);
         gpsPollId = null;
       }
-      if (sceneTimerId !== null) {
-        window.clearInterval(sceneTimerId);
-        sceneTimerId = null;
-      }
       if (permStatusObj) {
         permStatusObj.onchange = null;
       }
     };
     stopLocationWatchersRef.current = stopWatchers;
 
-    // Layer 1: GPS Geofence startup + watchPosition + 15s fallback poll
     if (typeof navigator !== "undefined" && "geolocation" in navigator) {
       if (!baselineLocationRef.current) {
         void requestCurrentBaselineLocation(6000).then((res) => {
@@ -1186,7 +1340,6 @@ export function useProctoring(options: UseProctoringOptions) {
         );
       }, GPS_POLL_INTERVAL_MS);
 
-      // Watch permission revocation mid-exam (wrapped safely for Safari)
       try {
         navigator.permissions
           ?.query({ name: "geolocation" as PermissionName })
@@ -1225,51 +1378,6 @@ export function useProctoring(options: UseProctoringOptions) {
       });
     }
 
-    // Layer 2: Room / Background Visual Lock (32x24 outer-border snapshot every 1.5s)
-    sceneTimerId = window.setInterval(() => {
-      if (cancelled || maxStrikeTriggeredRef.current) return;
-
-      const video = videoRef.current;
-      if (
-        !video ||
-        video.readyState < 2 ||
-        video.videoWidth === 0 ||
-        video.videoHeight === 0
-      ) {
-        return;
-      }
-
-      const nowMs = Date.now();
-      if (!sceneStartedWithValidVideoRef.current) {
-        sceneStartedWithValidVideoRef.current = true;
-        sceneLockRef.current = createSceneLockState(nowMs);
-      }
-
-      if (hasAnyOverlayOpen() || nowMs < continueCooldownUntilRef.current) {
-        resetSceneMismatchWindow(sceneLockRef.current);
-        return;
-      }
-
-      const frame = captureGrayscaleSceneFrame(video, offscreenCanvas);
-      if (!frame) return;
-
-      const evalRes = evaluateSceneSample(sceneLockRef.current, frame, nowMs);
-      if (evalRes.phase === "monitoring") {
-        setLocationStatus((prev) =>
-          prev === "calibrating" ? "locked" : prev
-        );
-      }
-
-      if (evalRes.triggered) {
-        resetSceneMismatchWindow(sceneLockRef.current);
-        const shiftPct = Math.round(evalRes.diffScore * 100);
-        void recordLocationViolationStrike({
-          source: "scene",
-          detail: `Background room scene shifted continuously for 3s+ (${shiftPct}% border change)`,
-        });
-      }
-    }, SCENE_POLL_INTERVAL_MS);
-
     return () => {
       cancelled = true;
       stopWatchers();
@@ -1281,10 +1389,9 @@ export function useProctoring(options: UseProctoringOptions) {
     hasAnyOverlayOpen,
     locationEpoch,
     recordLocationViolationStrike,
-    videoRef,
   ]);
 
-  // 6. Fullscreen & Browser Lockdown with 2.5s Startup Grace Period
+  // 5. Fullscreen & Browser Lockdown with 2.5s Startup Grace Period
   React.useEffect(() => {
     if (!enabled) return;
 
@@ -1512,7 +1619,7 @@ export function useProctoring(options: UseProctoringOptions) {
     modelStatus,
     fallbackNotices,
     gazeTelemetry,
-    micLevel,
+    subscribeMicLevel,
     micStatus,
     micWarning,
     audioCalibrating,
@@ -1541,5 +1648,6 @@ export function useProctoring(options: UseProctoringOptions) {
     dismissBrowserOverlay,
     retryLocationPermission,
     reEnableMicrophone,
+    shutdownAllResources,
   };
 }

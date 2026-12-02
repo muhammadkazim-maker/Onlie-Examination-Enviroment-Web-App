@@ -28,7 +28,6 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Progress } from "@/components/ui/progress";
 import { useLiveKitPublisher } from "@/hooks/use-livekit-publisher";
 import { useProctoring } from "@/hooks/use-proctoring";
 import {
@@ -60,7 +59,349 @@ interface SecureExamRoomProps {
   fullscreenSupported: boolean;
 }
 
+interface LocalExamBackup {
+  answers: Record<string, number>;
+  currentIndex: number;
+  markedForReview: string[];
+  remainingSec: number;
+  updatedAt: number;
+}
+
 const OPTION_LETTERS = ["A", "B", "C", "D", "E", "F"];
+
+function readLocalBackup(key: string): LocalExamBackup | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LocalExamBackup>;
+    if (!parsed || typeof parsed !== "object") return null;
+    return {
+      answers:
+        parsed.answers && typeof parsed.answers === "object"
+          ? parsed.answers
+          : {},
+      currentIndex:
+        typeof parsed.currentIndex === "number" && parsed.currentIndex >= 0
+          ? parsed.currentIndex
+          : 0,
+      markedForReview: Array.isArray(parsed.markedForReview)
+        ? parsed.markedForReview.filter((x): x is string => typeof x === "string")
+        : [],
+      remainingSec:
+        typeof parsed.remainingSec === "number" && parsed.remainingSec >= 0
+          ? parsed.remainingSec
+          : -1,
+      updatedAt:
+        typeof parsed.updatedAt === "number" ? parsed.updatedAt : Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalBackup(key: string, payload: LocalExamBackup): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(key, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota or private-browsing restrictions
+  }
+}
+
+function clearLocalBackup(key: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+/**
+ * Updates live audio level bar & pulse dot directly in the DOM so audio telemetry
+ * never causes parent React component re-renders.
+ */
+const HeaderMicStatusDot = React.memo(function HeaderMicStatusDot({
+  subscribeMicLevel,
+  active,
+}: {
+  subscribeMicLevel: (cb: (level: number) => void) => () => void;
+  active: boolean;
+}) {
+  const dotRef = React.useRef<HTMLSpanElement | null>(null);
+
+  React.useEffect(() => {
+    if (!active) return;
+    return subscribeMicLevel((level) => {
+      const el = dotRef.current;
+      if (!el) return;
+      if (level > 15) {
+        el.classList.add("animate-ping", "bg-emerald-300");
+        el.classList.remove("bg-emerald-400");
+      } else {
+        el.classList.remove("animate-ping", "bg-emerald-300");
+        el.classList.add("bg-emerald-400");
+      }
+    });
+  }, [active, subscribeMicLevel]);
+
+  return (
+    <span
+      ref={dotRef}
+      className={`h-2 w-2 rounded-full ${active ? "bg-emerald-400" : "bg-red-400"}`}
+    />
+  );
+});
+
+const HeaderMicLevelBar = React.memo(function HeaderMicLevelBar({
+  subscribeMicLevel,
+}: {
+  subscribeMicLevel: (cb: (level: number) => void) => () => void;
+}) {
+  const barRef = React.useRef<HTMLSpanElement | null>(null);
+
+  React.useEffect(() => {
+    return subscribeMicLevel((level) => {
+      if (barRef.current) {
+        barRef.current.style.width = `${Math.min(100, Math.max(0, level))}%`;
+      }
+    });
+  }, [subscribeMicLevel]);
+
+  return (
+    <span
+      aria-hidden="true"
+      className="hidden h-1.5 w-6 overflow-hidden rounded-full bg-emerald-950/30 sm:inline-block"
+    >
+      <span
+        ref={barRef}
+        className="block h-full rounded-full bg-emerald-400 transition-[width] duration-100"
+        style={{ width: "0%" }}
+      />
+    </span>
+  );
+});
+
+const SidebarMicMeter = React.memo(function SidebarMicMeter({
+  subscribeMicLevel,
+}: {
+  subscribeMicLevel: (cb: (level: number) => void) => () => void;
+}) {
+  const labelRef = React.useRef<HTMLSpanElement | null>(null);
+  const fillRef = React.useRef<HTMLDivElement | null>(null);
+
+  React.useEffect(() => {
+    return subscribeMicLevel((level) => {
+      const clamped = Math.min(100, Math.max(0, level));
+      if (labelRef.current) {
+        labelRef.current.textContent = `${clamped}%`;
+      }
+      if (fillRef.current) {
+        fillRef.current.style.width = `${clamped}%`;
+      }
+    });
+  }, [subscribeMicLevel]);
+
+  return (
+    <div className="space-y-1.5 rounded-xl bg-slate-50 p-2.5 dark:bg-slate-950">
+      <div className="flex items-center justify-between text-slate-500">
+        <span className="flex items-center gap-1.5">
+          <Mic className="h-3.5 w-3.5 text-emerald-500" />
+          Always-On Mic VAD
+        </span>
+        <span ref={labelRef} className="font-mono">
+          0%
+        </span>
+      </div>
+      <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+        <div
+          ref={fillRef}
+          className="h-full rounded-full bg-emerald-500 transition-[width] duration-100"
+          style={{ width: "0%" }}
+        />
+      </div>
+    </div>
+  );
+});
+
+interface QuestionCardPanelProps {
+  question: ExamQuestion;
+  questionIndex: number;
+  totalQuestions: number;
+  optionOrder: number[];
+  selectedOptionIndex: number | undefined;
+  isMarkedForReview: boolean;
+  onSelectOption: (questionId: string, originalOptionIndex: number) => void;
+  onToggleMarkReview: (questionId: string) => void;
+}
+
+const QuestionCardPanel = React.memo(function QuestionCardPanel({
+  question,
+  questionIndex,
+  totalQuestions,
+  optionOrder,
+  selectedOptionIndex,
+  isMarkedForReview,
+  onSelectOption,
+  onToggleMarkReview,
+}: QuestionCardPanelProps) {
+  return (
+    <Card className="flex-1 transition-all duration-200 ease-out">
+      <CardHeader className="flex flex-row items-center justify-between gap-2 border-b border-slate-100 pb-4 dark:border-slate-800">
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant="default">
+            Question {questionIndex + 1} of {totalQuestions}
+          </Badge>
+          {isMarkedForReview && (
+            <Badge variant="warning">
+              <Flag className="h-3 w-3" />
+              Marked for Review
+            </Badge>
+          )}
+        </div>
+
+        <Button
+          type="button"
+          size="sm"
+          className="min-h-[44px] transition-all duration-200 ease-out"
+          variant={isMarkedForReview ? "secondary" : "outline"}
+          onClick={() => onToggleMarkReview(question.id)}
+        >
+          <Bookmark className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">
+            {isMarkedForReview ? "Unmark Review" : "Mark for Review"}
+          </span>
+        </Button>
+      </CardHeader>
+
+      <CardContent className="space-y-5 pt-6 transition-all duration-200 ease-out">
+        <p className="text-base font-medium leading-relaxed text-slate-900 dark:text-slate-100 sm:text-lg">
+          {question.text}
+        </p>
+
+        <div className="space-y-3">
+          {optionOrder.map((originalIdx, displayIdx) => {
+            const optionText = question.options[originalIdx];
+            if (optionText === undefined) return null;
+            const selected = selectedOptionIndex === originalIdx;
+
+            return (
+              <button
+                key={originalIdx}
+                type="button"
+                onClick={() => onSelectOption(question.id, originalIdx)}
+                className={`flex min-h-[44px] w-full items-center gap-3.5 rounded-2xl border p-4 text-left transition-all duration-200 ease-out active:scale-[0.99] cursor-pointer ${
+                  selected
+                    ? "border-indigo-600 bg-indigo-50/90 text-indigo-950 shadow-xs ring-1 ring-indigo-600 dark:border-indigo-400 dark:bg-indigo-950/60 dark:text-indigo-100"
+                    : "border-slate-200 bg-white text-slate-800 hover:border-indigo-300 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-slate-700"
+                }`}
+              >
+                <span
+                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-xs font-bold transition-colors duration-200 ${
+                    selected
+                      ? "bg-indigo-600 text-white"
+                      : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                  }`}
+                >
+                  {OPTION_LETTERS[displayIdx] ?? displayIdx + 1}
+                </span>
+                <span className="text-sm font-medium leading-snug sm:text-base">
+                  {optionText}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </CardContent>
+    </Card>
+  );
+});
+
+interface QuestionPaletteCardProps {
+  questions: ExamQuestion[];
+  answers: Record<string, number>;
+  markedForReview: string[];
+  currentIndex: number;
+  submitting: boolean;
+  onSelectIndex: (idx: number) => void;
+  onRequestSubmit: () => void;
+}
+
+const QuestionPaletteCard = React.memo(function QuestionPaletteCard({
+  questions,
+  answers,
+  markedForReview,
+  currentIndex,
+  submitting,
+  onSelectIndex,
+  onRequestSubmit,
+}: QuestionPaletteCardProps) {
+  return (
+    <Card>
+      <CardHeader className="pb-3">
+        <CardTitle className="text-sm">Question Navigation Palette</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="grid grid-cols-5 gap-2">
+          {questions.map((q, idx) => {
+            const isCurrent = idx === currentIndex;
+            const isAnswered = answers[q.id] !== undefined;
+            const isMarked = markedForReview.includes(q.id);
+            return (
+              <button
+                key={q.id}
+                type="button"
+                onClick={() => onSelectIndex(idx)}
+                className={`min-h-[44px] rounded-xl text-xs font-bold transition-all duration-200 ease-out active:scale-95 cursor-pointer ${
+                  isCurrent
+                    ? "bg-indigo-600 text-white ring-2 ring-indigo-300 dark:ring-indigo-700"
+                    : isMarked
+                      ? "border border-amber-300 bg-amber-100 text-amber-800 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-300"
+                      : isAnswered
+                        ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                        : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
+                }`}
+              >
+                {idx + 1}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap gap-3 text-[11px] text-slate-500 dark:text-slate-400">
+          <span className="flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-xs bg-emerald-400" />
+            Answered
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-xs bg-amber-400" />
+            Review
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-xs bg-slate-300 dark:bg-slate-700" />
+            Unanswered
+          </span>
+        </div>
+
+        <Button
+          type="button"
+          variant="success"
+          className="min-h-[44px] w-full transition-all duration-200 ease-out"
+          disabled={submitting}
+          onClick={onRequestSubmit}
+        >
+          {submitting ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : (
+            <Send className="h-4 w-4" />
+          )}
+          Submit Final Exam
+        </Button>
+      </CardContent>
+    </Card>
+  );
+});
 
 export function SecureExamRoom({
   exam,
@@ -75,18 +416,37 @@ export function SecureExamRoom({
   const router = useRouter();
   const videoRef = React.useRef<HTMLVideoElement | null>(null);
   const submitLockRef = React.useRef(false);
+  const shutdownProctoringRef = React.useRef<(() => void) | null>(null);
+
+  const backupKey = `sentelexam_backup_${exam.id}_${student.uid}`;
+
+  // Hydrate initial state merging localStorage recovery backup cleanly
+  const [initialLocalBackup] = React.useState<LocalExamBackup | null>(() =>
+    readLocalBackup(backupKey)
+  );
 
   const [attempt, setAttempt] = React.useState<ExamAttempt>(initialAttempt);
-  const [answers, setAnswers] = React.useState<Record<string, number>>(
-    initialAttempt.answers ?? {}
-  );
-  const [markedForReview, setMarkedForReview] = React.useState<string[]>(
-    initialAttempt.markedForReview ?? []
-  );
-  const [currentIndex, setCurrentIndex] = React.useState<number>(
-    initialAttempt.currentQuestionIndex ?? 0
-  );
+  const [answers, setAnswers] = React.useState<Record<string, number>>(() => ({
+    ...(initialAttempt.answers ?? {}),
+    ...(initialLocalBackup?.answers ?? {}),
+  }));
+  const [markedForReview, setMarkedForReview] = React.useState<string[]>(() => {
+    const merged = new Set<string>([
+      ...(initialAttempt.markedForReview ?? []),
+      ...(initialLocalBackup?.markedForReview ?? []),
+    ]);
+    return Array.from(merged);
+  });
+  const [currentIndex, setCurrentIndex] = React.useState<number>(() => {
+    const candidate =
+      initialLocalBackup && Object.keys(initialLocalBackup.answers).length > 0
+        ? initialLocalBackup.currentIndex
+        : (initialAttempt.currentQuestionIndex ?? 0);
+    return Math.max(0, Math.min(Math.max(0, exam.questions.length - 1), candidate));
+  });
+
   const [mobilePaletteOpen, setMobilePaletteOpen] = React.useState(false);
+  const [confirmSubmitOpen, setConfirmSubmitOpen] = React.useState(false);
   const [submitting, setSubmitting] = React.useState(false);
   const [submitError, setSubmitError] = React.useState<string | null>(null);
   const [finalResult, setFinalResult] = React.useState<{
@@ -106,9 +466,41 @@ export function SecureExamRoom({
   } | null>(null);
 
   const answersRef = React.useRef(answers);
+  const currentIndexRef = React.useRef(currentIndex);
+  const markedForReviewRef = React.useRef(markedForReview);
+  const remainingSecRef = React.useRef(0);
+
   React.useEffect(() => {
     answersRef.current = answers;
   }, [answers]);
+  React.useEffect(() => {
+    currentIndexRef.current = currentIndex;
+  }, [currentIndex]);
+  React.useEffect(() => {
+    markedForReviewRef.current = markedForReview;
+  }, [markedForReview]);
+
+  // Sync any offline/reload-recovered answers to Firestore right away
+  React.useEffect(() => {
+    if (
+      initialLocalBackup &&
+      Object.keys(initialLocalBackup.answers).length > 0
+    ) {
+      void syncAttemptProgress(initialAttempt.id, {
+        answers: {
+          ...(initialAttempt.answers ?? {}),
+          ...initialLocalBackup.answers,
+        },
+        markedForReview: Array.from(
+          new Set([
+            ...(initialAttempt.markedForReview ?? []),
+            ...initialLocalBackup.markedForReview,
+          ])
+        ),
+        currentQuestionIndex: currentIndexRef.current,
+      }).catch(() => {});
+    }
+  }, [initialAttempt.answers, initialAttempt.id, initialAttempt.markedForReview, initialLocalBackup]);
 
   // Build ordered question list respecting per-attempt shuffle order
   const orderedQuestions = React.useMemo<ExamQuestion[]>(() => {
@@ -136,9 +528,16 @@ export function SecureExamRoom({
     }
   }, [stream]);
 
-  // Stop media tracks, close AudioContext cleanly when finished, and exit fullscreen
+  // Stop media tracks, AudioContext, proctoring loops, and exit fullscreen
   const cleanupHardware = React.useCallback(() => {
-    stream.getTracks().forEach((t) => t.stop());
+    shutdownProctoringRef.current?.();
+    stream.getTracks().forEach((t) => {
+      try {
+        t.stop();
+      } catch {
+        // Ignore stop errors
+      }
+    });
     if (audioContext && audioContext.state !== "closed") {
       audioContext.close().catch(() => {});
     }
@@ -147,9 +546,23 @@ export function SecureExamRoom({
     }
   }, [audioContext, stream]);
 
+  // Ensure hardware turns off immediately on real page unload / StrictMode-safe unmount
+  const hardwareUnmountTimerRef = React.useRef<number | null>(null);
   React.useEffect(() => {
+    if (hardwareUnmountTimerRef.current !== null) {
+      window.clearTimeout(hardwareUnmountTimerRef.current);
+      hardwareUnmountTimerRef.current = null;
+    }
+
+    const onPageHide = () => cleanupHardware();
+    window.addEventListener("pagehide", onPageHide);
+
     return () => {
-      cleanupHardware();
+      window.removeEventListener("pagehide", onPageHide);
+      hardwareUnmountTimerRef.current = window.setTimeout(() => {
+        hardwareUnmountTimerRef.current = null;
+        cleanupHardware();
+      }, 80);
     };
   }, [cleanupHardware]);
 
@@ -171,6 +584,7 @@ export function SecureExamRoom({
     ) => {
       if (submitLockRef.current) return;
       submitLockRef.current = true;
+      setConfirmSubmitOpen(false);
       setSubmitting(true);
       setSubmitError(null);
 
@@ -188,6 +602,7 @@ export function SecureExamRoom({
           locationStrikes: extra?.locationStrikes,
           violationLog: extra?.violationLog,
         });
+        clearLocalBackup(backupKey);
         cleanupHardware();
         setFinalResult({
           status,
@@ -211,7 +626,7 @@ export function SecureExamRoom({
             ? err.message
             : "Could not submit exam to Firestore. Please retry.";
         if (isAttemptTerminated(status)) {
-          // Lock & transition to result even if network write hit an error so student cannot continue cheating
+          clearLocalBackup(backupKey);
           cleanupHardware();
           const totalQ = exam.questions.length;
           let correct = 0;
@@ -242,10 +657,10 @@ export function SecureExamRoom({
         setSubmitting(false);
       }
     },
-    [attempt.id, cleanupHardware, exam]
+    [attempt.id, backupKey, cleanupHardware, exam]
   );
 
-  // Subscribe to remote teacher commands (warnings, force-submit/termination) & live strike sync
+  // Subscribe to remote teacher commands & live strike sync
   React.useEffect(() => {
     const unsub = subscribeAttempt(attempt.id, (liveAttempt) => {
       if (!liveAttempt) return;
@@ -256,6 +671,7 @@ export function SecureExamRoom({
         !submitLockRef.current
       ) {
         submitLockRef.current = true;
+        clearLocalBackup(backupKey);
         cleanupHardware();
         setFinalResult({
           status: liveAttempt.status,
@@ -277,9 +693,9 @@ export function SecureExamRoom({
       }
     });
     return () => unsub();
-  }, [attempt.id, cleanupHardware, exam.questions.length]);
+  }, [attempt.id, backupKey, cleanupHardware, exam.questions.length]);
 
-  // Countdown Timer
+  // Countdown Timer + continuous localStorage time backup
   const [fallbackStartMs] = React.useState(() => Date.now());
   const startedAtMs = React.useMemo(() => {
     const parsed = toEpochMs(attempt.startedAt);
@@ -288,37 +704,61 @@ export function SecureExamRoom({
 
   const [remainingSec, setRemainingSec] = React.useState<number>(() => {
     const endMs = startedAtMs + exam.durationMinutes * 60_000;
-    return Math.max(0, Math.floor((endMs - Date.now()) / 1000));
+    const serverLeft = Math.max(0, Math.floor((endMs - Date.now()) / 1000));
+    if (
+      initialLocalBackup &&
+      initialLocalBackup.remainingSec > 0 &&
+      initialLocalBackup.remainingSec < serverLeft
+    ) {
+      return initialLocalBackup.remainingSec;
+    }
+    return serverLeft;
   });
 
   React.useEffect(() => {
     if (finalResult) return;
     const endMs = startedAtMs + exam.durationMinutes * 60_000;
+    const initialLeft = Math.max(0, Math.floor((endMs - Date.now()) / 1000));
+    remainingSecRef.current =
+      initialLocalBackup &&
+      initialLocalBackup.remainingSec > 0 &&
+      initialLocalBackup.remainingSec < initialLeft
+        ? initialLocalBackup.remainingSec
+        : initialLeft;
+
     const interval = window.setInterval(() => {
       const left = Math.max(0, Math.floor((endMs - Date.now()) / 1000));
+      remainingSecRef.current = left;
       setRemainingSec(left);
+      writeLocalBackup(backupKey, {
+        answers: answersRef.current,
+        currentIndex: currentIndexRef.current,
+        markedForReview: markedForReviewRef.current,
+        remainingSec: left,
+        updatedAt: Date.now(),
+      });
       if (left === 0) {
         window.clearInterval(interval);
-        handleFinishExam("submitted", "Exam duration expired (auto-submitted).");
+        void handleFinishExam("submitted", "Exam duration expired (auto-submitted).");
       }
     }, 1000);
     return () => window.clearInterval(interval);
-  }, [exam.durationMinutes, finalResult, handleFinishExam, startedAtMs]);
+  }, [backupKey, exam.durationMinutes, finalResult, handleFinishExam, initialLocalBackup, startedAtMs]);
 
-  // Heartbeat every 15s for War Room live status
+  // Heartbeat every 15s using ref so question navigation never resets interval
   React.useEffect(() => {
     if (finalResult) return;
     const timer = window.setInterval(() => {
       syncAttemptProgress(attempt.id, {
-        currentQuestionIndex: currentIndex,
+        currentQuestionIndex: currentIndexRef.current,
       }).catch(() => {});
     }, 15_000);
     return () => window.clearInterval(timer);
-  }, [attempt.id, currentIndex, finalResult]);
+  }, [attempt.id, finalResult]);
 
   const effectiveMaxStrikes = exam.maxStrikes > 0 ? exam.maxStrikes : 3;
 
-  // AI Proctoring Hook (Step 1: Face, Step 2: Audio/Mic, Step 3: Device & Dual Location Lock)
+  // Unified AI Proctoring Hook (zero per-frame re-renders + unified scheduler)
   const proctoring = useProctoring({
     enabled: !finalResult,
     examId: exam.id,
@@ -356,6 +796,10 @@ export function SecureExamRoom({
     },
   });
 
+  React.useEffect(() => {
+    shutdownProctoringRef.current = proctoring.shutdownAllResources;
+  }, [proctoring.shutdownAllResources]);
+
   // LiveKit WebRTC Stream Publisher
   const livekit = useLiveKitPublisher({
     enabled: !finalResult,
@@ -366,33 +810,87 @@ export function SecureExamRoom({
     stream,
   });
 
-  const handleSelectOption = (questionId: string, originalOptionIndex: number) => {
-    const nextAnswers = { ...answers, [questionId]: originalOptionIndex };
-    setAnswers(nextAnswers);
-    syncAttemptProgress(attempt.id, {
-      answers: nextAnswers,
-      currentQuestionIndex: currentIndex,
-    }).catch((err) => console.warn("Auto-save failed:", err));
-  };
+  const persistLocalSnapshot = React.useCallback(
+    (
+      nextAnswers: Record<string, number>,
+      nextIdx: number,
+      nextMarked: string[],
+      secLeft: number
+    ) => {
+      writeLocalBackup(backupKey, {
+        answers: nextAnswers,
+        currentIndex: nextIdx,
+        markedForReview: nextMarked,
+        remainingSec: secLeft,
+        updatedAt: Date.now(),
+      });
+    },
+    [backupKey]
+  );
 
-  const handleToggleMarkReview = (questionId: string) => {
-    const nextMarked = markedForReview.includes(questionId)
-      ? markedForReview.filter((id) => id !== questionId)
-      : [...markedForReview, questionId];
-    setMarkedForReview(nextMarked);
-    syncAttemptProgress(attempt.id, { markedForReview: nextMarked }).catch(
-      () => {}
-    );
-  };
+  const handleSelectOption = React.useCallback(
+    (questionId: string, originalOptionIndex: number) => {
+      setAnswers((prev) => {
+        const nextAnswers = { ...prev, [questionId]: originalOptionIndex };
+        persistLocalSnapshot(
+          nextAnswers,
+          currentIndexRef.current,
+          markedForReviewRef.current,
+          remainingSecRef.current
+        );
+        syncAttemptProgress(attempt.id, {
+          answers: nextAnswers,
+          currentQuestionIndex: currentIndexRef.current,
+        }).catch((err) => console.warn("Auto-save failed:", err));
+        return nextAnswers;
+      });
+    },
+    [attempt.id, persistLocalSnapshot]
+  );
 
-  const goToQuestion = (idx: number) => {
-    const clamped = Math.max(0, Math.min(orderedQuestions.length - 1, idx));
-    setCurrentIndex(clamped);
+  const handleToggleMarkReview = React.useCallback(
+    (questionId: string) => {
+      setMarkedForReview((prev) => {
+        const nextMarked = prev.includes(questionId)
+          ? prev.filter((id) => id !== questionId)
+          : [...prev, questionId];
+        persistLocalSnapshot(
+          answersRef.current,
+          currentIndexRef.current,
+          nextMarked,
+          remainingSecRef.current
+        );
+        syncAttemptProgress(attempt.id, { markedForReview: nextMarked }).catch(
+          () => {}
+        );
+        return nextMarked;
+      });
+    },
+    [attempt.id, persistLocalSnapshot]
+  );
+
+  const goToQuestion = React.useCallback(
+    (idx: number) => {
+      const clamped = Math.max(0, Math.min(orderedQuestions.length - 1, idx));
+      setCurrentIndex(clamped);
+      setMobilePaletteOpen(false);
+      persistLocalSnapshot(
+        answersRef.current,
+        clamped,
+        markedForReviewRef.current,
+        remainingSecRef.current
+      );
+      syncAttemptProgress(attempt.id, { currentQuestionIndex: clamped }).catch(
+        () => {}
+      );
+    },
+    [attempt.id, orderedQuestions.length, persistLocalSnapshot]
+  );
+
+  const handleRequestSubmit = React.useCallback(() => {
     setMobilePaletteOpen(false);
-    syncAttemptProgress(attempt.id, { currentQuestionIndex: clamped }).catch(
-      () => {}
-    );
-  };
+    setConfirmSubmitOpen(true);
+  }, []);
 
   if (finalResult) {
     const wasTerminated = isAttemptTerminated(finalResult.status);
@@ -418,7 +916,7 @@ export function SecureExamRoom({
       );
 
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 px-4 py-10 dark:bg-slate-950">
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 px-4 py-10 dark:bg-slate-950 transition-all duration-200 ease-out">
         <Card className="w-full max-w-lg text-center shadow-xl">
           <CardHeader className="space-y-3">
             <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-slate-100 dark:bg-slate-800">
@@ -448,7 +946,8 @@ export function SecureExamRoom({
             {wasTerminated ? (
               <div className="rounded-xl border border-red-300 bg-red-50 p-3.5 text-left text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">
                 <p className="font-bold">
-                  Exam Auto-Terminated After {totalLoggedStrikes}/{effectiveMaxStrikes} Proctoring Violations
+                  Exam Auto-Terminated After {totalLoggedStrikes}/
+                  {effectiveMaxStrikes} Proctoring Violations
                 </p>
                 <p className="mt-1">
                   {finalResult.reason ||
@@ -525,7 +1024,7 @@ export function SecureExamRoom({
 
             <Button
               size="lg"
-              className="w-full"
+              className="min-h-[44px] w-full"
               onClick={() => router.push("/student")}
             >
               Return to Student Portal
@@ -560,10 +1059,10 @@ export function SecureExamRoom({
 
   return (
     <div className="exam-lockdown-surface min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950">
-      {/* Smooth Face Violation Overlay (Strikes 1 & 2, pauses counting until Continue Exam) */}
+      {/* Step 1: Smooth Face Violation Overlay */}
       {proctoring.faceOverlay && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm transition-all duration-200">
-          <Card className="w-full max-w-md border-amber-500/70 bg-slate-900/95 text-white shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm transition-all duration-200 ease-out">
+          <Card className="w-full max-w-md border-amber-500/70 bg-slate-900/95 text-white shadow-2xl transition-all duration-200 ease-out">
             <CardHeader className="text-center space-y-3">
               <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-red-500/20 text-red-400 ring-1 ring-red-500/40">
                 <ShieldAlert className="h-8 w-8" />
@@ -592,7 +1091,7 @@ export function SecureExamRoom({
                 type="button"
                 size="lg"
                 onClick={proctoring.continueFromFaceViolation}
-                className="w-full bg-indigo-600 text-white hover:bg-indigo-500"
+                className="min-h-[44px] w-full bg-indigo-600 text-white hover:bg-indigo-500 transition-all duration-200"
               >
                 <Eye className="h-4 w-4" />
                 Continue Exam
@@ -602,10 +1101,10 @@ export function SecureExamRoom({
         </div>
       )}
 
-      {/* Smooth Audio Violation Overlay (Strikes 1 & 2, pauses counting until Continue Exam) */}
+      {/* Step 2: Smooth Audio Violation Overlay */}
       {!proctoring.faceOverlay && proctoring.audioOverlay && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm transition-all duration-200">
-          <Card className="w-full max-w-md border-amber-500/70 bg-slate-900/95 text-white shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm transition-all duration-200 ease-out">
+          <Card className="w-full max-w-md border-amber-500/70 bg-slate-900/95 text-white shadow-2xl transition-all duration-200 ease-out">
             <CardHeader className="text-center space-y-3">
               <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-red-500/20 text-red-400 ring-1 ring-red-500/40">
                 <Mic className="h-8 w-8" />
@@ -634,7 +1133,7 @@ export function SecureExamRoom({
                 type="button"
                 size="lg"
                 onClick={proctoring.continueFromAudioViolation}
-                className="w-full bg-indigo-600 text-white hover:bg-indigo-500"
+                className="min-h-[44px] w-full bg-indigo-600 text-white hover:bg-indigo-500 transition-all duration-200"
               >
                 <Mic className="h-4 w-4" />
                 Continue Exam
@@ -644,136 +1143,184 @@ export function SecureExamRoom({
         </div>
       )}
 
-      {/* Step 3 Feature A: Prohibited Device Overlay (Strikes 1 & 2, pauses counting until Continue Exam) */}
+      {/* Step 3 Feature A: Prohibited Device Overlay */}
       {!proctoring.faceOverlay &&
         !proctoring.audioOverlay &&
         proctoring.deviceOverlay && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm transition-all duration-200">
-          <Card className="w-full max-w-md border-amber-500/70 bg-slate-900/95 text-white shadow-2xl">
-            <CardHeader className="text-center space-y-3">
-              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-red-500/20 text-red-400 ring-1 ring-red-500/40">
-                <Smartphone className="h-8 w-8" />
-              </div>
-              <Badge variant="destructive" className="mx-auto px-3 py-1">
-                Device Violation {proctoring.deviceOverlay.strikeNumber} of{" "}
-                {proctoring.deviceOverlay.maxStrikes}
-              </Badge>
-              <CardTitle className="text-xl text-white">
-                {proctoring.deviceOverlay.title}
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4 text-center">
-              <p className="text-sm leading-relaxed text-slate-200">
-                {proctoring.deviceOverlay.message}
-              </p>
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm transition-all duration-200 ease-out">
+            <Card className="w-full max-w-md border-amber-500/70 bg-slate-900/95 text-white shadow-2xl transition-all duration-200 ease-out">
+              <CardHeader className="text-center space-y-3">
+                <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-red-500/20 text-red-400 ring-1 ring-red-500/40">
+                  <Smartphone className="h-8 w-8" />
+                </div>
+                <Badge variant="destructive" className="mx-auto px-3 py-1">
+                  Device Violation {proctoring.deviceOverlay.strikeNumber} of{" "}
+                  {proctoring.deviceOverlay.maxStrikes}
+                </Badge>
+                <CardTitle className="text-xl text-white">
+                  {proctoring.deviceOverlay.title}
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-4 text-center">
+                <p className="text-sm leading-relaxed text-slate-200">
+                  {proctoring.deviceOverlay.message}
+                </p>
 
-              <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3 text-xs text-slate-300">
-                Detected:{" "}
-                <span className="font-semibold text-amber-300">
-                  {proctoring.deviceOverlay.detail}
-                </span>
-              </div>
+                <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3 text-xs text-slate-300">
+                  Detected:{" "}
+                  <span className="font-semibold text-amber-300">
+                    {proctoring.deviceOverlay.detail}
+                  </span>
+                </div>
 
-              <Button
-                type="button"
-                size="lg"
-                onClick={proctoring.continueFromDeviceViolation}
-                className="w-full bg-indigo-600 text-white hover:bg-indigo-500"
-              >
-                <Smartphone className="h-4 w-4" />
-                Continue Exam
-              </Button>
-            </CardContent>
-          </Card>
-        </div>
-      )}
+                <Button
+                  type="button"
+                  size="lg"
+                  onClick={proctoring.continueFromDeviceViolation}
+                  className="min-h-[44px] w-full bg-indigo-600 text-white hover:bg-indigo-500 transition-all duration-200"
+                >
+                  <Smartphone className="h-4 w-4" />
+                  Continue Exam
+                </Button>
+              </CardContent>
+            </Card>
+          </div>
+        )}
 
-      {/* Step 3 Feature B: Dual Location / Environment Lock Overlay (Strikes 1 & 2) */}
+      {/* Step 3 Feature B: Dual Location / Environment Lock Overlay */}
       {!proctoring.faceOverlay &&
         !proctoring.audioOverlay &&
         !proctoring.deviceOverlay &&
         proctoring.locationOverlay && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm transition-all duration-200">
-          <Card className="w-full max-w-md border-amber-500/70 bg-slate-900/95 text-white shadow-2xl">
-            <CardHeader className="text-center space-y-3">
-              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-red-500/20 text-red-400 ring-1 ring-red-500/40">
-                <MapPin className="h-8 w-8" />
-              </div>
-              <Badge variant="destructive" className="mx-auto px-3 py-1">
-                Location Violation {proctoring.locationOverlay.strikeNumber} of{" "}
-                {proctoring.locationOverlay.maxStrikes}
-              </Badge>
-              <CardTitle className="text-xl text-white">
-                {proctoring.locationOverlay.title}
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4 text-center">
-              <p className="text-sm leading-relaxed text-slate-200">
-                {proctoring.locationOverlay.message}
-              </p>
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm transition-all duration-200 ease-out">
+            <Card className="w-full max-w-md border-amber-500/70 bg-slate-900/95 text-white shadow-2xl transition-all duration-200 ease-out">
+              <CardHeader className="text-center space-y-3">
+                <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-red-500/20 text-red-400 ring-1 ring-red-500/40">
+                  <MapPin className="h-8 w-8" />
+                </div>
+                <Badge variant="destructive" className="mx-auto px-3 py-1">
+                  Location Violation {proctoring.locationOverlay.strikeNumber}{" "}
+                  of {proctoring.locationOverlay.maxStrikes}
+                </Badge>
+                <CardTitle className="text-xl text-white">
+                  {proctoring.locationOverlay.title}
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-4 text-center">
+                <p className="text-sm leading-relaxed text-slate-200">
+                  {proctoring.locationOverlay.message}
+                </p>
 
-              <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3 text-xs text-slate-300">
-                Detail:{" "}
-                <span className="font-semibold text-amber-300">
-                  {proctoring.locationOverlay.detail}
-                </span>
-              </div>
+                <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3 text-xs text-slate-300">
+                  Detail:{" "}
+                  <span className="font-semibold text-amber-300">
+                    {proctoring.locationOverlay.detail}
+                  </span>
+                </div>
 
-              <Button
-                type="button"
-                size="lg"
-                onClick={proctoring.continueFromLocationViolation}
-                className="w-full bg-indigo-600 text-white hover:bg-indigo-500"
-              >
-                <MapPin className="h-4 w-4" />
-                Continue Exam
-              </Button>
-            </CardContent>
-          </Card>
-        </div>
-      )}
+                <Button
+                  type="button"
+                  size="lg"
+                  onClick={proctoring.continueFromLocationViolation}
+                  className="min-h-[44px] w-full bg-indigo-600 text-white hover:bg-indigo-500 transition-all duration-200"
+                >
+                  <MapPin className="h-4 w-4" />
+                  Continue Exam
+                </Button>
+              </CardContent>
+            </Card>
+          </div>
+        )}
 
-      {/* Separate Browser / Fullscreen Overlay (never increments AI Strike counters) */}
+      {/* Browser / Fullscreen Alert Overlay */}
       {!proctoring.faceOverlay &&
         !proctoring.audioOverlay &&
         !proctoring.deviceOverlay &&
         !proctoring.locationOverlay &&
         proctoring.browserOverlay && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm transition-all duration-200">
-          <Card className="w-full max-w-md border-indigo-500/60 bg-slate-900/95 text-white shadow-2xl">
-            <CardHeader className="text-center space-y-3">
-              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-500/20 text-amber-400">
-                <AlertTriangle className="h-8 w-8" />
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm transition-all duration-200 ease-out">
+            <Card className="w-full max-w-md border-indigo-500/60 bg-slate-900/95 text-white shadow-2xl transition-all duration-200 ease-out">
+              <CardHeader className="text-center space-y-3">
+                <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-500/20 text-amber-400">
+                  <AlertTriangle className="h-8 w-8" />
+                </div>
+                <Badge variant="warning" className="mx-auto">
+                  Environment Alert
+                </Badge>
+                <CardTitle className="text-xl text-white">
+                  {proctoring.browserOverlay.title}
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-4 text-center">
+                <p className="text-sm leading-relaxed text-slate-300">
+                  {proctoring.browserOverlay.message}
+                </p>
+                <Button
+                  type="button"
+                  size="lg"
+                  onClick={proctoring.dismissBrowserOverlay}
+                  className="min-h-[44px] w-full bg-indigo-600 text-white hover:bg-indigo-500 transition-all duration-200"
+                >
+                  {proctoring.browserOverlay.requiresFullscreenRestore ? (
+                    <>
+                      <Maximize2 className="h-4 w-4" />
+                      Re-enter Fullscreen &amp; Continue
+                    </>
+                  ) : (
+                    <>
+                      <Eye className="h-4 w-4" />
+                      Continue Exam
+                    </>
+                  )}
+                </Button>
+              </CardContent>
+            </Card>
+          </div>
+        )}
+
+      {/* Non-blocking In-App Submit Confirmation Modal (avoids window.confirm fullscreen exit) */}
+      {confirmSubmitOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm transition-all duration-200 ease-out">
+          <Card className="w-full max-w-md border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900 transition-all duration-200 ease-out">
+            <CardHeader className="text-center space-y-2">
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-600 dark:bg-emerald-950 dark:text-emerald-400">
+                <Send className="h-6 w-6" />
               </div>
-              <Badge variant="warning" className="mx-auto">
-                Environment Alert
-              </Badge>
-              <CardTitle className="text-xl text-white">
-                {proctoring.browserOverlay.title}
-              </CardTitle>
+              <CardTitle className="text-xl">Submit Final Exam?</CardTitle>
             </CardHeader>
             <CardContent className="space-y-4 text-center">
-              <p className="text-sm leading-relaxed text-slate-300">
-                {proctoring.browserOverlay.message}
+              <p className="text-sm text-slate-600 dark:text-slate-300">
+                You have answered{" "}
+                <span className="font-bold text-slate-900 dark:text-white">
+                  {answeredCount} of {orderedQuestions.length}
+                </span>{" "}
+                questions. Once submitted, your answers are final and camera/mic monitoring stops immediately.
               </p>
-              <Button
-                type="button"
-                size="lg"
-                onClick={proctoring.dismissBrowserOverlay}
-                className="w-full bg-indigo-600 text-white hover:bg-indigo-500"
-              >
-                {proctoring.browserOverlay.requiresFullscreenRestore ? (
-                  <>
-                    <Maximize2 className="h-4 w-4" />
-                    Re-enter Fullscreen &amp; Continue
-                  </>
-                ) : (
-                  <>
-                    <Eye className="h-4 w-4" />
-                    Continue Exam
-                  </>
-                )}
-              </Button>
+              <div className="flex flex-col gap-2.5 sm:flex-row">
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="min-h-[44px] flex-1"
+                  disabled={submitting}
+                  onClick={() => setConfirmSubmitOpen(false)}
+                >
+                  Continue Answering
+                </Button>
+                <Button
+                  type="button"
+                  variant="success"
+                  className="min-h-[44px] flex-1"
+                  disabled={submitting}
+                  onClick={() => void handleFinishExam("submitted")}
+                >
+                  {submitting ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Send className="h-4 w-4" />
+                  )}
+                  Confirm &amp; Submit
+                </Button>
+              </div>
             </CardContent>
           </Card>
         </div>
@@ -791,7 +1338,8 @@ export function SecureExamRoom({
               type="button"
               size="sm"
               variant="secondary"
-              onClick={() => dismissTeacherWarning(attempt.id)}
+              className="min-h-[36px]"
+              onClick={() => void dismissTeacherWarning(attempt.id).catch(() => {})}
             >
               Acknowledge
             </Button>
@@ -799,48 +1347,74 @@ export function SecureExamRoom({
         </div>
       )}
 
-      {/* Compact Sticky Exam & Proctoring Top Bar */}
+      {/* Mobile-First Sticky Exam & Proctoring Header */}
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/95">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-3 py-2.5 sm:px-6">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="relative h-10 w-13 shrink-0 overflow-hidden rounded-lg border border-slate-300 bg-slate-950 sm:h-11 sm:w-14 dark:border-slate-700">
-              <video
-                ref={videoRef}
-                autoPlay
-                playsInline
-                muted
-                className="h-full w-full -scale-x-100 object-cover"
-              />
-              <span
-                className={`absolute right-1 top-1 h-2 w-2 rounded-full ${
-                  proctoring.gazeTelemetry.status === "ok"
-                    ? "bg-emerald-400"
-                    : "bg-red-500 animate-ping"
-                }`}
-              />
-            </div>
-            <div className="min-w-0">
-              <p className="truncate text-xs font-bold text-slate-900 dark:text-white sm:text-sm">
-                {exam.title}
-              </p>
-              <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-                <span className="inline-flex items-center gap-1">
-                  <Lock className="h-3 w-3 text-indigo-500" />
-                  Exam Session
-                </span>
-                {proctoring.modelsLoading && (
-                  <span className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400">
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                    <span className="hidden sm:inline">
-                      {proctoring.modelStatus}
-                    </span>
-                  </span>
-                )}
+        <div className="mx-auto flex max-w-7xl flex-col gap-2 px-3 py-2 sm:px-6 sm:py-2.5 md:flex-row md:items-center md:justify-between">
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="relative h-10 w-13 shrink-0 overflow-hidden rounded-lg border border-slate-300 bg-slate-950 sm:h-11 sm:w-14 dark:border-slate-700">
+                <video
+                  ref={videoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className="h-full w-full -scale-x-100 object-cover"
+                />
+                <span
+                  className={`absolute right-1 top-1 h-2 w-2 rounded-full ${
+                    proctoring.gazeTelemetry.status === "ok"
+                      ? "bg-emerald-400"
+                      : "bg-red-500 animate-ping"
+                  }`}
+                />
               </div>
+              <div className="min-w-0">
+                <p className="truncate text-xs font-bold text-slate-900 dark:text-white sm:text-sm">
+                  {exam.title}
+                </p>
+                <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                  <span className="inline-flex items-center gap-1">
+                    <Lock className="h-3 w-3 text-indigo-500" />
+                    Exam Session
+                  </span>
+                  {proctoring.modelsLoading && (
+                    <span className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400">
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                      <span className="hidden sm:inline">
+                        {proctoring.modelStatus}
+                      </span>
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Timer + Palette toggle stay pinned & accessible right on mobile top row */}
+            <div className="flex items-center gap-1.5 md:hidden">
+              <div
+                className={`flex items-center gap-1 rounded-xl px-2.5 py-1.5 font-mono text-xs font-bold ${
+                  remainingSec <= 120
+                    ? "bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300"
+                    : "bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100"
+                }`}
+              >
+                <Clock className="h-3.5 w-3.5" />
+                {formatDuration(remainingSec)}
+              </div>
+              <Button
+                type="button"
+                size="icon"
+                variant="outline"
+                className="min-h-[40px] min-w-[40px]"
+                onClick={() => setMobilePaletteOpen(true)}
+                aria-label="Open question palette"
+              >
+                <Grid className="h-4 w-4" />
+              </Button>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2">
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 md:flex-wrap md:justify-end md:overflow-visible md:pb-0">
             <Badge
               variant={
                 proctoring.visionStatus === "error"
@@ -853,7 +1427,7 @@ export function SecureExamRoom({
                         ? "warning"
                         : "success"
               }
-              className="gap-1.5 whitespace-nowrap"
+              className="shrink-0 gap-1.5 whitespace-nowrap"
             >
               {proctoring.visionStatus === "active" && (
                 <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
@@ -869,10 +1443,10 @@ export function SecureExamRoom({
                 </span>
               ) : (
                 <span>
-                  <span className="hidden md:inline">
+                  <span className="hidden lg:inline">
                     AI Proctoring Active |{" "}
                   </span>
-                  Face Strikes: {activeFaceStrikes}/{effectiveMaxStrikes}
+                  Face: {activeFaceStrikes}/{effectiveMaxStrikes}
                 </span>
               )}
             </Badge>
@@ -887,36 +1461,25 @@ export function SecureExamRoom({
                       ? "warning"
                       : "success"
               }
-              className="gap-1.5 whitespace-nowrap"
+              className="shrink-0 gap-1.5 whitespace-nowrap"
             >
-              <span
-                className={`h-2 w-2 rounded-full ${
-                  proctoring.micStatus !== "active"
-                    ? "bg-red-400"
-                    : proctoring.micLevel > 15
-                      ? "bg-emerald-300 animate-ping"
-                      : "bg-emerald-400"
-                }`}
+              <HeaderMicStatusDot
+                subscribeMicLevel={proctoring.subscribeMicLevel}
+                active={proctoring.micStatus === "active"}
               />
               {proctoring.micStatus !== "active" ? (
                 <span>Mic {proctoring.micStatus}</span>
               ) : (
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="hidden md:inline">
+                  <span className="hidden lg:inline">
                     {proctoring.audioCalibrating
                       ? "Mic Calibrating... |"
                       : "Mic Active |"}
                   </span>
-                  Audio Strikes: {activeAudioStrikes}/{effectiveMaxStrikes}
-                  <span
-                    aria-hidden="true"
-                    className="hidden h-1.5 w-6 overflow-hidden rounded-full bg-emerald-950/30 sm:inline-block"
-                  >
-                    <span
-                      className="block h-full rounded-full bg-emerald-400 transition-all duration-100"
-                      style={{ width: `${Math.min(100, proctoring.micLevel)}%` }}
-                    />
-                  </span>
+                  Audio: {activeAudioStrikes}/{effectiveMaxStrikes}
+                  <HeaderMicLevelBar
+                    subscribeMicLevel={proctoring.subscribeMicLevel}
+                  />
                 </span>
               )}
             </Badge>
@@ -933,7 +1496,7 @@ export function SecureExamRoom({
                         ? "warning"
                         : "success"
               }
-              className="gap-1.5 whitespace-nowrap"
+              className="shrink-0 gap-1.5 whitespace-nowrap"
             >
               {proctoring.deviceDetectorStatus === "loading" ? (
                 <Loader2 className="h-3 w-3 animate-spin" />
@@ -941,7 +1504,7 @@ export function SecureExamRoom({
                 <Smartphone className="h-3 w-3" />
               )}
               <span>
-                Device Strikes: {activeDeviceStrikes}/{effectiveMaxStrikes}
+                Device: {activeDeviceStrikes}/{effectiveMaxStrikes}
               </span>
             </Badge>
 
@@ -955,7 +1518,7 @@ export function SecureExamRoom({
                       ? "warning"
                       : "success"
               }
-              className="gap-1.5 whitespace-nowrap"
+              className="shrink-0 gap-1.5 whitespace-nowrap"
             >
               {proctoring.locationStatus === "calibrating" ? (
                 <Loader2 className="h-3 w-3 animate-spin" />
@@ -963,12 +1526,12 @@ export function SecureExamRoom({
                 <MapPin className="h-3 w-3" />
               )}
               <span>
-                Location Strikes: {activeLocationStrikes}/{effectiveMaxStrikes}
+                Location: {activeLocationStrikes}/{effectiveMaxStrikes}
               </span>
             </Badge>
 
             <div
-              className={`flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 font-mono text-xs font-bold sm:px-3 sm:text-sm ${
+              className={`hidden md:flex items-center gap-1.5 rounded-xl px-3 py-1.5 font-mono text-sm font-bold ${
                 remainingSec <= 120
                   ? "bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300"
                   : "bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100"
@@ -977,22 +1540,11 @@ export function SecureExamRoom({
               <Clock className="h-3.5 w-3.5" />
               {formatDuration(remainingSec)}
             </div>
-
-            <Button
-              type="button"
-              size="icon"
-              variant="outline"
-              className="lg:hidden"
-              onClick={() => setMobilePaletteOpen(true)}
-              aria-label="Open question palette"
-            >
-              <Grid className="h-4 w-4" />
-            </Button>
           </div>
         </div>
       </header>
 
-      {/* Non-blocking Live Alert Toast */}
+      {/* Non-blocking Live Alert Toasts */}
       {submitError && (
         <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
           <div className="flex items-center justify-between gap-2 rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
@@ -1014,7 +1566,9 @@ export function SecureExamRoom({
         <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
           <div className="flex items-center gap-2 rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
             <AlertTriangle className="h-4 w-4 shrink-0" />
-            <span>AI Proctoring Model Failed to Load: {proctoring.visionError}</span>
+            <span>
+              AI Proctoring Model Failed to Load: {proctoring.visionError}
+            </span>
           </div>
         </div>
       )}
@@ -1040,7 +1594,7 @@ export function SecureExamRoom({
               size="sm"
               variant="outline"
               onClick={proctoring.retryLocationPermission}
-              className="h-7 px-2.5 text-xs"
+              className="min-h-[36px] px-2.5 text-xs"
             >
               Retry Location Lock
             </Button>
@@ -1059,7 +1613,7 @@ export function SecureExamRoom({
               size="sm"
               variant="destructive"
               onClick={proctoring.reEnableMicrophone}
-              className="h-7 px-2.5 text-xs"
+              className="min-h-[36px] px-2.5 text-xs"
             >
               Re-enable Microphone
             </Button>
@@ -1075,98 +1629,32 @@ export function SecureExamRoom({
         </div>
       )}
 
-      {/* Split Desktop / Thumb-Friendly Mobile Main Area */}
+      {/* Main Responsive Split Grid */}
       <main
-        className={`mx-auto grid w-full max-w-7xl flex-1 grid-cols-1 gap-6 px-3 py-4 sm:px-6 sm:py-6 lg:grid-cols-12 transition-all duration-200 ${
+        className={`mx-auto grid w-full max-w-7xl flex-1 grid-cols-1 gap-6 px-3 py-4 sm:px-6 sm:py-6 lg:grid-cols-12 transition-all duration-200 ease-out ${
           proctoring.isBlurred ? "blur-xl pointer-events-none select-none" : ""
         }`}
       >
-        {/* Question Panel */}
         <section className="flex flex-col justify-between gap-4 lg:col-span-8">
           {currentQuestion && (
-            <Card className="flex-1">
-              <CardHeader className="flex flex-row items-center justify-between gap-2 border-b border-slate-100 pb-4 dark:border-slate-800">
-                <div className="flex items-center gap-2">
-                  <Badge variant="default">
-                    Question {currentIndex + 1} of {orderedQuestions.length}
-                  </Badge>
-                  {markedForReview.includes(currentQuestion.id) && (
-                    <Badge variant="warning">
-                      <Flag className="h-3 w-3" />
-                      Marked for Review
-                    </Badge>
-                  )}
-                </div>
-
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={
-                    markedForReview.includes(currentQuestion.id)
-                      ? "secondary"
-                      : "outline"
-                  }
-                  onClick={() => handleToggleMarkReview(currentQuestion.id)}
-                >
-                  <Bookmark className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">
-                    {markedForReview.includes(currentQuestion.id)
-                      ? "Unmark Review"
-                      : "Mark for Review"}
-                  </span>
-                </Button>
-              </CardHeader>
-
-              <CardContent className="space-y-5 pt-6">
-                <p className="text-base font-medium leading-relaxed text-slate-900 dark:text-slate-100 sm:text-lg">
-                  {currentQuestion.text}
-                </p>
-
-                <div className="space-y-3">
-                  {optionOrderForCurrent.map((originalIdx, displayIdx) => {
-                    const optionText = currentQuestion.options[originalIdx];
-                    if (optionText === undefined) return null;
-                    const selected =
-                      answers[currentQuestion.id] === originalIdx;
-
-                    return (
-                      <button
-                        key={originalIdx}
-                        type="button"
-                        onClick={() =>
-                          handleSelectOption(currentQuestion.id, originalIdx)
-                        }
-                        className={`flex w-full items-center gap-3.5 rounded-2xl border p-4 text-left transition-all cursor-pointer ${
-                          selected
-                            ? "border-indigo-600 bg-indigo-50/90 text-indigo-950 shadow-xs ring-1 ring-indigo-600 dark:border-indigo-400 dark:bg-indigo-950/60 dark:text-indigo-100"
-                            : "border-slate-200 bg-white text-slate-800 hover:border-indigo-300 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-slate-700"
-                        }`}
-                      >
-                        <span
-                          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-xs font-bold ${
-                            selected
-                              ? "bg-indigo-600 text-white"
-                              : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
-                          }`}
-                        >
-                          {OPTION_LETTERS[displayIdx] ?? displayIdx + 1}
-                        </span>
-                        <span className="text-sm font-medium leading-snug sm:text-base">
-                          {optionText}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </CardContent>
-            </Card>
+            <QuestionCardPanel
+              question={currentQuestion}
+              questionIndex={currentIndex}
+              totalQuestions={orderedQuestions.length}
+              optionOrder={optionOrderForCurrent}
+              selectedOptionIndex={answers[currentQuestion.id]}
+              isMarkedForReview={markedForReview.includes(currentQuestion.id)}
+              onSelectOption={handleSelectOption}
+              onToggleMarkReview={handleToggleMarkReview}
+            />
           )}
 
-          {/* Thumb-Friendly Bottom Question Controls */}
+          {/* Thumb-Friendly Bottom Controls */}
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-3 sm:p-4 dark:border-slate-800 dark:bg-slate-900">
             <Button
               type="button"
               variant="outline"
+              className="min-h-[44px] transition-all duration-200 ease-out"
               disabled={currentIndex === 0}
               onClick={() => goToQuestion(currentIndex - 1)}
             >
@@ -1181,6 +1669,7 @@ export function SecureExamRoom({
             {currentIndex < orderedQuestions.length - 1 ? (
               <Button
                 type="button"
+                className="min-h-[44px] transition-all duration-200 ease-out"
                 onClick={() => goToQuestion(currentIndex + 1)}
               >
                 Next
@@ -1190,16 +1679,9 @@ export function SecureExamRoom({
               <Button
                 type="button"
                 variant="success"
+                className="min-h-[44px] transition-all duration-200 ease-out"
                 disabled={submitting}
-                onClick={() => {
-                  if (
-                    window.confirm(
-                      `Submit exam now? (${answeredCount} of ${orderedQuestions.length} answered)`
-                    )
-                  ) {
-                    handleFinishExam("submitted");
-                  }
-                }}
+                onClick={handleRequestSubmit}
               >
                 {submitting ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -1212,7 +1694,7 @@ export function SecureExamRoom({
           </div>
         </section>
 
-        {/* Desktop Right Sidebar: Question Palette + Compact Proctoring Bar */}
+        {/* Desktop Sidebar */}
         <aside className="hidden space-y-4 lg:col-span-4 lg:block">
           <Card>
             <CardHeader className="pb-3">
@@ -1236,7 +1718,7 @@ export function SecureExamRoom({
               <div className="flex items-center justify-between rounded-xl bg-slate-50 p-2.5 dark:bg-slate-950">
                 <span className="flex items-center gap-1.5 text-slate-500">
                   <Eye className="h-3.5 w-3.5 text-indigo-500" />
-                  Head & Gaze
+                  Head &amp; Gaze
                 </span>
                 <span
                   className={`font-semibold ${
@@ -1249,19 +1731,7 @@ export function SecureExamRoom({
                 </span>
               </div>
 
-              <div className="space-y-1.5 rounded-xl bg-slate-50 p-2.5 dark:bg-slate-950">
-                <div className="flex items-center justify-between text-slate-500">
-                  <span className="flex items-center gap-1.5">
-                    <Mic className="h-3.5 w-3.5 text-emerald-500" />
-                    Always-On Mic VAD
-                  </span>
-                  <span className="font-mono">{proctoring.micLevel}%</span>
-                </div>
-                <Progress
-                  value={proctoring.micLevel}
-                  indicatorClassName="bg-emerald-500"
-                />
-              </div>
+              <SidebarMicMeter subscribeMicLevel={proctoring.subscribeMicLevel} />
 
               {proctoring.fallbackNotices.length > 0 && (
                 <div className="rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-300">
@@ -1271,84 +1741,21 @@ export function SecureExamRoom({
             </CardContent>
           </Card>
 
-          <Card>
-            <CardHeader className="pb-3">
-              <CardTitle className="text-sm">
-                Question Navigation Palette
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="grid grid-cols-5 gap-2">
-                {orderedQuestions.map((q, idx) => {
-                  const isCurrent = idx === currentIndex;
-                  const isAnswered = answers[q.id] !== undefined;
-                  const isMarked = markedForReview.includes(q.id);
-                  return (
-                    <button
-                      key={q.id}
-                      type="button"
-                      onClick={() => goToQuestion(idx)}
-                      className={`h-9 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                        isCurrent
-                          ? "bg-indigo-600 text-white ring-2 ring-indigo-300 dark:ring-indigo-700"
-                          : isMarked
-                            ? "bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-700"
-                            : isAnswered
-                              ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
-                              : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
-                      }`}
-                    >
-                      {idx + 1}
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="flex flex-wrap gap-3 text-[11px] text-slate-500 dark:text-slate-400">
-                <span className="flex items-center gap-1.5">
-                  <span className="h-2.5 w-2.5 rounded-xs bg-emerald-400" />
-                  Answered
-                </span>
-                <span className="flex items-center gap-1.5">
-                  <span className="h-2.5 w-2.5 rounded-xs bg-amber-400" />
-                  Review
-                </span>
-                <span className="flex items-center gap-1.5">
-                  <span className="h-2.5 w-2.5 rounded-xs bg-slate-300 dark:bg-slate-700" />
-                  Unanswered
-                </span>
-              </div>
-
-              <Button
-                type="button"
-                variant="success"
-                className="w-full"
-                disabled={submitting}
-                onClick={() => {
-                  if (
-                    window.confirm(
-                      `Submit exam now? (${answeredCount} of ${orderedQuestions.length} answered)`
-                    )
-                  ) {
-                    handleFinishExam("submitted");
-                  }
-                }}
-              >
-                {submitting ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Send className="h-4 w-4" />
-                )}
-                Submit Final Exam
-              </Button>
-            </CardContent>
-          </Card>
+          <QuestionPaletteCard
+            questions={orderedQuestions}
+            answers={answers}
+            markedForReview={markedForReview}
+            currentIndex={currentIndex}
+            submitting={submitting}
+            onSelectIndex={goToQuestion}
+            onRequestSubmit={handleRequestSubmit}
+          />
         </aside>
       </main>
 
       {/* Mobile Question Palette Drawer */}
       {mobilePaletteOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden">
+        <div className="fixed inset-0 z-50 lg:hidden transition-all duration-200 ease-out">
           <div
             className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs"
             onClick={() => setMobilePaletteOpen(false)}
@@ -1361,7 +1768,7 @@ export function SecureExamRoom({
               <button
                 type="button"
                 onClick={() => setMobilePaletteOpen(false)}
-                className="rounded-lg p-1 text-slate-500"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-slate-500"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -1376,7 +1783,7 @@ export function SecureExamRoom({
                     key={q.id}
                     type="button"
                     onClick={() => goToQuestion(idx)}
-                    className={`h-10 rounded-xl text-xs font-bold ${
+                    className={`min-h-[44px] rounded-xl text-xs font-bold transition-all duration-200 ease-out ${
                       isCurrent
                         ? "bg-indigo-600 text-white"
                         : isMarked
@@ -1394,18 +1801,9 @@ export function SecureExamRoom({
             <Button
               type="button"
               variant="success"
-              className="mt-4 w-full"
+              className="mt-4 min-h-[44px] w-full transition-all duration-200 ease-out"
               disabled={submitting}
-              onClick={() => {
-                setMobilePaletteOpen(false);
-                if (
-                  window.confirm(
-                    `Submit exam now? (${answeredCount} of ${orderedQuestions.length} answered)`
-                  )
-                ) {
-                  handleFinishExam("submitted");
-                }
-              }}
+              onClick={handleRequestSubmit}
             >
               <Send className="h-4 w-4" />
               Submit Exam

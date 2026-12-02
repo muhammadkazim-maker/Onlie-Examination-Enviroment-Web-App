@@ -235,6 +235,18 @@ export async function loadObjectDetector(
   return detectorPromise;
 }
 
+export function closeObjectDetector(): void {
+  if (detectorInstance) {
+    try {
+      detectorInstance.close();
+    } catch {
+      // Ignore WASM/GL disposal errors
+    }
+    detectorInstance = null;
+  }
+  detectorPromise = null;
+}
+
 export function detectProhibitedObjects(
   detector: ObjectDetector,
   video: HTMLVideoElement,

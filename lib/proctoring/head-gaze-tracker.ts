@@ -100,6 +100,18 @@ export async function loadHeadGazeTracker(
   return landmarkerPromise;
 }
 
+export function closeHeadGazeTracker(): void {
+  if (landmarkerInstance) {
+    try {
+      landmarkerInstance.close();
+    } catch {
+      // Ignore WASM/GL disposal errors
+    }
+    landmarkerInstance = null;
+  }
+  landmarkerPromise = null;
+}
+
 function isNearFrameBorder(pt?: NormalizedLandmark): boolean {
   if (!pt) return true;
   return pt.x < 0.04 || pt.x > 0.96 || pt.y < 0.04 || pt.y > 0.96;

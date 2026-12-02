@@ -94,20 +94,22 @@ export function getFirebaseDb(): Firestore {
 }
 
 export async function resetFirebaseDbInstance(nextDatabaseId?: string): Promise<void> {
-  const db = globalForFirebase.__sentinelDb;
-  globalForFirebase.__sentinelDb = undefined;
-  globalForFirebase.__sentinelDbId = undefined;
-  if (nextDatabaseId) {
+  const prevId = globalForFirebase.__sentinelDbId;
+  if (nextDatabaseId && nextDatabaseId !== prevId) {
     globalForFirebase.__sentinelDetectedDbId = nextDatabaseId;
-  }
-  if (!db) return;
-  try {
-    await Promise.race([
-      terminate(db),
-      new Promise<void>((resolve) => setTimeout(resolve, 400)),
-    ]);
-  } catch {
-    // Ignore terminate errors
+    const db = globalForFirebase.__sentinelDb;
+    globalForFirebase.__sentinelDb = undefined;
+    globalForFirebase.__sentinelDbId = undefined;
+    if (db) {
+      try {
+        await Promise.race([
+          terminate(db),
+          new Promise<void>((resolve) => setTimeout(resolve, 400)),
+        ]);
+      } catch {
+        // Ignore terminate errors
+      }
+    }
   }
 }
 

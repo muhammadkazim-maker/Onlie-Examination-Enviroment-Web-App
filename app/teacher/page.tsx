@@ -94,7 +94,7 @@ export default function TeacherOverviewPage() {
 
   const copyStudentLink = (examId: string) => {
     const url = `${window.location.origin}/student/exam/${examId}`;
-    navigator.clipboard?.writeText(url);
+    navigator.clipboard?.writeText(url).catch(() => {});
     setCopiedId(examId);
     setTimeout(() => setCopiedId(null), 2000);
   };

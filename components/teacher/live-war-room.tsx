@@ -211,14 +211,18 @@ export function LiveWarRoomContent() {
   // Load teacher's exams
   React.useEffect(() => {
     if (!profile || !isConfigured) return;
-    const unsub = subscribeTeacherExams(profile.uid, (list) => {
-      setExams(list);
-      setSelectedExamId((prev) => {
-        if (prev && list.some((e) => e.id === prev)) return prev;
-        const pub = list.find((e) => e.status === "published");
-        return pub?.id ?? list[0]?.id ?? "";
-      });
-    });
+    const unsub = subscribeTeacherExams(
+      profile.uid,
+      (list) => {
+        setExams(list);
+        setSelectedExamId((prev) => {
+          if (prev && list.some((e) => e.id === prev)) return prev;
+          const pub = list.find((e) => e.status === "published");
+          return pub?.id ?? list[0]?.id ?? "";
+        });
+      },
+      (err) => setActionError(err.message)
+    );
     return () => unsub();
   }, [profile, isConfigured]);
 
@@ -227,10 +231,15 @@ export function LiveWarRoomContent() {
     if (!selectedExamId || !isConfigured) {
       return;
     }
-    const unsubAttempts = subscribeExamAttempts(selectedExamId, setAttempts);
+    const unsubAttempts = subscribeExamAttempts(
+      selectedExamId,
+      setAttempts,
+      (err) => setActionError(err.message)
+    );
     const unsubViolations = subscribeExamViolations(
       selectedExamId,
-      setViolations
+      setViolations,
+      (err) => setActionError(err.message)
     );
     return () => {
       unsubAttempts();

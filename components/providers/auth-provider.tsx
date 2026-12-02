@@ -20,6 +20,7 @@ import {
   getUserProfile,
   saveUserProfile,
 } from "@/lib/firebase-db";
+import { restGetDocument } from "@/lib/firebase-rest";
 import type { UserProfile, UserRole } from "@/types/exam";
 
 interface RegisterInput {
@@ -58,18 +59,33 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [profileError, setProfileError] = React.useState<string | null>(null);
   const [loading, setLoading] = React.useState<boolean>(isFirebaseConfigured);
 
+  const authOpInFlightRef = React.useRef(false);
+  const authGenRef = React.useRef(0);
+
   const loadProfile = React.useCallback(async (user: User | null) => {
+    const reqGen = ++authGenRef.current;
     if (!user) {
       setProfile(null);
       setProfileError(null);
       return null;
     }
     try {
-      const existing = await getUserProfile(user.uid);
+      const idToken = await user.getIdToken().catch(() => undefined);
+      let existing = await getUserProfile(user.uid, idToken);
+      if (!existing && idToken && reqGen === authGenRef.current) {
+        existing = await restGetDocument<UserProfile>(
+          "users",
+          user.uid,
+          12_000,
+          idToken
+        ).catch(() => null);
+      }
+      if (reqGen !== authGenRef.current) return null;
       setProfile(existing);
       setProfileError(null);
       return existing;
     } catch (err) {
+      if (reqGen !== authGenRef.current) return null;
       const message =
         err instanceof Error ? err.message : "Failed to load user profile.";
       console.warn(
@@ -90,6 +106,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const unsub = onAuthStateChanged(auth, async (user) => {
       try {
         setFirebaseUser(user);
+        if (authOpInFlightRef.current) {
+          return;
+        }
         await loadProfile(user);
       } finally {
         setLoading(false);
@@ -105,50 +124,58 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       fallbackRole: UserRole = "student"
     ) => {
       const auth = getFirebaseAuth();
-      let cred;
+      authOpInFlightRef.current = true;
+      authGenRef.current += 1;
       try {
-        cred = await signInWithEmailAndPassword(auth, email.trim(), password);
-      } catch (authErr) {
-        const message = formatAuthError(authErr);
-        console.warn("[Auth] Sign in rejected:", message);
-        throw new Error(message);
-      }
-
-      setFirebaseUser(cred.user);
-
-      try {
-        const existing = await getUserProfile(cred.user.uid);
-        if (existing) {
-          setProfile(existing);
-          setProfileError(null);
-          return existing;
+        let cred;
+        try {
+          cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+        } catch (authErr) {
+          const message = formatAuthError(authErr);
+          console.warn("[Auth] Sign in rejected:", message);
+          throw new Error(message);
         }
 
-        // Auto-recover missing Firestore profile for existing Firebase Auth users
-        const recoveredProfile: UserProfile = {
-          uid: cred.user.uid,
-          name:
-            cred.user.displayName?.trim() ||
-            email.trim().split("@")[0] ||
-            "User",
-          email: (cred.user.email || email).trim().toLowerCase(),
-          role: fallbackRole,
-          instituteId: null,
-          photoUrl: null,
-          faceDescriptor: null,
-        };
-        await saveUserProfile(recoveredProfile);
-        setProfile(recoveredProfile);
-        setProfileError(null);
-        return recoveredProfile;
-      } catch (dbErr) {
-        const reason =
-          dbErr instanceof Error
-            ? dbErr.message
-            : "Unable to load or sync user profile.";
-        setProfileError(reason);
-        console.warn("[Auth] Signed in, but Firestore profile sync failed:", reason);
-        throw new Error(reason);
+        setFirebaseUser(cred.user);
+
+        try {
+          const existing = await getUserProfile(cred.user.uid);
+          if (existing) {
+            authGenRef.current += 1;
+            setProfile(existing);
+            setProfileError(null);
+            return existing;
+          }
+
+          // Auto-recover missing Firestore profile for existing Firebase Auth users
+          const recoveredProfile: UserProfile = {
+            uid: cred.user.uid,
+            name:
+              cred.user.displayName?.trim() ||
+              email.trim().split("@")[0] ||
+              "User",
+            email: (cred.user.email || email).trim().toLowerCase(),
+            role: fallbackRole,
+            instituteId: null,
+            photoUrl: null,
+            faceDescriptor: null,
+          };
+          await saveUserProfile(recoveredProfile);
+          authGenRef.current += 1;
+          setProfile(recoveredProfile);
+          setProfileError(null);
+          return recoveredProfile;
+        } catch (dbErr) {
+          const reason =
+            dbErr instanceof Error
+              ? dbErr.message
+              : "Unable to load or sync user profile.";
+          setProfileError(reason);
+          console.warn("[Auth] Signed in, but Firestore profile sync failed:", reason);
+          throw new Error(reason);
+        }
+      } finally {
+        authOpInFlightRef.current = false;
       }
     },
     []
@@ -156,61 +183,69 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const register = React.useCallback(async (input: RegisterInput) => {
     const auth = getFirebaseAuth();
-    let cred;
+    authOpInFlightRef.current = true;
+    authGenRef.current += 1;
     try {
-      cred = await createUserWithEmailAndPassword(
-        auth,
-        input.email.trim(),
-        input.password
-      );
-    } catch (authErr) {
-      const message = formatAuthError(authErr);
-      console.warn("[Auth] Registration rejected:", message);
-      throw new Error(message);
-    }
-
-    try {
-      await updateProfile(cred.user, { displayName: input.name.trim() });
-
-      const trimmedInstituteId = input.instituteId?.trim();
-      const newProfile: UserProfile = {
-        uid: cred.user.uid,
-        name: input.name.trim(),
-        email: input.email.trim().toLowerCase(),
-        role: input.role,
-        instituteId: trimmedInstituteId ? trimmedInstituteId : null,
-        photoUrl: input.photoDataUrl ?? null,
-        faceDescriptor: input.faceDescriptor ?? null,
-      };
-
+      let cred;
       try {
-        await saveUserProfile(newProfile);
-      } catch (firstErr) {
-        console.warn(
-          "[Auth] Initial Firestore profile write failed, retrying once...",
-          firstErr instanceof Error ? firstErr.message : firstErr
+        cred = await createUserWithEmailAndPassword(
+          auth,
+          input.email.trim(),
+          input.password
         );
-        await new Promise((resolve) => setTimeout(resolve, 600));
-        await saveUserProfile(newProfile);
+      } catch (authErr) {
+        const message = formatAuthError(authErr);
+        console.warn("[Auth] Registration rejected:", message);
+        throw new Error(message);
       }
 
-      setFirebaseUser(cred.user);
-      setProfile(newProfile);
-      setProfileError(null);
-      return newProfile;
-    } catch (err) {
-      // Prevent orphaned Auth accounts when Firestore profile write fails
-      await cred.user.delete().catch((delErr) => {
-        console.warn("[Auth] Could not delete orphaned Auth user:", delErr);
-      });
-      setFirebaseUser(null);
-      setProfile(null);
-      const reason =
-        err instanceof Error ? err.message : "Unable to save user profile.";
-      console.warn("[Auth] Registration rolled back:", reason);
-      throw new Error(
-        `Registration was rolled back because saving your profile to Firestore failed: ${reason}`
-      );
+      try {
+        await updateProfile(cred.user, { displayName: input.name.trim() });
+
+        const trimmedInstituteId = input.instituteId?.trim();
+        const newProfile: UserProfile = {
+          uid: cred.user.uid,
+          name: input.name.trim(),
+          email: input.email.trim().toLowerCase(),
+          role: input.role,
+          instituteId: trimmedInstituteId ? trimmedInstituteId : null,
+          photoUrl: input.photoDataUrl ?? null,
+          faceDescriptor: input.faceDescriptor ?? null,
+        };
+
+        try {
+          await saveUserProfile(newProfile);
+        } catch (firstErr) {
+          console.warn(
+            "[Auth] Initial Firestore profile write failed, retrying once...",
+            firstErr instanceof Error ? firstErr.message : firstErr
+          );
+          await new Promise((resolve) => setTimeout(resolve, 600));
+          await saveUserProfile(newProfile);
+        }
+
+        authGenRef.current += 1;
+        setFirebaseUser(cred.user);
+        setProfile(newProfile);
+        setProfileError(null);
+        return newProfile;
+      } catch (err) {
+        // Prevent orphaned Auth accounts when Firestore profile write fails
+        await cred.user.delete().catch((delErr) => {
+          console.warn("[Auth] Could not delete orphaned Auth user:", delErr);
+        });
+        authGenRef.current += 1;
+        setFirebaseUser(null);
+        setProfile(null);
+        const reason =
+          err instanceof Error ? err.message : "Unable to save user profile.";
+        console.warn("[Auth] Registration rolled back:", reason);
+        throw new Error(
+          `Registration was rolled back because saving your profile to Firestore failed: ${reason}`
+        );
+      }
+    } finally {
+      authOpInFlightRef.current = false;
     }
   }, []);
 

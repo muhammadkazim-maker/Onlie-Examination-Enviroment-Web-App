@@ -32,6 +32,7 @@ import {
   isFirebaseConfigured,
 } from "@/lib/firebase";
 import { sanitizeForFirestore } from "@/lib/firebase-db";
+import { restCommitDocumentWrite, restGetDocument } from "@/lib/firebase-rest";
 
 interface HealthApiResponse {
   ok: boolean;
@@ -126,19 +127,33 @@ async function collectFirebaseDiagnostics(
       ? doc(db, "users", userId)
       : doc(db, "exams", "_connectivity_probe");
 
-    await Promise.race([
-      getDoc(targetRef),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("Client SDK read timed out (>6s)")), 6000)
-      ),
-    ]);
+    let readViaRest = false;
+    try {
+      await Promise.race([
+        getDoc(targetRef),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("SDK_READ_TIMEOUT")), 3500)
+        ),
+      ]);
+    } catch (sdkErr) {
+      if (sdkErr instanceof Error && sdkErr.message === "SDK_READ_TIMEOUT") {
+        readViaRest = true;
+        if (userId) {
+          await restGetDocument("users", userId, 10_000);
+        } else {
+          await restGetDocument("exams", "_connectivity_probe", 10_000);
+        }
+      } else {
+        throw sdkErr;
+      }
+    }
 
     const latencyMs = Math.round(performance.now() - started);
     sdkRead = {
       status: "success",
       latencyMs,
       activeDatabaseId: activeDbId,
-      summary: `Client SDK read succeeded in ${latencyMs}ms`,
+      summary: `Read succeeded in ${latencyMs}ms${readViaRest ? " (REST fallback)" : ""}`,
       detail: userId
         ? `Read users/${userId} cleanly via database "${activeDbId}".`
         : `Reached database "${activeDbId}" directly in ${latencyMs}ms.`,
@@ -176,26 +191,45 @@ async function collectFirebaseDiagnostics(
     const writeStart = performance.now();
     try {
       const db = getFirebaseDb();
-      await Promise.race([
-        setDoc(
-          doc(db, "users", userId),
-          sanitizeForFirestore({
-            uid: userId,
-            role: userRole,
-            lastDiagnosticAt: serverTimestamp(),
-          }),
-          { merge: true }
-        ),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error("Write timed out (>6s)")), 6000)
-        ),
-      ]);
+      let usedRest = false;
+      try {
+        await Promise.race([
+          setDoc(
+            doc(db, "users", userId),
+            sanitizeForFirestore({
+              uid: userId,
+              role: userRole,
+              lastDiagnosticAt: serverTimestamp(),
+            }),
+            { merge: true }
+          ),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error("SDK_WRITE_TIMEOUT")), 3500)
+          ),
+        ]);
+      } catch (sdkErr) {
+        if (sdkErr instanceof Error && sdkErr.message === "SDK_WRITE_TIMEOUT") {
+          usedRest = true;
+          await restCommitDocumentWrite(
+            "users",
+            userId,
+            {
+              fields: { uid: userId, role: userRole },
+              updateMaskPaths: ["uid", "role"],
+              serverTimestampFields: ["lastDiagnosticAt"],
+            },
+            10_000
+          );
+        } else {
+          throw sdkErr;
+        }
+      }
       const writeLatency = Math.round(performance.now() - writeStart);
       sdkWrite = {
         status: "success",
         latencyMs: writeLatency,
         activeDatabaseId: activeDbId,
-        summary: `Client SDK write succeeded in ${writeLatency}ms`,
+        summary: `Write succeeded in ${writeLatency}ms${usedRest ? " (REST fallback)" : ""}`,
         detail: `Merged timestamp on users/${userId} cleanly via database "${activeDbId}".`,
       };
     } catch (err) {
@@ -277,25 +311,27 @@ export default function DebugFirebasePage() {
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950">
       <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/85 backdrop-blur-md dark:border-slate-800/80 dark:bg-slate-950/85">
-        <div className="mx-auto flex h-16 max-w-5xl items-center justify-between px-4 sm:px-6">
-          <div className="flex items-center gap-3">
-            <Button asChild variant="ghost" size="sm">
+        <div className="mx-auto flex max-w-5xl items-center justify-between gap-2 px-3 py-2.5 sm:px-6">
+          <div className="flex min-w-0 items-center gap-2">
+            <Button asChild variant="ghost" size="default" className="min-h-[42px] shrink-0 px-2.5">
               <Link href="/">
                 <ArrowLeft className="h-4 w-4" />
                 Portal
               </Link>
             </Button>
-            <div className="flex items-center gap-2">
-              <Activity className="h-5 w-5 text-indigo-600 dark:text-indigo-400" />
-              <span className="font-bold text-slate-900 dark:text-white">
-                Firebase Connectivity Diagnostic
+            <div className="flex min-w-0 items-center gap-1.5">
+              <Activity className="h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400 sm:h-5 sm:w-5" />
+              <span className="truncate text-sm font-bold text-slate-900 dark:text-white sm:text-base">
+                <span className="hidden sm:inline">Firebase Connectivity </span>
+                Diagnostic
               </span>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <Button
-              size="sm"
+              size="default"
               variant="outline"
+              className="min-h-[42px] px-3"
               onClick={() => void runDiagnostics()}
               disabled={running}
             >
@@ -304,7 +340,9 @@ export default function DebugFirebasePage() {
               ) : (
                 <RefreshCw className="h-4 w-4" />
               )}
-              Re-run Checks
+              <span>
+                Re-run<span className="hidden sm:inline"> Checks</span>
+              </span>
             </Button>
             <ThemeToggle />
           </div>

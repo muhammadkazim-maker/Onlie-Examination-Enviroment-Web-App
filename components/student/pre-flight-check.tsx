@@ -42,7 +42,7 @@ interface PreFlightCheckProps {
     audioContext: AudioContext | null;
     baselineLocation: BaselineLocation | null;
     locationPermissionDenied: boolean;
-  }) => void;
+  }) => Promise<void> | void;
 }
 
 export function PreFlightCheck({
@@ -278,55 +278,66 @@ export function PreFlightCheck({
       return;
     }
 
-    // Create & resume AudioContext directly inside the Start Exam click gesture
-    let unlockedAudioCtx: AudioContext | null = null;
-    if (typeof window !== "undefined") {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext?: typeof AudioContext })
-          .webkitAudioContext;
-      if (AudioCtx) {
-        try {
-          unlockedAudioCtx = new AudioCtx();
-          void unlockedAudioCtx.resume().catch(() => {});
-        } catch {
-          unlockedAudioCtx = null;
+    setError(null);
+    setBusyStep(5);
+    try {
+      // Create & resume AudioContext directly inside the Start Exam click gesture
+      let unlockedAudioCtx: AudioContext | null = null;
+      if (typeof window !== "undefined") {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext })
+            .webkitAudioContext;
+        if (AudioCtx) {
+          try {
+            unlockedAudioCtx = new AudioCtx();
+            void unlockedAudioCtx.resume().catch(() => {});
+          } catch {
+            unlockedAudioCtx = null;
+          }
         }
       }
-    }
 
-    if (
-      fullscreenSupported &&
-      !document.fullscreenElement &&
-      typeof document.documentElement.requestFullscreen === "function"
-    ) {
-      await document.documentElement.requestFullscreen().catch(() => {});
-    }
-
-    let resolvedLocation = baselineLocationRef.current;
-    let resolvedDenied = locationDenied;
-    if (!resolvedLocation && !locationDenied) {
-      const gpsRes = await requestCurrentBaselineLocation(1800);
-      if (gpsRes.location) {
-        resolvedLocation = gpsRes.location;
-        baselineLocationRef.current = gpsRes.location;
-      } else if (gpsRes.permissionDenied) {
-        resolvedDenied = true;
+      if (
+        fullscreenSupported &&
+        !document.fullscreenElement &&
+        typeof document.documentElement.requestFullscreen === "function"
+      ) {
+        await document.documentElement.requestFullscreen().catch(() => {});
       }
-    }
 
-    const combined = new MediaStream([
-      ...videoStreamRef.current.getVideoTracks(),
-      ...audioStreamRef.current.getAudioTracks(),
-    ]);
-    unlockedRef.current = true;
-    onUnlock({
-      stream: combined,
-      fullscreenSupported,
-      audioContext: unlockedAudioCtx,
-      baselineLocation: resolvedLocation,
-      locationPermissionDenied: resolvedDenied,
-    });
+      let resolvedLocation = baselineLocationRef.current;
+      let resolvedDenied = locationDenied;
+      if (!resolvedLocation && !locationDenied) {
+        const gpsRes = await requestCurrentBaselineLocation(1800);
+        if (gpsRes.location) {
+          resolvedLocation = gpsRes.location;
+          baselineLocationRef.current = gpsRes.location;
+        } else if (gpsRes.permissionDenied) {
+          resolvedDenied = true;
+        }
+      }
+
+      const combined = new MediaStream([
+        ...videoStreamRef.current.getVideoTracks(),
+        ...audioStreamRef.current.getAudioTracks(),
+      ]);
+      unlockedRef.current = true;
+      await onUnlock({
+        stream: combined,
+        fullscreenSupported,
+        audioContext: unlockedAudioCtx,
+        baselineLocation: resolvedLocation,
+        locationPermissionDenied: resolvedDenied,
+      });
+    } catch (err) {
+      unlockedRef.current = false;
+      setError(
+        err instanceof Error ? err.message : "Failed to unlock exam session."
+      );
+    } finally {
+      setBusyStep(null);
+    }
   };
 
   const completedSteps =
@@ -642,12 +653,21 @@ export function PreFlightCheck({
           <Button
             type="button"
             size="lg"
-            className="mt-2 w-full"
-            disabled={completedSteps < 4}
+            className="mt-2 min-h-[44px] w-full transition-all duration-200 ease-out"
+            disabled={completedSteps < 4 || busyStep === 5}
             onClick={launchExam}
           >
-            <ShieldCheck className="h-5 w-5" />
-            Unlock & Start Exam Now
+            {busyStep === 5 ? (
+              <>
+                <Loader2 className="h-5 w-5 animate-spin" />
+                Starting Secure Exam...
+              </>
+            ) : (
+              <>
+                <ShieldCheck className="h-5 w-5" />
+                Unlock &amp; Start Exam Now
+              </>
+            )}
           </Button>
         </div>
       </div>

@@ -114,6 +114,14 @@ export default function StudentPortalPage() {
     profile?.faceDescriptor && profile.faceDescriptor.length > 0
   );
 
+  if (isConfigured && (loading || !profile || profile.role !== "student")) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
+        <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950">
       <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/85 backdrop-blur-md dark:border-slate-800/80 dark:bg-slate-950/85">
