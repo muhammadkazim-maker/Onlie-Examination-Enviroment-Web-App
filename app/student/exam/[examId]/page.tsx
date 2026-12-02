@@ -9,7 +9,7 @@ import { SecureExamRoom } from "@/components/student/secure-exam-room";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { getExamById, startOrResumeAttempt } from "@/lib/firebase-db";
-import type { ExamAttempt, ExamDoc } from "@/types/exam";
+import type { BaselineLocation, ExamAttempt, ExamDoc } from "@/types/exam";
 
 export default function StudentExamPage() {
   const params = useParams<{ examId: string }>();
@@ -22,6 +22,10 @@ export default function StudentExamPage() {
     React.useState<MediaStream | null>(null);
   const [unlockedAudioCtx, setUnlockedAudioCtx] =
     React.useState<AudioContext | null>(null);
+  const [baselineLocation, setBaselineLocation] =
+    React.useState<BaselineLocation | null>(null);
+  const [locationPermissionDenied, setLocationPermissionDenied] =
+    React.useState(false);
   const [fullscreenSupported, setFullscreenSupported] = React.useState(true);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
@@ -71,10 +75,14 @@ export default function StudentExamPage() {
     stream,
     fullscreenSupported: fsSupported,
     audioContext,
+    baselineLocation: gpsBaseline,
+    locationPermissionDenied: gpsDenied,
   }: {
     stream: MediaStream;
     fullscreenSupported: boolean;
     audioContext: AudioContext | null;
+    baselineLocation: BaselineLocation | null;
+    locationPermissionDenied: boolean;
   }) => {
     if (!exam || !profile) return;
     setError(null);
@@ -82,9 +90,14 @@ export default function StudentExamPage() {
       const createdAttempt = await startOrResumeAttempt({
         exam,
         student: profile,
+        baselineLocation: gpsBaseline,
       });
       setFullscreenSupported(fsSupported);
       setAttempt(createdAttempt);
+      setBaselineLocation(
+        createdAttempt.baselineLocation ?? gpsBaseline ?? null
+      );
+      setLocationPermissionDenied(gpsDenied);
       setUnlockedAudioCtx(audioContext);
       setUnlockedStream(stream);
     } catch (err) {
@@ -141,6 +154,8 @@ export default function StudentExamPage() {
       initialAttempt={attempt}
       stream={unlockedStream}
       audioContext={unlockedAudioCtx}
+      initialBaselineLocation={baselineLocation}
+      initialLocationDenied={locationPermissionDenied}
       fullscreenSupported={fullscreenSupported}
     />
   );

@@ -63,6 +63,13 @@ export interface TeacherWarning {
   sentAt: number;
 }
 
+export interface BaselineLocation {
+  lat: number;
+  lng: number;
+  accuracy: number;
+  capturedAt?: number;
+}
+
 export interface ExamAttempt {
   id: string;
   examId: string;
@@ -81,6 +88,9 @@ export interface ExamAttempt {
   strikes?: number;
   faceStrikes?: number;
   audioStrikes?: number;
+  deviceStrikes?: number;
+  locationStrikes?: number;
+  baselineLocation?: BaselineLocation | null;
   currentQuestionIndex?: number;
   markedForReview?: string[];
   questionOrder?: string[];
@@ -102,7 +112,9 @@ export type ViolationType =
   | "multiple_faces"
   | "phone_detected"
   | "book_detected"
+  | "device_detected"
   | "voice_detected"
+  | "location_changed"
   | "tab_switch"
   | "window_blur"
   | "fullscreen_exit"
@@ -139,7 +151,9 @@ export const VIOLATION_LABELS: Record<ViolationType, string> = {
   multiple_faces: "Multiple People Detected",
   phone_detected: "Mobile Phone Detected",
   book_detected: "Book / Notes Detected",
+  device_detected: "Prohibited Device Detected",
   voice_detected: "Speech / Voice Activity Detected",
+  location_changed: "Location / Environment Changed",
   tab_switch: "Tab / App Switched",
   window_blur: "Window Focus Lost",
   fullscreen_exit: "Exited Fullscreen Mode",

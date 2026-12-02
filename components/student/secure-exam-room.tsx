@@ -14,12 +14,14 @@ import {
   Grid,
   Loader2,
   Lock,
+  MapPin,
   Maximize2,
   Mic,
   Radio,
   Send,
   ShieldAlert,
   ShieldCheck,
+  Smartphone,
   X,
   XCircle,
 } from "lucide-react";
@@ -39,6 +41,7 @@ import { formatDuration, toEpochMs } from "@/lib/utils";
 import {
   isAttemptTerminated,
   type AttemptStatus,
+  type BaselineLocation,
   type ExamAttempt,
   type ExamDoc,
   type ExamQuestion,
@@ -52,6 +55,8 @@ interface SecureExamRoomProps {
   initialAttempt: ExamAttempt;
   stream: MediaStream;
   audioContext?: AudioContext | null;
+  initialBaselineLocation?: BaselineLocation | null;
+  initialLocationDenied?: boolean;
   fullscreenSupported: boolean;
 }
 
@@ -63,6 +68,8 @@ export function SecureExamRoom({
   initialAttempt,
   stream,
   audioContext = null,
+  initialBaselineLocation = null,
+  initialLocationDenied = false,
   fullscreenSupported,
 }: SecureExamRoomProps) {
   const router = useRouter();
@@ -92,6 +99,8 @@ export function SecureExamRoom({
     strikes?: number;
     faceStrikes?: number;
     audioStrikes?: number;
+    deviceStrikes?: number;
+    locationStrikes?: number;
     violationLog?: ViolationLogEntry[];
     saveWarning?: string | null;
   } | null>(null);
@@ -127,13 +136,16 @@ export function SecureExamRoom({
     }
   }, [stream]);
 
-  // Stop media tracks and exit fullscreen when finished
+  // Stop media tracks, close AudioContext cleanly when finished, and exit fullscreen
   const cleanupHardware = React.useCallback(() => {
     stream.getTracks().forEach((t) => t.stop());
+    if (audioContext && audioContext.state !== "closed") {
+      audioContext.close().catch(() => {});
+    }
     if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
     }
-  }, [stream]);
+  }, [audioContext, stream]);
 
   React.useEffect(() => {
     return () => {
@@ -152,6 +164,8 @@ export function SecureExamRoom({
         strikes?: number;
         faceStrikes?: number;
         audioStrikes?: number;
+        deviceStrikes?: number;
+        locationStrikes?: number;
         violationLog?: ViolationLogEntry[];
       }
     ) => {
@@ -170,6 +184,8 @@ export function SecureExamRoom({
           strikes: extra?.strikes,
           faceStrikes: extra?.faceStrikes,
           audioStrikes: extra?.audioStrikes,
+          deviceStrikes: extra?.deviceStrikes,
+          locationStrikes: extra?.locationStrikes,
           violationLog: extra?.violationLog,
         });
         cleanupHardware();
@@ -183,6 +199,8 @@ export function SecureExamRoom({
           strikes: extra?.strikes,
           faceStrikes: extra?.faceStrikes,
           audioStrikes: extra?.audioStrikes,
+          deviceStrikes: extra?.deviceStrikes,
+          locationStrikes: extra?.locationStrikes,
           violationLog: extra?.violationLog,
           saveWarning: null,
         });
@@ -211,6 +229,8 @@ export function SecureExamRoom({
             strikes: extra?.strikes,
             faceStrikes: extra?.faceStrikes,
             audioStrikes: extra?.audioStrikes,
+            deviceStrikes: extra?.deviceStrikes,
+            locationStrikes: extra?.locationStrikes,
             violationLog: extra?.violationLog,
             saveWarning: `Firestore sync warning: ${msg}`,
           });
@@ -250,6 +270,8 @@ export function SecureExamRoom({
           strikes: liveAttempt.strikes ?? liveAttempt.strikeCount,
           faceStrikes: liveAttempt.faceStrikes,
           audioStrikes: liveAttempt.audioStrikes,
+          deviceStrikes: liveAttempt.deviceStrikes,
+          locationStrikes: liveAttempt.locationStrikes,
           violationLog: liveAttempt.violationLog,
         });
       }
@@ -296,7 +318,7 @@ export function SecureExamRoom({
 
   const effectiveMaxStrikes = exam.maxStrikes > 0 ? exam.maxStrikes : 3;
 
-  // AI Proctoring Hook (Step 1: Face + Step 2: Audio/Mic, strictly separated 3-strike counters)
+  // AI Proctoring Hook (Step 1: Face, Step 2: Audio/Mic, Step 3: Device & Dual Location Lock)
   const proctoring = useProctoring({
     enabled: !finalResult,
     examId: exam.id,
@@ -307,20 +329,28 @@ export function SecureExamRoom({
     fullscreenSupported,
     stream,
     audioContext,
+    initialBaselineLocation: attempt.baselineLocation ?? initialBaselineLocation,
+    initialLocationDenied,
     videoRef,
     initialFaceStrikes: attempt.faceStrikes ?? 0,
     initialAudioStrikes: attempt.audioStrikes ?? 0,
+    initialDeviceStrikes: attempt.deviceStrikes ?? 0,
+    initialLocationStrikes: attempt.locationStrikes ?? 0,
     onMaxStrikesReached: ({
       reason,
       strikes,
       faceStrikes,
       audioStrikes,
+      deviceStrikes,
+      locationStrikes,
       violationLog,
     }) => {
       void handleFinishExam("terminated_violation", reason, {
         strikes,
         faceStrikes,
         audioStrikes,
+        deviceStrikes,
+        locationStrikes,
         violationLog,
       });
     },
@@ -372,8 +402,20 @@ export function SecureExamRoom({
     const totalAudioStrikes =
       finalResult.audioStrikes ??
       Math.max(attempt.audioStrikes ?? 0, proctoring.audioStrikes);
+    const totalDeviceStrikes =
+      finalResult.deviceStrikes ??
+      Math.max(attempt.deviceStrikes ?? 0, proctoring.deviceStrikes);
+    const totalLocationStrikes =
+      finalResult.locationStrikes ??
+      Math.max(attempt.locationStrikes ?? 0, proctoring.locationStrikes);
     const totalLoggedStrikes =
-      finalResult.strikes ?? Math.max(totalFaceStrikes, totalAudioStrikes);
+      finalResult.strikes ??
+      Math.max(
+        totalFaceStrikes,
+        totalAudioStrikes,
+        totalDeviceStrikes,
+        totalLocationStrikes
+      );
 
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 px-4 py-10 dark:bg-slate-950">
@@ -427,7 +469,7 @@ export function SecureExamRoom({
             )}
           </CardHeader>
           <CardContent className="space-y-5">
-            <div className="grid grid-cols-2 gap-3 rounded-2xl bg-slate-50 p-4 sm:grid-cols-4 dark:bg-slate-950">
+            <div className="grid grid-cols-2 gap-3 rounded-2xl bg-slate-50 p-4 sm:grid-cols-3 dark:bg-slate-950">
               <div>
                 <p className="text-xs text-slate-500">Score</p>
                 <p className="mt-1 text-2xl font-extrabold text-indigo-600 dark:text-indigo-400">
@@ -450,6 +492,18 @@ export function SecureExamRoom({
                 <p className="text-xs text-slate-500">Audio Strikes</p>
                 <p className="mt-1 text-xl font-bold text-slate-900 dark:text-white">
                   {totalAudioStrikes}/{effectiveMaxStrikes}
+                </p>
+              </div>
+              <div>
+                <p className="text-xs text-slate-500">Device Strikes</p>
+                <p className="mt-1 text-xl font-bold text-slate-900 dark:text-white">
+                  {totalDeviceStrikes}/{effectiveMaxStrikes}
+                </p>
+              </div>
+              <div>
+                <p className="text-xs text-slate-500">Location Strikes</p>
+                <p className="mt-1 text-xl font-bold text-slate-900 dark:text-white">
+                  {totalLocationStrikes}/{effectiveMaxStrikes}
                 </p>
               </div>
             </div>
@@ -490,6 +544,14 @@ export function SecureExamRoom({
   const activeAudioStrikes = Math.max(
     attempt.audioStrikes ?? 0,
     proctoring.audioStrikes
+  );
+  const activeDeviceStrikes = Math.max(
+    attempt.deviceStrikes ?? 0,
+    proctoring.deviceStrikes
+  );
+  const activeLocationStrikes = Math.max(
+    attempt.locationStrikes ?? 0,
+    proctoring.locationStrikes
   );
   const optionOrderForCurrent =
     (currentQuestion && attempt.optionOrders?.[currentQuestion.id]) ||
@@ -582,9 +644,100 @@ export function SecureExamRoom({
         </div>
       )}
 
-      {/* Separate Browser / Fullscreen Overlay (never increments Face or Audio Strikes) */}
+      {/* Step 3 Feature A: Prohibited Device Overlay (Strikes 1 & 2, pauses counting until Continue Exam) */}
       {!proctoring.faceOverlay &&
         !proctoring.audioOverlay &&
+        proctoring.deviceOverlay && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm transition-all duration-200">
+          <Card className="w-full max-w-md border-amber-500/70 bg-slate-900/95 text-white shadow-2xl">
+            <CardHeader className="text-center space-y-3">
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-red-500/20 text-red-400 ring-1 ring-red-500/40">
+                <Smartphone className="h-8 w-8" />
+              </div>
+              <Badge variant="destructive" className="mx-auto px-3 py-1">
+                Device Violation {proctoring.deviceOverlay.strikeNumber} of{" "}
+                {proctoring.deviceOverlay.maxStrikes}
+              </Badge>
+              <CardTitle className="text-xl text-white">
+                {proctoring.deviceOverlay.title}
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4 text-center">
+              <p className="text-sm leading-relaxed text-slate-200">
+                {proctoring.deviceOverlay.message}
+              </p>
+
+              <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3 text-xs text-slate-300">
+                Detected:{" "}
+                <span className="font-semibold text-amber-300">
+                  {proctoring.deviceOverlay.detail}
+                </span>
+              </div>
+
+              <Button
+                type="button"
+                size="lg"
+                onClick={proctoring.continueFromDeviceViolation}
+                className="w-full bg-indigo-600 text-white hover:bg-indigo-500"
+              >
+                <Smartphone className="h-4 w-4" />
+                Continue Exam
+              </Button>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* Step 3 Feature B: Dual Location / Environment Lock Overlay (Strikes 1 & 2) */}
+      {!proctoring.faceOverlay &&
+        !proctoring.audioOverlay &&
+        !proctoring.deviceOverlay &&
+        proctoring.locationOverlay && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm transition-all duration-200">
+          <Card className="w-full max-w-md border-amber-500/70 bg-slate-900/95 text-white shadow-2xl">
+            <CardHeader className="text-center space-y-3">
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-red-500/20 text-red-400 ring-1 ring-red-500/40">
+                <MapPin className="h-8 w-8" />
+              </div>
+              <Badge variant="destructive" className="mx-auto px-3 py-1">
+                Location Violation {proctoring.locationOverlay.strikeNumber} of{" "}
+                {proctoring.locationOverlay.maxStrikes}
+              </Badge>
+              <CardTitle className="text-xl text-white">
+                {proctoring.locationOverlay.title}
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4 text-center">
+              <p className="text-sm leading-relaxed text-slate-200">
+                {proctoring.locationOverlay.message}
+              </p>
+
+              <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3 text-xs text-slate-300">
+                Detail:{" "}
+                <span className="font-semibold text-amber-300">
+                  {proctoring.locationOverlay.detail}
+                </span>
+              </div>
+
+              <Button
+                type="button"
+                size="lg"
+                onClick={proctoring.continueFromLocationViolation}
+                className="w-full bg-indigo-600 text-white hover:bg-indigo-500"
+              >
+                <MapPin className="h-4 w-4" />
+                Continue Exam
+              </Button>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* Separate Browser / Fullscreen Overlay (never increments AI Strike counters) */}
+      {!proctoring.faceOverlay &&
+        !proctoring.audioOverlay &&
+        !proctoring.deviceOverlay &&
+        !proctoring.locationOverlay &&
         proctoring.browserOverlay && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm transition-all duration-200">
           <Card className="w-full max-w-md border-indigo-500/60 bg-slate-900/95 text-white shadow-2xl">
@@ -768,6 +921,52 @@ export function SecureExamRoom({
               )}
             </Badge>
 
+            <Badge
+              variant={
+                proctoring.deviceDetectorStatus === "error"
+                  ? "destructive"
+                  : proctoring.deviceDetectorStatus === "loading"
+                    ? "secondary"
+                    : activeDeviceStrikes >= effectiveMaxStrikes - 1
+                      ? "destructive"
+                      : activeDeviceStrikes > 0
+                        ? "warning"
+                        : "success"
+              }
+              className="gap-1.5 whitespace-nowrap"
+            >
+              {proctoring.deviceDetectorStatus === "loading" ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Smartphone className="h-3 w-3" />
+              )}
+              <span>
+                Device Strikes: {activeDeviceStrikes}/{effectiveMaxStrikes}
+              </span>
+            </Badge>
+
+            <Badge
+              variant={
+                proctoring.locationStatus === "denied"
+                  ? "warning"
+                  : activeLocationStrikes >= effectiveMaxStrikes - 1
+                    ? "destructive"
+                    : activeLocationStrikes > 0
+                      ? "warning"
+                      : "success"
+              }
+              className="gap-1.5 whitespace-nowrap"
+            >
+              {proctoring.locationStatus === "calibrating" ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <MapPin className="h-3 w-3" />
+              )}
+              <span>
+                Location Strikes: {activeLocationStrikes}/{effectiveMaxStrikes}
+              </span>
+            </Badge>
+
             <div
               className={`flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 font-mono text-xs font-bold sm:px-3 sm:text-sm ${
                 remainingSec <= 120
@@ -816,6 +1015,35 @@ export function SecureExamRoom({
           <div className="flex items-center gap-2 rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
             <AlertTriangle className="h-4 w-4 shrink-0" />
             <span>AI Proctoring Model Failed to Load: {proctoring.visionError}</span>
+          </div>
+        </div>
+      )}
+      {proctoring.deviceDetectorError && (
+        <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
+          <div className="flex items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300">
+            <Smartphone className="h-4 w-4 shrink-0" />
+            <span>
+              AI Device Scanner Failed to Load: {proctoring.deviceDetectorError}
+            </span>
+          </div>
+        </div>
+      )}
+      {proctoring.locationWarning && (
+        <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300">
+            <span className="flex items-center gap-2">
+              <MapPin className="h-4 w-4 shrink-0" />
+              {proctoring.locationWarning}
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={proctoring.retryLocationPermission}
+              className="h-7 px-2.5 text-xs"
+            >
+              Retry Location Lock
+            </Button>
           </div>
         </div>
       )}

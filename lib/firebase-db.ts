@@ -22,6 +22,7 @@ import { generateId, shuffleArray, toEpochMs } from "@/lib/utils";
 import {
   isAttemptTerminated,
   type AttemptStatus,
+  type BaselineLocation,
   type ExamAttempt,
   type ExamDoc,
   type ExamQuestion,
@@ -371,9 +372,10 @@ export function gradeAttempt(
 export async function startOrResumeAttempt(params: {
   exam: ExamDoc;
   student: UserProfile;
+  baselineLocation?: BaselineLocation | null;
 }): Promise<ExamAttempt> {
   const db = getFirebaseDb();
-  const { exam, student } = params;
+  const { exam, student, baselineLocation = null } = params;
 
   try {
     const existingQ = query(
@@ -391,6 +393,13 @@ export async function startOrResumeAttempt(params: {
       .find((a) => a.status === "in_progress");
 
     if (existingInProgress) {
+      if (baselineLocation && !existingInProgress.baselineLocation) {
+        updateDoc(
+          doc(db, "attempts", existingInProgress.id),
+          sanitizeForFirestore({ baselineLocation })
+        ).catch(() => {});
+        return { ...existingInProgress, baselineLocation };
+      }
       return existingInProgress;
     }
 
@@ -421,6 +430,12 @@ export async function startOrResumeAttempt(params: {
       totalQuestions: exam.questions.length,
       passed: false,
       strikeCount: 0,
+      strikes: 0,
+      faceStrikes: 0,
+      audioStrikes: 0,
+      deviceStrikes: 0,
+      locationStrikes: 0,
+      baselineLocation,
       currentQuestionIndex: 0,
       markedForReview: [],
       questionOrder,
@@ -489,6 +504,8 @@ export async function finalizeAttempt(params: {
   strikes?: number;
   faceStrikes?: number;
   audioStrikes?: number;
+  deviceStrikes?: number;
+  locationStrikes?: number;
   violationLog?: ViolationLogEntry[];
 }): Promise<{ score: number; correctCount: number; totalQuestions: number; passed: boolean }> {
   const db = getFirebaseDb();
@@ -525,6 +542,12 @@ export async function finalizeAttempt(params: {
             : {}),
           ...(typeof params.audioStrikes === "number"
             ? { audioStrikes: params.audioStrikes }
+            : {}),
+          ...(typeof params.deviceStrikes === "number"
+            ? { deviceStrikes: params.deviceStrikes }
+            : {}),
+          ...(typeof params.locationStrikes === "number"
+            ? { locationStrikes: params.locationStrikes }
             : {}),
           ...(params.violationLog ? { violationLog: params.violationLog } : {}),
           submittedAt: serverTimestamp(),
@@ -635,6 +658,7 @@ export async function recordViolation(params: {
   description: string;
   snapshotDataUrl?: string | null;
   incrementStrike?: boolean;
+  extraAttemptFields?: Record<string, unknown>;
 }): Promise<{ violationId: string; snapshotUrl: string | null }> {
   const db = getFirebaseDb();
   const violationId = generateId("vio");
@@ -662,6 +686,7 @@ export async function recordViolation(params: {
     );
 
     const attemptUpdate: Record<string, unknown> = {
+      ...(params.extraAttemptFields ?? {}),
       proctoringStatus:
         params.severity === "high" || params.severity === "critical"
           ? "violation"
