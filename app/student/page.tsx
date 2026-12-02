@@ -37,7 +37,7 @@ import {
   updateUserFaceProfile,
 } from "@/lib/firebase-db";
 import { formatDateTime } from "@/lib/utils";
-import type { ExamAttempt, ExamDoc } from "@/types/exam";
+import { isAttemptTerminated, type ExamAttempt, type ExamDoc } from "@/types/exam";
 
 export default function StudentPortalPage() {
   const router = useRouter();
@@ -274,14 +274,14 @@ export default function StudentPortalPage() {
                             ) : latestCompleted ? (
                               <Badge
                                 variant={
-                                  latestCompleted.status === "terminated"
+                                  isAttemptTerminated(latestCompleted.status)
                                     ? "destructive"
                                     : latestCompleted.passed
                                       ? "success"
                                       : "secondary"
                                 }
                               >
-                                {latestCompleted.status === "terminated"
+                                {isAttemptTerminated(latestCompleted.status)
                                   ? "Terminated"
                                   : `Score: ${latestCompleted.score}%`}
                               </Badge>
@@ -378,7 +378,7 @@ export default function StudentPortalPage() {
                             </h3>
                             <Badge
                               variant={
-                                attempt.status === "terminated"
+                                isAttemptTerminated(attempt.status)
                                   ? "destructive"
                                   : attempt.status === "in_progress"
                                     ? "warning"
@@ -387,7 +387,7 @@ export default function StudentPortalPage() {
                                       : "secondary"
                               }
                             >
-                              {attempt.status === "terminated"
+                              {isAttemptTerminated(attempt.status)
                                 ? "Terminated"
                                 : attempt.status === "in_progress"
                                   ? "In Progress"
@@ -401,18 +401,18 @@ export default function StudentPortalPage() {
                             {formatDateTime(
                               attempt.submittedAt ?? attempt.startedAt
                             )}{" "}
-                            • Strikes: {attempt.strikeCount}
+                            • Strikes: {attempt.strikes ?? attempt.strikeCount}
                           </p>
-                          {attempt.terminatedReason && (
+                          {(attempt.terminationReason || attempt.terminatedReason) && (
                             <p className="text-xs text-red-600 dark:text-red-400">
-                              {attempt.terminatedReason}
+                              {attempt.terminationReason || attempt.terminatedReason}
                             </p>
                           )}
                         </div>
 
                         <div className="text-right shrink-0">
                           <div className="flex items-center justify-end gap-1.5">
-                            {attempt.status === "terminated" ? (
+                            {isAttemptTerminated(attempt.status) ? (
                               <XCircle className="h-5 w-5 text-red-500" />
                             ) : (
                               <span className="text-xl font-extrabold text-indigo-600 dark:text-indigo-400">

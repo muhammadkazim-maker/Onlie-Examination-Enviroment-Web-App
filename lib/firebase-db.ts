@@ -19,16 +19,18 @@ import {
   getFirebaseDb,
 } from "@/lib/firebase";
 import { generateId, shuffleArray, toEpochMs } from "@/lib/utils";
-import type {
-  AttemptStatus,
-  ExamAttempt,
-  ExamDoc,
-  ExamQuestion,
-  ProctoringLiveState,
-  UserProfile,
-  ViolationDoc,
-  ViolationSeverity,
-  ViolationType,
+import {
+  isAttemptTerminated,
+  type AttemptStatus,
+  type ExamAttempt,
+  type ExamDoc,
+  type ExamQuestion,
+  type ProctoringLiveState,
+  type UserProfile,
+  type ViolationDoc,
+  type ViolationLogEntry,
+  type ViolationSeverity,
+  type ViolationType,
 } from "@/types/exam";
 
 const MAX_INLINE_IMAGE_CHARS = 180_000;
@@ -479,8 +481,13 @@ export async function finalizeAttempt(params: {
   attemptId: string;
   exam: ExamDoc;
   answers: Record<string, number>;
-  status: Extract<AttemptStatus, "submitted" | "terminated">;
+  status: Extract<
+    AttemptStatus,
+    "submitted" | "terminated" | "terminated_violation"
+  >;
   terminatedReason?: string;
+  strikes?: number;
+  violationLog?: ViolationLogEntry[];
 }): Promise<{ score: number; correctCount: number; totalQuestions: number; passed: boolean }> {
   const db = getFirebaseDb();
   const graded = gradeAttempt(
@@ -500,8 +507,15 @@ export async function finalizeAttempt(params: {
           correctCount: graded.correctCount,
           totalQuestions: graded.totalQuestions,
           passed: graded.passed,
-          proctoringStatus: params.status === "terminated" ? "violation" : "safe",
+          proctoringStatus: isAttemptTerminated(params.status)
+            ? "violation"
+            : "safe",
           terminatedReason: params.terminatedReason ?? null,
+          terminationReason: params.terminatedReason ?? null,
+          ...(typeof params.strikes === "number"
+            ? { strikeCount: params.strikes, strikes: params.strikes }
+            : {}),
+          ...(params.violationLog ? { violationLog: params.violationLog } : {}),
           submittedAt: serverTimestamp(),
           lastHeartbeatAt: serverTimestamp(),
         })

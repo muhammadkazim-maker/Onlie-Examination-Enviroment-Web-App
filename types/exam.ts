@@ -40,8 +40,23 @@ export interface ExamDoc {
   updatedAt?: unknown;
 }
 
-export type AttemptStatus = "in_progress" | "submitted" | "terminated";
+export type AttemptStatus =
+  | "in_progress"
+  | "submitted"
+  | "terminated"
+  | "terminated_violation";
 export type ProctoringLiveState = "safe" | "warning" | "violation";
+
+export interface ViolationLogEntry {
+  type: string;
+  reason: string;
+  timestamp: number;
+  strikeNumber: number;
+}
+
+export function isAttemptTerminated(status?: string | null): boolean {
+  return status === "terminated" || status === "terminated_violation";
+}
 
 export interface TeacherWarning {
   message: string;
@@ -63,6 +78,7 @@ export interface ExamAttempt {
   totalQuestions?: number;
   passed?: boolean;
   strikeCount: number;
+  strikes?: number;
   currentQuestionIndex?: number;
   markedForReview?: string[];
   questionOrder?: string[];
@@ -71,6 +87,8 @@ export interface ExamAttempt {
   lastHeartbeatAt?: unknown;
   teacherWarning?: TeacherWarning | null;
   terminatedReason?: string;
+  terminationReason?: string | null;
+  violationLog?: ViolationLogEntry[];
   startedAt: unknown;
   submittedAt: unknown;
 }

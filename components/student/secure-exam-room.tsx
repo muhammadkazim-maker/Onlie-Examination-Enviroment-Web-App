@@ -36,7 +36,15 @@ import {
   syncAttemptProgress,
 } from "@/lib/firebase-db";
 import { formatDuration, toEpochMs } from "@/lib/utils";
-import type { ExamAttempt, ExamDoc, ExamQuestion, UserProfile } from "@/types/exam";
+import {
+  isAttemptTerminated,
+  type AttemptStatus,
+  type ExamAttempt,
+  type ExamDoc,
+  type ExamQuestion,
+  type UserProfile,
+  type ViolationLogEntry,
+} from "@/types/exam";
 
 interface SecureExamRoomProps {
   exam: ExamDoc;
@@ -73,12 +81,15 @@ export function SecureExamRoom({
   const [submitting, setSubmitting] = React.useState(false);
   const [submitError, setSubmitError] = React.useState<string | null>(null);
   const [finalResult, setFinalResult] = React.useState<{
-    status: "submitted" | "terminated";
+    status: AttemptStatus;
     score: number;
     correctCount: number;
     totalQuestions: number;
     passed: boolean;
     reason?: string;
+    strikes?: number;
+    violationLog?: ViolationLogEntry[];
+    saveWarning?: string | null;
   } | null>(null);
 
   const answersRef = React.useRef(answers);
@@ -127,11 +138,22 @@ export function SecureExamRoom({
   }, [cleanupHardware]);
 
   const handleFinishExam = React.useCallback(
-    async (status: "submitted" | "terminated", reason?: string) => {
+    async (
+      status: Extract<
+        AttemptStatus,
+        "submitted" | "terminated" | "terminated_violation"
+      >,
+      reason?: string,
+      extra?: {
+        strikes?: number;
+        violationLog?: ViolationLogEntry[];
+      }
+    ) => {
       if (submitLockRef.current) return;
       submitLockRef.current = true;
       setSubmitting(true);
       setSubmitError(null);
+
       try {
         const res = await finalizeAttempt({
           attemptId: attempt.id,
@@ -139,6 +161,8 @@ export function SecureExamRoom({
           answers: answersRef.current,
           status,
           terminatedReason: reason,
+          strikes: extra?.strikes,
+          violationLog: extra?.violationLog,
         });
         cleanupHardware();
         setFinalResult({
@@ -148,15 +172,40 @@ export function SecureExamRoom({
           totalQuestions: res.totalQuestions,
           passed: res.passed,
           reason,
+          strikes: extra?.strikes,
+          violationLog: extra?.violationLog,
+          saveWarning: null,
         });
       } catch (err) {
         console.warn("Failed to finalize attempt:", err);
-        setSubmitError(
+        const msg =
           err instanceof Error
             ? err.message
-            : "Could not submit exam to Firestore. Please retry."
-        );
-        submitLockRef.current = false;
+            : "Could not submit exam to Firestore. Please retry.";
+        if (isAttemptTerminated(status)) {
+          // Lock & transition to result even if network write hit an error so student cannot continue cheating
+          cleanupHardware();
+          const totalQ = exam.questions.length;
+          let correct = 0;
+          for (const q of exam.questions) {
+            if (answersRef.current[q.id] === q.correctOptionIndex) correct += 1;
+          }
+          const score = totalQ > 0 ? Math.round((correct / totalQ) * 100) : 0;
+          setFinalResult({
+            status,
+            score,
+            correctCount: correct,
+            totalQuestions: totalQ,
+            passed: score >= (exam.passingScorePercent ?? 50),
+            reason,
+            strikes: extra?.strikes,
+            violationLog: extra?.violationLog,
+            saveWarning: `Firestore sync warning: ${msg}`,
+          });
+        } else {
+          setSubmitError(msg);
+          submitLockRef.current = false;
+        }
       } finally {
         setSubmitting(false);
       }
@@ -170,7 +219,7 @@ export function SecureExamRoom({
       if (!liveAttempt) return;
       setAttempt(liveAttempt);
       if (
-        (liveAttempt.status === "terminated" ||
+        (isAttemptTerminated(liveAttempt.status) ||
           liveAttempt.status === "submitted") &&
         !submitLockRef.current
       ) {
@@ -183,8 +232,11 @@ export function SecureExamRoom({
           totalQuestions: liveAttempt.totalQuestions ?? exam.questions.length,
           passed: Boolean(liveAttempt.passed),
           reason:
+            liveAttempt.terminationReason ||
             liveAttempt.terminatedReason ||
             "Session finalized by the exam proctor.",
+          strikes: liveAttempt.strikes ?? liveAttempt.strikeCount,
+          violationLog: liveAttempt.violationLog,
         });
       }
     });
@@ -228,6 +280,8 @@ export function SecureExamRoom({
     return () => window.clearInterval(timer);
   }, [attempt.id, currentIndex, finalResult]);
 
+  const effectiveMaxStrikes = exam.maxStrikes > 0 ? exam.maxStrikes : 3;
+
   // AI Proctoring Hook
   const proctoring = useProctoring({
     enabled: !finalResult,
@@ -235,14 +289,18 @@ export function SecureExamRoom({
     attemptId: attempt.id,
     studentId: student.uid,
     studentName: student.name,
-    maxStrikes: exam.maxStrikes,
+    maxStrikes: effectiveMaxStrikes,
     gracePeriodSec: exam.gracePeriodSec,
+    gazeGracePeriod: (exam as { gazeGracePeriod?: number }).gazeGracePeriod,
     fullscreenSupported,
     stream,
     videoRef,
     initialStrikes: attempt.strikeCount ?? 0,
-    onMaxStrikesReached: (reason) => {
-      handleFinishExam("terminated", reason);
+    onMaxStrikesReached: ({ reason, strikes, violationLog }) => {
+      void handleFinishExam("terminated_violation", reason, {
+        strikes,
+        violationLog,
+      });
     },
   });
 
@@ -285,12 +343,17 @@ export function SecureExamRoom({
   };
 
   if (finalResult) {
+    const wasTerminated = isAttemptTerminated(finalResult.status);
+    const totalLoggedStrikes =
+      finalResult.strikes ??
+      Math.max(attempt.strikeCount, proctoring.localStrikes);
+
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 px-4 py-10 dark:bg-slate-950">
         <Card className="w-full max-w-lg text-center shadow-xl">
           <CardHeader className="space-y-3">
             <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-slate-100 dark:bg-slate-800">
-              {finalResult.status === "terminated" ? (
+              {wasTerminated ? (
                 <XCircle className="h-9 w-9 text-red-500" />
               ) : (
                 <CheckCircle2 className="h-9 w-9 text-emerald-500" />
@@ -298,7 +361,7 @@ export function SecureExamRoom({
             </div>
             <Badge
               variant={
-                finalResult.status === "terminated"
+                wasTerminated
                   ? "destructive"
                   : finalResult.passed
                     ? "success"
@@ -306,16 +369,33 @@ export function SecureExamRoom({
               }
               className="mx-auto"
             >
-              {finalResult.status === "terminated"
-                ? "Exam Terminated"
+              {wasTerminated
+                ? "Auto-Terminated (Proctoring Violations)"
                 : finalResult.passed
                   ? "Exam Passed"
                   : "Exam Submitted"}
             </Badge>
             <CardTitle className="text-2xl">{exam.title}</CardTitle>
-            {finalResult.reason && (
-              <p className="text-sm text-red-600 dark:text-red-400">
-                {finalResult.reason}
+            {wasTerminated ? (
+              <div className="rounded-xl border border-red-300 bg-red-50 p-3.5 text-left text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">
+                <p className="font-bold">
+                  Exam Auto-Terminated After {totalLoggedStrikes}/{effectiveMaxStrikes} Proctoring Violations
+                </p>
+                <p className="mt-1">
+                  {finalResult.reason ||
+                    "Exceeded maximum allowed proctoring strikes."}
+                </p>
+              </div>
+            ) : (
+              finalResult.reason && (
+                <p className="text-sm text-slate-600 dark:text-slate-300">
+                  {finalResult.reason}
+                </p>
+              )
+            )}
+            {finalResult.saveWarning && (
+              <p className="text-xs text-amber-600 dark:text-amber-400">
+                {finalResult.saveWarning}
               </p>
             )}
           </CardHeader>
@@ -336,10 +416,25 @@ export function SecureExamRoom({
               <div>
                 <p className="text-xs text-slate-500">Strikes</p>
                 <p className="mt-1 text-2xl font-bold text-slate-900 dark:text-white">
-                  {Math.max(attempt.strikeCount, proctoring.localStrikes)}
+                  {totalLoggedStrikes}/{effectiveMaxStrikes}
                 </p>
               </div>
             </div>
+
+            {finalResult.violationLog && finalResult.violationLog.length > 0 && (
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-left text-xs dark:border-slate-800 dark:bg-slate-950/60">
+                <p className="font-semibold text-slate-700 dark:text-slate-200">
+                  Recorded Violations
+                </p>
+                <ul className="mt-1.5 space-y-1 text-slate-600 dark:text-slate-400">
+                  {finalResult.violationLog.map((v, i) => (
+                    <li key={`${v.timestamp}-${i}`}>
+                      • Strike {v.strikeNumber}: {v.reason}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
 
             <Button
               size="lg"
@@ -365,49 +460,60 @@ export function SecureExamRoom({
     <div className="exam-lockdown-surface min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950">
       {/* Mandatory Violation / Blur Overlay */}
       {proctoring.blockedOverlay && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/92 p-4 backdrop-blur-xl">
-          <Card className="w-full max-w-md border-red-500/60 bg-slate-900 text-white shadow-2xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/88 p-4 backdrop-blur-md">
+          <Card className="w-full max-w-md border-red-500/70 bg-slate-900 text-white shadow-2xl">
             <CardHeader className="text-center space-y-3">
               <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-red-500/20 text-red-400">
                 <ShieldAlert className="h-8 w-8" />
               </div>
               <Badge variant="destructive" className="mx-auto">
-                Strike {activeStrikes} of {exam.maxStrikes} Logged
+                Strikes: {activeStrikes}/{effectiveMaxStrikes}
+                {proctoring.gazeCountdownSec !== null &&
+                  ` • Counting strike in ${proctoring.gazeCountdownSec.toFixed(1)}s`}
               </Badge>
               <CardTitle className="text-xl text-white">
-                {proctoring.blockedOverlay.title}
+                ⚠️ {proctoring.blockedOverlay.title}
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-4 text-center">
-              <p className="text-sm leading-relaxed text-slate-300">
+              <p className="text-sm font-medium leading-relaxed text-amber-200">
                 {proctoring.blockedOverlay.message}
               </p>
 
-              <div className="rounded-xl bg-slate-950/80 p-3 text-xs text-slate-400">
-                Live Gaze Status:{" "}
+              <div className="rounded-xl bg-slate-950/85 p-3 text-xs text-slate-300">
+                Detected:{" "}
                 <span className="font-semibold text-white">
-                  {proctoring.gazeTelemetry.reason}
+                  {proctoring.blockedOverlay.detail ||
+                    proctoring.gazeTelemetry.reason}
                 </span>
               </div>
 
-              <Button
-                type="button"
-                size="lg"
-                onClick={proctoring.dismissOverlay}
-                className="w-full bg-indigo-600 hover:bg-indigo-500"
-              >
-                {proctoring.blockedOverlay.requiresFullscreenRestore ? (
-                  <>
-                    <Maximize2 className="h-4 w-4" />
-                    Re-enter Fullscreen & Resume
-                  </>
-                ) : (
-                  <>
-                    <Eye className="h-4 w-4" />
-                    I Am Centered — Resume Exam
-                  </>
-                )}
-              </Button>
+              {proctoring.blockedOverlay.requiresFullscreenRestore ||
+              !proctoring.blockedOverlay.requiresFaceCenter ? (
+                <Button
+                  type="button"
+                  size="lg"
+                  onClick={proctoring.dismissOverlay}
+                  className="w-full bg-indigo-600 hover:bg-indigo-500"
+                >
+                  {proctoring.blockedOverlay.requiresFullscreenRestore ? (
+                    <>
+                      <Maximize2 className="h-4 w-4" />
+                      Re-enter Fullscreen &amp; Resume
+                    </>
+                  ) : (
+                    <>
+                      <Eye className="h-4 w-4" />
+                      I Am Centered — Resume Exam
+                    </>
+                  )}
+                </Button>
+              ) : (
+                <p className="text-xs text-slate-400">
+                  Keep your face centered toward the camera for 0.5 seconds to
+                  automatically unblur and continue.
+                </p>
+              )}
             </CardContent>
           </Card>
         </div>
@@ -460,7 +566,7 @@ export function SecureExamRoom({
               <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
                 <span className="inline-flex items-center gap-1">
                   <Lock className="h-3 w-3 text-indigo-500" />
-                  AI Proctored
+                  Exam Session
                 </span>
                 {proctoring.modelsLoading && (
                   <span className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400">
@@ -475,24 +581,45 @@ export function SecureExamRoom({
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2.5">
-            {proctoring.gazeCountdownSec !== null && (
-              <Badge variant="warning" className="animate-pulse">
-                Look at screen ({proctoring.gazeCountdownSec}s)
-              </Badge>
-            )}
-
             <Badge
               variant={
-                activeStrikes >= exam.maxStrikes - 1
+                proctoring.visionStatus === "error"
                   ? "destructive"
-                  : activeStrikes > 0
-                    ? "warning"
-                    : "success"
+                  : proctoring.visionStatus === "loading"
+                    ? "secondary"
+                    : activeStrikes >= effectiveMaxStrikes - 1
+                      ? "destructive"
+                      : activeStrikes > 0
+                        ? "warning"
+                        : "success"
               }
+              className="gap-1.5 whitespace-nowrap"
             >
-              <ShieldAlert className="h-3.5 w-3.5" />
-              {activeStrikes}/{exam.maxStrikes}
+              {proctoring.visionStatus === "active" && (
+                <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+              )}
+              {proctoring.visionStatus === "loading" && (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              )}
+              {proctoring.visionStatus === "error" ? (
+                <span>AI Proctoring Error</span>
+              ) : proctoring.visionStatus === "loading" ? (
+                <span>
+                  AI Loading... | Strikes: {activeStrikes}/{effectiveMaxStrikes}
+                </span>
+              ) : (
+                <span>
+                  <span className="hidden sm:inline">AI Proctoring Active | </span>
+                  Strikes: {activeStrikes}/{effectiveMaxStrikes}
+                </span>
+              )}
             </Badge>
+
+            {proctoring.gazeCountdownSec !== null && (
+              <Badge variant="warning" className="animate-pulse hidden md:inline-flex">
+                Look straight ({proctoring.gazeCountdownSec.toFixed(1)}s)
+              </Badge>
+            )}
 
             <div
               className={`flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 font-mono text-xs font-bold sm:px-3 sm:text-sm ${
@@ -537,6 +664,14 @@ export function SecureExamRoom({
           </div>
         </div>
       )}
+      {proctoring.visionError && (
+        <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
+          <div className="flex items-center gap-2 rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>AI Proctoring Model Failed to Load: {proctoring.visionError}</span>
+          </div>
+        </div>
+      )}
       {proctoring.recentAlert && !proctoring.blockedOverlay && (
         <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
           <div className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2 text-xs font-medium text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
@@ -548,8 +683,8 @@ export function SecureExamRoom({
 
       {/* Split Desktop / Thumb-Friendly Mobile Main Area */}
       <main
-        className={`mx-auto grid w-full max-w-7xl flex-1 grid-cols-1 gap-6 px-3 py-4 sm:px-6 sm:py-6 lg:grid-cols-12 ${
-          proctoring.blockedOverlay ? "blur-md pointer-events-none" : ""
+        className={`mx-auto grid w-full max-w-7xl flex-1 grid-cols-1 gap-6 px-3 py-4 sm:px-6 sm:py-6 lg:grid-cols-12 transition-all ${
+          proctoring.isBlurred ? "blur-xl pointer-events-none select-none" : ""
         }`}
       >
         {/* Question Panel */}

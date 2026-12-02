@@ -47,6 +47,7 @@ import {
 } from "@/lib/firebase-db";
 import { formatDateTime } from "@/lib/utils";
 import {
+  isAttemptTerminated,
   VIOLATION_LABELS,
   type ExamAttempt,
   type ExamDoc,
@@ -122,8 +123,8 @@ export function ResultsAnalyticsContent() {
     completedAttempts.length > 0
       ? Math.round((passCount / completedAttempts.length) * 100)
       : 0;
-  const terminatedCount = displayedAttempts.filter(
-    (a) => a.status === "terminated"
+  const terminatedCount = displayedAttempts.filter((a) =>
+    isAttemptTerminated(a.status)
   ).length;
 
   const inspectAttempt = async (attempt: ExamAttempt) => {
@@ -175,7 +176,7 @@ export function ResultsAnalyticsContent() {
       a.strikeCount ?? 0,
       formatDateTime(a.startedAt),
       formatDateTime(a.submittedAt),
-      a.terminatedReason || "",
+      a.terminationReason || a.terminatedReason || "",
     ]);
 
     const csvString = [
@@ -329,7 +330,7 @@ export function ResultsAnalyticsContent() {
                         <td className="py-3.5 pr-4">
                           <Badge
                             variant={
-                              a.status === "terminated"
+                              isAttemptTerminated(a.status)
                                 ? "destructive"
                                 : a.status === "in_progress"
                                   ? "warning"
@@ -338,7 +339,7 @@ export function ResultsAnalyticsContent() {
                                     : "secondary"
                             }
                           >
-                            {a.status === "terminated"
+                            {isAttemptTerminated(a.status)
                               ? "Terminated"
                               : a.status === "in_progress"
                                 ? "In Progress"
@@ -404,7 +405,7 @@ export function ResultsAnalyticsContent() {
                       </div>
                       <Badge
                         variant={
-                          a.status === "terminated"
+                          isAttemptTerminated(a.status)
                             ? "destructive"
                             : a.passed
                               ? "success"

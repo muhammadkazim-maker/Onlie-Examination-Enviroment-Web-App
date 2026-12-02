@@ -15,14 +15,27 @@ import {
   detectProhibitedObjects,
   loadObjectDetector,
 } from "@/lib/proctoring/object-detector";
-import type { ViolationSeverity, ViolationType } from "@/types/exam";
+import type {
+  ViolationLogEntry,
+  ViolationSeverity,
+  ViolationType,
+} from "@/types/exam";
 
 export interface BlockedOverlayState {
   type: ViolationType;
   title: string;
   message: string;
+  detail?: string;
   requiresFullscreenRestore?: boolean;
   requiresFaceCenter?: boolean;
+}
+
+export type VisionEngineStatus = "loading" | "active" | "error";
+
+export interface MaxStrikesTerminationPayload {
+  reason: string;
+  strikes: number;
+  violationLog: ViolationLogEntry[];
 }
 
 interface UseProctoringOptions {
@@ -32,13 +45,14 @@ interface UseProctoringOptions {
   studentId: string;
   studentName: string;
   maxStrikes: number;
-  gracePeriodSec: number;
+  gracePeriodSec?: number;
+  gazeGracePeriod?: number;
   fullscreenSupported: boolean;
   stream: MediaStream | null;
   videoRef: React.RefObject<HTMLVideoElement | null>;
   initialStrikes: number;
   onStrikeLogged?: (nextStrikeCount: number, type: ViolationType) => void;
-  onMaxStrikesReached?: (reason: string) => void;
+  onMaxStrikesReached?: (payload: MaxStrikesTerminationPayload) => void;
 }
 
 export function useProctoring(options: UseProctoringOptions) {
@@ -50,6 +64,7 @@ export function useProctoring(options: UseProctoringOptions) {
     studentName,
     maxStrikes,
     gracePeriodSec,
+    gazeGracePeriod,
     fullscreenSupported,
     stream,
     videoRef,
@@ -58,15 +73,28 @@ export function useProctoring(options: UseProctoringOptions) {
     onMaxStrikesReached,
   } = options;
 
+  const effectiveMaxStrikes = maxStrikes > 0 ? maxStrikes : 3;
+  const resolvedGraceSec =
+    typeof gazeGracePeriod === "number" && gazeGracePeriod > 0
+      ? gazeGracePeriod
+      : typeof gracePeriodSec === "number" && gracePeriodSec > 0
+        ? gracePeriodSec
+        : 1.5;
+
+  const [visionStatus, setVisionStatus] =
+    React.useState<VisionEngineStatus>("loading");
+  const [visionError, setVisionError] = React.useState<string | null>(null);
   const [modelsLoading, setModelsLoading] = React.useState(true);
   const [modelStatus, setModelStatus] = React.useState(
-    "Preparing AI proctoring engines..."
+    "Preparing AI FaceLandmarker..."
   );
   const [fallbackNotices, setFallbackNotices] = React.useState<string[]>([]);
   const [gazeTelemetry, setGazeTelemetry] = React.useState<GazeTelemetry>({
     faceCount: 1,
     status: "ok",
-    reason: "Centered",
+    violationCode: null,
+    reason: "Centered & attentive",
+    yawDeg: 0,
     yawOffset: 0,
     pitchOffset: 0,
     irisOffset: 0,
@@ -77,17 +105,41 @@ export function useProctoring(options: UseProctoringOptions) {
   );
   const [blockedOverlay, setBlockedOverlay] =
     React.useState<BlockedOverlayState | null>(null);
+  const [visionOverlay, setVisionOverlay] =
+    React.useState<BlockedOverlayState | null>(null);
   const [localStrikes, setLocalStrikes] = React.useState(initialStrikes);
+  const [violationLog, setViolationLog] = React.useState<ViolationLogEntry[]>(
+    []
+  );
   const [recentAlert, setRecentAlert] = React.useState<string | null>(null);
 
   const strikeCountRef = React.useRef(initialStrikes);
+  const violationLogRef = React.useRef<ViolationLogEntry[]>([]);
   const cooldownMapRef = React.useRef<Record<string, number>>({});
   const lastFocusViolationAtRef = React.useRef<number>(0);
-  const offGazeStartRef = React.useRef<number | null>(null);
+
+  // Grace / anti-spam episode tracking refs
+  const violationStartRef = React.useRef<number | null>(null);
+  const episodeStrikeCountedRef = React.useRef(false);
+  const lastStrikeAtRef = React.useRef<number | null>(null);
+  const okSinceRef = React.useRef<number | null>(null);
+
   const maxStrikeTriggeredRef = React.useRef(false);
   const landmarkerRef = React.useRef<FaceLandmarker | null>(null);
   const objectDetectorRef = React.useRef<ObjectDetection | null>(null);
   const blockedRef = React.useRef<BlockedOverlayState | null>(null);
+  const visionOverlayRef = React.useRef<BlockedOverlayState | null>(null);
+
+  const onStrikeLoggedRef = React.useRef(onStrikeLogged);
+  const onMaxStrikesReachedRef = React.useRef(onMaxStrikesReached);
+
+  React.useEffect(() => {
+    onStrikeLoggedRef.current = onStrikeLogged;
+  }, [onStrikeLogged]);
+
+  React.useEffect(() => {
+    onMaxStrikesReachedRef.current = onMaxStrikesReached;
+  }, [onMaxStrikesReached]);
 
   React.useEffect(() => {
     strikeCountRef.current = Math.max(strikeCountRef.current, initialStrikes);
@@ -96,6 +148,77 @@ export function useProctoring(options: UseProctoringOptions) {
   React.useEffect(() => {
     blockedRef.current = blockedOverlay;
   }, [blockedOverlay]);
+
+  React.useEffect(() => {
+    visionOverlayRef.current = visionOverlay;
+  }, [visionOverlay]);
+
+  const commitStrike = React.useCallback(
+    async (params: {
+      type: ViolationType;
+      severity: ViolationSeverity;
+      description: string;
+      logType?: string;
+      incrementStrike?: boolean;
+      terminationReason?: string;
+    }) => {
+      if (!enabled || maxStrikeTriggeredRef.current) return;
+
+      setRecentAlert(params.description);
+      window.setTimeout(() => setRecentAlert(null), 5000);
+
+      let snapshotDataUrl: string | null = null;
+      if (videoRef.current && videoRef.current.readyState >= 2) {
+        snapshotDataUrl = captureVideoFrameDataUrl(videoRef.current, 360, 0.68);
+      }
+
+      let nextStrikes = strikeCountRef.current;
+      if (params.incrementStrike !== false) {
+        nextStrikes += 1;
+        strikeCountRef.current = nextStrikes;
+        setLocalStrikes(nextStrikes);
+
+        const entry: ViolationLogEntry = {
+          type: params.logType ?? params.type,
+          reason: params.description,
+          timestamp: Date.now(),
+          strikeNumber: nextStrikes,
+        };
+        violationLogRef.current = [...violationLogRef.current, entry];
+        setViolationLog(violationLogRef.current);
+        onStrikeLoggedRef.current?.(nextStrikes, params.type);
+      }
+
+      if (nextStrikes >= effectiveMaxStrikes && !maxStrikeTriggeredRef.current) {
+        maxStrikeTriggeredRef.current = true;
+        const finalReason =
+          params.terminationReason ??
+          `Exceeded ${effectiveMaxStrikes} proctoring violations (Face missing / Head turned)`;
+        onMaxStrikesReachedRef.current?.({
+          reason: finalReason,
+          strikes: nextStrikes,
+          violationLog: [...violationLogRef.current],
+        });
+      }
+
+      try {
+        await recordViolation({
+          attemptId,
+          examId,
+          studentId,
+          studentName,
+          type: params.type,
+          severity: params.severity,
+          description: params.description,
+          snapshotDataUrl,
+          incrementStrike: params.incrementStrike !== false,
+        });
+      } catch (err) {
+        console.warn("Failed to persist violation to Firestore:", err);
+      }
+    },
+    [attemptId, effectiveMaxStrikes, enabled, examId, studentId, studentName, videoRef]
+  );
 
   const triggerViolation = React.useCallback(
     async (params: {
@@ -122,95 +245,63 @@ export function useProctoring(options: UseProctoringOptions) {
       if (params.overlay) {
         setBlockedOverlay(params.overlay);
       }
-      setRecentAlert(params.description);
-      window.setTimeout(() => setRecentAlert(null), 5000);
 
-      let snapshotDataUrl: string | null = null;
-      if (videoRef.current && videoRef.current.readyState >= 2) {
-        snapshotDataUrl = captureVideoFrameDataUrl(videoRef.current, 480, 0.72);
-      }
-
-      let nextStrikes = strikeCountRef.current;
-      if (params.incrementStrike !== false) {
-        nextStrikes += 1;
-        strikeCountRef.current = nextStrikes;
-        setLocalStrikes(nextStrikes);
-        onStrikeLogged?.(nextStrikes, params.type);
-      }
-
-      try {
-        await recordViolation({
-          attemptId,
-          examId,
-          studentId,
-          studentName,
-          type: params.type,
-          severity: params.severity,
-          description: params.description,
-          snapshotDataUrl,
-          incrementStrike: params.incrementStrike !== false,
-        });
-      } catch (err) {
-        console.error("Failed to record violation:", err);
-      }
-
-      if (nextStrikes >= maxStrikes && !maxStrikeTriggeredRef.current) {
-        maxStrikeTriggeredRef.current = true;
-        onMaxStrikesReached?.(
-          `Maximum cheating strikes (${maxStrikes}) exceeded. Last trigger: ${params.description}`
-        );
-      }
+      await commitStrike({
+        type: params.type,
+        severity: params.severity,
+        description: params.description,
+        incrementStrike: params.incrementStrike,
+        terminationReason: `Exceeded ${effectiveMaxStrikes} proctoring violations (Last trigger: ${params.description})`,
+      });
     },
-    [
-      attemptId,
-      enabled,
-      examId,
-      maxStrikes,
-      onMaxStrikesReached,
-      onStrikeLogged,
-      studentId,
-      studentName,
-      videoRef,
-    ]
+    [commitStrike, effectiveMaxStrikes, enabled]
   );
 
-  // 1. Load MediaPipe Face Landmarker & TensorFlow COCO-SSD asynchronously
+  // 1. Load FaceLandmarker immediately (unblocked by optional COCO-SSD detector)
   React.useEffect(() => {
     if (!enabled) return;
     let active = true;
 
     (async () => {
       setModelsLoading(true);
-      const notices: string[] = [];
+      setVisionStatus("loading");
+      setVisionError(null);
 
       try {
         const landmarker = await loadHeadGazeTracker((msg) => {
           if (active) setModelStatus(msg);
         });
-        if (active) landmarkerRef.current = landmarker;
+        if (!active) return;
+        landmarkerRef.current = landmarker;
+        setVisionStatus("active");
+        setModelStatus("AI Proctoring Active");
       } catch (err) {
-        console.warn("MediaPipe Face Landmarker fallback:", err);
-        notices.push("Head/gaze vision degraded on this device");
+        if (!active) return;
+        const msg =
+          err instanceof Error
+            ? err.message
+            : "Unable to initialize MediaPipe FaceLandmarker.";
+        console.warn("FaceLandmarker load error:", msg);
+        setVisionStatus("error");
+        setVisionError(msg);
+        setModelStatus("AI Proctoring Error");
+      } finally {
+        if (active) {
+          setModelsLoading(false);
+        }
       }
+    })();
 
+    // Load secondary object detector completely independently in background
+    (async () => {
       try {
-        const detector = await loadObjectDetector((msg) => {
-          if (active) setModelStatus(msg);
-        });
+        const detector = await loadObjectDetector();
         if (active) objectDetectorRef.current = detector;
       } catch (err) {
-        console.warn("COCO-SSD object detector fallback:", err);
-        notices.push("Object scanner unavailable on this GPU/browser");
-      }
-
-      if (active) {
-        setFallbackNotices(notices);
-        setModelsLoading(false);
-        setModelStatus(
-          notices.length > 0
-            ? "AI Proctoring active (with fallback)"
-            : "All AI Proctoring Engines Active"
-        );
+        console.warn("COCO-SSD object detector unavailable:", err);
+        if (active) {
+          setFallbackNotices(["Object scanner unavailable on this browser"]);
+        }
       }
     })();
 
@@ -226,7 +317,7 @@ export function useProctoring(options: UseProctoringOptions) {
       stream,
       onVolumeChange: (level) => setMicLevel(level),
       onSustainedSpeech: ({ peakPercent }) => {
-        triggerViolation({
+        void triggerViolation({
           type: "voice_detected",
           severity: "medium",
           description: `Sustained speech / voice activity detected (${peakPercent}% level)`,
@@ -237,107 +328,154 @@ export function useProctoring(options: UseProctoringOptions) {
     return () => controller.stop();
   }, [enabled, stream, triggerViolation]);
 
-  // 3. Head Pose & Gaze Tracking Loop (MediaPipe Face Landmarker)
+  // 3. Continuous Face & Head-Turn Loop via throttled requestAnimationFrame (~160ms = ~6 FPS)
   React.useEffect(() => {
-    if (!enabled || modelsLoading) return;
+    if (!enabled || visionStatus !== "active") return;
+
     let cancelled = false;
-    let timerId: number | null = null;
-    let lastTimestamp = 0;
+    let rafId = 0;
+    let lastFramePerf = 0;
+    let lastMonotonicTimestamp = 0;
 
-    const tick = () => {
-      if (cancelled) return;
-      const landmarker = landmarkerRef.current;
-      const video = videoRef.current;
+    const graceMs = Math.max(500, Math.round(resolvedGraceSec * 1000));
+    const restoreHoldMs = 500;
+    const sustainedReStrikeMs = 5000;
 
-      if (landmarker && video && video.readyState >= 2 && video.videoWidth > 0) {
-        const nowPerf = Math.max(lastTimestamp + 1, performance.now());
-        lastTimestamp = nowPerf;
-        try {
-          const telemetry = analyzeHeadAndGaze(landmarker, video, nowPerf);
-          setGazeTelemetry(telemetry);
+    const step = (nowPerf: number) => {
+      if (cancelled || maxStrikeTriggeredRef.current) return;
 
-          if (telemetry.status === "multiple_faces") {
-            offGazeStartRef.current = null;
-            setGazeCountdownSec(null);
-            triggerViolation({
-              type: "multiple_faces",
-              severity: "critical",
-              description: telemetry.reason,
-              cooldownMs: 8000,
-              overlay: {
-                type: "multiple_faces",
-                title: "Multiple Faces Detected",
-                message:
-                  "Ensure you are alone in the room and only your face is visible.",
-                requiresFaceCenter: true,
-              },
-            });
-          } else if (telemetry.status === "ok") {
-            offGazeStartRef.current = null;
-            setGazeCountdownSec(null);
-            if (blockedRef.current?.requiresFaceCenter) {
-              setBlockedOverlay(null);
-            }
-          } else {
-            // look_away, head_turn, or no_face -> enforce configurable grace period
-            const now = Date.now();
-            if (offGazeStartRef.current === null) {
-              offGazeStartRef.current = now;
-            }
-            const elapsedMs = now - offGazeStartRef.current;
-            const graceMs = Math.max(1000, gracePeriodSec * 1000);
-            const remaining = Math.max(
-              0,
-              Math.ceil((graceMs - elapsedMs) / 1000)
-            );
-            setGazeCountdownSec(remaining);
+      if (nowPerf - lastFramePerf >= 160) {
+        lastFramePerf = nowPerf;
+        const landmarker = landmarkerRef.current;
+        const video = videoRef.current;
 
-            if (elapsedMs >= graceMs) {
-              offGazeStartRef.current = now;
+        if (landmarker && video && video.readyState >= 2 && video.videoWidth > 0) {
+          const monotonicMs = Math.max(
+            lastMonotonicTimestamp + 1,
+            Math.round(nowPerf)
+          );
+          lastMonotonicTimestamp = monotonicMs;
+
+          try {
+            const telemetry = analyzeHeadAndGaze(landmarker, video, monotonicMs);
+            setGazeTelemetry(telemetry);
+
+            const isStep1Violation =
+              telemetry.status === "no_face" || telemetry.status === "head_turn";
+
+            if (isStep1Violation) {
+              okSinceRef.current = null;
+              const nowMs = Date.now();
+
+              if (violationStartRef.current === null) {
+                violationStartRef.current = nowMs;
+                episodeStrikeCountedRef.current = false;
+                lastStrikeAtRef.current = null;
+              }
+
               const violationType: ViolationType =
-                telemetry.status === "head_turn"
-                  ? "head_turn"
-                  : telemetry.status === "no_face"
-                    ? "no_face"
-                    : "look_away";
+                telemetry.status === "no_face" ? "no_face" : "head_turn";
 
-              triggerViolation({
+              // Immediately blur exam question area on first violating frame
+              setVisionOverlay({
                 type: violationType,
-                severity: telemetry.status === "no_face" ? "high" : "medium",
-                description: `${telemetry.reason} for > ${gracePeriodSec}s`,
-                cooldownMs: 6000,
-                overlay: {
-                  type: violationType,
-                  title: "Attention Check Required",
-                  message: "Look directly at the camera to resume your exam.",
-                  requiresFaceCenter: true,
-                },
+                title: "Violation Detected",
+                message: `Please look straight at the camera. Exam will auto-submit at ${effectiveMaxStrikes} strikes.`,
+                detail: telemetry.reason,
+                requiresFaceCenter: true,
               });
+
+              if (!episodeStrikeCountedRef.current) {
+                const elapsedMs = nowMs - violationStartRef.current;
+                const remaining = Math.max(
+                  0,
+                  Number(((graceMs - elapsedMs) / 1000).toFixed(1))
+                );
+                setGazeCountdownSec(remaining);
+
+                if (elapsedMs >= graceMs) {
+                  episodeStrikeCountedRef.current = true;
+                  lastStrikeAtRef.current = nowMs;
+                  setGazeCountdownSec(null);
+
+                  void commitStrike({
+                    type: violationType,
+                    logType: telemetry.violationCode ?? violationType,
+                    severity: telemetry.status === "no_face" ? "high" : "high",
+                    description: `${telemetry.reason} (> ${resolvedGraceSec}s)`,
+                    terminationReason:
+                      effectiveMaxStrikes === 3
+                        ? "Exceeded 3 proctoring violations (Face missing / Head turned)"
+                        : `Exceeded ${effectiveMaxStrikes} proctoring violations (Face missing / Head turned)`,
+                  });
+                }
+              } else if (
+                lastStrikeAtRef.current !== null &&
+                nowMs - lastStrikeAtRef.current >= sustainedReStrikeMs
+              ) {
+                // Continuous prolonged violation without facing forward: count additional strike every 5s
+                lastStrikeAtRef.current = nowMs;
+                void commitStrike({
+                  type: violationType,
+                  logType: telemetry.violationCode ?? violationType,
+                  severity: "critical",
+                  description: `Sustained ${telemetry.reason.toLowerCase()} (> 5s continuous)`,
+                  terminationReason:
+                    effectiveMaxStrikes === 3
+                      ? "Exceeded 3 proctoring violations (Face missing / Head turned)"
+                      : `Exceeded ${effectiveMaxStrikes} proctoring violations (Face missing / Head turned)`,
+                });
+              }
+            } else {
+              // Valid face-forward state
+              const nowMs = Date.now();
+              if (okSinceRef.current === null) {
+                okSinceRef.current = nowMs;
+              }
+              if (nowMs - okSinceRef.current >= restoreHoldMs) {
+                violationStartRef.current = null;
+                episodeStrikeCountedRef.current = false;
+                lastStrikeAtRef.current = null;
+                setGazeCountdownSec(null);
+                if (visionOverlayRef.current) {
+                  setVisionOverlay(null);
+                }
+                if (blockedRef.current?.requiresFaceCenter) {
+                  setBlockedOverlay(null);
+                }
+              }
             }
+          } catch (err) {
+            console.warn("FaceLandmarker frame analysis error:", err);
           }
-        } catch (err) {
-          console.warn("Gaze tracking frame error:", err);
         }
       }
 
-      timerId = window.setTimeout(tick, 240);
+      rafId = window.requestAnimationFrame(step);
     };
 
-    timerId = window.setTimeout(tick, 400);
+    rafId = window.requestAnimationFrame(step);
     return () => {
       cancelled = true;
-      if (timerId !== null) window.clearTimeout(timerId);
+      if (rafId) window.cancelAnimationFrame(rafId);
     };
-  }, [enabled, gracePeriodSec, modelsLoading, triggerViolation, videoRef]);
+  }, [
+    commitStrike,
+    effectiveMaxStrikes,
+    enabled,
+    resolvedGraceSec,
+    videoRef,
+    visionStatus,
+  ]);
 
-  // 4. COCO-SSD Prohibited Object & Multi-Person Scan Loop
+  // 4. Secondary COCO-SSD Prohibited Object & Multi-Person Scan Loop
   React.useEffect(() => {
-    if (!enabled || modelsLoading) return;
+    if (!enabled) return;
     let cancelled = false;
     let timerId: number | null = null;
 
     const scan = async () => {
-      if (cancelled) return;
+      if (cancelled || maxStrikeTriggeredRef.current) return;
       const detector = objectDetectorRef.current;
       const video = videoRef.current;
 
@@ -387,19 +525,6 @@ export function useProctoring(options: UseProctoringOptions) {
                 requiresFaceCenter: true,
               },
             });
-          } else if (result.personCount === 0 && !landmarkerRef.current) {
-            await triggerViolation({
-              type: "no_face",
-              severity: "high",
-              description: "Candidate not visible in camera frame",
-              cooldownMs: 8000,
-              overlay: {
-                type: "no_face",
-                title: "Candidate Out of Frame",
-                message: "Return in front of the camera to resume your exam.",
-                requiresFaceCenter: true,
-              },
-            });
           }
         } catch (err) {
           console.warn("Object detection scan error:", err);
@@ -407,16 +532,16 @@ export function useProctoring(options: UseProctoringOptions) {
       }
 
       if (!cancelled) {
-        timerId = window.setTimeout(scan, 1600);
+        timerId = window.setTimeout(scan, 1800);
       }
     };
 
-    timerId = window.setTimeout(scan, 1200);
+    timerId = window.setTimeout(scan, 1500);
     return () => {
       cancelled = true;
       if (timerId !== null) window.clearTimeout(timerId);
     };
-  }, [enabled, modelsLoading, triggerViolation, videoRef]);
+  }, [enabled, triggerViolation, videoRef]);
 
   // 5. Strict Browser Lockdown (Clipboard, DevTools shortcuts, Visibility, Blur, Fullscreen)
   React.useEffect(() => {
@@ -438,7 +563,7 @@ export function useProctoring(options: UseProctoringOptions) {
       if (isBlockedShortcut) {
         e.preventDefault();
         e.stopPropagation();
-        triggerViolation({
+        void triggerViolation({
           type: "shortcut_blocked",
           severity: "low",
           description: `Restricted key combination blocked (${e.key})`,
@@ -451,7 +576,7 @@ export function useProctoring(options: UseProctoringOptions) {
     const handleVisibilityChange = () => {
       if (document.hidden) {
         lastFocusViolationAtRef.current = Date.now();
-        triggerViolation({
+        void triggerViolation({
           type: "tab_switch",
           severity: "high",
           description: "Switched browser tab or minimized application",
@@ -473,7 +598,7 @@ export function useProctoring(options: UseProctoringOptions) {
         return;
       }
       lastFocusViolationAtRef.current = now;
-      triggerViolation({
+      void triggerViolation({
         type: "window_blur",
         severity: "high",
         description: "Exam window lost focus",
@@ -491,7 +616,7 @@ export function useProctoring(options: UseProctoringOptions) {
     const handleFullscreenChange = () => {
       if (fullscreenSupported && !document.fullscreenElement) {
         lastFocusViolationAtRef.current = Date.now();
-        triggerViolation({
+        void triggerViolation({
           type: "fullscreen_exit",
           severity: "high",
           description: "Exited mandatory fullscreen mode",
@@ -537,22 +662,27 @@ export function useProctoring(options: UseProctoringOptions) {
       try {
         await document.documentElement.requestFullscreen();
       } catch {
-        // Keep overlay if fullscreen request fails
         return;
       }
     }
     setBlockedOverlay(null);
   }, [fullscreenSupported]);
 
+  const activeOverlay = blockedOverlay ?? visionOverlay;
+
   return {
+    visionStatus,
+    visionError,
     modelsLoading,
     modelStatus,
     fallbackNotices,
     gazeTelemetry,
     micLevel,
     gazeCountdownSec,
-    blockedOverlay,
+    blockedOverlay: activeOverlay,
+    isBlurred: Boolean(activeOverlay),
     localStrikes: Math.max(initialStrikes, localStrikes),
+    violationLog,
     recentAlert,
     dismissOverlay,
   };

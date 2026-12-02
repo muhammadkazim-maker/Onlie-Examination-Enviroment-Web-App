@@ -1,6 +1,6 @@
 import type {
-  Classifications,
   FaceLandmarker,
+  Matrix,
   NormalizedLandmark,
 } from "@mediapipe/tasks-vision";
 
@@ -9,7 +9,7 @@ let landmarkerPromise: Promise<FaceLandmarker> | null = null;
 
 const LOCAL_WASM_DIR = "/models/mediapipe/wasm";
 const CDN_WASM_DIR =
-  "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22/wasm";
+  "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm";
 const LOCAL_MODEL_ASSET = "/models/mediapipe/face_landmarker.task";
 const CDN_MODEL_ASSET =
   "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
@@ -21,10 +21,14 @@ export type GazeStatus =
   | "head_turn"
   | "look_away";
 
+export type Step1ViolationCode = "FACE_MISSING" | "HEAD_TURNED";
+
 export interface GazeTelemetry {
   faceCount: number;
   status: GazeStatus;
+  violationCode: Step1ViolationCode | null;
   reason: string;
+  yawDeg: number;
   yawOffset: number;
   pitchOffset: number;
   irisOffset: number;
@@ -37,8 +41,12 @@ export async function loadHeadGazeTracker(
   if (landmarkerPromise) return landmarkerPromise;
 
   landmarkerPromise = (async () => {
+    if (typeof window === "undefined") {
+      throw new Error("FaceLandmarker runs only in a client browser.");
+    }
+
     try {
-      onProgress?.("Loading MediaPipe Face Landmarker WASM...");
+      onProgress?.("Loading MediaPipe FaceLandmarker WASM...");
       const { FilesetResolver, FaceLandmarker } = await import(
         "@mediapipe/tasks-vision"
       );
@@ -60,26 +68,34 @@ export async function loadHeadGazeTracker(
             delegate,
           },
           runningMode: "VIDEO",
-          numFaces: 2,
-          outputFaceBlendshapes: true,
+          numFaces: 1,
+          outputFaceBlendshapes: false,
           outputFacialTransformationMatrixes: true,
           minFaceDetectionConfidence: 0.5,
           minFacePresenceConfidence: 0.5,
           minTrackingConfidence: 0.5,
         });
 
-      onProgress?.("Initializing 478-point iris & head pose mesh...");
-      try {
-        landmarkerInstance = await createWithModel(LOCAL_MODEL_ASSET, "GPU");
-      } catch {
+      onProgress?.("Initializing FaceLandmarker model...");
+      const errors: string[] = [];
+      for (const [asset, delegate] of [
+        [LOCAL_MODEL_ASSET, "GPU"],
+        [LOCAL_MODEL_ASSET, "CPU"],
+        [CDN_MODEL_ASSET, "CPU"],
+      ] as const) {
         try {
-          landmarkerInstance = await createWithModel(LOCAL_MODEL_ASSET, "CPU");
-        } catch {
-          landmarkerInstance = await createWithModel(CDN_MODEL_ASSET, "CPU");
+          landmarkerInstance = await createWithModel(asset, delegate);
+          return landmarkerInstance;
+        } catch (err) {
+          errors.push(
+            `${asset} (${delegate}): ${err instanceof Error ? err.message : String(err)}`
+          );
         }
       }
 
-      return landmarkerInstance;
+      throw new Error(
+        `Failed to initialize FaceLandmarker: ${errors.join(" | ")}`
+      );
     } catch (err) {
       landmarkerPromise = null;
       throw err;
@@ -89,41 +105,43 @@ export async function loadHeadGazeTracker(
   return landmarkerPromise;
 }
 
-function getBlendshapeScore(
-  classifications: Classifications | undefined,
-  name: string
-): number {
-  const match = classifications?.categories?.find(
-    (c) => c.categoryName === name
-  );
-  return match?.score ?? 0;
+export function extractYawDegreesFromMatrix(matrix?: Matrix): number | null {
+  const d = matrix?.data;
+  if (!d || d.length < 16) return null;
+
+  // MediaPipe FaceGeometry emits a 4x4 column-major transform (translation at d[12..14]);
+  // handle row-major defensively if an alternative runtime outputs d[3,7,11].
+  const isRowMajor = Math.abs(d[11]) > 0.5 && Math.abs(d[14]) < 0.01;
+  const zx = isRowMajor ? d[2] : d[8];
+  const zy = isRowMajor ? d[6] : d[9];
+  const zz = d[10];
+
+  const rad = Math.atan2(zx, Math.hypot(zy, zz));
+  if (!Number.isFinite(rad)) return null;
+  return Number(((rad * 180) / Math.PI).toFixed(1));
 }
 
-function computeIrisDeviation(landmarks: NormalizedLandmark[]): number {
-  if (landmarks.length < 478) return 0;
-
-  // Left eye corners (33, 133), left iris center (468)
-  const lOuter = landmarks[33];
-  const lInner = landmarks[133];
-  const lIris = landmarks[468];
-
-  // Right eye corners (362, 263), right iris center (473)
-  const rInner = landmarks[362];
-  const rOuter = landmarks[263];
-  const rIris = landmarks[473];
-
-  const lWidth = Math.abs(lInner.x - lOuter.x);
-  const rWidth = Math.abs(rOuter.x - rInner.x);
-  if (lWidth < 0.005 || rWidth < 0.005) return 0;
-
-  const lMinX = Math.min(lOuter.x, lInner.x);
-  const rMinX = Math.min(rInner.x, rOuter.x);
-
-  const lRatio = (lIris.x - lMinX) / lWidth;
-  const rRatio = (rIris.x - rMinX) / rWidth;
-
-  const avgDeviation = (Math.abs(lRatio - 0.5) + Math.abs(rRatio - 0.5)) / 2;
-  return Number(avgDeviation.toFixed(3));
+function getFaceBounds(landmarks: NormalizedLandmark[]) {
+  let minX = 1;
+  let maxX = 0;
+  let minY = 1;
+  let maxY = 0;
+  for (const pt of landmarks) {
+    if (pt.x < minX) minX = pt.x;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.y > maxY) maxY = pt.y;
+  }
+  return {
+    minX,
+    maxX,
+    minY,
+    maxY,
+    centerX: (minX + maxX) / 2,
+    centerY: (minY + maxY) / 2,
+    width: maxX - minX,
+    height: maxY - minY,
+  };
 }
 
 export function analyzeHeadAndGaze(
@@ -135,7 +153,9 @@ export function analyzeHeadAndGaze(
     return {
       faceCount: 0,
       status: "ok",
+      violationCode: null,
       reason: "Waiting for camera frame",
+      yawDeg: 0,
       yawOffset: 0,
       pitchOffset: 0,
       irisOffset: 0,
@@ -145,22 +165,14 @@ export function analyzeHeadAndGaze(
   const result = landmarker.detectForVideo(video, timestampMs);
   const faceCount = result.faceLandmarks?.length ?? 0;
 
+  // 1. Face missing check
   if (faceCount === 0) {
     return {
       faceCount: 0,
       status: "no_face",
-      reason: "No face visible in webcam frame",
-      yawOffset: 0,
-      pitchOffset: 0,
-      irisOffset: 0,
-    };
-  }
-
-  if (faceCount > 1) {
-    return {
-      faceCount,
-      status: "multiple_faces",
-      reason: `${faceCount} faces detected in camera view`,
+      violationCode: "FACE_MISSING",
+      reason: "Face out of frame or missing",
+      yawDeg: 0,
       yawOffset: 0,
       pitchOffset: 0,
       irisOffset: 0,
@@ -168,92 +180,75 @@ export function analyzeHeadAndGaze(
   }
 
   const landmarks = result.faceLandmarks[0];
-  const blendshapes = result.faceBlendshapes?.[0];
+  const bounds = getFaceBounds(landmarks);
 
-  // Geometric Head Yaw (cheek turn detection)
+  if (
+    bounds.centerX < 0.08 ||
+    bounds.centerX > 0.92 ||
+    bounds.centerY < 0.08 ||
+    bounds.centerY > 0.92 ||
+    bounds.maxX < 0.16 ||
+    bounds.minX > 0.84 ||
+    bounds.maxY < 0.16 ||
+    bounds.minY > 0.84 ||
+    bounds.width < 0.07 ||
+    bounds.height < 0.08
+  ) {
+    return {
+      faceCount,
+      status: "no_face",
+      violationCode: "FACE_MISSING",
+      reason: "Face moved outside visible camera frame",
+      yawDeg: 0,
+      yawOffset: 0,
+      pitchOffset: 0,
+      irisOffset: 0,
+    };
+  }
+
+  // 2a. Primary Head Yaw from 4x4 facialTransformationMatrixes (|yaw| > 24 deg)
+  const matrixYawDeg = extractYawDegreesFromMatrix(
+    result.facialTransformationMatrixes?.[0]
+  );
+
+  // 2b. Fallback horizontal landmark ratio: nose tip (1) vs left (234) & right (454) cheeks
   const noseTip = landmarks[1];
-  const leftCheekEdge = landmarks[234];
-  const rightCheekEdge = landmarks[454];
-  const distLeft = Math.hypot(
-    noseTip.x - leftCheekEdge.x,
-    noseTip.y - leftCheekEdge.y
-  );
-  const distRight = Math.hypot(
-    noseTip.x - rightCheekEdge.x,
-    noseTip.y - rightCheekEdge.y
-  );
+  const leftCheek = landmarks[234];
+  const rightCheek = landmarks[454];
+  const distLeft = Math.abs(noseTip.x - leftCheek.x);
+  const distRight = Math.abs(rightCheek.x - noseTip.x);
+  const leftRatio = distLeft / (distLeft + distRight + 1e-6);
   const yawOffset = Number(
     ((distRight - distLeft) / (distRight + distLeft + 1e-6)).toFixed(3)
   );
+  const fallbackYawDeg = Number((yawOffset * 55).toFixed(1));
+  const yawDeg = matrixYawDeg ?? fallbackYawDeg;
 
-  // Geometric Head Pitch (looking down at phone/desk or looking far up)
-  const forehead = landmarks[10];
-  const chin = landmarks[152];
-  const eyeMidY = (landmarks[33].y + landmarks[263].y) / 2;
-  const faceHeight = Math.max(0.05, chin.y - forehead.y);
-  const noseRelY = (noseTip.y - eyeMidY) / faceHeight;
-  const pitchOffset = Number((noseRelY - 0.27).toFixed(3));
+  const isMatrixTurned =
+    matrixYawDeg !== null && Math.abs(matrixYawDeg) > 24;
+  const isRatioTurned = leftRatio > 0.68 || leftRatio < 0.32;
 
-  // Iris deviation + MediaPipe eyeLook blendshapes
-  const irisOffset = computeIrisDeviation(landmarks);
-  const lookSideMax = Math.max(
-    getBlendshapeScore(blendshapes, "eyeLookInLeft"),
-    getBlendshapeScore(blendshapes, "eyeLookOutLeft"),
-    getBlendshapeScore(blendshapes, "eyeLookInRight"),
-    getBlendshapeScore(blendshapes, "eyeLookOutRight")
-  );
-  const lookVerticalMax = Math.max(
-    getBlendshapeScore(blendshapes, "eyeLookUpLeft"),
-    getBlendshapeScore(blendshapes, "eyeLookUpRight"),
-    getBlendshapeScore(blendshapes, "eyeLookDownLeft"),
-    getBlendshapeScore(blendshapes, "eyeLookDownRight")
-  );
-
-  if (Math.abs(yawOffset) > 0.34) {
+  if (isMatrixTurned || isRatioTurned) {
     return {
       faceCount,
       status: "head_turn",
-      reason:
-        yawOffset > 0
-          ? "Head turned sharply to the side"
-          : "Head turned sharply away from screen",
+      violationCode: "HEAD_TURNED",
+      reason: `Head turned sideways (${Math.round(Math.abs(yawDeg))}°)`,
+      yawDeg,
       yawOffset,
-      pitchOffset,
-      irisOffset,
-    };
-  }
-
-  if (pitchOffset > 0.16 || pitchOffset < -0.17) {
-    return {
-      faceCount,
-      status: "head_turn",
-      reason:
-        pitchOffset > 0
-          ? "Head tilted down away from screen"
-          : "Head tilted up away from screen",
-      yawOffset,
-      pitchOffset,
-      irisOffset,
-    };
-  }
-
-  if (irisOffset > 0.19 || lookSideMax > 0.6 || lookVerticalMax > 0.65) {
-    return {
-      faceCount,
-      status: "look_away",
-      reason: "Pupil gaze drifted away from exam window",
-      yawOffset,
-      pitchOffset,
-      irisOffset,
+      pitchOffset: 0,
+      irisOffset: 0,
     };
   }
 
   return {
     faceCount,
     status: "ok",
+    violationCode: null,
     reason: "Centered & attentive",
+    yawDeg,
     yawOffset,
-    pitchOffset,
-    irisOffset,
+    pitchOffset: 0,
+    irisOffset: 0,
   };
 }
