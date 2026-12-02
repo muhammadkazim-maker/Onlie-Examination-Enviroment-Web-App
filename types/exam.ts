@@ -80,6 +80,7 @@ export interface ExamAttempt {
   strikeCount: number;
   strikes?: number;
   faceStrikes?: number;
+  audioStrikes?: number;
   currentQuestionIndex?: number;
   markedForReview?: string[];
   questionOrder?: string[];

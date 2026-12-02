@@ -51,6 +51,7 @@ interface SecureExamRoomProps {
   student: UserProfile;
   initialAttempt: ExamAttempt;
   stream: MediaStream;
+  audioContext?: AudioContext | null;
   fullscreenSupported: boolean;
 }
 
@@ -61,6 +62,7 @@ export function SecureExamRoom({
   student,
   initialAttempt,
   stream,
+  audioContext = null,
   fullscreenSupported,
 }: SecureExamRoomProps) {
   const router = useRouter();
@@ -88,6 +90,8 @@ export function SecureExamRoom({
     passed: boolean;
     reason?: string;
     strikes?: number;
+    faceStrikes?: number;
+    audioStrikes?: number;
     violationLog?: ViolationLogEntry[];
     saveWarning?: string | null;
   } | null>(null);
@@ -146,6 +150,8 @@ export function SecureExamRoom({
       reason?: string,
       extra?: {
         strikes?: number;
+        faceStrikes?: number;
+        audioStrikes?: number;
         violationLog?: ViolationLogEntry[];
       }
     ) => {
@@ -162,6 +168,8 @@ export function SecureExamRoom({
           status,
           terminatedReason: reason,
           strikes: extra?.strikes,
+          faceStrikes: extra?.faceStrikes,
+          audioStrikes: extra?.audioStrikes,
           violationLog: extra?.violationLog,
         });
         cleanupHardware();
@@ -173,6 +181,8 @@ export function SecureExamRoom({
           passed: res.passed,
           reason,
           strikes: extra?.strikes,
+          faceStrikes: extra?.faceStrikes,
+          audioStrikes: extra?.audioStrikes,
           violationLog: extra?.violationLog,
           saveWarning: null,
         });
@@ -199,6 +209,8 @@ export function SecureExamRoom({
             passed: score >= (exam.passingScorePercent ?? 50),
             reason,
             strikes: extra?.strikes,
+            faceStrikes: extra?.faceStrikes,
+            audioStrikes: extra?.audioStrikes,
             violationLog: extra?.violationLog,
             saveWarning: `Firestore sync warning: ${msg}`,
           });
@@ -236,6 +248,8 @@ export function SecureExamRoom({
             liveAttempt.terminatedReason ||
             "Session finalized by the exam proctor.",
           strikes: liveAttempt.strikes ?? liveAttempt.strikeCount,
+          faceStrikes: liveAttempt.faceStrikes,
+          audioStrikes: liveAttempt.audioStrikes,
           violationLog: liveAttempt.violationLog,
         });
       }
@@ -282,7 +296,7 @@ export function SecureExamRoom({
 
   const effectiveMaxStrikes = exam.maxStrikes > 0 ? exam.maxStrikes : 3;
 
-  // AI Proctoring Hook (Step 1: dedicated 3-strike face counter + 2.5s fullscreen grace)
+  // AI Proctoring Hook (Step 1: Face + Step 2: Audio/Mic, strictly separated 3-strike counters)
   const proctoring = useProctoring({
     enabled: !finalResult,
     examId: exam.id,
@@ -292,11 +306,21 @@ export function SecureExamRoom({
     maxStrikes: effectiveMaxStrikes,
     fullscreenSupported,
     stream,
+    audioContext,
     videoRef,
     initialFaceStrikes: attempt.faceStrikes ?? 0,
-    onMaxFaceStrikesReached: ({ reason, strikes, violationLog }) => {
+    initialAudioStrikes: attempt.audioStrikes ?? 0,
+    onMaxStrikesReached: ({
+      reason,
+      strikes,
+      faceStrikes,
+      audioStrikes,
+      violationLog,
+    }) => {
       void handleFinishExam("terminated_violation", reason, {
         strikes,
+        faceStrikes,
+        audioStrikes,
         violationLog,
       });
     },
@@ -342,9 +366,14 @@ export function SecureExamRoom({
 
   if (finalResult) {
     const wasTerminated = isAttemptTerminated(finalResult.status);
-    const totalLoggedStrikes =
-      finalResult.strikes ??
+    const totalFaceStrikes =
+      finalResult.faceStrikes ??
       Math.max(attempt.faceStrikes ?? 0, proctoring.faceStrikes);
+    const totalAudioStrikes =
+      finalResult.audioStrikes ??
+      Math.max(attempt.audioStrikes ?? 0, proctoring.audioStrikes);
+    const totalLoggedStrikes =
+      finalResult.strikes ?? Math.max(totalFaceStrikes, totalAudioStrikes);
 
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 px-4 py-10 dark:bg-slate-950">
@@ -398,7 +427,7 @@ export function SecureExamRoom({
             )}
           </CardHeader>
           <CardContent className="space-y-5">
-            <div className="grid grid-cols-3 gap-3 rounded-2xl bg-slate-50 p-4 dark:bg-slate-950">
+            <div className="grid grid-cols-2 gap-3 rounded-2xl bg-slate-50 p-4 sm:grid-cols-4 dark:bg-slate-950">
               <div>
                 <p className="text-xs text-slate-500">Score</p>
                 <p className="mt-1 text-2xl font-extrabold text-indigo-600 dark:text-indigo-400">
@@ -412,9 +441,15 @@ export function SecureExamRoom({
                 </p>
               </div>
               <div>
-                <p className="text-xs text-slate-500">Strikes</p>
-                <p className="mt-1 text-2xl font-bold text-slate-900 dark:text-white">
-                  {totalLoggedStrikes}/{effectiveMaxStrikes}
+                <p className="text-xs text-slate-500">Face Strikes</p>
+                <p className="mt-1 text-xl font-bold text-slate-900 dark:text-white">
+                  {totalFaceStrikes}/{effectiveMaxStrikes}
+                </p>
+              </div>
+              <div>
+                <p className="text-xs text-slate-500">Audio Strikes</p>
+                <p className="mt-1 text-xl font-bold text-slate-900 dark:text-white">
+                  {totalAudioStrikes}/{effectiveMaxStrikes}
                 </p>
               </div>
             </div>
@@ -451,6 +486,10 @@ export function SecureExamRoom({
   const activeFaceStrikes = Math.max(
     attempt.faceStrikes ?? 0,
     proctoring.faceStrikes
+  );
+  const activeAudioStrikes = Math.max(
+    attempt.audioStrikes ?? 0,
+    proctoring.audioStrikes
   );
   const optionOrderForCurrent =
     (currentQuestion && attempt.optionOrders?.[currentQuestion.id]) ||
@@ -501,8 +540,52 @@ export function SecureExamRoom({
         </div>
       )}
 
-      {/* Separate Browser / Fullscreen Overlay (never increments Face Strikes) */}
-      {!proctoring.faceOverlay && proctoring.browserOverlay && (
+      {/* Smooth Audio Violation Overlay (Strikes 1 & 2, pauses counting until Continue Exam) */}
+      {!proctoring.faceOverlay && proctoring.audioOverlay && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm transition-all duration-200">
+          <Card className="w-full max-w-md border-amber-500/70 bg-slate-900/95 text-white shadow-2xl">
+            <CardHeader className="text-center space-y-3">
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-red-500/20 text-red-400 ring-1 ring-red-500/40">
+                <Mic className="h-8 w-8" />
+              </div>
+              <Badge variant="destructive" className="mx-auto px-3 py-1">
+                Audio Violation {proctoring.audioOverlay.strikeNumber} of{" "}
+                {proctoring.audioOverlay.maxStrikes}
+              </Badge>
+              <CardTitle className="text-xl text-white">
+                {proctoring.audioOverlay.title}
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4 text-center">
+              <p className="text-sm leading-relaxed text-slate-200">
+                {proctoring.audioOverlay.message}
+              </p>
+
+              <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3 text-xs text-slate-300">
+                Detected:{" "}
+                <span className="font-semibold text-amber-300">
+                  {proctoring.audioOverlay.detail}
+                </span>
+              </div>
+
+              <Button
+                type="button"
+                size="lg"
+                onClick={proctoring.continueFromAudioViolation}
+                className="w-full bg-indigo-600 text-white hover:bg-indigo-500"
+              >
+                <Mic className="h-4 w-4" />
+                Continue Exam
+              </Button>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* Separate Browser / Fullscreen Overlay (never increments Face or Audio Strikes) */}
+      {!proctoring.faceOverlay &&
+        !proctoring.audioOverlay &&
+        proctoring.browserOverlay && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm transition-all duration-200">
           <Card className="w-full max-w-md border-indigo-500/60 bg-slate-900/95 text-white shadow-2xl">
             <CardHeader className="text-center space-y-3">
@@ -604,7 +687,7 @@ export function SecureExamRoom({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2.5">
+          <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2">
             <Badge
               variant={
                 proctoring.visionStatus === "error"
@@ -629,15 +712,58 @@ export function SecureExamRoom({
                 <span>AI Proctoring Error</span>
               ) : proctoring.visionStatus === "loading" ? (
                 <span>
-                  AI Loading... | Face Strikes: {activeFaceStrikes}/
-                  {effectiveMaxStrikes}
+                  AI Loading... | Face: {activeFaceStrikes}/{effectiveMaxStrikes}
                 </span>
               ) : (
                 <span>
-                  <span className="hidden sm:inline">
+                  <span className="hidden md:inline">
                     AI Proctoring Active |{" "}
                   </span>
                   Face Strikes: {activeFaceStrikes}/{effectiveMaxStrikes}
+                </span>
+              )}
+            </Badge>
+
+            <Badge
+              variant={
+                proctoring.micStatus !== "active"
+                  ? "destructive"
+                  : activeAudioStrikes >= effectiveMaxStrikes - 1
+                    ? "destructive"
+                    : activeAudioStrikes > 0
+                      ? "warning"
+                      : "success"
+              }
+              className="gap-1.5 whitespace-nowrap"
+            >
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  proctoring.micStatus !== "active"
+                    ? "bg-red-400"
+                    : proctoring.micLevel > 15
+                      ? "bg-emerald-300 animate-ping"
+                      : "bg-emerald-400"
+                }`}
+              />
+              {proctoring.micStatus !== "active" ? (
+                <span>Mic {proctoring.micStatus}</span>
+              ) : (
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="hidden md:inline">
+                    {proctoring.audioCalibrating
+                      ? "Mic Calibrating... |"
+                      : "Mic Active |"}
+                  </span>
+                  Audio Strikes: {activeAudioStrikes}/{effectiveMaxStrikes}
+                  <span
+                    aria-hidden="true"
+                    className="hidden h-1.5 w-6 overflow-hidden rounded-full bg-emerald-950/30 sm:inline-block"
+                  >
+                    <span
+                      className="block h-full rounded-full bg-emerald-400 transition-all duration-100"
+                      style={{ width: `${Math.min(100, proctoring.micLevel)}%` }}
+                    />
+                  </span>
                 </span>
               )}
             </Badge>
@@ -690,6 +816,25 @@ export function SecureExamRoom({
           <div className="flex items-center gap-2 rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
             <AlertTriangle className="h-4 w-4 shrink-0" />
             <span>AI Proctoring Model Failed to Load: {proctoring.visionError}</span>
+          </div>
+        </div>
+      )}
+      {proctoring.micWarning && (
+        <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
+            <span className="flex items-center gap-2">
+              <Mic className="h-4 w-4 shrink-0" />
+              {proctoring.micWarning}
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="destructive"
+              onClick={proctoring.reEnableMicrophone}
+              className="h-7 px-2.5 text-xs"
+            >
+              Re-enable Microphone
+            </Button>
           </div>
         </div>
       )}

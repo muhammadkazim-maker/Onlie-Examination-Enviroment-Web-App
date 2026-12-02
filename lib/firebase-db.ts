@@ -487,6 +487,8 @@ export async function finalizeAttempt(params: {
   >;
   terminatedReason?: string;
   strikes?: number;
+  faceStrikes?: number;
+  audioStrikes?: number;
   violationLog?: ViolationLogEntry[];
 }): Promise<{ score: number; correctCount: number; totalQuestions: number; passed: boolean }> {
   const db = getFirebaseDb();
@@ -516,8 +518,13 @@ export async function finalizeAttempt(params: {
             ? {
                 strikeCount: params.strikes,
                 strikes: params.strikes,
-                faceStrikes: params.strikes,
               }
+            : {}),
+          ...(typeof params.faceStrikes === "number"
+            ? { faceStrikes: params.faceStrikes }
+            : {}),
+          ...(typeof params.audioStrikes === "number"
+            ? { audioStrikes: params.audioStrikes }
             : {}),
           ...(params.violationLog ? { violationLog: params.violationLog } : {}),
           submittedAt: serverTimestamp(),

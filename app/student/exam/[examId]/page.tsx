@@ -20,6 +20,8 @@ export default function StudentExamPage() {
   const [attempt, setAttempt] = React.useState<ExamAttempt | null>(null);
   const [unlockedStream, setUnlockedStream] =
     React.useState<MediaStream | null>(null);
+  const [unlockedAudioCtx, setUnlockedAudioCtx] =
+    React.useState<AudioContext | null>(null);
   const [fullscreenSupported, setFullscreenSupported] = React.useState(true);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
@@ -68,9 +70,11 @@ export default function StudentExamPage() {
   const handleUnlockExam = async ({
     stream,
     fullscreenSupported: fsSupported,
+    audioContext,
   }: {
     stream: MediaStream;
     fullscreenSupported: boolean;
+    audioContext: AudioContext | null;
   }) => {
     if (!exam || !profile) return;
     setError(null);
@@ -81,9 +85,11 @@ export default function StudentExamPage() {
       });
       setFullscreenSupported(fsSupported);
       setAttempt(createdAttempt);
+      setUnlockedAudioCtx(audioContext);
       setUnlockedStream(stream);
     } catch (err) {
       stream.getTracks().forEach((t) => t.stop());
+      audioContext?.close().catch(() => {});
       setError(
         err instanceof Error ? err.message : "Unable to start exam attempt."
       );
@@ -134,6 +140,7 @@ export default function StudentExamPage() {
       student={profile}
       initialAttempt={attempt}
       stream={unlockedStream}
+      audioContext={unlockedAudioCtx}
       fullscreenSupported={fullscreenSupported}
     />
   );

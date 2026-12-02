@@ -4,7 +4,11 @@ import * as React from "react";
 import type { FaceLandmarker } from "@mediapipe/tasks-vision";
 import type { ObjectDetection } from "@tensorflow-models/coco-ssd";
 import { recordViolation } from "@/lib/firebase-db";
-import { startVoiceActivityMonitor } from "@/lib/proctoring/audio-monitor";
+import {
+  startVoiceActivityMonitor,
+  type AudioMonitorController,
+  type MicStreamStatus,
+} from "@/lib/proctoring/audio-monitor";
 import { captureVideoFrameDataUrl } from "@/lib/proctoring/face-recognition";
 import {
   analyzeHeadAndGaze,
@@ -12,6 +16,7 @@ import {
   type GazeTelemetry,
   type Step1ViolationCode,
 } from "@/lib/proctoring/head-gaze-tracker";
+import { requestMicrophoneStream } from "@/lib/proctoring/media";
 import {
   detectProhibitedObjects,
   loadObjectDetector,
@@ -31,6 +36,14 @@ export interface FaceViolationOverlayState {
   detail: string;
 }
 
+export interface AudioViolationOverlayState {
+  strikeNumber: number;
+  maxStrikes: number;
+  title: string;
+  message: string;
+  detail: string;
+}
+
 export interface BrowserOverlayState {
   type: ViolationType;
   title: string;
@@ -43,6 +56,8 @@ export type VisionEngineStatus = "loading" | "active" | "error";
 export interface MaxStrikesTerminationPayload {
   reason: string;
   strikes: number;
+  faceStrikes: number;
+  audioStrikes: number;
   violationLog: ViolationLogEntry[];
 }
 
@@ -55,10 +70,13 @@ interface UseProctoringOptions {
   maxStrikes?: number;
   fullscreenSupported: boolean;
   stream: MediaStream | null;
+  audioContext?: AudioContext | null;
   videoRef: React.RefObject<HTMLVideoElement | null>;
   initialFaceStrikes?: number;
+  initialAudioStrikes?: number;
   onFaceStrikeLogged?: (nextFaceStrikes: number, code: Step1ViolationCode) => void;
-  onMaxFaceStrikesReached?: (payload: MaxStrikesTerminationPayload) => void;
+  onAudioStrikeLogged?: (nextAudioStrikes: number) => void;
+  onMaxStrikesReached?: (payload: MaxStrikesTerminationPayload) => void;
 }
 
 const DETECTION_INTERVAL_MS = 100; // ~10 FPS
@@ -77,13 +95,16 @@ export function useProctoring(options: UseProctoringOptions) {
     maxStrikes = 3,
     fullscreenSupported,
     stream,
+    audioContext = null,
     videoRef,
     initialFaceStrikes = 0,
+    initialAudioStrikes = 0,
     onFaceStrikeLogged,
-    onMaxFaceStrikesReached,
+    onAudioStrikeLogged,
+    onMaxStrikesReached,
   } = options;
 
-  const effectiveMaxFaceStrikes = maxStrikes > 0 ? maxStrikes : 3;
+  const effectiveMaxStrikes = maxStrikes > 0 ? maxStrikes : 3;
 
   const [visionStatus, setVisionStatus] =
     React.useState<VisionEngineStatus>("loading");
@@ -101,12 +122,21 @@ export function useProctoring(options: UseProctoringOptions) {
     noseRatio: 0.5,
     yawOffset: 0,
   });
-  const [micLevel, setMicLevel] = React.useState(0);
 
-  // Separate counters & overlays: faceStrikes (0..3) strictly isolated from browser/fullscreen events
+  // Mic & Audio proctoring state
+  const [micLevel, setMicLevel] = React.useState(0);
+  const [micStatus, setMicStatus] = React.useState<MicStreamStatus>("active");
+  const [micWarning, setMicWarning] = React.useState<string | null>(null);
+  const [audioCalibrating, setAudioCalibrating] = React.useState(true);
+  const [micEpoch, setMicEpoch] = React.useState(0);
+
+  // Strictly isolated strike counters & overlays
   const [faceStrikes, setFaceStrikes] = React.useState(initialFaceStrikes);
+  const [audioStrikes, setAudioStrikes] = React.useState(initialAudioStrikes);
   const [faceOverlay, setFaceOverlay] =
     React.useState<FaceViolationOverlayState | null>(null);
+  const [audioOverlay, setAudioOverlay] =
+    React.useState<AudioViolationOverlayState | null>(null);
   const [browserOverlay, setBrowserOverlay] =
     React.useState<BrowserOverlayState | null>(null);
   const [violationLog, setViolationLog] = React.useState<ViolationLogEntry[]>(
@@ -115,32 +145,39 @@ export function useProctoring(options: UseProctoringOptions) {
   const [recentAlert, setRecentAlert] = React.useState<string | null>(null);
 
   const faceStrikeCountRef = React.useRef(initialFaceStrikes);
+  const audioStrikeCountRef = React.useRef(initialAudioStrikes);
   const violationLogRef = React.useRef<ViolationLogEntry[]>([]);
   const cooldownMapRef = React.useRef<Record<string, number>>({});
   const examStartedAtRef = React.useRef<number>(0);
   const lastFocusViolationAtRef = React.useRef<number>(0);
 
-  // Continuous 1-second timer & anti-spam refs
   const violationStartTimeRef = React.useRef<number | null>(null);
   const consecutiveOkFramesRef = React.useRef<number>(0);
   const continueCooldownUntilRef = React.useRef<number>(0);
-  const maxFaceStrikeTriggeredRef = React.useRef(false);
+  const maxStrikeTriggeredRef = React.useRef(false);
 
   const landmarkerRef = React.useRef<FaceLandmarker | null>(null);
   const objectDetectorRef = React.useRef<ObjectDetection | null>(null);
+  const audioControllerRef = React.useRef<AudioMonitorController | null>(null);
   const faceOverlayRef = React.useRef<FaceViolationOverlayState | null>(null);
+  const audioOverlayRef = React.useRef<AudioViolationOverlayState | null>(null);
   const browserOverlayRef = React.useRef<BrowserOverlayState | null>(null);
 
   const onFaceStrikeLoggedRef = React.useRef(onFaceStrikeLogged);
-  const onMaxFaceStrikesReachedRef = React.useRef(onMaxFaceStrikesReached);
+  const onAudioStrikeLoggedRef = React.useRef(onAudioStrikeLogged);
+  const onMaxStrikesReachedRef = React.useRef(onMaxStrikesReached);
 
   React.useEffect(() => {
     onFaceStrikeLoggedRef.current = onFaceStrikeLogged;
   }, [onFaceStrikeLogged]);
 
   React.useEffect(() => {
-    onMaxFaceStrikesReachedRef.current = onMaxFaceStrikesReached;
-  }, [onMaxFaceStrikesReached]);
+    onAudioStrikeLoggedRef.current = onAudioStrikeLogged;
+  }, [onAudioStrikeLogged]);
+
+  React.useEffect(() => {
+    onMaxStrikesReachedRef.current = onMaxStrikesReached;
+  }, [onMaxStrikesReached]);
 
   React.useEffect(() => {
     faceStrikeCountRef.current = Math.max(
@@ -150,12 +187,30 @@ export function useProctoring(options: UseProctoringOptions) {
   }, [initialFaceStrikes]);
 
   React.useEffect(() => {
+    audioStrikeCountRef.current = Math.max(
+      audioStrikeCountRef.current,
+      initialAudioStrikes
+    );
+  }, [initialAudioStrikes]);
+
+  React.useEffect(() => {
     faceOverlayRef.current = faceOverlay;
   }, [faceOverlay]);
 
   React.useEffect(() => {
+    audioOverlayRef.current = audioOverlay;
+  }, [audioOverlay]);
+
+  React.useEffect(() => {
     browserOverlayRef.current = browserOverlay;
   }, [browserOverlay]);
+
+  // Pause audio monitoring whenever any violation overlay is open
+  React.useEffect(() => {
+    audioControllerRef.current?.setPaused(
+      Boolean(faceOverlay || audioOverlay || browserOverlay)
+    );
+  }, [audioOverlay, browserOverlay, faceOverlay]);
 
   React.useEffect(() => {
     if (enabled) {
@@ -163,7 +218,7 @@ export function useProctoring(options: UseProctoringOptions) {
     }
   }, [enabled]);
 
-  // Helper for non-face browser / audio / object warnings (strictly separate from faceStrikes)
+  // Non-face/non-audio browser & device warnings (strictly separate from 3-strike counters)
   const logBrowserEvent = React.useCallback(
     async (params: {
       type: ViolationType;
@@ -172,7 +227,7 @@ export function useProctoring(options: UseProctoringOptions) {
       overlay?: BrowserOverlayState | null;
       cooldownMs?: number;
     }) => {
-      if (!enabled || maxFaceStrikeTriggeredRef.current) return;
+      if (!enabled || maxStrikeTriggeredRef.current) return;
 
       const now = Date.now();
       const cooldown = params.cooldownMs ?? 6000;
@@ -219,10 +274,10 @@ export function useProctoring(options: UseProctoringOptions) {
     [attemptId, enabled, examId, studentId, studentName, videoRef]
   );
 
-  // Record a verified 1.0-second Face Out-of-Frame or Head-Turn strike
+  // Record Step 1 Face violation strike (0..3)
   const recordFaceViolationStrike = React.useCallback(
     async (telemetry: GazeTelemetry) => {
-      if (!enabled || maxFaceStrikeTriggeredRef.current) return;
+      if (!enabled || maxStrikeTriggeredRef.current) return;
 
       const code: Step1ViolationCode =
         telemetry.violationCode ??
@@ -253,20 +308,23 @@ export function useProctoring(options: UseProctoringOptions) {
         snapshotDataUrl = captureVideoFrameDataUrl(videoRef.current, 360, 0.68);
       }
 
-      if (nextFaceStrikes >= effectiveMaxFaceStrikes) {
-        maxFaceStrikeTriggeredRef.current = true;
+      if (nextFaceStrikes >= effectiveMaxStrikes) {
+        maxStrikeTriggeredRef.current = true;
+        audioControllerRef.current?.stop();
         setFaceOverlay(null);
+        setAudioOverlay(null);
         setBrowserOverlay(null);
-        onMaxFaceStrikesReachedRef.current?.({
-          reason: `Exceeded ${effectiveMaxFaceStrikes} face proctoring violations (Face out of frame / Head turned)`,
+        onMaxStrikesReachedRef.current?.({
+          reason: `Exceeded ${effectiveMaxStrikes} face proctoring violations (Face out of frame / Head turned)`,
           strikes: nextFaceStrikes,
+          faceStrikes: nextFaceStrikes,
+          audioStrikes: audioStrikeCountRef.current,
           violationLog: [...violationLogRef.current],
         });
       } else {
-        // Strikes 1 and 2: pause counting & show smooth blur + Continue Exam overlay
         setFaceOverlay({
           strikeNumber: nextFaceStrikes,
-          maxStrikes: effectiveMaxFaceStrikes,
+          maxStrikes: effectiveMaxStrikes,
           type: code,
           title: "Face Proctoring Violation",
           message:
@@ -291,10 +349,91 @@ export function useProctoring(options: UseProctoringOptions) {
         console.warn("Failed to persist face violation to Firestore:", err);
       }
     },
-    [attemptId, effectiveMaxFaceStrikes, enabled, examId, studentId, studentName, videoRef]
+    [attemptId, effectiveMaxStrikes, enabled, examId, studentId, studentName, videoRef]
   );
 
-  // 1. Load FaceLandmarker immediately (independent of COCO-SSD)
+  // Record Step 2 Audio/Voice violation strike (0..3, completely isolated from faceStrikes)
+  const recordAudioViolationStrike = React.useCallback(
+    async (details: { peakPercent: number; durationMs: number }) => {
+      if (
+        !enabled ||
+        maxStrikeTriggeredRef.current ||
+        audioOverlayRef.current ||
+        faceOverlayRef.current ||
+        browserOverlayRef.current
+      ) {
+        return;
+      }
+
+      const nextAudioStrikes = audioStrikeCountRef.current + 1;
+      audioStrikeCountRef.current = nextAudioStrikes;
+      setAudioStrikes(nextAudioStrikes);
+
+      const description = `Sustained speech / voice detected (${details.peakPercent}% speech level for ${(details.durationMs / 1000).toFixed(1)}s)`;
+
+      const entry: ViolationLogEntry = {
+        type: "AUDIO_SPEECH_DETECTED",
+        reason: description,
+        timestamp: Date.now(),
+        strikeNumber: nextAudioStrikes,
+      };
+      violationLogRef.current = [...violationLogRef.current, entry];
+      setViolationLog(violationLogRef.current);
+      onAudioStrikeLoggedRef.current?.(nextAudioStrikes);
+
+      let snapshotDataUrl: string | null = null;
+      if (
+        videoRef.current &&
+        videoRef.current.readyState >= 2 &&
+        videoRef.current.videoWidth > 0
+      ) {
+        snapshotDataUrl = captureVideoFrameDataUrl(videoRef.current, 360, 0.68);
+      }
+
+      if (nextAudioStrikes >= effectiveMaxStrikes) {
+        maxStrikeTriggeredRef.current = true;
+        audioControllerRef.current?.stop();
+        setFaceOverlay(null);
+        setAudioOverlay(null);
+        setBrowserOverlay(null);
+        onMaxStrikesReachedRef.current?.({
+          reason: "Exceeded 3 audio/microphone proctoring violations",
+          strikes: Math.max(nextAudioStrikes, faceStrikeCountRef.current),
+          faceStrikes: faceStrikeCountRef.current,
+          audioStrikes: nextAudioStrikes,
+          violationLog: [...violationLogRef.current],
+        });
+      } else {
+        setAudioOverlay({
+          strikeNumber: nextAudioStrikes,
+          maxStrikes: effectiveMaxStrikes,
+          title: "Audio Proctoring Violation",
+          message:
+            "Talking or sustained background voice was detected. Please remain silent during the exam.",
+          detail: description,
+        });
+      }
+
+      try {
+        await recordViolation({
+          attemptId,
+          examId,
+          studentId,
+          studentName,
+          type: "voice_detected",
+          severity: "high",
+          description,
+          snapshotDataUrl,
+          incrementStrike: true,
+        });
+      } catch (err) {
+        console.warn("Failed to persist audio violation to Firestore:", err);
+      }
+    },
+    [attemptId, effectiveMaxStrikes, enabled, examId, studentId, studentName, videoRef]
+  );
+
+  // 1. Load FaceLandmarker immediately
   React.useEffect(() => {
     if (!enabled) return;
     let active = true;
@@ -346,25 +485,34 @@ export function useProctoring(options: UseProctoringOptions) {
     };
   }, [enabled]);
 
-  // 2. Web Audio API mic monitor (logs browser warning, separate from faceStrikes)
+  // 2. Step 2 Web Audio API Continuous Mic Monitor (2s calibration, 100ms sampling, 1s continuous voice trigger)
   React.useEffect(() => {
     if (!enabled || !stream) return;
     const controller = startVoiceActivityMonitor({
       stream,
+      existingAudioContext: audioContext,
       onVolumeChange: (level) => setMicLevel(level),
-      onSustainedSpeech: ({ peakPercent }) => {
-        void logBrowserEvent({
-          type: "voice_detected",
-          severity: "medium",
-          description: `Sustained speech / voice activity detected (${peakPercent}% level)`,
-          cooldownMs: 10000,
-        });
+      onCalibrationChange: (cal) => setAudioCalibrating(cal),
+      onMicStatusChange: (status, reason) => {
+        setMicStatus(status);
+        setMicWarning(status === "active" ? null : (reason ?? "Microphone unavailable."));
+      },
+      onSustainedSpeech: (details) => {
+        void recordAudioViolationStrike(details);
       },
     });
-    return () => controller.stop();
-  }, [enabled, logBrowserEvent, stream]);
+    audioControllerRef.current = controller;
+    controller.setPaused(
+      Boolean(faceOverlayRef.current || audioOverlayRef.current || browserOverlayRef.current)
+    );
 
-  // 3. Continuous ~10 FPS (100ms) Face & Cheek-Turn Detection Loop
+    return () => {
+      audioControllerRef.current = null;
+      controller.stop();
+    };
+  }, [audioContext, enabled, micEpoch, recordAudioViolationStrike, stream]);
+
+  // 3. Step 1 Continuous ~10 FPS (100ms) Face & Cheek-Turn Detection Loop
   React.useEffect(() => {
     if (!enabled || visionStatus !== "active") return;
 
@@ -374,13 +522,13 @@ export function useProctoring(options: UseProctoringOptions) {
     let lastMonotonicTimestamp = 0;
 
     const step = (nowPerf: number) => {
-      if (cancelled || maxFaceStrikeTriggeredRef.current) return;
+      if (cancelled || maxStrikeTriggeredRef.current) return;
 
       if (nowPerf - lastFramePerf >= DETECTION_INTERVAL_MS) {
         lastFramePerf = nowPerf;
 
-        // Pause strike detection while Violation Overlay is open waiting for Continue Exam
-        if (faceOverlayRef.current !== null) {
+        // Pause detection while Face or Audio overlay is open
+        if (faceOverlayRef.current !== null || audioOverlayRef.current !== null) {
           violationStartTimeRef.current = null;
           consecutiveOkFramesRef.current = 0;
           rafId = window.requestAnimationFrame(step);
@@ -388,7 +536,6 @@ export function useProctoring(options: UseProctoringOptions) {
         }
 
         const nowMs = Date.now();
-        // 1.5s cooldown after clicking Continue Exam
         if (nowMs < continueCooldownUntilRef.current) {
           violationStartTimeRef.current = null;
           consecutiveOkFramesRef.current = 0;
@@ -399,7 +546,6 @@ export function useProctoring(options: UseProctoringOptions) {
         const landmarker = landmarkerRef.current;
         const video = videoRef.current;
 
-        // Never evaluate unready video frames
         if (
           landmarker &&
           video &&
@@ -461,7 +607,7 @@ export function useProctoring(options: UseProctoringOptions) {
     let timerId: number | null = null;
 
     const scan = async () => {
-      if (cancelled || maxFaceStrikeTriggeredRef.current) return;
+      if (cancelled || maxStrikeTriggeredRef.current) return;
       const detector = objectDetectorRef.current;
       const video = videoRef.current;
 
@@ -529,7 +675,7 @@ export function useProctoring(options: UseProctoringOptions) {
     };
   }, [enabled, logBrowserEvent, videoRef]);
 
-  // 5. Fullscreen & Browser Lockdown with 2.5s Startup Grace Period (never increments faceStrikes)
+  // 5. Fullscreen & Browser Lockdown with 2.5s Startup Grace Period
   React.useEffect(() => {
     if (!enabled) return;
 
@@ -647,12 +793,22 @@ export function useProctoring(options: UseProctoringOptions) {
     };
   }, [enabled, fullscreenSupported, logBrowserEvent]);
 
-  // Smoothly resume from Face Violation Overlay with 1.5s cooldown
+  // Continue Exam from Face Violation with 1.5s cooldown
   const continueFromFaceViolation = React.useCallback(() => {
     violationStartTimeRef.current = null;
     consecutiveOkFramesRef.current = 0;
     continueCooldownUntilRef.current = Date.now() + CONTINUE_COOLDOWN_MS;
+    audioControllerRef.current?.applyCooldown(CONTINUE_COOLDOWN_MS);
     setFaceOverlay(null);
+  }, []);
+
+  // Continue Exam from Audio Violation with 1.5s cooldown
+  const continueFromAudioViolation = React.useCallback(() => {
+    violationStartTimeRef.current = null;
+    consecutiveOkFramesRef.current = 0;
+    continueCooldownUntilRef.current = Date.now() + CONTINUE_COOLDOWN_MS;
+    audioControllerRef.current?.applyCooldown(CONTINUE_COOLDOWN_MS);
+    setAudioOverlay(null);
   }, []);
 
   const dismissBrowserOverlay = React.useCallback(async () => {
@@ -666,6 +822,42 @@ export function useProctoring(options: UseProctoringOptions) {
     setBrowserOverlay(null);
   }, [fullscreenSupported]);
 
+  // Allow student to re-enable microphone if muted or unplugged mid-exam
+  const reEnableMicrophone = React.useCallback(async () => {
+    if (!stream) return;
+    try {
+      const existingTracks = stream.getAudioTracks();
+      for (const t of existingTracks) {
+        if (t.readyState === "live") {
+          t.enabled = true;
+        }
+      }
+      const hasLiveUnmuted = stream
+        .getAudioTracks()
+        .some((t) => t.readyState === "live" && t.enabled && !t.muted);
+
+      if (!hasLiveUnmuted) {
+        const freshAudio = await requestMicrophoneStream();
+        for (const oldTrack of existingTracks) {
+          oldTrack.stop();
+          stream.removeTrack(oldTrack);
+        }
+        for (const newTrack of freshAudio.getAudioTracks()) {
+          stream.addTrack(newTrack);
+        }
+      }
+      setMicStatus("active");
+      setMicWarning(null);
+      setMicEpoch((e) => e + 1);
+    } catch (err) {
+      setMicWarning(
+        err instanceof Error
+          ? err.message
+          : "Unable to re-enable microphone. Check browser mic permissions."
+      );
+    }
+  }, [stream]);
+
   return {
     visionStatus,
     visionError,
@@ -674,13 +866,20 @@ export function useProctoring(options: UseProctoringOptions) {
     fallbackNotices,
     gazeTelemetry,
     micLevel,
+    micStatus,
+    micWarning,
+    audioCalibrating,
     faceStrikes: Math.max(initialFaceStrikes, faceStrikes),
+    audioStrikes: Math.max(initialAudioStrikes, audioStrikes),
     faceOverlay,
+    audioOverlay,
     browserOverlay,
-    isBlurred: Boolean(faceOverlay || browserOverlay),
+    isBlurred: Boolean(faceOverlay || audioOverlay || browserOverlay),
     violationLog,
     recentAlert,
     continueFromFaceViolation,
+    continueFromAudioViolation,
     dismissBrowserOverlay,
+    reEnableMicrophone,
   };
 }

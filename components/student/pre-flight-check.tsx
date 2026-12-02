@@ -37,6 +37,7 @@ interface PreFlightCheckProps {
   onUnlock: (result: {
     stream: MediaStream;
     fullscreenSupported: boolean;
+    audioContext: AudioContext | null;
   }) => void;
 }
 
@@ -247,6 +248,23 @@ export function PreFlightCheck({
       return;
     }
 
+    // Create & resume AudioContext directly inside the Start Exam click gesture
+    let unlockedAudioCtx: AudioContext | null = null;
+    if (typeof window !== "undefined") {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext })
+          .webkitAudioContext;
+      if (AudioCtx) {
+        try {
+          unlockedAudioCtx = new AudioCtx();
+          void unlockedAudioCtx.resume().catch(() => {});
+        } catch {
+          unlockedAudioCtx = null;
+        }
+      }
+    }
+
     if (
       fullscreenSupported &&
       !document.fullscreenElement &&
@@ -260,7 +278,11 @@ export function PreFlightCheck({
       ...audioStreamRef.current.getAudioTracks(),
     ]);
     unlockedRef.current = true;
-    onUnlock({ stream: combined, fullscreenSupported });
+    onUnlock({
+      stream: combined,
+      fullscreenSupported,
+      audioContext: unlockedAudioCtx,
+    });
   };
 
   const completedSteps =
