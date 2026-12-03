@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -144,9 +145,12 @@ export default function StudentPortalPage() {
             {profile && (
               <div className="hidden items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 sm:flex dark:border-slate-800 dark:bg-slate-900">
                 {profile.photoUrl ? (
-                  <img
+                  <Image
                     src={profile.photoUrl}
                     alt={profile.name}
+                    width={24}
+                    height={24}
+                    unoptimized
                     className="h-6 w-6 rounded-full object-cover"
                   />
                 ) : (

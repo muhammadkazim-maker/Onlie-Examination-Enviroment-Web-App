@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Image from "next/image";
 import { useSearchParams } from "next/navigation";
 import {
   Room,
@@ -109,10 +110,12 @@ function StudentLiveVideo({
   if (previewImg) {
     return (
       <div className="relative h-full w-full">
-        <img
+        <Image
           src={previewImg}
           alt={studentName}
-          className="h-full w-full object-cover opacity-80"
+          fill
+          unoptimized
+          className="object-cover opacity-80"
         />
         <span className="absolute bottom-2 left-2 rounded-md bg-slate-950/75 px-2 py-0.5 text-[10px] text-slate-200">
           {latestSnapshot ? "Latest Snapshot" : "Registered Photo"}
@@ -679,9 +682,12 @@ export function LiveWarRoomContent() {
                         className="relative h-16 w-20 shrink-0 overflow-hidden rounded-lg border border-slate-300 bg-slate-900 cursor-pointer dark:border-slate-700"
                         title="View snapshot"
                       >
-                        <img
+                        <Image
                           src={v.snapshotUrl}
                           alt={v.type}
+                          width={80}
+                          height={64}
+                          unoptimized
                           className="h-full w-full object-cover"
                         />
                         <span className="absolute inset-0 flex items-center justify-center bg-slate-950/30 opacity-0 transition-opacity hover:opacity-100">
@@ -790,9 +796,12 @@ export function LiveWarRoomContent() {
             </DialogDescription>
           </DialogHeader>
           {snapshotPreview?.snapshotUrl && (
-            <img
+            <Image
               src={snapshotPreview.snapshotUrl}
               alt="Violation evidence snapshot"
+              width={480}
+              height={360}
+              unoptimized
               className="w-full rounded-xl border border-slate-200 object-contain dark:border-slate-800"
             />
           )}

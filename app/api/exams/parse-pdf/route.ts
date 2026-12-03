@@ -6,12 +6,27 @@ export const maxDuration = 60;
 
 export async function POST(request: NextRequest) {
   try {
-    const formData = await request.formData();
+    let formData: FormData;
+    try {
+      formData = await request.formData();
+    } catch {
+      return NextResponse.json(
+        { error: "Expected multipart/form-data upload containing a PDF 'file'." },
+        { status: 400 }
+      );
+    }
     const file = formData.get("file");
 
     if (!file || !(file instanceof File)) {
       return NextResponse.json(
         { error: "Please upload a PDF file under the 'file' form field." },
+        { status: 400 }
+      );
+    }
+
+    if (file.size === 0) {
+      return NextResponse.json(
+        { error: "Uploaded PDF file is empty." },
         { status: 400 }
       );
     }
@@ -47,7 +62,7 @@ export async function POST(request: NextRequest) {
       model: result.model,
     });
   } catch (err) {
-    console.error("PDF-to-MCQ extraction failed:", err);
+    console.warn("PDF-to-MCQ extraction failed:", err);
     const message =
       err instanceof Error ? err.message : "Failed to extract questions from PDF.";
     const status = message.includes("GEMINI_API_KEY") ? 503 : 500;

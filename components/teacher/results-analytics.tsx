@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Image from "next/image";
 import { useSearchParams } from "next/navigation";
 import {
   Award,
@@ -84,14 +85,21 @@ export function ResultsAnalyticsContent() {
     if (!profile || !isConfigured) {
       return;
     }
-    const unsub = subscribeTeacherExams(profile.uid, (list) => {
-      setExams(list);
-      setSelectedExamId((prev) => {
-        if (prev && list.some((e) => e.id === prev)) return prev;
-        return list[0]?.id ?? "";
-      });
-      setLoading(false);
-    });
+    const unsub = subscribeTeacherExams(
+      profile.uid,
+      (list) => {
+        setExams(list);
+        setSelectedExamId((prev) => {
+          if (prev && list.some((e) => e.id === prev)) return prev;
+          return list[0]?.id ?? "";
+        });
+        setLoading(false);
+      },
+      (err) => {
+        setActionError(err.message);
+        setLoading(false);
+      }
+    );
     return () => unsub();
   }, [profile, isConfigured]);
 
@@ -99,7 +107,11 @@ export function ResultsAnalyticsContent() {
     if (!selectedExamId || !isConfigured) {
       return;
     }
-    const unsub = subscribeExamAttempts(selectedExamId, setAttempts);
+    const unsub = subscribeExamAttempts(
+      selectedExamId,
+      setAttempts,
+      (err) => setActionError(err.message)
+    );
     return () => unsub();
   }, [selectedExamId, isConfigured]);
 
@@ -525,10 +537,13 @@ export function ResultsAnalyticsContent() {
                     className="flex flex-col gap-3 rounded-xl border border-slate-200 p-3.5 sm:flex-row dark:border-slate-800"
                   >
                     {v.snapshotUrl && (
-                      <img
+                      <Image
                         src={v.snapshotUrl}
                         alt={v.type}
-                        className="h-24 w-32 rounded-lg object-cover border border-slate-200 dark:border-slate-700"
+                        width={128}
+                        height={96}
+                        unoptimized
+                        className="h-24 w-32 rounded-lg border border-slate-200 object-cover dark:border-slate-700"
                       />
                     )}
                     <div className="space-y-1 text-xs">

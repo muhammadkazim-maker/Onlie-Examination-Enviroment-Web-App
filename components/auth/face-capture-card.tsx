@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Image from "next/image";
 import {
   AlertCircle,
   Camera,
@@ -37,6 +38,14 @@ export function FaceCaptureCard({
   const videoRef = React.useRef<HTMLVideoElement | null>(null);
   const streamRef = React.useRef<MediaStream | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const mountedRef = React.useRef(true);
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const [cameraReady, setCameraReady] = React.useState(false);
   const [startingCamera, setStartingCamera] = React.useState(false);
@@ -187,6 +196,11 @@ export function FaceCaptureCard({
         audio: false,
       });
 
+      if (!mountedRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = stream;
       if (videoRef.current) {
@@ -293,10 +307,12 @@ export function FaceCaptureCard({
 
       <div className="relative aspect-[4/3] w-full overflow-hidden rounded-2xl border border-slate-200 bg-slate-950 dark:border-slate-800">
         {capturedPreview ? (
-          <img
+          <Image
             src={capturedPreview}
             alt="Captured student reference face"
-            className="h-full w-full object-cover"
+            fill
+            unoptimized
+            className="object-cover"
           />
         ) : (
           <>

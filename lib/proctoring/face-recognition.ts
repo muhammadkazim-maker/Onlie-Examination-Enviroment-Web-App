@@ -164,8 +164,8 @@ async function extractDescriptorFromInput(
     input,
     snapshotWidth,
     snapshotHeight,
-    360,
-    0.68
+    320,
+    0.6
   );
 
   return {

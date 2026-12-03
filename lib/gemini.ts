@@ -200,7 +200,22 @@ export async function extractMcqsFromPdf(params: {
     throw new Error("Gemini returned an empty response while parsing the PDF.");
   }
 
-  const parsed = ExtractedMcqResponseSchema.parse(JSON.parse(rawJsonText));
+  const cleanedJson = rawJsonText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+
+  let decodedJson: unknown;
+  try {
+    decodedJson = JSON.parse(cleanedJson);
+  } catch {
+    throw new Error(
+      "Gemini returned malformed JSON while parsing the PDF. Please retry extraction."
+    );
+  }
+
+  const parsed = ExtractedMcqResponseSchema.parse(decodedJson);
 
   const questions: ParsedPdfQuestion[] = parsed.questions.map((q, idx) => {
     const safeOptions = q.options.length >= 2 ? q.options : [...q.options, "N/A"];

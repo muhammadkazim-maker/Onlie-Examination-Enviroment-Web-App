@@ -469,8 +469,8 @@ export function useProctoring(options: UseProctoringOptions) {
       }
       return captureVideoFrameDataUrl(
         videoRef.current,
-        360,
-        0.68,
+        320,
+        0.6,
         snapshotCanvasRef.current
       );
     }

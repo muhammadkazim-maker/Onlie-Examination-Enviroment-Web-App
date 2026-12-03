@@ -54,6 +54,7 @@ export function PreFlightCheck({
   const videoStreamRef = React.useRef<MediaStream | null>(null);
   const audioStreamRef = React.useRef<MediaStream | null>(null);
   const unlockedRef = React.useRef(false);
+  const mountedRef = React.useRef(true);
 
   const [cameraGranted, setCameraGranted] = React.useState(false);
   const [micGranted, setMicGranted] = React.useState(false);
@@ -79,6 +80,7 @@ export function PreFlightCheck({
 
   React.useEffect(() => {
     let active = true;
+    mountedRef.current = true;
     loadFaceApiModels((msg) => {
       if (active) setFaceModelStatus(msg);
     })
@@ -100,6 +102,7 @@ export function PreFlightCheck({
 
     return () => {
       active = false;
+      mountedRef.current = false;
       if (!unlockedRef.current) {
         videoStreamRef.current?.getTracks().forEach((t) => t.stop());
         audioStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -149,17 +152,22 @@ export function PreFlightCheck({
     setBusyStep(1);
     try {
       const stream = await requestCameraStream();
+      if (!mountedRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       videoStreamRef.current?.getTracks().forEach((t) => t.stop());
       videoStreamRef.current = stream;
       setCameraGranted(true);
     } catch (err) {
+      if (!mountedRef.current) return;
       setError(
         err instanceof Error
           ? `Camera denied: ${err.message}`
           : "Camera permission is required to proceed."
       );
     } finally {
-      setBusyStep(null);
+      if (mountedRef.current) setBusyStep(null);
     }
   };
 
@@ -168,17 +176,22 @@ export function PreFlightCheck({
     setBusyStep(2);
     try {
       const stream = await requestMicrophoneStream();
+      if (!mountedRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       audioStreamRef.current?.getTracks().forEach((t) => t.stop());
       audioStreamRef.current = stream;
       setMicGranted(true);
     } catch (err) {
+      if (!mountedRef.current) return;
       setError(
         err instanceof Error
           ? `Microphone denied: ${err.message}`
           : "Microphone permission is required and stays active during the exam."
       );
     } finally {
-      setBusyStep(null);
+      if (mountedRef.current) setBusyStep(null);
     }
   };
 

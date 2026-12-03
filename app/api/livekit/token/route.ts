@@ -35,7 +35,15 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const body = await request.json();
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return NextResponse.json(
+        { error: "Malformed JSON request payload." },
+        { status: 400 }
+      );
+    }
     const parsed = TokenRequestSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
@@ -71,7 +79,7 @@ export async function POST(request: NextRequest) {
       url: wsUrl,
     });
   } catch (err) {
-    console.error("LiveKit token generation error:", err);
+    console.warn("LiveKit token generation error:", err);
     return NextResponse.json(
       { error: "Failed to generate LiveKit room token." },
       { status: 500 }
