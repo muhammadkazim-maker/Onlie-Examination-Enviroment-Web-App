@@ -12,10 +12,7 @@ import {
   type AudioMonitorController,
   type MicStreamStatus,
 } from "@/lib/proctoring/audio-monitor";
-import {
-  captureVideoFrameDataUrl,
-  extractSingleFaceDescriptor,
-} from "@/lib/proctoring/face-recognition";
+import { captureVideoFrameDataUrl } from "@/lib/proctoring/face-recognition";
 import {
   analyzeHeadAndGaze,
   closeHeadGazeTracker,
@@ -160,17 +157,6 @@ interface UseProctoringOptions {
   onMaxStrikesReached?: (payload: MaxStrikesTerminationPayload) => void;
 }
 
-function euclideanDistance(a: number[], b: number[]): number {
-  const len = Math.min(a.length, b.length);
-  if (len === 0) return 1;
-  let sum = 0;
-  for (let i = 0; i < len; i += 1) {
-    const d = (a[i] ?? 0) - (b[i] ?? 0);
-    sum += d * d;
-  }
-  return Math.sqrt(sum);
-}
-
 const FACE_DETECTION_INTERVAL_MS = 120; // ~8 FPS
 const OBJECT_DETECTION_INTERVAL_MS = 600; // ~1.6 FPS
 const VIOLATION_CONTINUOUS_MS = 1000; // 1.0s sustained face violation
@@ -198,7 +184,6 @@ export function useProctoring(options: UseProctoringOptions) {
     initialDeviceStrikes = 0,
     initialLocationStrikes = 0,
     initialIdentityStrikes = 0,
-    enrolledDescriptor = null,
     onFaceStrikeLogged,
     onAudioStrikeLogged,
     onDeviceStrikeLogged,
@@ -301,7 +286,6 @@ export function useProctoring(options: UseProctoringOptions) {
   const baselineGeometryRef = React.useRef<number[] | null>(null);
   const identityMismatchCountRef = React.useRef(0);
   const lastIdentityCheckAtRef = React.useRef(0);
-  const identityCheckInFlightRef = React.useRef(false);
   const forceImmediateIdentityCheckRef = React.useRef(false);
   const violationLogRef = React.useRef<ViolationLogEntry[]>([]);
   const cooldownMapRef = React.useRef<Record<string, number>>({});
@@ -1455,6 +1439,7 @@ export function useProctoring(options: UseProctoringOptions) {
     hasAnyOverlayOpen,
     recordDeviceViolationStrike,
     recordFaceViolationStrike,
+    recordIdentityViolationStrike,
     recordLocationViolationStrike,
     videoRef,
   ]);
