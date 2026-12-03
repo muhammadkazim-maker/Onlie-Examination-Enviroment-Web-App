@@ -2,14 +2,14 @@ import type { BaselineLocation } from "@/types/exam";
 
 export const SCENE_GRID_WIDTH = 32;
 export const SCENE_GRID_HEIGHT = 24;
-export const SCENE_CALIBRATION_MS = 2000;
+export const SCENE_CALIBRATION_MS = 2500;
 export const SCENE_POLL_INTERVAL_MS = 1500;
 export const SCENE_VIOLATION_CONTINUOUS_MS = 3000;
-export const SCENE_DIFF_THRESHOLD = 0.19;
+export const SCENE_DIFF_THRESHOLD = 0.24;
 
-export const GPS_MIN_RADIUS_METERS = 50;
-export const GPS_ACCURACY_BUFFER_METERS = 30;
-export const GPS_CONSECUTIVE_REQUIRED = 2;
+export const GPS_MIN_RADIUS_METERS = 80;
+export const GPS_ACCURACY_BUFFER_METERS = 40;
+export const GPS_CONSECUTIVE_REQUIRED = 3;
 export const GPS_POLL_INTERVAL_MS = 15000;
 
 export interface GeoCoordsReading {
@@ -196,7 +196,7 @@ export function isStudentCenterMasked(
 ): boolean {
   const nx = (x + 0.5) / width;
   const ny = (y + 0.5) / height;
-  return nx >= 0.22 && nx <= 0.78 && ny >= 0.16 && ny <= 0.95;
+  return nx >= 0.175 && nx <= 0.825 && ny >= 0.12 && ny <= 0.94;
 }
 
 export function captureGrayscaleSceneFrame(

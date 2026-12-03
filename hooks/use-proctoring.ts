@@ -34,6 +34,11 @@ import {
 } from "@/lib/proctoring/location-monitor";
 import { requestMicrophoneStream } from "@/lib/proctoring/media";
 import {
+  isSpeechRecognitionSupported,
+  startQuestionAwareSpeechMonitor,
+  type SpeechMonitorController,
+} from "@/lib/proctoring/speech-monitor";
+import {
   closeObjectDetector,
   createDeviceConsecutiveTracker,
   detectProhibitedObjects,
@@ -124,6 +129,7 @@ interface UseProctoringOptions {
   initialAudioStrikes?: number;
   initialDeviceStrikes?: number;
   initialLocationStrikes?: number;
+  activeQuestion?: { text: string; options: string[] } | null;
   onFaceStrikeLogged?: (nextFaceStrikes: number, code: Step1ViolationCode) => void;
   onAudioStrikeLogged?: (nextAudioStrikes: number) => void;
   onDeviceStrikeLogged?: (nextDeviceStrikes: number) => void;
@@ -136,7 +142,7 @@ const OBJECT_DETECTION_INTERVAL_MS = 600; // ~1.6 FPS
 const VIOLATION_CONTINUOUS_MS = 1000; // 1.0s sustained face violation
 const CONSECUTIVE_OK_RESET_FRAMES = 2; // 2 consecutive centered frames reset violation timer
 const CONTINUE_COOLDOWN_MS = 2000; // 2.0s cooldown after clicking Continue Exam
-const FULLSCREEN_STARTUP_GRACE_MS = 2500; // 2.5s startup grace for fullscreen
+const STARTUP_GRACE_MS = 4000; // 4.0s startup calibration & grace period
 
 export function useProctoring(options: UseProctoringOptions) {
   const {
@@ -149,6 +155,7 @@ export function useProctoring(options: UseProctoringOptions) {
     fullscreenSupported,
     stream,
     audioContext = null,
+    activeQuestion = null,
     initialBaselineLocation = null,
     initialLocationDenied = false,
     videoRef,
@@ -281,6 +288,7 @@ export function useProctoring(options: UseProctoringOptions) {
   const landmarkerRef = React.useRef<FaceLandmarker | null>(null);
   const objectDetectorRef = React.useRef<ObjectDetector | null>(null);
   const audioControllerRef = React.useRef<AudioMonitorController | null>(null);
+  const speechControllerRef = React.useRef<SpeechMonitorController | null>(null);
   const stopLocationWatchersRef = React.useRef<(() => void) | null>(null);
   const unifiedRafIdRef = React.useRef<number>(0);
 
@@ -407,6 +415,9 @@ export function useProctoring(options: UseProctoringOptions) {
 
     audioControllerRef.current?.stop(true);
     audioControllerRef.current = null;
+
+    speechControllerRef.current?.stop();
+    speechControllerRef.current = null;
 
     stopLocationWatchersRef.current?.();
     stopLocationWatchersRef.current = null;
@@ -951,7 +962,16 @@ export function useProctoring(options: UseProctoringOptions) {
     };
   }, [enabled]);
 
-  // 2. Step 2 Web Audio API Setup (driven cleanly by Unified Scheduler below, zero React re-renders)
+  const activeQuestionRef = React.useRef(activeQuestion);
+  React.useEffect(() => {
+    activeQuestionRef.current = activeQuestion;
+  }, [activeQuestion]);
+
+  const [speechSupported] = React.useState(() =>
+    typeof window !== "undefined" ? isSpeechRecognitionSupported() : true
+  );
+
+  // 2. Step 2 Web Audio API + Question-Aware Speech Recognition Setup
   React.useEffect(() => {
     if (!enabled || !stream) return;
     const controller = startVoiceActivityMonitor({
@@ -972,15 +992,37 @@ export function useProctoring(options: UseProctoringOptions) {
         );
       },
       onSustainedSpeech: (details) => {
+        if (speechSupported) return;
+        if (Date.now() - examStartedAtRef.current < STARTUP_GRACE_MS) return;
         void recordAudioViolationStrike(details);
       },
     });
     audioControllerRef.current = controller;
     controller.setPaused(hasAnyOverlayOpen());
 
+    const speechCtrl = startQuestionAwareSpeechMonitor({
+      getActiveQuestion: () => activeQuestionRef.current,
+      onQuestionReadAloud: () => {
+        const now = Date.now();
+        if (now - examStartedAtRef.current < STARTUP_GRACE_MS) return;
+        if (now < continueCooldownUntilRef.current) return;
+        if (hasAnyOverlayOpen() || maxStrikeTriggeredRef.current) return;
+        void recordAudioViolationStrike({
+          durationMs: 1200,
+          peakPercent: 60,
+        });
+      },
+    });
+    speechControllerRef.current = speechCtrl;
+    if (hasAnyOverlayOpen()) {
+      speechCtrl.pause();
+    }
+
     return () => {
       audioControllerRef.current = null;
       controller.stop(false);
+      speechControllerRef.current = null;
+      speechCtrl.stop();
     };
   }, [
     audioContext,
@@ -988,6 +1030,7 @@ export function useProctoring(options: UseProctoringOptions) {
     hasAnyOverlayOpen,
     micEpoch,
     recordAudioViolationStrike,
+    speechSupported,
     stream,
   ]);
 
@@ -1396,7 +1439,7 @@ export function useProctoring(options: UseProctoringOptions) {
     if (!enabled) return;
 
     const isWithinStartupGrace = () =>
-      Date.now() - examStartedAtRef.current < FULLSCREEN_STARTUP_GRACE_MS;
+      Date.now() - examStartedAtRef.current < STARTUP_GRACE_MS;
 
     const preventDefault = (e: Event) => {
       e.preventDefault();
@@ -1517,6 +1560,8 @@ export function useProctoring(options: UseProctoringOptions) {
     resetSceneMismatchWindow(sceneLockRef.current);
     continueCooldownUntilRef.current = Date.now() + CONTINUE_COOLDOWN_MS;
     audioControllerRef.current?.applyCooldown(CONTINUE_COOLDOWN_MS);
+    speechControllerRef.current?.clearBuffer();
+    speechControllerRef.current?.resume();
   }, []);
 
   const continueFromFaceViolation = React.useCallback(() => {
@@ -1623,6 +1668,7 @@ export function useProctoring(options: UseProctoringOptions) {
     micStatus,
     micWarning,
     audioCalibrating,
+    speechSupported,
     faceStrikes: Math.max(initialFaceStrikes, faceStrikes),
     audioStrikes: Math.max(initialAudioStrikes, audioStrikes),
     deviceStrikes: Math.max(initialDeviceStrikes, deviceStrikes),

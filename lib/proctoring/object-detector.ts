@@ -13,9 +13,9 @@ const CDN_WASM_DIR =
 const EFFICIENTDET_MODEL_URL =
   "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite";
 
-export const DEVICE_SCORE_THRESHOLD = 0.45;
+export const DEVICE_SCORE_THRESHOLD = 0.60;
 export const DEVICE_SCAN_INTERVAL_MS = 500;
-export const DEVICE_CONSECUTIVE_REQUIRED = 2;
+export const DEVICE_CONSECUTIVE_REQUIRED = 3;
 
 export interface DetectedProhibitedDevice {
   category: string;

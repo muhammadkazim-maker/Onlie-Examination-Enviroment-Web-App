@@ -776,6 +776,9 @@ export function SecureExamRoom({
     initialAudioStrikes: attempt.audioStrikes ?? 0,
     initialDeviceStrikes: attempt.deviceStrikes ?? 0,
     initialLocationStrikes: attempt.locationStrikes ?? 0,
+    activeQuestion: currentQuestion
+      ? { text: currentQuestion.text, options: currentQuestion.options }
+      : null,
     onMaxStrikesReached: ({
       reason,
       strikes,
