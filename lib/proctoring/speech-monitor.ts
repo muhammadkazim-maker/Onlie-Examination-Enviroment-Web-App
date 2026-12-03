@@ -1,5 +1,6 @@
 export interface SpeechMatchResult {
   matched: boolean;
+  reason: "question" | "option" | "assistant" | null;
   matchedWords: string[];
   matchRatio: number;
 }
@@ -18,42 +19,58 @@ const STOP_WORDS = new Set([
   "the",
   "is",
   "are",
-  "was",
-  "were",
-  "be",
-  "been",
   "of",
   "in",
   "to",
+  "for",
   "and",
   "or",
-  "for",
-  "on",
-  "at",
-  "by",
-  "with",
-  "from",
-  "as",
-  "that",
-  "this",
-  "it",
-  "its",
-  "which",
-  "what",
-  "who",
-  "whom",
-  "whose",
-  "when",
-  "where",
-  "why",
-  "how",
-  "not",
-  "no",
-  "yes",
-  "do",
-  "does",
-  "did",
 ]);
+
+const NUMBER_WORD_MAP: Record<string, string> = {
+  zero: "0",
+  one: "1",
+  two: "2",
+  three: "3",
+  four: "4",
+  five: "5",
+  six: "6",
+  seven: "7",
+  eight: "8",
+  nine: "9",
+  ten: "10",
+};
+
+const ASSISTANT_PHRASES = [
+  "hey siri",
+  "ok google",
+  "hey google",
+  "alexa",
+  "chatgpt",
+  "gemini tell me",
+  "what is the answer",
+];
+
+const ROLLING_WINDOW_MS = 8000;
+
+export function normalizePlainText(text: string): string {
+  if (!text) return "";
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .map((w) => NUMBER_WORD_MAP[w] ?? w)
+    .filter(Boolean)
+    .join(" ");
+}
+
+function normalizeToken(word: string): string {
+  const mapped = NUMBER_WORD_MAP[word] ?? word;
+  if (mapped.length >= 4 && mapped.endsWith("s") && !mapped.endsWith("ss")) {
+    return mapped.slice(0, -1);
+  }
+  return mapped;
+}
 
 export function normalizeExamSpeechTokens(text: string): string[] {
   if (!text) return [];
@@ -61,8 +78,48 @@ export function normalizeExamSpeechTokens(text: string): string[] {
     .toLowerCase()
     .replace(/[^a-z0-9\s]/g, " ")
     .split(/\s+/)
-    .map((w) => w.trim())
+    .map((w) => normalizeToken(w.trim()))
     .filter((w) => w.length >= 2 && !STOP_WORDS.has(w));
+}
+
+function levenshteinDistance(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  if (Math.abs(m - n) > 1) return 2;
+  const dp: number[] = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i += 1) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= n; j += 1) {
+      const temp = dp[j];
+      if (a[i - 1] === b[j - 1]) {
+        dp[j] = prev;
+      } else {
+        dp[j] = 1 + Math.min(prev, dp[j], dp[j - 1]);
+      }
+      prev = temp;
+    }
+  }
+  return dp[n];
+}
+
+function tokensFuzzyMatch(target: string, spoken: string): boolean {
+  if (target === spoken) return true;
+  if (target.length >= 5 && spoken.length >= 5) {
+    if (target.includes(spoken) || spoken.includes(target)) return true;
+    if (levenshteinDistance(target, spoken) <= 1) return true;
+  }
+  return false;
+}
+
+function countFuzzyMatches(targetWords: string[], spokenWords: string[]): string[] {
+  const matched: string[] = [];
+  for (const tw of targetWords) {
+    if (spokenWords.some((sw) => tokensFuzzyMatch(tw, sw))) {
+      matched.push(tw);
+    }
+  }
+  return matched;
 }
 
 export function doesSpeechMatchActiveQuestion(
@@ -70,27 +127,82 @@ export function doesSpeechMatchActiveQuestion(
   questionText: string,
   options: string[]
 ): SpeechMatchResult {
-  const spokenTokens = new Set(normalizeExamSpeechTokens(transcript));
-  if (spokenTokens.size === 0) {
-    return { matched: false, matchedWords: [], matchRatio: 0 };
+  const plainTranscript = normalizePlainText(transcript);
+  if (!plainTranscript) {
+    return { matched: false, reason: null, matchedWords: [], matchRatio: 0 };
   }
 
-  const targetWords = Array.from(
-    new Set(
-      normalizeExamSpeechTokens(`${questionText} ${options.join(" ")}`)
-    )
+  // Rule 3: Direct AI Assistant Wake/Query Phrases
+  for (const phrase of ASSISTANT_PHRASES) {
+    if (plainTranscript.includes(phrase)) {
+      return {
+        matched: true,
+        reason: "assistant",
+        matchedWords: [phrase],
+        matchRatio: 1,
+      };
+    }
+  }
+
+  const spokenTokens = Array.from(new Set(normalizeExamSpeechTokens(transcript)));
+  if (spokenTokens.length === 0) {
+    return { matched: false, reason: null, matchedWords: [], matchRatio: 0 };
+  }
+
+  // Rule 1: Reading the Question Aloud
+  const questionTokens = Array.from(
+    new Set(normalizeExamSpeechTokens(questionText))
   );
-  if (targetWords.length === 0) {
-    return { matched: false, matchedWords: [], matchRatio: 0 };
+  if (questionTokens.length > 0) {
+    const qMatched = countFuzzyMatches(questionTokens, spokenTokens);
+    const qRatio = qMatched.length / questionTokens.length;
+    if (
+      qMatched.length >= 3 ||
+      (questionTokens.length <= 6 && qMatched.length >= 2 && qRatio >= 0.35)
+    ) {
+      return {
+        matched: true,
+        reason: "question",
+        matchedWords: qMatched,
+        matchRatio: qRatio,
+      };
+    }
   }
 
-  const matchedWords = targetWords.filter((w) => spokenTokens.has(w));
-  const matchRatio = matchedWords.length / targetWords.length;
-  const matched =
-    matchedWords.length >= 3 ||
-    (targetWords.length <= 8 && matchedWords.length >= 2 && matchRatio >= 0.3);
+  // Rule 2: Reading Any Answer Option (A-D) Aloud
+  for (const opt of options) {
+    const optTokens = Array.from(new Set(normalizeExamSpeechTokens(opt)));
+    if (optTokens.length === 0) continue;
 
-  return { matched, matchedWords, matchRatio };
+    if (optTokens.length <= 2) {
+      const normalizedOptPhrase = optTokens.join(" ");
+      const normalizedSpokenPhrase = spokenTokens.join(" ");
+      if (
+        normalizedOptPhrase.length >= 3 &&
+        normalizedSpokenPhrase.includes(normalizedOptPhrase)
+      ) {
+        return {
+          matched: true,
+          reason: "option",
+          matchedWords: optTokens,
+          matchRatio: 1,
+        };
+      }
+    } else {
+      const optMatched = countFuzzyMatches(optTokens, spokenTokens);
+      const optRatio = optMatched.length / optTokens.length;
+      if (optMatched.length >= 2 || optRatio >= 0.5) {
+        return {
+          matched: true,
+          reason: "option",
+          matchedWords: optMatched,
+          matchRatio: optRatio,
+        };
+      }
+    }
+  }
+
+  return { matched: false, reason: null, matchedWords: [], matchRatio: 0 };
 }
 
 interface BrowserSpeechRecognition {
@@ -144,9 +256,16 @@ export function startQuestionAwareSpeechMonitor(params: {
 
   let stopped = false;
   let paused = false;
-  let rollingTranscript = "";
+  let rollingChunks: Array<{ text: string; ts: number }> = [];
   let restartTimer: number | null = null;
   let recognition: BrowserSpeechRecognition | null = null;
+
+  const pruneAndJoinBuffer = (now: number): string => {
+    rollingChunks = rollingChunks.filter(
+      (c) => now - c.ts <= ROLLING_WINDOW_MS
+    );
+    return rollingChunks.map((c) => c.text).join(" ");
+  };
 
   const startInstance = () => {
     if (stopped || paused) return;
@@ -163,10 +282,12 @@ export function startQuestionAwareSpeechMonitor(params: {
           const item = event.results[i]?.[0]?.transcript;
           if (item) chunk += ` ${item}`;
         }
-        if (!chunk.trim()) return;
-        rollingTranscript = `${rollingTranscript} ${chunk}`
-          .trim()
-          .slice(-450);
+        const trimmed = chunk.trim();
+        if (!trimmed) return;
+
+        const now = Date.now();
+        rollingChunks.push({ text: trimmed, ts: now });
+        const rollingTranscript = pruneAndJoinBuffer(now);
 
         const q = params.getActiveQuestion();
         if (!q) return;
@@ -176,11 +297,10 @@ export function startQuestionAwareSpeechMonitor(params: {
           q.options
         );
         if (match.matched) {
-          const matchedText = rollingTranscript;
-          rollingTranscript = "";
+          rollingChunks = [];
           params.onQuestionReadAloud({
             ...match,
-            transcript: matchedText,
+            transcript: rollingTranscript,
           });
         }
       };
@@ -195,13 +315,13 @@ export function startQuestionAwareSpeechMonitor(params: {
         restartTimer = window.setTimeout(() => {
           restartTimer = null;
           startInstance();
-        }, 250);
+        }, 300);
       };
 
       recognition = rec;
       rec.start();
     } catch {
-      // Ignore start race errors
+      // Ignore InvalidStateError / start race
     }
   };
 
@@ -211,7 +331,7 @@ export function startQuestionAwareSpeechMonitor(params: {
     supported: true,
     pause: () => {
       paused = true;
-      rollingTranscript = "";
+      rollingChunks = [];
       if (restartTimer !== null) {
         window.clearTimeout(restartTimer);
         restartTimer = null;
@@ -225,16 +345,16 @@ export function startQuestionAwareSpeechMonitor(params: {
     resume: () => {
       if (stopped) return;
       paused = false;
-      rollingTranscript = "";
+      rollingChunks = [];
       startInstance();
     },
     clearBuffer: () => {
-      rollingTranscript = "";
+      rollingChunks = [];
     },
     stop: () => {
       stopped = true;
       paused = true;
-      rollingTranscript = "";
+      rollingChunks = [];
       if (restartTimer !== null) {
         window.clearTimeout(restartTimer);
         restartTimer = null;

@@ -669,7 +669,7 @@ export function useProctoring(options: UseProctoringOptions) {
         const total = computeMaxStrikesUsed();
         shutdownAllResources();
         onMaxStrikesReachedRef.current?.({
-          reason: `Exceeded ${effectiveMaxStrikes} audio/microphone proctoring violations`,
+          reason: `Exceeded ${effectiveMaxStrikes} audio violations (reading questions/answers aloud)`,
           strikes: total,
           faceStrikes: faceStrikeCountRef.current,
           audioStrikes: audioStrikeCountRef.current,
@@ -683,7 +683,7 @@ export function useProctoring(options: UseProctoringOptions) {
           maxStrikes: effectiveMaxStrikes,
           title: "Audio Proctoring Violation",
           message:
-            "Talking or sustained background voice was detected. Please remain silent during the exam.",
+            "Reading Exam Aloud Detected — Reading questions or answer options aloud is prohibited.",
           detail: description,
         };
         audioOverlayRef.current = nextOverlay;
@@ -965,6 +965,7 @@ export function useProctoring(options: UseProctoringOptions) {
   const activeQuestionRef = React.useRef(activeQuestion);
   React.useEffect(() => {
     activeQuestionRef.current = activeQuestion;
+    speechControllerRef.current?.clearBuffer();
   }, [activeQuestion]);
 
   const [speechSupported] = React.useState(() =>
@@ -991,10 +992,8 @@ export function useProctoring(options: UseProctoringOptions) {
           status === "active" ? null : (reason ?? "Microphone unavailable.")
         );
       },
-      onSustainedSpeech: (details) => {
-        if (speechSupported) return;
-        if (Date.now() - examStartedAtRef.current < STARTUP_GRACE_MS) return;
-        void recordAudioViolationStrike(details);
+      onSustainedSpeech: () => {
+        // Disabled: raw room noise / RMS volume must never trigger audioStrikes.
       },
     });
     audioControllerRef.current = controller;
@@ -1030,7 +1029,6 @@ export function useProctoring(options: UseProctoringOptions) {
     hasAnyOverlayOpen,
     micEpoch,
     recordAudioViolationStrike,
-    speechSupported,
     stream,
   ]);
 
