@@ -1630,12 +1630,13 @@ export function SecureExamRoom({
                 <UserCheck className="h-3 w-3" />
               )}
               <span>
+                Faces: {proctoring.liveFaceCount} |{" "}
                 {proctoring.identityGuardStatus === "multiple_people"
-                  ? "Multiple People Detected"
+                  ? "MULTIPLE PEOPLE!"
                   : proctoring.identityGuardStatus === "mismatch"
-                    ? "Identity Mismatch"
-                    : "Identity Verified • 1 Person"}{" "}
-                | ID/Crowd Strikes: {activeIdentityStrikes}/{effectiveMaxStrikes}
+                    ? `ID: MISMATCH (${proctoring.liveIdentityMatchPercent}%)`
+                    : `ID: Verified (${proctoring.liveIdentityMatchPercent}%)`}{" "}
+                | Strikes: {activeIdentityStrikes}/{effectiveMaxStrikes}
               </span>
             </Badge>
 

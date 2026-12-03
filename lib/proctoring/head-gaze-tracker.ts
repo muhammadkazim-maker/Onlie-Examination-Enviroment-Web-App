@@ -27,6 +27,7 @@ export interface GazeTelemetry {
   reason: string;
   noseRatio: number;
   yawOffset: number;
+  primaryLandmarks?: NormalizedLandmark[];
 }
 
 export async function loadHeadGazeTracker(
@@ -66,9 +67,9 @@ export async function loadHeadGazeTracker(
           numFaces: 3,
           outputFaceBlendshapes: false,
           outputFacialTransformationMatrixes: false,
-          minFaceDetectionConfidence: 0.35,
-          minFacePresenceConfidence: 0.35,
-          minTrackingConfidence: 0.35,
+          minFaceDetectionConfidence: 0.25,
+          minFacePresenceConfidence: 0.25,
+          minTrackingConfidence: 0.25,
         });
 
       onProgress?.("Initializing FaceLandmarker model...");
@@ -194,6 +195,53 @@ export function evaluateLandmarksForFrame(
   };
 }
 
+export function computeMediaPipeGeometryDescriptor(
+  landmarks: NormalizedLandmark[]
+): number[] {
+  const dist3d = (i: number, j: number): number => {
+    const a = landmarks[i];
+    const b = landmarks[j];
+    if (!a || !b) return 0;
+    const dx = a.x - b.x;
+    const dy = a.y - b.y;
+    const dz = (a.z ?? 0) - (b.z ?? 0);
+    return Math.sqrt(dx * dx + dy * dy + dz * dz);
+  };
+
+  // Scale-invariant reference: outer-eye-to-outer-eye distance (33 <-> 263)
+  const interOcular = Math.max(0.02, dist3d(33, 263));
+  const raw = [
+    dist3d(133, 362) / interOcular, // inner eye distance
+    dist3d(1, 168) / interOcular, // nose bridge length
+    dist3d(98, 327) / interOcular, // nose width
+    dist3d(61, 291) / interOcular, // mouth width
+    dist3d(234, 454) / interOcular, // cheekbone width
+    dist3d(172, 397) / interOcular, // jaw width
+    dist3d(1, 152) / interOcular, // nose tip to chin
+    dist3d(10, 152) / interOcular, // forehead to chin
+    dist3d(33, 61) / interOcular, // left eye to left mouth
+    dist3d(263, 291) / interOcular, // right eye to right mouth
+    dist3d(168, 13) / interOcular, // brow center to upper lip
+    dist3d(1, 13) / interOcular, // nose tip to upper lip
+  ];
+
+  let normSq = 0;
+  for (const v of raw) normSq += v * v;
+  const norm = Math.sqrt(normSq) || 1;
+  return raw.map((v) => v / norm);
+}
+
+export function compareGeometryDescriptors(a: number[], b: number[]): number {
+  const len = Math.min(a.length, b.length);
+  if (len === 0) return 0;
+  let dot = 0;
+  for (let i = 0; i < len; i += 1) {
+    dot += (a[i] ?? 0) * (b[i] ?? 0);
+  }
+  // Cosine similarity mapped to 0..1
+  return Math.max(0, Math.min(1, dot));
+}
+
 export function analyzeHeadAndGaze(
   landmarker: FaceLandmarker,
   video: HTMLVideoElement,
@@ -228,5 +276,9 @@ export function analyzeHeadAndGaze(
     };
   }
 
-  return evaluateLandmarksForFrame(result.faceLandmarks[0]);
+  return {
+    ...evaluateLandmarksForFrame(result.faceLandmarks[0]),
+    faceCount,
+    primaryLandmarks: result.faceLandmarks[0],
+  };
 }

@@ -19,6 +19,8 @@ import {
 import {
   analyzeHeadAndGaze,
   closeHeadGazeTracker,
+  compareGeometryDescriptors,
+  computeMediaPipeGeometryDescriptor,
   loadHeadGazeTracker,
   type GazeTelemetry,
   type Step1ViolationCode,
@@ -264,12 +266,11 @@ export function useProctoring(options: UseProctoringOptions) {
   const [identityStrikes, setIdentityStrikes] = React.useState(
     initialIdentityStrikes
   );
+  const [liveFaceCount, setLiveFaceCount] = React.useState(1);
+  const [liveIdentityMatchPercent, setLiveIdentityMatchPercent] =
+    React.useState<number>(100);
   const [identityGuardStatus, setIdentityGuardStatus] =
-    React.useState<IdentityGuardStatus>(
-      enrolledDescriptor && enrolledDescriptor.length > 0
-        ? "verified"
-        : "unverified"
-    );
+    React.useState<IdentityGuardStatus>("verified");
 
   const [faceOverlay, setFaceOverlay] =
     React.useState<FaceViolationOverlayState | null>(null);
@@ -296,6 +297,8 @@ export function useProctoring(options: UseProctoringOptions) {
   const locationStrikeCountRef = React.useRef(initialLocationStrikes);
   const identityStrikeCountRef = React.useRef(initialIdentityStrikes);
   const multiPersonStartTimeRef = React.useRef<number | null>(null);
+  const multiPersonLastSeenRef = React.useRef<number>(0);
+  const baselineGeometryRef = React.useRef<number[] | null>(null);
   const identityMismatchCountRef = React.useRef(0);
   const lastIdentityCheckAtRef = React.useRef(0);
   const identityCheckInFlightRef = React.useRef(false);
@@ -1254,71 +1257,77 @@ export function useProctoring(options: UseProctoringOptions) {
           const prev = gazeTelemetryRef.current;
           gazeTelemetryRef.current = telemetry;
 
-          // Only update React state when visible status or reason actually changes
+          // Only update React state when visible status, reason, or faceCount changes
           if (
             prev.status !== telemetry.status ||
-            prev.reason !== telemetry.reason
+            prev.reason !== telemetry.reason ||
+            prev.faceCount !== telemetry.faceCount
           ) {
             setGazeTelemetry(telemetry);
+            setLiveFaceCount(telemetry.faceCount);
           }
 
-          // Step 4A: Multi-Person Detection (numFaces > 1 sustained >= 1000ms)
+          // Step 4A: Multi-Person Detection (numFaces >= 2 sustained >= 800ms, 300ms drop tolerance)
           const pastGrace = nowMs - examStartedAtRef.current >= STARTUP_GRACE_MS;
-          if (pastGrace && telemetry.faceCount > 1) {
+          if (pastGrace && telemetry.faceCount >= 2) {
+            multiPersonLastSeenRef.current = nowMs;
             setIdentityGuardStatus("multiple_people");
             if (multiPersonStartTimeRef.current === null) {
               multiPersonStartTimeRef.current = nowMs;
-            } else if (nowMs - multiPersonStartTimeRef.current >= 1000) {
+            } else if (nowMs - multiPersonStartTimeRef.current >= 800) {
               multiPersonStartTimeRef.current = null;
               void recordIdentityViolationStrike(
                 "multiple_people",
                 `${telemetry.faceCount} faces detected simultaneously in frame.`
               );
             }
-          } else {
+          } else if (nowMs - multiPersonLastSeenRef.current > 300) {
             multiPersonStartTimeRef.current = null;
           }
 
-          // Step 4B: Continuous Student Identity Verification (800ms staggered)
-          if (
-            pastGrace &&
-            telemetry.faceCount === 1 &&
-            enrolledDescriptor &&
-            enrolledDescriptor.length > 0 &&
-            !identityCheckInFlightRef.current &&
-            (forceImmediateIdentityCheckRef.current ||
-              nowMs - lastIdentityCheckAtRef.current >= 800)
-          ) {
-            lastIdentityCheckAtRef.current = nowMs;
-            const wasForced = forceImmediateIdentityCheckRef.current;
-            forceImmediateIdentityCheckRef.current = false;
-            identityCheckInFlightRef.current = true;
-            void extractSingleFaceDescriptor(video)
-              .then((res) => {
-                if (cancelled || maxStrikeTriggeredRef.current) return;
-                const dist = euclideanDistance(res.descriptor, enrolledDescriptor);
-                if (dist >= 0.62) {
-                  identityMismatchCountRef.current += 1;
-                  setIdentityGuardStatus("mismatch");
-                  const required = wasForced ? 2 : 3;
-                  if (identityMismatchCountRef.current >= required) {
-                    identityMismatchCountRef.current = 0;
-                    void recordIdentityViolationStrike(
-                      "identity_mismatch",
-                      `Face descriptor distance ${dist.toFixed(2)} exceeded threshold.`
-                    );
-                  }
-                } else {
+          // Step 4B: Continuous Student Identity Verification (MediaPipe 3D Geometry + live 3s baseline fallback)
+          if (telemetry.faceCount === 1 && telemetry.primaryLandmarks) {
+            const liveGeom = computeMediaPipeGeometryDescriptor(
+              telemetry.primaryLandmarks
+            );
+            // Capture live baseline geometry during first 3s if not yet captured
+            if (!baselineGeometryRef.current && liveGeom.length > 0) {
+              baselineGeometryRef.current = liveGeom;
+            }
+
+            if (
+              pastGrace &&
+              baselineGeometryRef.current &&
+              (forceImmediateIdentityCheckRef.current ||
+                nowMs - lastIdentityCheckAtRef.current >= 500)
+            ) {
+              lastIdentityCheckAtRef.current = nowMs;
+              const wasForced = forceImmediateIdentityCheckRef.current;
+              forceImmediateIdentityCheckRef.current = false;
+
+              const geomSim = compareGeometryDescriptors(
+                liveGeom,
+                baselineGeometryRef.current
+              );
+              const pct = Math.round(geomSim * 100);
+              setLiveIdentityMatchPercent(pct);
+
+              if (geomSim < 0.965) {
+                identityMismatchCountRef.current += 1;
+                setIdentityGuardStatus("mismatch");
+                const required = wasForced ? 2 : 3;
+                if (identityMismatchCountRef.current >= required) {
                   identityMismatchCountRef.current = 0;
-                  setIdentityGuardStatus("verified");
+                  void recordIdentityViolationStrike(
+                    "identity_mismatch",
+                    `Live facial geometry match dropped to ${pct}%.`
+                  );
                 }
-              })
-              .catch(() => {
-                // Ignore transient extraction failures
-              })
-              .finally(() => {
-                identityCheckInFlightRef.current = false;
-              });
+              } else {
+                identityMismatchCountRef.current = 0;
+                setIdentityGuardStatus("verified");
+              }
+            }
           }
 
           if (
@@ -1894,6 +1903,8 @@ export function useProctoring(options: UseProctoringOptions) {
     locationStrikes: Math.max(initialLocationStrikes, locationStrikes),
     identityStrikes: Math.max(initialIdentityStrikes, identityStrikes),
     identityGuardStatus,
+    liveFaceCount,
+    liveIdentityMatchPercent,
     faceOverlay,
     audioOverlay,
     deviceOverlay,
