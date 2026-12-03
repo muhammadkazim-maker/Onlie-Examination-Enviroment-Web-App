@@ -157,6 +157,12 @@ export default function StudentExamPage() {
       initialBaselineLocation={baselineLocation}
       initialLocationDenied={locationPermissionDenied}
       fullscreenSupported={fullscreenSupported}
+      onRetake={() => {
+        setAttempt(null);
+        setUnlockedStream(null);
+        setUnlockedAudioCtx(null);
+        setBaselineLocation(null);
+      }}
     />
   );
 }

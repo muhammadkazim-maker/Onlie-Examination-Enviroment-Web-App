@@ -59,6 +59,7 @@ interface SecureExamRoomProps {
   initialBaselineLocation?: BaselineLocation | null;
   initialLocationDenied?: boolean;
   fullscreenSupported: boolean;
+  onRetake?: () => void;
 }
 
 interface LocalExamBackup {
@@ -414,6 +415,7 @@ export function SecureExamRoom({
   initialBaselineLocation = null,
   initialLocationDenied = false,
   fullscreenSupported,
+  onRetake,
 }: SecureExamRoomProps) {
   const router = useRouter();
   const videoRef = React.useRef<HTMLVideoElement | null>(null);
@@ -1029,8 +1031,26 @@ export function SecureExamRoom({
               </div>
             )}
 
+            {(!finalResult.passed || wasTerminated) && (
+              <Button
+                size="lg"
+                className="min-h-[44px] w-full bg-indigo-600 text-white hover:bg-indigo-500"
+                onClick={() => {
+                  clearLocalBackup(backupKey);
+                  if (onRetake) {
+                    onRetake();
+                  } else {
+                    router.push(`/student/exam/${exam.id}`);
+                  }
+                }}
+              >
+                Re-Exam / Attempt Again
+              </Button>
+            )}
+
             <Button
               size="lg"
+              variant={!finalResult.passed || wasTerminated ? "outline" : "default"}
               className="min-h-[44px] w-full"
               onClick={() => router.push("/student")}
             >
