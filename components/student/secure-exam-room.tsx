@@ -22,6 +22,8 @@ import {
   ShieldAlert,
   ShieldCheck,
   Smartphone,
+  UserCheck,
+  Users,
   X,
   XCircle,
 } from "lucide-react";
@@ -776,6 +778,8 @@ export function SecureExamRoom({
     initialAudioStrikes: attempt.audioStrikes ?? 0,
     initialDeviceStrikes: attempt.deviceStrikes ?? 0,
     initialLocationStrikes: attempt.locationStrikes ?? 0,
+    initialIdentityStrikes: attempt.identityStrikes ?? 0,
+    enrolledDescriptor: student.faceDescriptor ?? null,
     activeQuestion: currentQuestion
       ? { text: currentQuestion.text, options: currentQuestion.options }
       : null,
@@ -1055,6 +1059,10 @@ export function SecureExamRoom({
     attempt.locationStrikes ?? 0,
     proctoring.locationStrikes
   );
+  const activeIdentityStrikes = Math.max(
+    attempt.identityStrikes ?? 0,
+    proctoring.identityStrikes
+  );
   const optionOrderForCurrent =
     (currentQuestion && attempt.optionOrders?.[currentQuestion.id]) ||
     currentQuestion?.options.map((_, i) => i) ||
@@ -1235,11 +1243,62 @@ export function SecureExamRoom({
           </div>
         )}
 
+      {/* Step 4 Identity & Crowd Violation Overlay */}
+      {!proctoring.faceOverlay &&
+        !proctoring.audioOverlay &&
+        !proctoring.deviceOverlay &&
+        !proctoring.locationOverlay &&
+        proctoring.identityOverlay && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm transition-all duration-200 ease-out">
+            <Card className="w-full max-w-md border-amber-500/70 bg-slate-900/95 text-white shadow-2xl transition-all duration-200 ease-out">
+              <CardHeader className="text-center space-y-3">
+                <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-red-500/20 text-red-400 ring-1 ring-red-500/40">
+                  {proctoring.identityOverlay.reason === "multiple_people" ? (
+                    <Users className="h-8 w-8" />
+                  ) : (
+                    <ShieldAlert className="h-8 w-8" />
+                  )}
+                </div>
+                <Badge variant="destructive" className="mx-auto px-3 py-1">
+                  Identity Violation {proctoring.identityOverlay.strikeNumber}{" "}
+                  of {proctoring.identityOverlay.maxStrikes}
+                </Badge>
+                <CardTitle className="text-xl text-white">
+                  {proctoring.identityOverlay.title}
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-4 text-center">
+                <p className="text-sm leading-relaxed text-slate-200">
+                  {proctoring.identityOverlay.message}
+                </p>
+
+                <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3 text-xs text-slate-300">
+                  Detail:{" "}
+                  <span className="font-semibold text-amber-300">
+                    {proctoring.identityOverlay.detail}
+                  </span>
+                </div>
+
+                <Button
+                  type="button"
+                  size="lg"
+                  onClick={proctoring.continueFromIdentityViolation}
+                  className="min-h-[44px] w-full bg-indigo-600 text-white hover:bg-indigo-500 transition-all duration-200"
+                >
+                  <UserCheck className="h-4 w-4" />
+                  Continue Exam
+                </Button>
+              </CardContent>
+            </Card>
+          </div>
+        )}
+
       {/* Browser / Fullscreen Alert Overlay */}
       {!proctoring.faceOverlay &&
         !proctoring.audioOverlay &&
         !proctoring.deviceOverlay &&
         !proctoring.locationOverlay &&
+        !proctoring.identityOverlay &&
         proctoring.browserOverlay && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm transition-all duration-200 ease-out">
             <Card className="w-full max-w-md border-indigo-500/60 bg-slate-900/95 text-white shadow-2xl transition-all duration-200 ease-out">
@@ -1530,6 +1589,33 @@ export function SecureExamRoom({
               )}
               <span>
                 Location: {activeLocationStrikes}/{effectiveMaxStrikes}
+              </span>
+            </Badge>
+
+            <Badge
+              variant={
+                proctoring.identityGuardStatus === "multiple_people" ||
+                proctoring.identityGuardStatus === "mismatch" ||
+                activeIdentityStrikes >= effectiveMaxStrikes - 1
+                  ? "destructive"
+                  : activeIdentityStrikes > 0
+                    ? "warning"
+                    : "success"
+              }
+              className="shrink-0 gap-1.5 whitespace-nowrap"
+            >
+              {proctoring.identityGuardStatus === "multiple_people" ? (
+                <Users className="h-3 w-3" />
+              ) : (
+                <UserCheck className="h-3 w-3" />
+              )}
+              <span>
+                {proctoring.identityGuardStatus === "multiple_people"
+                  ? "Multiple People Detected"
+                  : proctoring.identityGuardStatus === "mismatch"
+                    ? "Identity Mismatch"
+                    : "Identity Verified • 1 Person"}{" "}
+                | ID/Crowd Strikes: {activeIdentityStrikes}/{effectiveMaxStrikes}
               </span>
             </Badge>
 

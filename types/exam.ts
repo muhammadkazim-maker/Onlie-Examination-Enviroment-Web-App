@@ -90,6 +90,7 @@ export interface ExamAttempt {
   audioStrikes?: number;
   deviceStrikes?: number;
   locationStrikes?: number;
+  identityStrikes?: number;
   baselineLocation?: BaselineLocation | null;
   currentQuestionIndex?: number;
   markedForReview?: string[];
@@ -110,6 +111,7 @@ export type ViolationType =
   | "head_turn"
   | "no_face"
   | "multiple_faces"
+  | "identity_mismatch"
   | "phone_detected"
   | "book_detected"
   | "device_detected"
@@ -149,6 +151,7 @@ export const VIOLATION_LABELS: Record<ViolationType, string> = {
   head_turn: "Head Turned / Profile Detected",
   no_face: "Face Not Visible",
   multiple_faces: "Multiple People Detected",
+  identity_mismatch: "Unauthorized Person / Identity Mismatch",
   phone_detected: "Mobile Phone Detected",
   book_detected: "Book / Notes Detected",
   device_detected: "Prohibited Device Detected",

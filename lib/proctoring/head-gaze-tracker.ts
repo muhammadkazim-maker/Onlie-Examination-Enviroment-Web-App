@@ -63,7 +63,7 @@ export async function loadHeadGazeTracker(
             delegate,
           },
           runningMode: "VIDEO",
-          numFaces: 1,
+          numFaces: 3,
           outputFaceBlendshapes: false,
           outputFacialTransformationMatrixes: false,
           minFaceDetectionConfidence: 0.35,

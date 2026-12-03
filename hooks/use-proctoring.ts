@@ -12,7 +12,10 @@ import {
   type AudioMonitorController,
   type MicStreamStatus,
 } from "@/lib/proctoring/audio-monitor";
-import { captureVideoFrameDataUrl } from "@/lib/proctoring/face-recognition";
+import {
+  captureVideoFrameDataUrl,
+  extractSingleFaceDescriptor,
+} from "@/lib/proctoring/face-recognition";
 import {
   analyzeHeadAndGaze,
   closeHeadGazeTracker,
@@ -88,6 +91,21 @@ export interface LocationViolationOverlayState {
   detail: string;
 }
 
+export interface IdentityViolationOverlayState {
+  strikeNumber: number;
+  maxStrikes: number;
+  reason: "multiple_people" | "identity_mismatch";
+  title: string;
+  message: string;
+  detail: string;
+}
+
+export type IdentityGuardStatus =
+  | "verified"
+  | "multiple_people"
+  | "mismatch"
+  | "unverified";
+
 export interface BrowserOverlayState {
   type: ViolationType;
   title: string;
@@ -109,6 +127,7 @@ export interface MaxStrikesTerminationPayload {
   audioStrikes: number;
   deviceStrikes: number;
   locationStrikes: number;
+  identityStrikes?: number;
   violationLog: ViolationLogEntry[];
 }
 
@@ -129,12 +148,25 @@ interface UseProctoringOptions {
   initialAudioStrikes?: number;
   initialDeviceStrikes?: number;
   initialLocationStrikes?: number;
+  initialIdentityStrikes?: number;
+  enrolledDescriptor?: number[] | null;
   activeQuestion?: { text: string; options: string[] } | null;
   onFaceStrikeLogged?: (nextFaceStrikes: number, code: Step1ViolationCode) => void;
   onAudioStrikeLogged?: (nextAudioStrikes: number) => void;
   onDeviceStrikeLogged?: (nextDeviceStrikes: number) => void;
   onLocationStrikeLogged?: (nextLocationStrikes: number) => void;
   onMaxStrikesReached?: (payload: MaxStrikesTerminationPayload) => void;
+}
+
+function euclideanDistance(a: number[], b: number[]): number {
+  const len = Math.min(a.length, b.length);
+  if (len === 0) return 1;
+  let sum = 0;
+  for (let i = 0; i < len; i += 1) {
+    const d = (a[i] ?? 0) - (b[i] ?? 0);
+    sum += d * d;
+  }
+  return Math.sqrt(sum);
 }
 
 const FACE_DETECTION_INTERVAL_MS = 120; // ~8 FPS
@@ -163,6 +195,8 @@ export function useProctoring(options: UseProctoringOptions) {
     initialAudioStrikes = 0,
     initialDeviceStrikes = 0,
     initialLocationStrikes = 0,
+    initialIdentityStrikes = 0,
+    enrolledDescriptor = null,
     onFaceStrikeLogged,
     onAudioStrikeLogged,
     onDeviceStrikeLogged,
@@ -227,6 +261,15 @@ export function useProctoring(options: UseProctoringOptions) {
   const [locationStrikes, setLocationStrikes] = React.useState(
     initialLocationStrikes
   );
+  const [identityStrikes, setIdentityStrikes] = React.useState(
+    initialIdentityStrikes
+  );
+  const [identityGuardStatus, setIdentityGuardStatus] =
+    React.useState<IdentityGuardStatus>(
+      enrolledDescriptor && enrolledDescriptor.length > 0
+        ? "verified"
+        : "unverified"
+    );
 
   const [faceOverlay, setFaceOverlay] =
     React.useState<FaceViolationOverlayState | null>(null);
@@ -236,6 +279,8 @@ export function useProctoring(options: UseProctoringOptions) {
     React.useState<DeviceViolationOverlayState | null>(null);
   const [locationOverlay, setLocationOverlay] =
     React.useState<LocationViolationOverlayState | null>(null);
+  const [identityOverlay, setIdentityOverlay] =
+    React.useState<IdentityViolationOverlayState | null>(null);
   const [browserOverlay, setBrowserOverlay] =
     React.useState<BrowserOverlayState | null>(null);
 
@@ -249,6 +294,12 @@ export function useProctoring(options: UseProctoringOptions) {
   const audioStrikeCountRef = React.useRef(initialAudioStrikes);
   const deviceStrikeCountRef = React.useRef(initialDeviceStrikes);
   const locationStrikeCountRef = React.useRef(initialLocationStrikes);
+  const identityStrikeCountRef = React.useRef(initialIdentityStrikes);
+  const multiPersonStartTimeRef = React.useRef<number | null>(null);
+  const identityMismatchCountRef = React.useRef(0);
+  const lastIdentityCheckAtRef = React.useRef(0);
+  const identityCheckInFlightRef = React.useRef(false);
+  const forceImmediateIdentityCheckRef = React.useRef(false);
   const violationLogRef = React.useRef<ViolationLogEntry[]>([]);
   const cooldownMapRef = React.useRef<Record<string, number>>({});
   const examStartedAtRef = React.useRef<number>(0);
@@ -298,6 +349,8 @@ export function useProctoring(options: UseProctoringOptions) {
   const deviceOverlayRef = React.useRef<DeviceViolationOverlayState | null>(null);
   const locationOverlayRef =
     React.useRef<LocationViolationOverlayState | null>(null);
+  const identityOverlayRef =
+    React.useRef<IdentityViolationOverlayState | null>(null);
   const browserOverlayRef = React.useRef<BrowserOverlayState | null>(null);
 
   const onFaceStrikeLoggedRef = React.useRef(onFaceStrikeLogged);
@@ -384,6 +437,7 @@ export function useProctoring(options: UseProctoringOptions) {
         audioOverlayRef.current ||
         deviceOverlayRef.current ||
         locationOverlayRef.current ||
+        identityOverlayRef.current ||
         browserOverlayRef.current
     );
   }, []);
@@ -444,11 +498,13 @@ export function useProctoring(options: UseProctoringOptions) {
     audioOverlayRef.current = null;
     deviceOverlayRef.current = null;
     locationOverlayRef.current = null;
+    identityOverlayRef.current = null;
     browserOverlayRef.current = null;
     setFaceOverlay(null);
     setAudioOverlay(null);
     setDeviceOverlay(null);
     setLocationOverlay(null);
+    setIdentityOverlay(null);
     setBrowserOverlay(null);
   }, [audioContext, stream]);
 
@@ -806,6 +862,102 @@ export function useProctoring(options: UseProctoringOptions) {
   );
 
   // Step 3 Feature B: Record Location / Scene Change violation strike (0..3)
+  const recordIdentityViolationStrike = React.useCallback(
+    async (reason: "multiple_people" | "identity_mismatch", detail: string) => {
+      if (!enabled || maxStrikeTriggeredRef.current || hasAnyOverlayOpen()) {
+        return;
+      }
+
+      const nextIdentityStrikes = identityStrikeCountRef.current + 1;
+      identityStrikeCountRef.current = nextIdentityStrikes;
+      setIdentityStrikes(nextIdentityStrikes);
+      setIdentityGuardStatus(
+        reason === "multiple_people" ? "multiple_people" : "mismatch"
+      );
+
+      const title =
+        reason === "multiple_people"
+          ? "Multiple People Detected"
+          : "Unauthorized Person Detected";
+      const message =
+        reason === "multiple_people"
+          ? "More than one person was detected in the camera frame. Only the registered student is allowed."
+          : "The face in the camera does not match the registered student. Only the logged-in student may take this exam.";
+
+      const entry: ViolationLogEntry = {
+        type:
+          reason === "multiple_people"
+            ? "MULTIPLE_PEOPLE_DETECTED"
+            : "IDENTITY_MISMATCH",
+        reason: `${title}: ${detail}`,
+        timestamp: Date.now(),
+        strikeNumber: nextIdentityStrikes,
+      };
+      violationLogRef.current = [...violationLogRef.current, entry];
+      setViolationLog(violationLogRef.current);
+
+      const snapshotDataUrl = captureSnapshot();
+
+      if (nextIdentityStrikes >= effectiveMaxStrikes) {
+        const finalLog = [...violationLogRef.current];
+        const total = computeMaxStrikesUsed();
+        shutdownAllResources();
+        onMaxStrikesReachedRef.current?.({
+          reason: `Exceeded ${effectiveMaxStrikes} identity/crowd violations (${title})`,
+          strikes: total,
+          faceStrikes: faceStrikeCountRef.current,
+          audioStrikes: audioStrikeCountRef.current,
+          deviceStrikes: deviceStrikeCountRef.current,
+          locationStrikes: locationStrikeCountRef.current,
+          identityStrikes: identityStrikeCountRef.current,
+          violationLog: finalLog,
+        });
+      } else {
+        const nextOverlay: IdentityViolationOverlayState = {
+          strikeNumber: nextIdentityStrikes,
+          maxStrikes: effectiveMaxStrikes,
+          reason,
+          title,
+          message,
+          detail,
+        };
+        identityOverlayRef.current = nextOverlay;
+        setIdentityOverlay(nextOverlay);
+      }
+
+      try {
+        await recordViolation({
+          attemptId,
+          examId,
+          studentId,
+          studentName,
+          type:
+            reason === "multiple_people"
+              ? "multiple_faces"
+              : "identity_mismatch",
+          severity: nextIdentityStrikes >= effectiveMaxStrikes ? "high" : "medium",
+          description: `${title}: ${detail}`,
+          snapshotDataUrl: snapshotDataUrl || undefined,
+          extraAttemptFields: { identityStrikes: nextIdentityStrikes },
+        });
+      } catch (err) {
+        console.warn("Failed to record identity violation:", err);
+      }
+    },
+    [
+      attemptId,
+      captureSnapshot,
+      computeMaxStrikesUsed,
+      effectiveMaxStrikes,
+      enabled,
+      examId,
+      hasAnyOverlayOpen,
+      shutdownAllResources,
+      studentId,
+      studentName,
+    ]
+  );
+
   const recordLocationViolationStrike = React.useCallback(
     async (params: { source: "gps" | "scene"; detail: string }) => {
       if (!enabled || maxStrikeTriggeredRef.current || hasAnyOverlayOpen()) {
@@ -1108,6 +1260,65 @@ export function useProctoring(options: UseProctoringOptions) {
             prev.reason !== telemetry.reason
           ) {
             setGazeTelemetry(telemetry);
+          }
+
+          // Step 4A: Multi-Person Detection (numFaces > 1 sustained >= 1000ms)
+          const pastGrace = nowMs - examStartedAtRef.current >= STARTUP_GRACE_MS;
+          if (pastGrace && telemetry.faceCount > 1) {
+            setIdentityGuardStatus("multiple_people");
+            if (multiPersonStartTimeRef.current === null) {
+              multiPersonStartTimeRef.current = nowMs;
+            } else if (nowMs - multiPersonStartTimeRef.current >= 1000) {
+              multiPersonStartTimeRef.current = null;
+              void recordIdentityViolationStrike(
+                "multiple_people",
+                `${telemetry.faceCount} faces detected simultaneously in frame.`
+              );
+            }
+          } else {
+            multiPersonStartTimeRef.current = null;
+          }
+
+          // Step 4B: Continuous Student Identity Verification (800ms staggered)
+          if (
+            pastGrace &&
+            telemetry.faceCount === 1 &&
+            enrolledDescriptor &&
+            enrolledDescriptor.length > 0 &&
+            !identityCheckInFlightRef.current &&
+            (forceImmediateIdentityCheckRef.current ||
+              nowMs - lastIdentityCheckAtRef.current >= 800)
+          ) {
+            lastIdentityCheckAtRef.current = nowMs;
+            const wasForced = forceImmediateIdentityCheckRef.current;
+            forceImmediateIdentityCheckRef.current = false;
+            identityCheckInFlightRef.current = true;
+            void extractSingleFaceDescriptor(video)
+              .then((res) => {
+                if (cancelled || maxStrikeTriggeredRef.current) return;
+                const dist = euclideanDistance(res.descriptor, enrolledDescriptor);
+                if (dist >= 0.62) {
+                  identityMismatchCountRef.current += 1;
+                  setIdentityGuardStatus("mismatch");
+                  const required = wasForced ? 2 : 3;
+                  if (identityMismatchCountRef.current >= required) {
+                    identityMismatchCountRef.current = 0;
+                    void recordIdentityViolationStrike(
+                      "identity_mismatch",
+                      `Face descriptor distance ${dist.toFixed(2)} exceeded threshold.`
+                    );
+                  }
+                } else {
+                  identityMismatchCountRef.current = 0;
+                  setIdentityGuardStatus("verified");
+                }
+              })
+              .catch(() => {
+                // Ignore transient extraction failures
+              })
+              .finally(() => {
+                identityCheckInFlightRef.current = false;
+              });
           }
 
           if (
@@ -1556,6 +1767,10 @@ export function useProctoring(options: UseProctoringOptions) {
     deviceTrackerRef.current = createDeviceConsecutiveTracker();
     gpsTrackerRef.current.consecutiveOutOfBounds = 0;
     resetSceneMismatchWindow(sceneLockRef.current);
+    multiPersonStartTimeRef.current = null;
+    identityMismatchCountRef.current = 0;
+    forceImmediateIdentityCheckRef.current = true;
+    lastIdentityCheckAtRef.current = 0;
     continueCooldownUntilRef.current = Date.now() + CONTINUE_COOLDOWN_MS;
     audioControllerRef.current?.applyCooldown(CONTINUE_COOLDOWN_MS);
     speechControllerRef.current?.clearBuffer();
@@ -1584,6 +1799,12 @@ export function useProctoring(options: UseProctoringOptions) {
     locationOverlayRef.current = null;
     applySharedContinueReset();
     setLocationOverlay(null);
+  }, [applySharedContinueReset]);
+
+  const continueFromIdentityViolation = React.useCallback(() => {
+    identityOverlayRef.current = null;
+    applySharedContinueReset();
+    setIdentityOverlay(null);
   }, [applySharedContinueReset]);
 
   const dismissBrowserOverlay = React.useCallback(async () => {
@@ -1671,16 +1892,20 @@ export function useProctoring(options: UseProctoringOptions) {
     audioStrikes: Math.max(initialAudioStrikes, audioStrikes),
     deviceStrikes: Math.max(initialDeviceStrikes, deviceStrikes),
     locationStrikes: Math.max(initialLocationStrikes, locationStrikes),
+    identityStrikes: Math.max(initialIdentityStrikes, identityStrikes),
+    identityGuardStatus,
     faceOverlay,
     audioOverlay,
     deviceOverlay,
     locationOverlay,
+    identityOverlay,
     browserOverlay,
     isBlurred: Boolean(
       faceOverlay ||
         audioOverlay ||
         deviceOverlay ||
         locationOverlay ||
+        identityOverlay ||
         browserOverlay
     ),
     violationLog,
@@ -1689,6 +1914,7 @@ export function useProctoring(options: UseProctoringOptions) {
     continueFromAudioViolation,
     continueFromDeviceViolation,
     continueFromLocationViolation,
+    continueFromIdentityViolation,
     dismissBrowserOverlay,
     retryLocationPermission,
     reEnableMicrophone,
