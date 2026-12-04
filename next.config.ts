@@ -16,6 +16,8 @@ const nextConfig: NextConfig = {
     ],
   },
   allowedDevOrigins: [
+    "*.run.app",
+    "*.aistudio.google.com",
     "*.trycloudflare.com",
     "192.168.2.100",
     "192.168.137.1",

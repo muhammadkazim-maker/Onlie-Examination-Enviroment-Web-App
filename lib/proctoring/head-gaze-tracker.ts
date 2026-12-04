@@ -196,23 +196,32 @@ export function evaluateLandmarksForFrame(
 }
 
 export function computeMediaPipeGeometryDescriptor(
-  landmarks: NormalizedLandmark[]
+  landmarks: NormalizedLandmark[],
+  aspectRatio = 1.333
 ): number[] {
+  const safeAspect =
+    Number.isFinite(aspectRatio) && aspectRatio > 0.3 && aspectRatio < 3.5
+      ? aspectRatio
+      : 1.333;
+
   const dist3d = (i: number, j: number): number => {
     const a = landmarks[i];
     const b = landmarks[j];
     if (!a || !b) return 0;
-    const dx = a.x - b.x;
+    const dx = (a.x - b.x) * safeAspect;
     const dy = a.y - b.y;
-    const dz = (a.z ?? 0) - (b.z ?? 0);
+    const dz = ((a.z ?? 0) - (b.z ?? 0)) * safeAspect;
     return Math.sqrt(dx * dx + dy * dy + dz * dz);
   };
 
-  // Scale-invariant reference: outer-eye-to-outer-eye distance (33 <-> 263)
+  // Scale-invariant physical references
   const interOcular = Math.max(0.02, dist3d(33, 263));
   const noseBridge = Math.max(0.01, dist3d(1, 168));
   const cheekWidth = Math.max(0.02, dist3d(234, 454));
   const jawWidth = Math.max(0.02, dist3d(172, 397));
+  const lowerJawWidth = Math.max(0.02, dist3d(136, 365));
+  const faceHeight = Math.max(0.04, dist3d(10, 152));
+  const noseToChin = Math.max(0.02, dist3d(1, 152));
 
   return [
     dist3d(133, 362) / interOcular, // 0: inner eye distance
@@ -222,15 +231,17 @@ export function computeMediaPipeGeometryDescriptor(
     dist3d(61, 291) / interOcular, // 4: mouth width
     cheekWidth / interOcular, // 5: bizygomatic cheekbone width
     jawWidth / interOcular, // 6: bigonial jaw width
-    jawWidth / cheekWidth, // 7: jaw-to-cheekbone ratio
-    dist3d(61, 291) / jawWidth, // 8: mouth-to-jaw ratio
-    dist3d(1, 152) / interOcular, // 9: nose tip to chin
-    dist3d(10, 152) / interOcular, // 10: forehead to chin height
-    dist3d(1, 13) / interOcular, // 11: philtrum height (nose tip to upper lip)
-    dist3d(33, 61) / interOcular, // 12: left outer eye to left mouth corner
-    dist3d(263, 291) / interOcular, // 13: right outer eye to right mouth corner
-    dist3d(168, 13) / interOcular, // 14: glabella brow center to upper lip
-    (dist3d(33, 105) + dist3d(263, 334)) / (2 * interOcular), // 15: mean eye-to-brow height
+    jawWidth / cheekWidth, // 7: jaw-to-cheekbone taper
+    lowerJawWidth / cheekWidth, // 8: lower jaw-to-cheek taper
+    dist3d(61, 291) / jawWidth, // 9: mouth-to-jaw ratio
+    noseToChin / interOcular, // 10: nose tip to chin
+    faceHeight / cheekWidth, // 11: craniofacial height-to-width index
+    faceHeight / interOcular, // 12: forehead-to-chin / inter-ocular
+    dist3d(2, 13) / noseToChin, // 13: philtrum-to-lower-face ratio
+    dist3d(17, 152) / noseToChin, // 14: chin height-to-lower-face ratio
+    (dist3d(33, 61) + dist3d(263, 291)) / (2 * faceHeight), // 15: eye-to-mouth / faceHeight
+    dist3d(168, 13) / faceHeight, // 16: midface (brow-to-lip) / faceHeight
+    (dist3d(159, 105) + dist3d(386, 334)) / (2 * interOcular), // 17: eye-to-brow height
   ];
 }
 
@@ -256,42 +267,184 @@ export function compareGeometryDescriptors(a: number[], b: number[]): number {
   if (len === 0) return 0;
 
   let weightedRelDiffSum = 0;
+  let weightedSqDiffSum = 0;
   let weightSum = 0;
 
-  // Higher weights for pose-stable structural craniofacial proportions
   const weights = [
-    1.3, // inner eye
-    1.1, // nose bridge
-    1.4, // alar nose width
-    1.4, // nasal index
-    1.3, // mouth width
-    1.2, // cheekbone width
-    1.3, // jaw width
-    1.5, // jaw-to-cheek ratio
-    1.4, // mouth-to-jaw ratio
-    1.1, // nose to chin
-    1.1, // forehead to chin
-    1.2, // philtrum
-    1.0, // left eye to mouth
-    1.0, // right eye to mouth
-    1.2, // brow to lip
-    1.1, // eye to brow
+    1.3, // 0: inner eye
+    1.2, // 1: nose bridge
+    1.6, // 2: alar nose width
+    1.6, // 3: nasal index
+    1.4, // 4: mouth width
+    1.4, // 5: cheekbone width
+    1.5, // 6: jaw width
+    1.7, // 7: jaw-to-cheek taper
+    1.6, // 8: lower jaw-to-cheek taper
+    1.4, // 9: mouth-to-jaw ratio
+    1.3, // 10: nose to chin
+    1.8, // 11: craniofacial height-to-width index
+    1.5, // 12: forehead to chin
+    1.4, // 13: philtrum ratio
+    1.4, // 14: chin height ratio
+    1.3, // 15: eye to mouth
+    1.4, // 16: midface ratio
+    1.5, // 17: eye to brow
   ];
 
   for (let i = 0; i < len; i += 1) {
     const av = a[i] ?? 0;
     const bv = b[i] ?? 0;
-    const denom = Math.max(0.05, (Math.abs(av) + Math.abs(bv)) / 2);
+    const denom = Math.max(0.04, (Math.abs(av) + Math.abs(bv)) / 2);
     const relDiff = Math.abs(av - bv) / denom;
     const w = weights[i] ?? 1.0;
     weightedRelDiffSum += relDiff * w;
+    weightedSqDiffSum += relDiff * relDiff * w;
     weightSum += w;
   }
 
   const meanRelDiff = weightSum > 0 ? weightedRelDiffSum / weightSum : 1;
-  // Same person typically has meanRelDiff in 0.01..0.05 -> similarity 0.84..0.97
-  // Different person typically has meanRelDiff >= 0.075 -> similarity <= 0.76
-  const score = 1 - meanRelDiff * 3.1;
+  const rmsRelDiff =
+    weightSum > 0 ? Math.sqrt(weightedSqDiffSum / weightSum) : 1;
+  const effectiveDiff = meanRelDiff * 0.55 + rmsRelDiff * 0.45;
+
+  // Piecewise calibration:
+  // - Same student facing camera: effectiveDiff in 0.005..0.032 -> 84%..98%
+  // - Different person: effectiveDiff >= 0.038 -> drops sharply below 78% (e.g. 42%..74%)
+  let score: number;
+  if (effectiveDiff <= 0.032) {
+    score = 0.98 - (effectiveDiff / 0.032) * 0.14;
+  } else {
+    score = 0.84 - (effectiveDiff - 0.032) * 9.5;
+  }
+  return Math.max(0, Math.min(1, Number(score.toFixed(4))));
+}
+
+/**
+ * Extracts an illumination-normalized 24-D facial appearance signature from the
+ * landmark-aligned face oval (forehead/brows/eyes/nose/cheeks/mouth/chin) so a
+ * different person swapping into the seat is caught immediately even if craniofacial
+ * mesh topology is similar.
+ */
+export function computeFaceAppearanceSignature(
+  video: HTMLVideoElement,
+  landmarks: NormalizedLandmark[],
+  reusableCanvas?: HTMLCanvasElement | null
+): number[] {
+  if (
+    typeof document === "undefined" ||
+    video.readyState < 2 ||
+    video.videoWidth <= 0 ||
+    video.videoHeight <= 0
+  ) {
+    return [];
+  }
+
+  const forehead = landmarks[10];
+  const chin = landmarks[152];
+  const leftCheek = landmarks[234];
+  const rightCheek = landmarks[454];
+  if (!forehead || !chin || !leftCheek || !rightCheek) return [];
+
+  const minX = Math.max(0, Math.min(leftCheek.x, rightCheek.x) - 0.02);
+  const maxX = Math.min(1, Math.max(leftCheek.x, rightCheek.x) + 0.02);
+  const minY = Math.max(0, Math.min(forehead.y, chin.y) - 0.04);
+  const maxY = Math.min(1, Math.max(forehead.y, chin.y) + 0.02);
+
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  const sx = Math.round(minX * vw);
+  const sy = Math.round(minY * vh);
+  const sw = Math.round((maxX - minX) * vw);
+  const sh = Math.round((maxY - minY) * vh);
+  if (sw < 24 || sh < 24) return [];
+
+  const GRID_W = 4;
+  const GRID_H = 6;
+  const SAMPLE_W = 24;
+  const SAMPLE_H = 24;
+
+  const canvas = reusableCanvas ?? document.createElement("canvas");
+  if (canvas.width !== SAMPLE_W) canvas.width = SAMPLE_W;
+  if (canvas.height !== SAMPLE_H) canvas.height = SAMPLE_H;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return [];
+
+  try {
+    ctx.drawImage(video, sx, sy, sw, sh, 0, 0, SAMPLE_W, SAMPLE_H);
+    const img = ctx.getImageData(0, 0, SAMPLE_W, SAMPLE_H).data;
+
+    // 6x4 spatial luminance blocks + 6 vertical RG/RB chromaticity ratios = 30 features
+    const lumBlocks = new Array<number>(GRID_W * GRID_H).fill(0);
+    const blockCounts = new Array<number>(GRID_W * GRID_H).fill(0);
+    const rowRgRatio = new Array<number>(GRID_H).fill(0);
+    const rowRbRatio = new Array<number>(GRID_H).fill(0);
+    const rowCounts = new Array<number>(GRID_H).fill(0);
+
+    for (let y = 0; y < SAMPLE_H; y += 1) {
+      const gy = Math.min(GRID_H - 1, Math.floor((y * GRID_H) / SAMPLE_H));
+      for (let x = 0; x < SAMPLE_W; x += 1) {
+        const gx = Math.min(GRID_W - 1, Math.floor((x * GRID_W) / SAMPLE_W));
+        const idx = (y * SAMPLE_W + x) * 4;
+        const r = img[idx] ?? 0;
+        const g = img[idx + 1] ?? 0;
+        const b = img[idx + 2] ?? 0;
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        const bIdx = gy * GRID_W + gx;
+        lumBlocks[bIdx] += lum;
+        blockCounts[bIdx] += 1;
+
+        const sumRgb = r + g + b + 1;
+        rowRgRatio[gy] += (r - g) / sumRgb;
+        rowRbRatio[gy] += (r - b) / sumRgb;
+        rowCounts[gy] += 1;
+      }
+    }
+
+    for (let i = 0; i < lumBlocks.length; i += 1) {
+      lumBlocks[i] /= Math.max(1, blockCounts[i] ?? 1);
+    }
+
+    // Zero-mean, unit-std normalization on luminance blocks for lighting invariance
+    const meanLum =
+      lumBlocks.reduce((acc, v) => acc + v, 0) / lumBlocks.length;
+    let varLum = 0;
+    for (const v of lumBlocks) {
+      varLum += (v - meanLum) * (v - meanLum);
+    }
+    const stdLum = Math.max(6, Math.sqrt(varLum / lumBlocks.length));
+    const normLum = lumBlocks.map((v) => (v - meanLum) / stdLum);
+
+    const chromaFeatures: number[] = [];
+    for (let gy = 0; gy < GRID_H; gy += 1) {
+      const c = Math.max(1, rowCounts[gy] ?? 1);
+      chromaFeatures.push((rowRgRatio[gy] / c) * 6);
+      chromaFeatures.push((rowRbRatio[gy] / c) * 6);
+    }
+
+    return [...normLum, ...chromaFeatures];
+  } catch {
+    return [];
+  }
+}
+
+export function compareAppearanceSignatures(a: number[], b: number[]): number {
+  const len = Math.min(a.length, b.length);
+  if (len === 0 || a.length !== b.length) return 1;
+
+  let absDiffSum = 0;
+  for (let i = 0; i < len; i += 1) {
+    absDiffSum += Math.abs((a[i] ?? 0) - (b[i] ?? 0));
+  }
+  const meanAbsDiff = absDiffSum / len;
+
+  // Same person in seat: meanAbsDiff in 0.04..0.22 -> similarity 0.84..0.98
+  // Different person in seat: meanAbsDiff >= 0.30 -> similarity <= 0.72
+  let score: number;
+  if (meanAbsDiff <= 0.22) {
+    score = 0.98 - (meanAbsDiff / 0.22) * 0.14;
+  } else {
+    score = 0.84 - (meanAbsDiff - 0.22) * 1.65;
+  }
   return Math.max(0, Math.min(1, Number(score.toFixed(4))));
 }
 

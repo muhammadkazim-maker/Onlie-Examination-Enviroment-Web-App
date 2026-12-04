@@ -74,86 +74,128 @@ interface RemoteMediaTracks {
 
 function StudentLiveVideo({
   videoTrack,
-  liveFrameDataUrl,
-  isLiveFrameFresh,
   fallbackPhoto,
   latestSnapshot,
   studentName,
-  feedStatus,
+  livekitConnected,
+  disconnectReason,
 }: {
   videoTrack?: RemoteVideoTrack;
-  liveFrameDataUrl?: string | null;
-  isLiveFrameFresh?: boolean;
   fallbackPhoto?: string | null;
   latestSnapshot?: string | null;
   studentName: string;
-  feedStatus: "Live" | "Connecting..." | "Camera Off";
+  livekitConnected: boolean;
+  disconnectReason: string;
 }) {
   const videoRef = React.useRef<HTMLVideoElement | null>(null);
+  const attachedSidRef = React.useRef<string>("");
+  const attachedTrackRef = React.useRef<RemoteVideoTrack | null>(null);
+  const trackSid = videoTrack?.sid ?? "";
 
   React.useEffect(() => {
     const el = videoRef.current;
-    if (!el || !videoTrack) return;
-    videoTrack.attach(el);
-    el.muted = true;
-    void el.play().catch(() => {});
-    return () => {
-      videoTrack.detach(el);
-    };
-  }, [videoTrack]);
+    if (!el) return;
 
-  if (videoTrack) {
-    return (
+    if (!videoTrack || !trackSid) {
+      if (attachedTrackRef.current) {
+        attachedTrackRef.current.detach(el);
+        attachedTrackRef.current = null;
+        attachedSidRef.current = "";
+      }
+      return;
+    }
+
+    if (attachedSidRef.current === trackSid && attachedTrackRef.current === videoTrack) {
+      if (el.paused) {
+        void el.play().catch(() => {});
+      }
+      return;
+    }
+
+    if (attachedTrackRef.current) {
+      attachedTrackRef.current.detach(el);
+    }
+
+    videoTrack.attach(el);
+    attachedTrackRef.current = videoTrack;
+    attachedSidRef.current = trackSid;
+    el.muted = true;
+    el.playsInline = true;
+    el.autoplay = true;
+    void el.play().catch(() => {});
+  }, [trackSid, videoTrack]);
+
+  React.useEffect(() => {
+    const el = videoRef.current;
+    return () => {
+      if (attachedTrackRef.current && el) {
+        attachedTrackRef.current.detach(el);
+      }
+      attachedTrackRef.current = null;
+      attachedSidRef.current = "";
+    };
+  }, []);
+
+  const previewImg = latestSnapshot || fallbackPhoto;
+  const hasLiveWebRTC = Boolean(trackSid);
+
+  return (
+    <div className="relative h-full w-full bg-slate-950">
       <video
         ref={videoRef}
         autoPlay
         playsInline
         muted
-        className="h-full w-full object-cover"
+        onLoadedMetadata={(e) => {
+          void e.currentTarget.play().catch(() => {});
+        }}
+        onCanPlay={(e) => {
+          void e.currentTarget.play().catch(() => {});
+        }}
+        className={hasLiveWebRTC ? "h-full w-full object-cover" : "hidden"}
       />
-    );
-  }
 
-  if (liveFrameDataUrl && isLiveFrameFresh) {
-    return (
-      <div className="relative h-full w-full">
-        <Image
-          src={liveFrameDataUrl}
-          alt={studentName}
-          fill
-          unoptimized
-          className="object-cover"
-        />
-      </div>
-    );
-  }
+      {!hasLiveWebRTC && previewImg && (
+        <div className="relative h-full w-full">
+          <Image
+            src={previewImg}
+            alt={studentName}
+            fill
+            unoptimized
+            className="object-cover opacity-45"
+          />
+          <div className="absolute inset-x-2 bottom-2 flex flex-col gap-0.5 rounded-lg border border-slate-700/80 bg-slate-950/85 px-2.5 py-1.5 text-[10px] text-slate-200 backdrop-blur-sm">
+            <span className="font-semibold text-amber-300">
+              {livekitConnected
+                ? "Waiting for Student WebRTC Track..."
+                : "Static Snapshot Fallback (LiveKit Offline)"}
+            </span>
+            <span className="truncate text-slate-400">
+              {livekitConnected
+                ? latestSnapshot
+                  ? "Showing latest violation snapshot until student stream arrives"
+                  : "Showing registered ID photo until student stream arrives"
+                : disconnectReason}
+            </span>
+          </div>
+        </div>
+      )}
 
-  const previewImg = liveFrameDataUrl || latestSnapshot || fallbackPhoto;
-  if (previewImg) {
-    return (
-      <div className="relative h-full w-full">
-        <Image
-          src={previewImg}
-          alt={studentName}
-          fill
-          unoptimized
-          className="object-cover opacity-80"
-        />
-        <span className="absolute bottom-2 left-2 rounded-md bg-slate-950/75 px-2 py-0.5 text-[10px] text-slate-200">
-          {latestSnapshot ? "Latest Violation Snapshot" : "Registered Photo"}
-        </span>
-      </div>
-    );
-  }
-
-  return (
-    <div className="flex h-full flex-col items-center justify-center gap-1.5 text-slate-400">
-      <Camera className="h-7 w-7" />
-      <span className="text-[11px]">
-        {feedStatus === "Connecting..."
-          ? "Connecting student camera..."
-          : "Camera Off"}
-      </span>
+      {!hasLiveWebRTC && !previewImg && (
+        <div className="flex h-full flex-col items-center justify-center gap-1.5 px-4 text-center text-slate-400">
+          <Camera className="h-7 w-7" />
+          <span className="text-[11px] font-medium text-slate-300">
+            {livekitConnected
+              ? "Waiting for student camera track..."
+              : "LiveKit Disconnected"}
+          </span>
+          {!livekitConnected && (
+            <span className="max-w-xs text-[10px] text-slate-400">
+              {disconnectReason}
+            </span>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -166,15 +208,46 @@ function StudentRemoteAudio({
   listening: boolean;
 }) {
   const audioRef = React.useRef<HTMLAudioElement | null>(null);
+  const attachedSidRef = React.useRef<string>("");
+  const attachedTrackRef = React.useRef<RemoteAudioTrack | null>(null);
+  const audioSid = audioTrack?.sid ?? "";
 
   React.useEffect(() => {
     const el = audioRef.current;
-    if (!el || !audioTrack) return;
+    if (!el) return;
+
+    if (!audioTrack || !audioSid) {
+      if (attachedTrackRef.current) {
+        attachedTrackRef.current.detach(el);
+        attachedTrackRef.current = null;
+        attachedSidRef.current = "";
+      }
+      return;
+    }
+
+    if (attachedSidRef.current === audioSid && attachedTrackRef.current === audioTrack) {
+      return;
+    }
+
+    if (attachedTrackRef.current) {
+      attachedTrackRef.current.detach(el);
+    }
+
     audioTrack.attach(el);
+    attachedTrackRef.current = audioTrack;
+    attachedSidRef.current = audioSid;
+  }, [audioSid, audioTrack]);
+
+  React.useEffect(() => {
+    const el = audioRef.current;
     return () => {
-      audioTrack.detach(el);
+      if (attachedTrackRef.current && el) {
+        attachedTrackRef.current.detach(el);
+      }
+      attachedTrackRef.current = null;
+      attachedSidRef.current = "";
     };
-  }, [audioTrack]);
+  }, []);
 
   React.useEffect(() => {
     const el = audioRef.current;
@@ -211,6 +284,30 @@ function parseParticipantAttemptKeys(participant: RemoteParticipant): string[] {
   return Array.from(keys).filter(Boolean);
 }
 
+function resolveTracksForAttempt(
+  attempt: ExamAttempt,
+  activeTrackMap: Record<string, RemoteMediaTracks>
+): RemoteMediaTracks {
+  const direct =
+    activeTrackMap[attempt.id] ||
+    activeTrackMap[attempt.studentId] ||
+    activeTrackMap[`student_${attempt.studentId}_${attempt.id}`];
+  if (direct?.videoTrack || direct?.audioTrack) {
+    return direct;
+  }
+  for (const [key, media] of Object.entries(activeTrackMap)) {
+    if (
+      (attempt.id && key.includes(attempt.id)) ||
+      (attempt.studentId && key.includes(attempt.studentId))
+    ) {
+      if (media.videoTrack || media.audioTrack) {
+        return media;
+      }
+    }
+  }
+  return {};
+}
+
 export function LiveWarRoomContent() {
   const searchParams = useSearchParams();
   const initialExamId = searchParams.get("examId") ?? "";
@@ -223,6 +320,10 @@ export function LiveWarRoomContent() {
   const [livekitStatus, setLivekitStatus] = React.useState<string>(
     "Checking LiveKit WebRTC..."
   );
+  const [livekitConnected, setLivekitConnected] =
+    React.useState<boolean>(false);
+  const [livekitDisconnectReason, setLivekitDisconnectReason] =
+    React.useState<string>("Connecting to LiveKit WebRTC room...");
   const [tracksByAttempt, setTracksByAttempt] = React.useState<{
     examId: string;
     map: Record<string, RemoteMediaTracks>;
@@ -239,14 +340,6 @@ export function LiveWarRoomContent() {
   const [snapshotPreview, setSnapshotPreview] =
     React.useState<ViolationDoc | null>(null);
   const [actionError, setActionError] = React.useState<string | null>(null);
-  const [nowMs, setNowMs] = React.useState<number>(() => Date.now());
-
-  React.useEffect(() => {
-    const id = window.setInterval(() => {
-      setNowMs(Date.now());
-    }, 3000);
-    return () => window.clearInterval(id);
-  }, []);
 
   // Load teacher's exams
   React.useEffect(() => {
@@ -294,6 +387,8 @@ export function LiveWarRoomContent() {
     let room: Room | null = null;
 
     (async () => {
+      setLivekitConnected(false);
+      setLivekitDisconnectReason("Connecting to LiveKit WebRTC room...");
       setLivekitStatus("Connecting to LiveKit War Room...");
       try {
         const res = await fetch("/api/livekit/token", {
@@ -306,17 +401,26 @@ export function LiveWarRoomContent() {
             role: "teacher",
           }),
         });
-        const data = await res.json();
+        const data = (await res.json()) as {
+          configured?: boolean;
+          token?: string;
+          url?: string;
+          error?: string;
+        };
         if (cancelled) return;
 
-        if (!data.configured || !data.token || !data.url) {
-          setLivekitStatus(
-            "LiveKit keys not configured — streaming live student camera frames via Firestore"
-          );
+        if (!res.ok || !data.configured || !data.token || !data.url) {
+          const reason =
+            data.error ||
+            "LiveKit keys (LIVEKIT_API_KEY / LIVEKIT_API_SECRET / NEXT_PUBLIC_LIVEKIT_URL) not configured";
+          setLivekitConnected(false);
+          setLivekitDisconnectReason(reason);
+          setLivekitStatus(`LiveKit Disconnected (${reason})`);
           return;
         }
 
-        room = new Room({ adaptiveStream: true });
+        // adaptiveStream: false prevents LiveKit from pausing remote video frames
+        room = new Room({ adaptiveStream: false });
         setTracksByAttempt({ examId: selectedExamId, map: {} });
 
         const upsertTrack = (
@@ -426,7 +530,15 @@ export function LiveWarRoomContent() {
           }
         );
 
-        await room.connect(data.url, data.token);
+        room.on(RoomEvent.Disconnected, () => {
+          if (!cancelled) {
+            setLivekitConnected(false);
+            setLivekitDisconnectReason("LiveKit WebRTC room disconnected");
+            setLivekitStatus("LiveKit Disconnected");
+          }
+        });
+
+        await room.connect(data.url, data.token, { autoSubscribe: true });
         if (cancelled) {
           await room.disconnect();
           return;
@@ -437,13 +549,17 @@ export function LiveWarRoomContent() {
           syncParticipantPublications(participant);
         });
 
-        setLivekitStatus("LiveKit WebRTC War Room Connected");
+        setLivekitConnected(true);
+        setLivekitDisconnectReason("");
+        setLivekitStatus("LiveKit WebRTC War Room Connected (LIVE • WebRTC)");
       } catch (err) {
+        const reason =
+          err instanceof Error ? err.message : "LiveKit server unreachable";
         console.warn("War Room LiveKit connection error:", err);
         if (!cancelled) {
-          setLivekitStatus(
-            "LiveKit unreachable — streaming live student camera frames via Firestore"
-          );
+          setLivekitConnected(false);
+          setLivekitDisconnectReason(reason);
+          setLivekitStatus(`LiveKit Disconnected (${reason})`);
         }
       }
     })();
@@ -596,10 +712,8 @@ export function LiveWarRoomContent() {
           ) : (
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               {activeAttempts.map((attempt) => {
-                const tracks =
-                  activeTrackMap[attempt.id] ||
-                  activeTrackMap[attempt.studentId] ||
-                  {};
+                const tracks = resolveTracksForAttempt(attempt, activeTrackMap);
+                const hasLiveWebRTC = Boolean(tracks.videoTrack);
                 const isListening = listeningAttemptId === attempt.id;
                 const status = attempt.proctoringStatus ?? "safe";
                 const maxStrikes = selectedExam?.maxStrikes ?? 3;
@@ -607,18 +721,6 @@ export function LiveWarRoomContent() {
                   totalQuestions,
                   (attempt.currentQuestionIndex ?? 0) + 1
                 );
-                const isLiveFrameFresh = Boolean(
-                  attempt.liveFrameDataUrl &&
-                    attempt.liveFrameUpdatedAt &&
-                    nowMs - attempt.liveFrameUpdatedAt < 18_000
-                );
-                const feedStatus: "Live" | "Connecting..." | "Camera Off" =
-                  tracks.videoTrack || isLiveFrameFresh
-                    ? "Live"
-                    : livekitStatus.includes("Connecting") ||
-                        Boolean(attempt.liveFrameDataUrl)
-                      ? "Connecting..."
-                      : "Camera Off";
 
                 return (
                   <Card
@@ -634,19 +736,20 @@ export function LiveWarRoomContent() {
                     <div className="relative aspect-video w-full bg-slate-950">
                       <StudentLiveVideo
                         videoTrack={tracks.videoTrack}
-                        liveFrameDataUrl={attempt.liveFrameDataUrl}
-                        isLiveFrameFresh={isLiveFrameFresh}
                         fallbackPhoto={attempt.studentPhotoUrl}
                         latestSnapshot={latestSnapshotByAttempt.get(attempt.id)}
                         studentName={attempt.studentName || "Student"}
-                        feedStatus={feedStatus}
+                        livekitConnected={livekitConnected}
+                        disconnectReason={
+                          livekitDisconnectReason || "LiveKit Disconnected"
+                        }
                       />
                       <StudentRemoteAudio
                         audioTrack={tracks.audioTrack}
                         listening={isListening}
                       />
 
-                      <div className="absolute left-2.5 top-2.5 flex items-center gap-1.5">
+                      <div className="absolute left-2.5 top-2.5 flex flex-wrap items-center gap-1.5">
                         <Badge
                           variant={
                             status === "violation"
@@ -664,24 +767,35 @@ export function LiveWarRoomContent() {
                         </Badge>
                         <Badge
                           variant={
-                            feedStatus === "Live"
+                            hasLiveWebRTC
                               ? "success"
-                              : feedStatus === "Connecting..."
+                              : livekitConnected
                                 ? "warning"
-                                : "secondary"
+                                : "destructive"
                           }
-                          className="gap-1 bg-slate-950/80 text-white"
+                          className="gap-1 bg-slate-950/85 text-white"
+                          title={
+                            hasLiveWebRTC
+                              ? "Streaming continuous live WebRTC video"
+                              : livekitConnected
+                                ? "LiveKit room connected; awaiting student camera track"
+                                : livekitDisconnectReason
+                          }
                         >
                           <span
                             className={`h-1.5 w-1.5 rounded-full ${
-                              feedStatus === "Live"
+                              hasLiveWebRTC
                                 ? "bg-emerald-400 animate-pulse"
-                                : feedStatus === "Connecting..."
+                                : livekitConnected
                                   ? "bg-amber-400 animate-pulse"
-                                  : "bg-slate-400"
+                                  : "bg-red-400"
                             }`}
                           />
-                          {feedStatus}
+                          {hasLiveWebRTC
+                            ? "LIVE • WebRTC"
+                            : livekitConnected
+                              ? "WebRTC Connecting..."
+                              : "LiveKit Disconnected"}
                         </Badge>
                       </div>
 

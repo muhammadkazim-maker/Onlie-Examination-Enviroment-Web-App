@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   BarChart3,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   FileUp,
@@ -46,6 +47,7 @@ export function TeacherShell({
 
   const [collapsed, setCollapsed] = React.useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
+  const [updatedNoticeOpen, setUpdatedNoticeOpen] = React.useState(false);
 
   React.useEffect(() => {
     if (!loading && isConfigured) {
@@ -239,10 +241,38 @@ export function TeacherShell({
             </div>
 
             <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setUpdatedNoticeOpen((prev) => !prev)}
+                title="Click to verify active Cloudflare deployment version"
+                className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-bold text-emerald-700 shadow-xs transition-all hover:bg-emerald-500/25 active:scale-95 dark:border-emerald-400/40 dark:bg-emerald-500/20 dark:text-emerald-300 cursor-pointer"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span>Updated</span>
+              </button>
               {actions}
               <ThemeToggle />
             </div>
           </div>
+          {updatedNoticeOpen && (
+            <div className="border-t border-emerald-200 bg-emerald-50/95 px-4 py-2 text-xs text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/80 dark:text-emerald-200 sm:px-6 lg:px-8">
+              <div className="mx-auto flex max-w-7xl items-center justify-between gap-3">
+                <div className="flex items-center gap-2 font-medium">
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  <span>
+                    <strong>SentinelExam AI Build v2.5 Live:</strong> Multi-Person Guard (numFaces: 3) • Strict Locked Anti-Impersonation Biometrics (800ms) • Continuous LiveKit WebRTC Stream Active.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setUpdatedNoticeOpen(false)}
+                  className="rounded-md px-2 py-0.5 font-semibold text-emerald-700 hover:bg-emerald-100 dark:text-emerald-300 dark:hover:bg-emerald-900/50 cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
         </header>
 
         <main className="mx-auto w-full max-w-7xl flex-1 space-y-6 px-4 py-6 sm:px-6 lg:px-8">

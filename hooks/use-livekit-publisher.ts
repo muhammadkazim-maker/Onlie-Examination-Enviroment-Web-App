@@ -8,8 +8,6 @@ import {
   RoomEvent,
   Track,
 } from "livekit-client";
-import { syncAttemptProgress } from "@/lib/firebase-db";
-import { captureVideoFrameDataUrl } from "@/lib/proctoring/face-recognition";
 
 interface UseLiveKitPublisherOptions {
   enabled: boolean;
@@ -20,80 +18,12 @@ interface UseLiveKitPublisherOptions {
   stream: MediaStream | null;
 }
 
-const LIVE_FRAME_SYNC_INTERVAL_MS = 2500;
-
 export function useLiveKitPublisher(options: UseLiveKitPublisherOptions) {
   const { enabled, examId, attemptId, studentId, studentName, stream } = options;
   const [status, setStatus] = React.useState<
     "idle" | "connecting" | "connected" | "unavailable" | "error"
   >("idle");
   const [statusMessage, setStatusMessage] = React.useState<string>("");
-
-  // Continuous lightweight 320x240 live-frame publisher so Teacher War Room always
-  // displays real-time student video even before WebRTC connects or when LiveKit is unconfigured.
-  React.useEffect(() => {
-    if (!enabled || !stream || !attemptId || typeof document === "undefined") {
-      return;
-    }
-
-    const sourceVideoTrack = stream.getVideoTracks()[0];
-    if (!sourceVideoTrack || sourceVideoTrack.readyState !== "live") return;
-
-    let cancelled = false;
-    let syncInFlight = false;
-    const clonedForSnapshot = sourceVideoTrack.clone();
-    const previewStream = new MediaStream([clonedForSnapshot]);
-    const hiddenVideo = document.createElement("video");
-    hiddenVideo.muted = true;
-    hiddenVideo.playsInline = true;
-    hiddenVideo.autoplay = true;
-    hiddenVideo.srcObject = previewStream;
-    void hiddenVideo.play().catch(() => {});
-
-    const canvas = document.createElement("canvas");
-
-    const pushFrame = () => {
-      if (cancelled || syncInFlight) return;
-      if (
-        hiddenVideo.readyState < 2 ||
-        hiddenVideo.videoWidth <= 0 ||
-        hiddenVideo.videoHeight <= 0
-      ) {
-        return;
-      }
-      const dataUrl = captureVideoFrameDataUrl(hiddenVideo, 320, 0.52, canvas);
-      if (!dataUrl) return;
-      syncInFlight = true;
-      void syncAttemptProgress(attemptId, {
-        liveFrameDataUrl: dataUrl,
-        liveFrameUpdatedAt: Date.now(),
-      })
-        .catch(() => {})
-        .finally(() => {
-          syncInFlight = false;
-        });
-    };
-
-    const initialTimer = window.setTimeout(pushFrame, 900);
-    const intervalId = window.setInterval(pushFrame, LIVE_FRAME_SYNC_INTERVAL_MS);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(initialTimer);
-      window.clearInterval(intervalId);
-      try {
-        hiddenVideo.pause();
-        hiddenVideo.srcObject = null;
-      } catch {
-        // Ignore cleanup errors
-      }
-      try {
-        clonedForSnapshot.stop();
-      } catch {
-        // Ignore track stop errors
-      }
-    };
-  }, [attemptId, enabled, stream]);
 
   React.useEffect(() => {
     if (!enabled || !stream || !examId || !studentId || !attemptId) return;
@@ -130,48 +60,51 @@ export function useLiveKitPublisher(options: UseLiveKitPublisherOptions) {
           setStatus("unavailable");
           setStatusMessage(
             data.error ||
-              "LiveKit WebRTC not configured; streaming live frames via Firestore."
+              "LiveKit WebRTC credentials not configured on server."
           );
           return;
         }
 
+        // Disable dynacast & adaptiveStream on publisher so the student encoder
+        // transmits a continuous live video stream without pausing keyframes,
+        // and set stopLocalTrackOnUnpublish: false so MediaPipe's camera is never touched.
         room = new Room({
-          adaptiveStream: true,
-          dynacast: true,
+          adaptiveStream: false,
+          dynacast: false,
+          stopLocalTrackOnUnpublish: false,
         });
 
         room.on(RoomEvent.Disconnected, () => {
-          if (!cancelled) setStatus("idle");
+          if (!cancelled) {
+            setStatus("idle");
+            setStatusMessage("LiveKit room disconnected");
+          }
         });
 
-        await room.connect(data.url, data.token);
+        await room.connect(data.url, data.token, {
+          autoSubscribe: false,
+        });
         if (cancelled) {
           await room.disconnect();
           return;
         }
 
-        // Clone the camera track so LiveKit never locks, mutes, or stops MediaPipe's stream
+        // Clone the camera track without calling applyConstraints() (which stalls
+        // Chromium cloned tracks); let WebRTC's encoder handle 15fps/bitrate scaling.
         if (sourceVideoTrack && sourceVideoTrack.readyState === "live") {
           clonedVideoTrack = sourceVideoTrack.clone();
-          try {
-            await clonedVideoTrack.applyConstraints({
-              width: { ideal: 320 },
-              height: { ideal: 240 },
-              frameRate: { ideal: 12, max: 15 },
-            });
-          } catch {
-            // Ignore if browser rejects constraint change on cloned track
-          }
+          clonedVideoTrack.enabled = true;
           localVideoTrack = new LocalVideoTrack(
             clonedVideoTrack,
             undefined,
-            false
+            true
           );
           await room.localParticipant.publishTrack(localVideoTrack, {
+            name: "camera",
             source: Track.Source.Camera,
             simulcast: true,
             videoEncoding: {
-              maxBitrate: 250_000,
+              maxBitrate: 450_000,
               maxFramerate: 15,
             },
           });
@@ -179,26 +112,30 @@ export function useLiveKitPublisher(options: UseLiveKitPublisherOptions) {
 
         if (sourceAudioTrack && sourceAudioTrack.readyState === "live") {
           clonedAudioTrack = sourceAudioTrack.clone();
+          clonedAudioTrack.enabled = true;
           localAudioTrack = new LocalAudioTrack(
             clonedAudioTrack,
             undefined,
-            false
+            true
           );
           await room.localParticipant.publishTrack(localAudioTrack, {
+            name: "microphone",
             source: Track.Source.Microphone,
           });
         }
 
         if (!cancelled) {
           setStatus("connected");
-          setStatusMessage("Live video & audio streaming to War Room");
+          setStatusMessage("LIVE • WebRTC streaming to Teacher War Room");
         }
       } catch (err) {
         console.warn("LiveKit publisher warning:", err);
         if (!cancelled) {
           setStatus("error");
           setStatusMessage(
-            "LiveKit unreachable; streaming live frames via Firestore"
+            err instanceof Error
+              ? `LiveKit error: ${err.message}`
+              : "LiveKit WebRTC connection failed"
           );
         }
       }

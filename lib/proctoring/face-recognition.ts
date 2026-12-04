@@ -241,7 +241,7 @@ export async function extractSingleFaceDescriptorFromFile(
 export function compareFaceDescriptors(
   liveDescriptor: number[],
   storedDescriptor: number[],
-  maxDistanceThreshold = 0.52
+  maxDistanceThreshold = 0.48
 ): {
   matched: boolean;
   distance: number;
@@ -260,7 +260,7 @@ export function compareFaceDescriptors(
   const distance = Math.sqrt(sumSq);
   const matched = distance <= maxDistanceThreshold;
 
-  // Calibrated mapping so distance <= maxDistanceThreshold (0.52) is >= 78%
+  // Calibrated mapping so distance <= maxDistanceThreshold is >= 78%
   // and distance > maxDistanceThreshold is <= 77%.
   let similarityPercent: number;
   if (distance <= maxDistanceThreshold) {
@@ -269,7 +269,7 @@ export function compareFaceDescriptors(
     );
   } else {
     similarityPercent = Math.round(
-      77 - ((distance - maxDistanceThreshold) / 0.43) * 52
+      77 - ((distance - maxDistanceThreshold) / 0.35) * 55
     );
   }
   similarityPercent = Math.max(0, Math.min(100, similarityPercent));
@@ -281,11 +281,14 @@ export function compareFaceDescriptors(
   };
 }
 
+let fastVerifyCanvas: HTMLCanvasElement | null = null;
+
 export async function extractFastFaceDescriptor(
   video: HTMLVideoElement
 ): Promise<number[] | null> {
   try {
     if (
+      typeof document === "undefined" ||
       video.readyState < 2 ||
       video.videoWidth <= 0 ||
       video.videoHeight <= 0
@@ -294,12 +297,27 @@ export async function extractFastFaceDescriptor(
     }
     await loadFaceApiModels();
     const faceapi = await getFaceApi();
+
+    // Draw frame to an offscreen canvas first so TensorFlow.js never contends
+    // with MediaPipe's WebGL texture binding on the live <video> element.
+    if (!fastVerifyCanvas) {
+      fastVerifyCanvas = document.createElement("canvas");
+    }
+    const targetW = 320;
+    const scale = targetW / (video.videoWidth || 640);
+    const targetH = Math.max(180, Math.round((video.videoHeight || 480) * scale));
+    if (fastVerifyCanvas.width !== targetW) fastVerifyCanvas.width = targetW;
+    if (fastVerifyCanvas.height !== targetH) fastVerifyCanvas.height = targetH;
+    const ctx = fastVerifyCanvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(video, 0, 0, targetW, targetH);
+
     const options = new faceapi.TinyFaceDetectorOptions({
-      inputSize: 224,
-      scoreThreshold: 0.32,
+      inputSize: 320,
+      scoreThreshold: 0.25,
     });
     const detection = await faceapi
-      .detectSingleFace(video, options)
+      .detectSingleFace(fastVerifyCanvas, options)
       .withFaceLandmarks()
       .withFaceDescriptor();
     if (!detection) return null;
