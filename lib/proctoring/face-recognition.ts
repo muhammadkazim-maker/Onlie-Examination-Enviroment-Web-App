@@ -241,35 +241,60 @@ export async function extractSingleFaceDescriptorFromFile(
 export function compareFaceDescriptors(
   liveDescriptor: number[],
   storedDescriptor: number[],
-  maxDistanceThreshold = 0.48
+  maxDistanceThreshold = 0.58
 ): {
   matched: boolean;
   distance: number;
+  cosineSimilarity: number;
   similarityPercent: number;
 } {
   const len = Math.min(liveDescriptor.length, storedDescriptor.length);
   if (len === 0 || liveDescriptor.length !== storedDescriptor.length) {
-    return { matched: false, distance: 1, similarityPercent: 0 };
+    return {
+      matched: false,
+      distance: 1,
+      cosineSimilarity: 0,
+      similarityPercent: 0,
+    };
   }
 
   let sumSq = 0;
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
   for (let i = 0; i < len; i += 1) {
-    const diff = (liveDescriptor[i] ?? 0) - (storedDescriptor[i] ?? 0);
+    const a = liveDescriptor[i] ?? 0;
+    const b = storedDescriptor[i] ?? 0;
+    const diff = a - b;
     sumSq += diff * diff;
+    dot += a * b;
+    normA += a * a;
+    normB += b * b;
   }
   const distance = Math.sqrt(sumSq);
+  const denom = Math.sqrt(normA) * Math.sqrt(normB);
+  const cosineSimilarity = denom > 1e-8 ? Math.max(-1, Math.min(1, dot / denom)) : 0;
   const matched = distance <= maxDistanceThreshold;
 
-  // Calibrated mapping so distance <= maxDistanceThreshold is >= 78%
-  // and distance > maxDistanceThreshold is <= 77%.
+  // Calibrated lighting- and pose-resilient mapping:
+  // - distance <= 0.42: 88%..99% (strong same-room or same-angle match)
+  // - distance 0.42..maxDistanceThreshold (0.58): 68%..88% (same student in different room lighting/angle -> Verified)
+  // - distance 0.58..0.62: 62%..67% (hysteresis neutral band)
+  // - distance > 0.62: drops sharply below 62% (different person -> Mismatch)
+  const threshold = Math.max(0.35, maxDistanceThreshold);
   let similarityPercent: number;
-  if (distance <= maxDistanceThreshold) {
+  if (distance <= 0.42) {
+    similarityPercent = Math.round(99 - (distance / 0.42) * 11);
+  } else if (distance <= threshold) {
+    const span = Math.max(0.05, threshold - 0.42);
+    similarityPercent = Math.round(88 - ((distance - 0.42) / span) * 20);
+  } else if (distance <= threshold + 0.04) {
     similarityPercent = Math.round(
-      99 - (distance / Math.max(0.01, maxDistanceThreshold)) * 21
+      67 - ((distance - threshold) / 0.04) * 5
     );
   } else {
     similarityPercent = Math.round(
-      77 - ((distance - maxDistanceThreshold) / 0.35) * 55
+      61 - ((distance - (threshold + 0.04)) / 0.28) * 50
     );
   }
   similarityPercent = Math.max(0, Math.min(100, similarityPercent));
@@ -277,7 +302,73 @@ export function compareFaceDescriptors(
   return {
     matched,
     distance: Number(distance.toFixed(4)),
+    cosineSimilarity: Number(cosineSimilarity.toFixed(4)),
     similarityPercent,
+  };
+}
+
+/**
+ * Compares a live 128-D face embedding against BOTH the registered Firestore
+ * embedding and the verified 5-frame in-room session baseline, returning the
+ * higher (best) match score so moving to a different room/lighting/camera angle
+ * never penalizes the verified student while still catching an impersonator.
+ */
+export function compareDualAnchorFaceDescriptors(params: {
+  liveDescriptor: number[];
+  enrolledDescriptor?: number[] | null;
+  sessionDescriptor?: number[] | null;
+  maxDistanceThreshold?: number;
+}): {
+  matched: boolean;
+  distance: number;
+  cosineSimilarity: number;
+  similarityPercent: number;
+  anchorUsed: "enrolled" | "session" | "none";
+} {
+  const {
+    liveDescriptor,
+    enrolledDescriptor,
+    sessionDescriptor,
+    maxDistanceThreshold = 0.58,
+  } = params;
+
+  const enrolledCmp =
+    enrolledDescriptor && enrolledDescriptor.length === 128
+      ? compareFaceDescriptors(
+          liveDescriptor,
+          enrolledDescriptor,
+          maxDistanceThreshold
+        )
+      : null;
+
+  const sessionCmp =
+    sessionDescriptor && sessionDescriptor.length === 128
+      ? compareFaceDescriptors(
+          liveDescriptor,
+          sessionDescriptor,
+          maxDistanceThreshold
+        )
+      : null;
+
+  if (enrolledCmp && sessionCmp) {
+    // Take the higher (best) match score (lowest Euclidean distance)
+    if (enrolledCmp.distance <= sessionCmp.distance) {
+      return { ...enrolledCmp, anchorUsed: "enrolled" };
+    }
+    return { ...sessionCmp, anchorUsed: "session" };
+  }
+  if (enrolledCmp) {
+    return { ...enrolledCmp, anchorUsed: "enrolled" };
+  }
+  if (sessionCmp) {
+    return { ...sessionCmp, anchorUsed: "session" };
+  }
+  return {
+    matched: false,
+    distance: 1,
+    cosineSimilarity: 0,
+    similarityPercent: 0,
+    anchorUsed: "none",
   };
 }
 
