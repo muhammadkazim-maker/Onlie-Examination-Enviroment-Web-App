@@ -74,14 +74,20 @@ interface RemoteMediaTracks {
 
 function StudentLiveVideo({
   videoTrack,
+  liveFrameDataUrl,
+  isLiveFrameFresh,
   fallbackPhoto,
   latestSnapshot,
   studentName,
+  feedStatus,
 }: {
   videoTrack?: RemoteVideoTrack;
+  liveFrameDataUrl?: string | null;
+  isLiveFrameFresh?: boolean;
   fallbackPhoto?: string | null;
   latestSnapshot?: string | null;
   studentName: string;
+  feedStatus: "Live" | "Connecting..." | "Camera Off";
 }) {
   const videoRef = React.useRef<HTMLVideoElement | null>(null);
 
@@ -89,6 +95,8 @@ function StudentLiveVideo({
     const el = videoRef.current;
     if (!el || !videoTrack) return;
     videoTrack.attach(el);
+    el.muted = true;
+    void el.play().catch(() => {});
     return () => {
       videoTrack.detach(el);
     };
@@ -106,7 +114,21 @@ function StudentLiveVideo({
     );
   }
 
-  const previewImg = latestSnapshot || fallbackPhoto;
+  if (liveFrameDataUrl && isLiveFrameFresh) {
+    return (
+      <div className="relative h-full w-full">
+        <Image
+          src={liveFrameDataUrl}
+          alt={studentName}
+          fill
+          unoptimized
+          className="object-cover"
+        />
+      </div>
+    );
+  }
+
+  const previewImg = liveFrameDataUrl || latestSnapshot || fallbackPhoto;
   if (previewImg) {
     return (
       <div className="relative h-full w-full">
@@ -118,7 +140,7 @@ function StudentLiveVideo({
           className="object-cover opacity-80"
         />
         <span className="absolute bottom-2 left-2 rounded-md bg-slate-950/75 px-2 py-0.5 text-[10px] text-slate-200">
-          {latestSnapshot ? "Latest Snapshot" : "Registered Photo"}
+          {latestSnapshot ? "Latest Violation Snapshot" : "Registered Photo"}
         </span>
       </div>
     );
@@ -127,7 +149,11 @@ function StudentLiveVideo({
   return (
     <div className="flex h-full flex-col items-center justify-center gap-1.5 text-slate-400">
       <Camera className="h-7 w-7" />
-      <span className="text-[11px]">Awaiting WebRTC video</span>
+      <span className="text-[11px]">
+        {feedStatus === "Connecting..."
+          ? "Connecting student camera..."
+          : "Camera Off"}
+      </span>
     </div>
   );
 }
@@ -162,24 +188,27 @@ function StudentRemoteAudio({
   return <audio ref={audioRef} autoPlay className="hidden" />;
 }
 
-function parseParticipantAttemptKey(participant: RemoteParticipant): string {
+function parseParticipantAttemptKeys(participant: RemoteParticipant): string[] {
+  const keys = new Set<string>();
   try {
     if (participant.metadata) {
       const meta = JSON.parse(participant.metadata) as {
         attemptId?: string;
         studentId?: string;
       };
-      if (meta.attemptId) return meta.attemptId;
-      if (meta.studentId) return meta.studentId;
+      if (meta.attemptId) keys.add(meta.attemptId);
+      if (meta.studentId) keys.add(meta.studentId);
     }
   } catch {
     // fallback to identity parsing
   }
   const parts = participant.identity.split("_");
   if (parts.length >= 3) {
-    return parts.slice(2).join("_");
+    keys.add(parts[1] ?? "");
+    keys.add(parts.slice(2).join("_"));
   }
-  return participant.identity;
+  keys.add(participant.identity);
+  return Array.from(keys).filter(Boolean);
 }
 
 export function LiveWarRoomContent() {
@@ -210,6 +239,14 @@ export function LiveWarRoomContent() {
   const [snapshotPreview, setSnapshotPreview] =
     React.useState<ViolationDoc | null>(null);
   const [actionError, setActionError] = React.useState<string | null>(null);
+  const [nowMs, setNowMs] = React.useState<number>(() => Date.now());
+
+  React.useEffect(() => {
+    const id = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 3000);
+    return () => window.clearInterval(id);
+  }, []);
 
   // Load teacher's exams
   React.useEffect(() => {
@@ -263,7 +300,7 @@ export function LiveWarRoomContent() {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            roomName: `exam_${selectedExamId}`,
+            roomName: `exam-${selectedExamId}`,
             participantIdentity: `teacher_${profile.uid}`,
             participantName: profile.name,
             role: "teacher",
@@ -274,7 +311,7 @@ export function LiveWarRoomContent() {
 
         if (!data.configured || !data.token || !data.url) {
           setLivekitStatus(
-            "LiveKit keys not set in .env.local — showing live Firestore telemetry & snapshots"
+            "LiveKit keys not configured — streaming live student camera frames via Firestore"
           );
           return;
         }
@@ -287,24 +324,45 @@ export function LiveWarRoomContent() {
           participant: RemoteParticipant,
           attach: boolean
         ) => {
-          const key = parseParticipantAttemptKey(participant);
+          const keys = parseParticipantAttemptKeys(participant);
           setTracksByAttempt((prev) => {
             const baseMap = prev.examId === selectedExamId ? prev.map : {};
-            const current = baseMap[key] ?? {};
-            const next: RemoteMediaTracks = { ...current };
-            if (track.kind === Track.Kind.Video) {
-              next.videoTrack = attach
-                ? (track as RemoteVideoTrack)
-                : undefined;
-            } else if (track.kind === Track.Kind.Audio) {
-              next.audioTrack = attach
-                ? (track as RemoteAudioTrack)
-                : undefined;
+            const nextMap = { ...baseMap };
+            for (const key of keys) {
+              const current = nextMap[key] ?? {};
+              const next: RemoteMediaTracks = { ...current };
+              if (track.kind === Track.Kind.Video) {
+                next.videoTrack = attach
+                  ? (track as RemoteVideoTrack)
+                  : undefined;
+              } else if (track.kind === Track.Kind.Audio) {
+                next.audioTrack = attach
+                  ? (track as RemoteAudioTrack)
+                  : undefined;
+              }
+              nextMap[key] = next;
             }
             return {
               examId: selectedExamId,
-              map: { ...baseMap, [key]: next },
+              map: nextMap,
             };
+          });
+        };
+
+        const syncParticipantPublications = (
+          participant: RemoteParticipant
+        ) => {
+          participant.trackPublications.forEach((pub) => {
+            if (!pub.isSubscribed) {
+              try {
+                pub.setSubscribed(true);
+              } catch {
+                // Ignore subscription errors
+              }
+            }
+            if (pub.track) {
+              upsertTrack(pub.track as RemoteTrack, participant, true);
+            }
           });
         };
 
@@ -331,27 +389,60 @@ export function LiveWarRoomContent() {
         );
 
         room.on(
+          RoomEvent.TrackPublished,
+          (pub: RemoteTrackPublication, participant: RemoteParticipant) => {
+            if (!pub.isSubscribed) {
+              try {
+                pub.setSubscribed(true);
+              } catch {
+                // Ignore subscription errors
+              }
+            }
+            if (pub.track) {
+              upsertTrack(pub.track as RemoteTrack, participant, true);
+            }
+          }
+        );
+
+        room.on(
+          RoomEvent.ParticipantConnected,
+          (participant: RemoteParticipant) => {
+            syncParticipantPublications(participant);
+          }
+        );
+
+        room.on(
           RoomEvent.ParticipantDisconnected,
           (participant: RemoteParticipant) => {
-            const key = parseParticipantAttemptKey(participant);
+            const keys = parseParticipantAttemptKeys(participant);
             setTracksByAttempt((prev) => {
               if (prev.examId !== selectedExamId) return prev;
               const copy = { ...prev.map };
-              delete copy[key];
+              for (const k of keys) {
+                delete copy[k];
+              }
               return { examId: selectedExamId, map: copy };
             });
           }
         );
 
         await room.connect(data.url, data.token);
-        if (!cancelled) {
-          setLivekitStatus("LiveKit WebRTC War Room Connected");
+        if (cancelled) {
+          await room.disconnect();
+          return;
         }
+
+        // Attach tracks for students who were already in the room before the teacher joined
+        room.remoteParticipants.forEach((participant) => {
+          syncParticipantPublications(participant);
+        });
+
+        setLivekitStatus("LiveKit WebRTC War Room Connected");
       } catch (err) {
         console.warn("War Room LiveKit connection error:", err);
         if (!cancelled) {
           setLivekitStatus(
-            "LiveKit unreachable — displaying real-time Firestore telemetry & evidence"
+            "LiveKit unreachable — streaming live student camera frames via Firestore"
           );
         }
       }
@@ -516,6 +607,18 @@ export function LiveWarRoomContent() {
                   totalQuestions,
                   (attempt.currentQuestionIndex ?? 0) + 1
                 );
+                const isLiveFrameFresh = Boolean(
+                  attempt.liveFrameDataUrl &&
+                    attempt.liveFrameUpdatedAt &&
+                    nowMs - attempt.liveFrameUpdatedAt < 18_000
+                );
+                const feedStatus: "Live" | "Connecting..." | "Camera Off" =
+                  tracks.videoTrack || isLiveFrameFresh
+                    ? "Live"
+                    : livekitStatus.includes("Connecting") ||
+                        Boolean(attempt.liveFrameDataUrl)
+                      ? "Connecting..."
+                      : "Camera Off";
 
                 return (
                   <Card
@@ -531,9 +634,12 @@ export function LiveWarRoomContent() {
                     <div className="relative aspect-video w-full bg-slate-950">
                       <StudentLiveVideo
                         videoTrack={tracks.videoTrack}
+                        liveFrameDataUrl={attempt.liveFrameDataUrl}
+                        isLiveFrameFresh={isLiveFrameFresh}
                         fallbackPhoto={attempt.studentPhotoUrl}
                         latestSnapshot={latestSnapshotByAttempt.get(attempt.id)}
                         studentName={attempt.studentName || "Student"}
+                        feedStatus={feedStatus}
                       />
                       <StudentRemoteAudio
                         audioTrack={tracks.audioTrack}
@@ -556,14 +662,27 @@ export function LiveWarRoomContent() {
                               ? "Warning"
                               : "Safe"}
                         </Badge>
-                        {tracks.videoTrack && (
-                          <Badge
-                            variant="secondary"
-                            className="bg-slate-950/70 text-white"
-                          >
-                            LIVE
-                          </Badge>
-                        )}
+                        <Badge
+                          variant={
+                            feedStatus === "Live"
+                              ? "success"
+                              : feedStatus === "Connecting..."
+                                ? "warning"
+                                : "secondary"
+                          }
+                          className="gap-1 bg-slate-950/80 text-white"
+                        >
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${
+                              feedStatus === "Live"
+                                ? "bg-emerald-400 animate-pulse"
+                                : feedStatus === "Connecting..."
+                                  ? "bg-amber-400 animate-pulse"
+                                  : "bg-slate-400"
+                            }`}
+                          />
+                          {feedStatus}
+                        </Badge>
                       </div>
 
                       <div className="absolute right-2.5 top-2.5">

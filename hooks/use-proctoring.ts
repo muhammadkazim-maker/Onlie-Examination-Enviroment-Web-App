@@ -12,9 +12,14 @@ import {
   type AudioMonitorController,
   type MicStreamStatus,
 } from "@/lib/proctoring/audio-monitor";
-import { captureVideoFrameDataUrl } from "@/lib/proctoring/face-recognition";
+import {
+  captureVideoFrameDataUrl,
+  compareFaceDescriptors,
+  extractFastFaceDescriptor,
+} from "@/lib/proctoring/face-recognition";
 import {
   analyzeHeadAndGaze,
+  averageNumericVectors,
   closeHeadGazeTracker,
   compareGeometryDescriptors,
   computeMediaPipeGeometryDescriptor,
@@ -160,6 +165,9 @@ interface UseProctoringOptions {
 const FACE_DETECTION_INTERVAL_MS = 120; // ~8 FPS
 const OBJECT_DETECTION_INTERVAL_MS = 600; // ~1.6 FPS
 const VIOLATION_CONTINUOUS_MS = 1000; // 1.0s sustained face violation
+const MULTI_PERSON_CONTINUOUS_MS = 900; // 900ms sustained 2+ faces violation
+const MULTI_PERSON_RESET_FRAMES = 3; // 3 consecutive frames <= 1 face required to reset timer
+const IDENTITY_CHECK_INTERVAL_MS = 800; // 800ms continuous identity verification interval
 const CONSECUTIVE_OK_RESET_FRAMES = 2; // 2 consecutive centered frames reset violation timer
 const CONTINUE_COOLDOWN_MS = 2000; // 2.0s cooldown after clicking Continue Exam
 const STARTUP_GRACE_MS = 4000; // 4.0s startup calibration & grace period
@@ -184,6 +192,7 @@ export function useProctoring(options: UseProctoringOptions) {
     initialDeviceStrikes = 0,
     initialLocationStrikes = 0,
     initialIdentityStrikes = 0,
+    enrolledDescriptor = null,
     onFaceStrikeLogged,
     onAudioStrikeLogged,
     onDeviceStrikeLogged,
@@ -282,11 +291,26 @@ export function useProctoring(options: UseProctoringOptions) {
   const locationStrikeCountRef = React.useRef(initialLocationStrikes);
   const identityStrikeCountRef = React.useRef(initialIdentityStrikes);
   const multiPersonStartTimeRef = React.useRef<number | null>(null);
-  const multiPersonLastSeenRef = React.useRef<number>(0);
+  const multiPersonSingleFrameStreakRef = React.useRef<number>(0);
+  const geometrySamplesRef = React.useRef<number[][]>([]);
   const baselineGeometryRef = React.useRef<number[] | null>(null);
+  const activeFaceDescriptorRef = React.useRef<number[] | null>(
+    enrolledDescriptor && enrolledDescriptor.length === 128
+      ? enrolledDescriptor
+      : null
+  );
+  const fallbackFaceApiSamplesRef = React.useRef<number[][]>([]);
+  const faceApiCheckInFlightRef = React.useRef(false);
+  const latestFaceApiMatchRef = React.useRef<{
+    matched: boolean;
+    distance: number;
+    similarityPercent: number;
+    updatedAt: number;
+  } | null>(null);
   const identityMismatchCountRef = React.useRef(0);
   const lastIdentityCheckAtRef = React.useRef(0);
   const forceImmediateIdentityCheckRef = React.useRef(false);
+  const postContinueFastVerifyUntilRef = React.useRef(0);
   const violationLogRef = React.useRef<ViolationLogEntry[]>([]);
   const cooldownMapRef = React.useRef<Record<string, number>>({});
   const examStartedAtRef = React.useRef<number>(0);
@@ -386,6 +410,17 @@ export function useProctoring(options: UseProctoringOptions) {
       initialLocationStrikes
     );
   }, [initialLocationStrikes]);
+  React.useEffect(() => {
+    identityStrikeCountRef.current = Math.max(
+      identityStrikeCountRef.current,
+      initialIdentityStrikes
+    );
+  }, [initialIdentityStrikes]);
+  React.useEffect(() => {
+    if (enrolledDescriptor && enrolledDescriptor.length === 128) {
+      activeFaceDescriptorRef.current = enrolledDescriptor;
+    }
+  }, [enrolledDescriptor]);
 
   React.useEffect(() => {
     if (initialBaselineLocation && !baselineLocationRef.current) {
@@ -437,10 +472,18 @@ export function useProctoring(options: UseProctoringOptions) {
           audioOverlay ||
           deviceOverlay ||
           locationOverlay ||
+          identityOverlay ||
           browserOverlay
       )
     );
-  }, [audioOverlay, browserOverlay, deviceOverlay, faceOverlay, locationOverlay]);
+  }, [
+    audioOverlay,
+    browserOverlay,
+    deviceOverlay,
+    faceOverlay,
+    identityOverlay,
+    locationOverlay,
+  ]);
 
   // Complete teardown of rAF, timers, watchers, MediaPipe models, AudioContext & tracks
   const shutdownAllResources = React.useCallback(() => {
@@ -536,7 +579,8 @@ export function useProctoring(options: UseProctoringOptions) {
       faceStrikeCountRef.current,
       audioStrikeCountRef.current,
       deviceStrikeCountRef.current,
-      locationStrikeCountRef.current
+      locationStrikeCountRef.current,
+      identityStrikeCountRef.current
     );
   }, []);
 
@@ -635,6 +679,7 @@ export function useProctoring(options: UseProctoringOptions) {
           audioStrikes: audioStrikeCountRef.current,
           deviceStrikes: deviceStrikeCountRef.current,
           locationStrikes: locationStrikeCountRef.current,
+          identityStrikes: identityStrikeCountRef.current,
           violationLog: finalLog,
         });
       } else {
@@ -718,6 +763,7 @@ export function useProctoring(options: UseProctoringOptions) {
           audioStrikes: audioStrikeCountRef.current,
           deviceStrikes: deviceStrikeCountRef.current,
           locationStrikes: locationStrikeCountRef.current,
+          identityStrikes: identityStrikeCountRef.current,
           violationLog: finalLog,
         });
       } else {
@@ -801,6 +847,7 @@ export function useProctoring(options: UseProctoringOptions) {
           audioStrikes: audioStrikeCountRef.current,
           deviceStrikes: deviceStrikeCountRef.current,
           locationStrikes: locationStrikeCountRef.current,
+          identityStrikes: identityStrikeCountRef.current,
           violationLog: finalLog,
         });
       } else {
@@ -981,6 +1028,7 @@ export function useProctoring(options: UseProctoringOptions) {
           audioStrikes: audioStrikeCountRef.current,
           deviceStrikes: deviceStrikeCountRef.current,
           locationStrikes: locationStrikeCountRef.current,
+          identityStrikes: identityStrikeCountRef.current,
           violationLog: finalLog,
         });
       } else {
@@ -1195,10 +1243,10 @@ export function useProctoring(options: UseProctoringOptions) {
       if (cancelled || maxStrikeTriggeredRef.current) return;
 
       const nowMs = Date.now();
-      const isPaused =
-        hasAnyOverlayOpen() || nowMs < continueCooldownUntilRef.current;
+      const overlayOpen = hasAnyOverlayOpen();
+      const inContinueCooldown = nowMs < continueCooldownUntilRef.current;
 
-      if (isPaused) {
+      if (overlayOpen) {
         violationStartTimeRef.current = null;
         consecutiveOkFramesRef.current = 0;
         deviceTrackerRef.current = createDeviceConsecutiveTracker();
@@ -1217,7 +1265,8 @@ export function useProctoring(options: UseProctoringOptions) {
 
       let didHeavyVideoInference = false;
 
-      // Task A: FaceLandmarker (120ms)
+      // Task A: FaceLandmarker (120ms) — runs even during post-Continue cooldown so
+      // seat swaps or multiple people are caught immediately upon dismissing any overlay.
       if (
         !didHeavyVideoInference &&
         videoReady &&
@@ -1241,7 +1290,7 @@ export function useProctoring(options: UseProctoringOptions) {
           const prev = gazeTelemetryRef.current;
           gazeTelemetryRef.current = telemetry;
 
-          // Only update React state when visible status, reason, or faceCount changes
+          // Update React state when visible status, reason, or faceCount changes
           if (
             prev.status !== telemetry.status ||
             prev.reason !== telemetry.reason ||
@@ -1251,60 +1300,168 @@ export function useProctoring(options: UseProctoringOptions) {
             setLiveFaceCount(telemetry.faceCount);
           }
 
-          // Step 4A: Multi-Person Detection (numFaces >= 2 sustained >= 800ms, 300ms drop tolerance)
-          const pastGrace = nowMs - examStartedAtRef.current >= STARTUP_GRACE_MS;
-          if (pastGrace && telemetry.faceCount >= 2) {
-            multiPersonLastSeenRef.current = nowMs;
+          const elapsedSinceStart = nowMs - examStartedAtRef.current;
+          const pastGrace = elapsedSinceStart >= STARTUP_GRACE_MS;
+
+          // Step 4A: Multi-Person Detection (faceCount >= 2 sustained >= 900ms;
+          // only resets after 3 consecutive frames with faceCount <= 1)
+          if (telemetry.faceCount >= 2) {
+            multiPersonSingleFrameStreakRef.current = 0;
             setIdentityGuardStatus("multiple_people");
-            if (multiPersonStartTimeRef.current === null) {
-              multiPersonStartTimeRef.current = nowMs;
-            } else if (nowMs - multiPersonStartTimeRef.current >= 800) {
-              multiPersonStartTimeRef.current = null;
-              void recordIdentityViolationStrike(
-                "multiple_people",
-                `${telemetry.faceCount} faces detected simultaneously in frame.`
-              );
+            if (pastGrace) {
+              if (multiPersonStartTimeRef.current === null) {
+                multiPersonStartTimeRef.current = nowMs;
+              } else if (
+                nowMs - multiPersonStartTimeRef.current >=
+                MULTI_PERSON_CONTINUOUS_MS
+              ) {
+                multiPersonStartTimeRef.current = null;
+                void recordIdentityViolationStrike(
+                  "multiple_people",
+                  `${telemetry.faceCount} people detected simultaneously in camera frame.`
+                );
+              }
             }
-          } else if (nowMs - multiPersonLastSeenRef.current > 300) {
-            multiPersonStartTimeRef.current = null;
+          } else {
+            multiPersonSingleFrameStreakRef.current += 1;
+            if (
+              multiPersonSingleFrameStreakRef.current >=
+              MULTI_PERSON_RESET_FRAMES
+            ) {
+              multiPersonStartTimeRef.current = null;
+              if (
+                telemetry.faceCount === 1 &&
+                identityMismatchCountRef.current === 0
+              ) {
+                setIdentityGuardStatus("verified");
+              }
+            }
           }
 
-          // Step 4B: Continuous Student Identity Verification (MediaPipe 3D Geometry + live 3s baseline fallback)
+          // Step 4B: Continuous Student Identity Verification
+          // Hybrid 800ms MediaPipe 3D facial geometry + enrolled/fallback 128-D face-api check
           if (telemetry.faceCount === 1 && telemetry.primaryLandmarks) {
             const liveGeom = computeMediaPipeGeometryDescriptor(
               telemetry.primaryLandmarks
             );
-            // Capture live baseline geometry during first 3s if not yet captured
-            if (!baselineGeometryRef.current && liveGeom.length > 0) {
-              baselineGeometryRef.current = liveGeom;
+
+            // Collect 3-frame averaged MediaPipe 3D geometry baseline during first 3s
+            if (
+              geometrySamplesRef.current.length < 3 &&
+              liveGeom.length > 0 &&
+              (telemetry.status === "ok" || !baselineGeometryRef.current)
+            ) {
+              geometrySamplesRef.current.push(liveGeom);
+              baselineGeometryRef.current = averageNumericVectors(
+                geometrySamplesRef.current
+              );
+            }
+
+            // Automatic 3-frame face-api 128-D baseline fallback if test account has no saved faceDescriptor
+            if (
+              !activeFaceDescriptorRef.current &&
+              fallbackFaceApiSamplesRef.current.length < 3 &&
+              !faceApiCheckInFlightRef.current &&
+              elapsedSinceStart <= 6000
+            ) {
+              faceApiCheckInFlightRef.current = true;
+              void extractFastFaceDescriptor(video)
+                .then((desc) => {
+                  if (desc && desc.length === 128) {
+                    fallbackFaceApiSamplesRef.current.push(desc);
+                    if (!activeFaceDescriptorRef.current || fallbackFaceApiSamplesRef.current.length <= 3) {
+                      activeFaceDescriptorRef.current = averageNumericVectors(
+                        fallbackFaceApiSamplesRef.current
+                      );
+                    }
+                  }
+                })
+                .finally(() => {
+                  faceApiCheckInFlightRef.current = false;
+                });
             }
 
             if (
-              pastGrace &&
+              (pastGrace || forceImmediateIdentityCheckRef.current) &&
               baselineGeometryRef.current &&
               (forceImmediateIdentityCheckRef.current ||
-                nowMs - lastIdentityCheckAtRef.current >= 500)
+                nowMs - lastIdentityCheckAtRef.current >=
+                  IDENTITY_CHECK_INTERVAL_MS)
             ) {
               lastIdentityCheckAtRef.current = nowMs;
-              const wasForced = forceImmediateIdentityCheckRef.current;
               forceImmediateIdentityCheckRef.current = false;
 
               const geomSim = compareGeometryDescriptors(
                 liveGeom,
                 baselineGeometryRef.current
               );
-              const pct = Math.round(geomSim * 100);
-              setLiveIdentityMatchPercent(pct);
+              const geomPct = Math.round(geomSim * 100);
 
-              if (geomSim < 0.965) {
+              // Kick off non-blocking 128-D face-api verification against enrolled/baseline descriptor
+              const referenceDesc = activeFaceDescriptorRef.current;
+              if (referenceDesc && !faceApiCheckInFlightRef.current) {
+                faceApiCheckInFlightRef.current = true;
+                void extractFastFaceDescriptor(video)
+                  .then((liveDesc) => {
+                    if (liveDesc && liveDesc.length === referenceDesc.length) {
+                      const cmp = compareFaceDescriptors(
+                        liveDesc,
+                        referenceDesc,
+                        0.52
+                      );
+                      latestFaceApiMatchRef.current = {
+                        ...cmp,
+                        updatedAt: Date.now(),
+                      };
+                    }
+                  })
+                  .finally(() => {
+                    faceApiCheckInFlightRef.current = false;
+                  });
+              }
+
+              const recentFaceApi =
+                latestFaceApiMatchRef.current &&
+                nowMs - latestFaceApiMatchRef.current.updatedAt < 4500
+                  ? latestFaceApiMatchRef.current
+                  : null;
+
+              let combinedPct = geomPct;
+              if (recentFaceApi) {
+                if (!recentFaceApi.matched) {
+                  combinedPct = Math.min(
+                    recentFaceApi.similarityPercent,
+                    Math.round(
+                      recentFaceApi.similarityPercent * 0.65 + geomPct * 0.35
+                    )
+                  );
+                } else {
+                  combinedPct = Math.round(
+                    recentFaceApi.similarityPercent * 0.6 + geomPct * 0.4
+                  );
+                }
+              }
+              combinedPct = Math.max(0, Math.min(100, combinedPct));
+              setLiveIdentityMatchPercent(combinedPct);
+
+              const isMismatch =
+                combinedPct < 78 ||
+                (recentFaceApi !== null &&
+                  !recentFaceApi.matched &&
+                  geomPct < 84);
+
+              if (isMismatch) {
                 identityMismatchCountRef.current += 1;
                 setIdentityGuardStatus("mismatch");
-                const required = wasForced ? 2 : 3;
-                if (identityMismatchCountRef.current >= required) {
+                const inPostContinueWindow =
+                  nowMs < postContinueFastVerifyUntilRef.current;
+                const requiredConsecutive =
+                  inPostContinueWindow || combinedPct < 70 ? 2 : 3;
+                if (identityMismatchCountRef.current >= requiredConsecutive) {
                   identityMismatchCountRef.current = 0;
                   void recordIdentityViolationStrike(
                     "identity_mismatch",
-                    `Live facial geometry match dropped to ${pct}%.`
+                    `Live facial identity match dropped to ${combinedPct}% (minimum 78% required).`
                   );
                 }
               } else {
@@ -1314,7 +1471,10 @@ export function useProctoring(options: UseProctoringOptions) {
             }
           }
 
-          if (
+          if (inContinueCooldown) {
+            violationStartTimeRef.current = null;
+            consecutiveOkFramesRef.current = 0;
+          } else if (
             telemetry.status === "no_face" ||
             telemetry.status === "head_turn"
           ) {
@@ -1337,6 +1497,13 @@ export function useProctoring(options: UseProctoringOptions) {
         } catch (err) {
           console.warn("FaceLandmarker frame analysis error:", err);
         }
+      }
+
+      if (inContinueCooldown) {
+        deviceTrackerRef.current = createDeviceConsecutiveTracker();
+        resetSceneMismatchWindow(sceneLockRef.current);
+        unifiedRafIdRef.current = window.requestAnimationFrame(step);
+        return;
       }
 
       // Task B: MediaPipe ObjectDetector (600ms, never same frame as FaceLandmarker)
@@ -1756,16 +1923,19 @@ export function useProctoring(options: UseProctoringOptions) {
   }, [enabled, fullscreenSupported, logBrowserEvent]);
 
   const applySharedContinueReset = React.useCallback(() => {
+    const now = Date.now();
     violationStartTimeRef.current = null;
     consecutiveOkFramesRef.current = 0;
     deviceTrackerRef.current = createDeviceConsecutiveTracker();
     gpsTrackerRef.current.consecutiveOutOfBounds = 0;
     resetSceneMismatchWindow(sceneLockRef.current);
     multiPersonStartTimeRef.current = null;
+    multiPersonSingleFrameStreakRef.current = 0;
     identityMismatchCountRef.current = 0;
     forceImmediateIdentityCheckRef.current = true;
+    postContinueFastVerifyUntilRef.current = now + 8000;
     lastIdentityCheckAtRef.current = 0;
-    continueCooldownUntilRef.current = Date.now() + CONTINUE_COOLDOWN_MS;
+    continueCooldownUntilRef.current = now + CONTINUE_COOLDOWN_MS;
     audioControllerRef.current?.applyCooldown(CONTINUE_COOLDOWN_MS);
     speechControllerRef.current?.clearBuffer();
     speechControllerRef.current?.resume();

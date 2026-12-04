@@ -728,6 +728,7 @@ export async function startOrResumeAttempt(params: {
       audioStrikes: 0,
       deviceStrikes: 0,
       locationStrikes: 0,
+      identityStrikes: 0,
       baselineLocation,
       currentQuestionIndex: 0,
       markedForReview: [],
@@ -761,6 +762,8 @@ export async function syncAttemptProgress(
     currentQuestionIndex?: number;
     markedForReview?: string[];
     proctoringStatus?: ProctoringLiveState;
+    liveFrameDataUrl?: string | null;
+    liveFrameUpdatedAt?: number | null;
   }
 ): Promise<void> {
   try {
@@ -791,6 +794,7 @@ export async function finalizeAttempt(params: {
   audioStrikes?: number;
   deviceStrikes?: number;
   locationStrikes?: number;
+  identityStrikes?: number;
   violationLog?: ViolationLogEntry[];
 }): Promise<{ score: number; correctCount: number; totalQuestions: number; passed: boolean }> {
   const graded = gradeAttempt(
@@ -814,6 +818,7 @@ export async function finalizeAttempt(params: {
         proctoringStatus: isAttemptTerminated(params.status)
           ? "violation"
           : "safe",
+        liveFrameDataUrl: null,
         terminatedReason: params.terminatedReason ?? null,
         terminationReason: params.terminatedReason ?? null,
         ...(typeof params.strikes === "number"
@@ -833,6 +838,9 @@ export async function finalizeAttempt(params: {
           : {}),
         ...(typeof params.locationStrikes === "number"
           ? { locationStrikes: params.locationStrikes }
+          : {}),
+        ...(typeof params.identityStrikes === "number"
+          ? { identityStrikes: params.identityStrikes }
           : {}),
         ...(params.violationLog ? { violationLog: params.violationLog } : {}),
       },

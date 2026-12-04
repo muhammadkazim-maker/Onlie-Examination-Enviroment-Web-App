@@ -18,18 +18,21 @@ export async function POST(request: NextRequest) {
     const apiSecret = process.env.LIVEKIT_API_SECRET;
     const wsUrl = process.env.NEXT_PUBLIC_LIVEKIT_URL;
 
-    if (
-      !apiKey ||
-      !apiSecret ||
-      !wsUrl ||
-      apiKey.startsWith("your_") ||
-      wsUrl.includes("your-project")
-    ) {
+    const missingVars: string[] = [];
+    if (!apiKey || apiKey.startsWith("your_")) missingVars.push("LIVEKIT_API_KEY");
+    if (!apiSecret || apiSecret.startsWith("your_")) {
+      missingVars.push("LIVEKIT_API_SECRET");
+    }
+    if (!wsUrl || wsUrl.includes("your-project")) {
+      missingVars.push("NEXT_PUBLIC_LIVEKIT_URL");
+    }
+
+    if (missingVars.length > 0 || !apiKey || !apiSecret || !wsUrl) {
       return NextResponse.json(
         {
           configured: false,
-          error:
-            "LiveKit WebRTC credentials are not configured in .env.local.",
+          missingEnvVars: missingVars,
+          error: `LiveKit WebRTC credentials are not configured (${missingVars.join(", ")}). Falling back to live Firestore frame stream.`,
         },
         { status: 200 }
       );
@@ -54,6 +57,7 @@ export async function POST(request: NextRequest) {
 
     const { roomName, participantIdentity, participantName, role, metadata } =
       parsed.data;
+    const normalizedRoomName = roomName.replace(/^exam_/, "exam-");
 
     const at = new AccessToken(apiKey, apiSecret, {
       identity: participantIdentity,
@@ -63,7 +67,7 @@ export async function POST(request: NextRequest) {
     });
 
     at.addGrant({
-      room: roomName,
+      room: normalizedRoomName,
       roomJoin: true,
       canPublish: role === "student",
       canSubscribe: role === "teacher",
@@ -75,6 +79,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({
       configured: true,
+      roomName: normalizedRoomName,
       token,
       url: wsUrl,
     });

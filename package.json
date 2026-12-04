@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build && opennextjs-cloudflare build --skipNextBuild",
+    "build": "next build",
     "build:next": "next build",
     "build:cf": "opennextjs-cloudflare build",
     "pages:build": "opennextjs-cloudflare build",

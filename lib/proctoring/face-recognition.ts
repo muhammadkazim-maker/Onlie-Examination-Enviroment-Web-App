@@ -238,6 +238,77 @@ export async function extractSingleFaceDescriptorFromFile(
   return extractDescriptorFromInput(canvas, canvas.width, canvas.height);
 }
 
+export function compareFaceDescriptors(
+  liveDescriptor: number[],
+  storedDescriptor: number[],
+  maxDistanceThreshold = 0.52
+): {
+  matched: boolean;
+  distance: number;
+  similarityPercent: number;
+} {
+  const len = Math.min(liveDescriptor.length, storedDescriptor.length);
+  if (len === 0 || liveDescriptor.length !== storedDescriptor.length) {
+    return { matched: false, distance: 1, similarityPercent: 0 };
+  }
+
+  let sumSq = 0;
+  for (let i = 0; i < len; i += 1) {
+    const diff = (liveDescriptor[i] ?? 0) - (storedDescriptor[i] ?? 0);
+    sumSq += diff * diff;
+  }
+  const distance = Math.sqrt(sumSq);
+  const matched = distance <= maxDistanceThreshold;
+
+  // Calibrated mapping so distance <= maxDistanceThreshold (0.52) is >= 78%
+  // and distance > maxDistanceThreshold is <= 77%.
+  let similarityPercent: number;
+  if (distance <= maxDistanceThreshold) {
+    similarityPercent = Math.round(
+      99 - (distance / Math.max(0.01, maxDistanceThreshold)) * 21
+    );
+  } else {
+    similarityPercent = Math.round(
+      77 - ((distance - maxDistanceThreshold) / 0.43) * 52
+    );
+  }
+  similarityPercent = Math.max(0, Math.min(100, similarityPercent));
+
+  return {
+    matched,
+    distance: Number(distance.toFixed(4)),
+    similarityPercent,
+  };
+}
+
+export async function extractFastFaceDescriptor(
+  video: HTMLVideoElement
+): Promise<number[] | null> {
+  try {
+    if (
+      video.readyState < 2 ||
+      video.videoWidth <= 0 ||
+      video.videoHeight <= 0
+    ) {
+      return null;
+    }
+    await loadFaceApiModels();
+    const faceapi = await getFaceApi();
+    const options = new faceapi.TinyFaceDetectorOptions({
+      inputSize: 224,
+      scoreThreshold: 0.32,
+    });
+    const detection = await faceapi
+      .detectSingleFace(video, options)
+      .withFaceLandmarks()
+      .withFaceDescriptor();
+    if (!detection) return null;
+    return Array.from(detection.descriptor);
+  } catch {
+    return null;
+  }
+}
+
 export async function verifyFaceAgainstStoredDescriptor(
   video: HTMLVideoElement,
   storedDescriptor: number[],
@@ -249,26 +320,18 @@ export async function verifyFaceAgainstStoredDescriptor(
   snapshotDataUrl: string;
 }> {
   const live = await extractSingleFaceDescriptor(video);
-  const faceapi = await getFaceApi();
-
-  const liveVec = new Float32Array(live.descriptor);
-  const storedVec = new Float32Array(storedDescriptor);
-
-  if (liveVec.length !== storedVec.length) {
+  if (live.descriptor.length !== storedDescriptor.length) {
     throw new Error("Stored facial descriptor format mismatch.");
   }
 
-  const distance = faceapi.euclideanDistance(liveVec, storedVec);
-  const matched = distance <= maxDistanceThreshold;
-  const similarityPercent = Math.max(
-    0,
-    Math.min(100, Math.round((1 - distance / 0.85) * 100))
+  const comparison = compareFaceDescriptors(
+    live.descriptor,
+    storedDescriptor,
+    maxDistanceThreshold
   );
 
   return {
-    matched,
-    distance: Number(distance.toFixed(4)),
-    similarityPercent,
+    ...comparison,
     snapshotDataUrl: live.snapshotDataUrl,
   };
 }

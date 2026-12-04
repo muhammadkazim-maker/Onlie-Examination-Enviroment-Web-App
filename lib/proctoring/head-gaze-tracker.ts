@@ -210,36 +210,89 @@ export function computeMediaPipeGeometryDescriptor(
 
   // Scale-invariant reference: outer-eye-to-outer-eye distance (33 <-> 263)
   const interOcular = Math.max(0.02, dist3d(33, 263));
-  const raw = [
-    dist3d(133, 362) / interOcular, // inner eye distance
-    dist3d(1, 168) / interOcular, // nose bridge length
-    dist3d(98, 327) / interOcular, // nose width
-    dist3d(61, 291) / interOcular, // mouth width
-    dist3d(234, 454) / interOcular, // cheekbone width
-    dist3d(172, 397) / interOcular, // jaw width
-    dist3d(1, 152) / interOcular, // nose tip to chin
-    dist3d(10, 152) / interOcular, // forehead to chin
-    dist3d(33, 61) / interOcular, // left eye to left mouth
-    dist3d(263, 291) / interOcular, // right eye to right mouth
-    dist3d(168, 13) / interOcular, // brow center to upper lip
-    dist3d(1, 13) / interOcular, // nose tip to upper lip
-  ];
+  const noseBridge = Math.max(0.01, dist3d(1, 168));
+  const cheekWidth = Math.max(0.02, dist3d(234, 454));
+  const jawWidth = Math.max(0.02, dist3d(172, 397));
 
-  let normSq = 0;
-  for (const v of raw) normSq += v * v;
-  const norm = Math.sqrt(normSq) || 1;
-  return raw.map((v) => v / norm);
+  return [
+    dist3d(133, 362) / interOcular, // 0: inner eye distance
+    noseBridge / interOcular, // 1: nose bridge length
+    dist3d(98, 327) / interOcular, // 2: alar nose width
+    dist3d(98, 327) / noseBridge, // 3: nasal width-to-bridge index
+    dist3d(61, 291) / interOcular, // 4: mouth width
+    cheekWidth / interOcular, // 5: bizygomatic cheekbone width
+    jawWidth / interOcular, // 6: bigonial jaw width
+    jawWidth / cheekWidth, // 7: jaw-to-cheekbone ratio
+    dist3d(61, 291) / jawWidth, // 8: mouth-to-jaw ratio
+    dist3d(1, 152) / interOcular, // 9: nose tip to chin
+    dist3d(10, 152) / interOcular, // 10: forehead to chin height
+    dist3d(1, 13) / interOcular, // 11: philtrum height (nose tip to upper lip)
+    dist3d(33, 61) / interOcular, // 12: left outer eye to left mouth corner
+    dist3d(263, 291) / interOcular, // 13: right outer eye to right mouth corner
+    dist3d(168, 13) / interOcular, // 14: glabella brow center to upper lip
+    (dist3d(33, 105) + dist3d(263, 334)) / (2 * interOcular), // 15: mean eye-to-brow height
+  ];
+}
+
+export function averageNumericVectors(vectors: number[][]): number[] {
+  if (vectors.length === 0) return [];
+  const len = vectors[0]?.length ?? 0;
+  if (len === 0) return [];
+  const sums = new Array<number>(len).fill(0);
+  let validCount = 0;
+  for (const vec of vectors) {
+    if (vec.length !== len) continue;
+    validCount += 1;
+    for (let i = 0; i < len; i += 1) {
+      sums[i] += vec[i] ?? 0;
+    }
+  }
+  if (validCount === 0) return [];
+  return sums.map((s) => s / validCount);
 }
 
 export function compareGeometryDescriptors(a: number[], b: number[]): number {
   const len = Math.min(a.length, b.length);
   if (len === 0) return 0;
-  let dot = 0;
+
+  let weightedRelDiffSum = 0;
+  let weightSum = 0;
+
+  // Higher weights for pose-stable structural craniofacial proportions
+  const weights = [
+    1.3, // inner eye
+    1.1, // nose bridge
+    1.4, // alar nose width
+    1.4, // nasal index
+    1.3, // mouth width
+    1.2, // cheekbone width
+    1.3, // jaw width
+    1.5, // jaw-to-cheek ratio
+    1.4, // mouth-to-jaw ratio
+    1.1, // nose to chin
+    1.1, // forehead to chin
+    1.2, // philtrum
+    1.0, // left eye to mouth
+    1.0, // right eye to mouth
+    1.2, // brow to lip
+    1.1, // eye to brow
+  ];
+
   for (let i = 0; i < len; i += 1) {
-    dot += (a[i] ?? 0) * (b[i] ?? 0);
+    const av = a[i] ?? 0;
+    const bv = b[i] ?? 0;
+    const denom = Math.max(0.05, (Math.abs(av) + Math.abs(bv)) / 2);
+    const relDiff = Math.abs(av - bv) / denom;
+    const w = weights[i] ?? 1.0;
+    weightedRelDiffSum += relDiff * w;
+    weightSum += w;
   }
-  // Cosine similarity mapped to 0..1
-  return Math.max(0, Math.min(1, dot));
+
+  const meanRelDiff = weightSum > 0 ? weightedRelDiffSum / weightSum : 1;
+  // Same person typically has meanRelDiff in 0.01..0.05 -> similarity 0.84..0.97
+  // Different person typically has meanRelDiff >= 0.075 -> similarity <= 0.76
+  const score = 1 - meanRelDiff * 3.1;
+  return Math.max(0, Math.min(1, Number(score.toFixed(4))));
 }
 
 export function analyzeHeadAndGaze(

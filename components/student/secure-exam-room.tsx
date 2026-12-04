@@ -465,6 +465,7 @@ export function SecureExamRoom({
     audioStrikes?: number;
     deviceStrikes?: number;
     locationStrikes?: number;
+    identityStrikes?: number;
     violationLog?: ViolationLogEntry[];
     saveWarning?: string | null;
   } | null>(null);
@@ -583,6 +584,7 @@ export function SecureExamRoom({
         audioStrikes?: number;
         deviceStrikes?: number;
         locationStrikes?: number;
+        identityStrikes?: number;
         violationLog?: ViolationLogEntry[];
       }
     ) => {
@@ -604,6 +606,7 @@ export function SecureExamRoom({
           audioStrikes: extra?.audioStrikes,
           deviceStrikes: extra?.deviceStrikes,
           locationStrikes: extra?.locationStrikes,
+          identityStrikes: extra?.identityStrikes,
           violationLog: extra?.violationLog,
         });
         clearLocalBackup(backupKey);
@@ -620,6 +623,7 @@ export function SecureExamRoom({
           audioStrikes: extra?.audioStrikes,
           deviceStrikes: extra?.deviceStrikes,
           locationStrikes: extra?.locationStrikes,
+          identityStrikes: extra?.identityStrikes,
           violationLog: extra?.violationLog,
           saveWarning: null,
         });
@@ -650,6 +654,7 @@ export function SecureExamRoom({
             audioStrikes: extra?.audioStrikes,
             deviceStrikes: extra?.deviceStrikes,
             locationStrikes: extra?.locationStrikes,
+            identityStrikes: extra?.identityStrikes,
             violationLog: extra?.violationLog,
             saveWarning: `Firestore sync warning: ${msg}`,
           });
@@ -692,6 +697,7 @@ export function SecureExamRoom({
           audioStrikes: liveAttempt.audioStrikes,
           deviceStrikes: liveAttempt.deviceStrikes,
           locationStrikes: liveAttempt.locationStrikes,
+          identityStrikes: liveAttempt.identityStrikes,
           violationLog: liveAttempt.violationLog,
         });
       }
@@ -792,6 +798,7 @@ export function SecureExamRoom({
       audioStrikes,
       deviceStrikes,
       locationStrikes,
+      identityStrikes,
       violationLog,
     }) => {
       void handleFinishExam("terminated_violation", reason, {
@@ -800,6 +807,7 @@ export function SecureExamRoom({
         audioStrikes,
         deviceStrikes,
         locationStrikes,
+        identityStrikes,
         violationLog,
       });
     },
@@ -915,13 +923,17 @@ export function SecureExamRoom({
     const totalLocationStrikes =
       finalResult.locationStrikes ??
       Math.max(attempt.locationStrikes ?? 0, proctoring.locationStrikes);
+    const totalIdentityStrikes =
+      finalResult.identityStrikes ??
+      Math.max(attempt.identityStrikes ?? 0, proctoring.identityStrikes);
     const totalLoggedStrikes =
       finalResult.strikes ??
       Math.max(
         totalFaceStrikes,
         totalAudioStrikes,
         totalDeviceStrikes,
-        totalLocationStrikes
+        totalLocationStrikes,
+        totalIdentityStrikes
       );
 
     return (
@@ -1012,6 +1024,12 @@ export function SecureExamRoom({
                 <p className="text-xs text-slate-500">Location Strikes</p>
                 <p className="mt-1 text-xl font-bold text-slate-900 dark:text-white">
                   {totalLocationStrikes}/{effectiveMaxStrikes}
+                </p>
+              </div>
+              <div>
+                <p className="text-xs text-slate-500">Identity Strikes</p>
+                <p className="mt-1 text-xl font-bold text-slate-900 dark:text-white">
+                  {totalIdentityStrikes}/{effectiveMaxStrikes}
                 </p>
               </div>
             </div>
@@ -1839,6 +1857,35 @@ export function SecureExamRoom({
                 >
                   {proctoring.gazeTelemetry.reason}
                 </span>
+              </div>
+
+              <div
+                className={`space-y-1.5 rounded-xl border p-2.5 ${
+                  proctoring.identityGuardStatus === "multiple_people" ||
+                  proctoring.identityGuardStatus === "mismatch"
+                    ? "border-red-300 bg-red-50/90 text-red-900 dark:border-red-900/70 dark:bg-red-950/50 dark:text-red-200"
+                    : "border-emerald-200 bg-emerald-50/70 text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200"
+                }`}
+              >
+                <div className="flex items-center justify-between text-[11px] font-semibold">
+                  <span className="flex items-center gap-1.5">
+                    {proctoring.identityGuardStatus === "multiple_people" ? (
+                      <Users className="h-3.5 w-3.5 text-red-500" />
+                    ) : (
+                      <UserCheck className="h-3.5 w-3.5 text-emerald-500" />
+                    )}
+                    Identity &amp; Crowd Guard
+                  </span>
+                </div>
+                <p className="font-mono text-[11px] font-bold">
+                  Faces: {proctoring.liveFaceCount} |{" "}
+                  {proctoring.identityGuardStatus === "multiple_people"
+                    ? "MULTIPLE PEOPLE!"
+                    : proctoring.identityGuardStatus === "mismatch"
+                      ? `ID: MISMATCH (${proctoring.liveIdentityMatchPercent}%)`
+                      : `ID: Verified (${proctoring.liveIdentityMatchPercent}%)`}{" "}
+                  | Strikes: {activeIdentityStrikes}/{effectiveMaxStrikes}
+                </p>
               </div>
 
               <SidebarMicMeter subscribeMicLevel={proctoring.subscribeMicLevel} />

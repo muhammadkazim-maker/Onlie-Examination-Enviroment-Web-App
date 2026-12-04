@@ -97,6 +97,8 @@ export interface ExamAttempt {
   questionOrder?: string[];
   optionOrders?: Record<string, number[]>;
   proctoringStatus?: ProctoringLiveState;
+  liveFrameDataUrl?: string | null;
+  liveFrameUpdatedAt?: number | null;
   lastHeartbeatAt?: unknown;
   teacherWarning?: TeacherWarning | null;
   terminatedReason?: string;

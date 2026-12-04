@@ -7,6 +7,14 @@ if (process.env.CF_LOCAL_DEV === "true") {
 
 const nextConfig: NextConfig = {
   output: "standalone",
+  outputFileTracingExcludes: {
+    "*": [
+      "./public/models/**/*",
+      "./node_modules/@mediapipe/**/*",
+      "./node_modules/@tensorflow/**/*",
+      "./node_modules/@vladmandic/**/*",
+    ],
+  },
   allowedDevOrigins: [
     "*.trycloudflare.com",
     "192.168.2.100",
