@@ -34,6 +34,7 @@ import {
 } from "@/components/ui/card";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
 import {
+  getStoredUserRole,
   subscribePublishedExams,
   subscribeStudentAttempts,
   updateUserFaceProfile,
@@ -61,6 +62,9 @@ export default function StudentPortalPage() {
   const [savingFace, setSavingFace] = React.useState(false);
   const [faceError, setFaceError] = React.useState<string | null>(null);
 
+  const effectiveRole =
+    (profile ? getStoredUserRole(profile.uid) : null) ?? profile?.role;
+
   const handleRetakeExam = React.useCallback(
     (examId: string) => {
       clearExamSessionState(examId, profile?.uid);
@@ -73,14 +77,14 @@ export default function StudentPortalPage() {
     if (!loading && isConfigured) {
       if (!profile) {
         router.replace("/");
-      } else if (profile.role !== "student") {
+      } else if (effectiveRole === "teacher" || profile.role !== "student") {
         router.replace("/teacher");
       }
     }
-  }, [loading, isConfigured, profile, router]);
+  }, [loading, isConfigured, profile, effectiveRole, router]);
 
   React.useEffect(() => {
-    if (!profile || !isConfigured) {
+    if (!profile || !isConfigured || effectiveRole === "teacher") {
       return;
     }
 
@@ -100,7 +104,7 @@ export default function StudentPortalPage() {
       unsubExams();
       unsubAttempts();
     };
-  }, [profile, isConfigured]);
+  }, [profile, isConfigured, effectiveRole]);
 
   const effectiveDataLoading = Boolean(profile && isConfigured) && dataLoading;
 
@@ -134,7 +138,10 @@ export default function StudentPortalPage() {
     [exams]
   );
 
-  if (isConfigured && (loading || !profile || profile.role !== "student")) {
+  if (
+    isConfigured &&
+    (loading || !profile || effectiveRole === "teacher" || profile.role !== "student")
+  ) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
         <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
@@ -196,7 +203,7 @@ export default function StudentPortalPage() {
           <div className="flex items-center justify-center py-24">
             <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
           </div>
-        ) : profile && !hasFaceEnrolled ? (
+        ) : profile && effectiveRole === "student" && !hasFaceEnrolled ? (
           <Card className="mx-auto max-w-lg border-indigo-200 dark:border-indigo-900/60">
             <CardHeader>
               <Badge variant="warning" className="w-fit">

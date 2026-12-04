@@ -185,13 +185,8 @@ export function AuthPortal() {
 
     try {
       const userProfile = await signIn(email, password, role);
-      if (userProfile.role !== role) {
-        setNotice(
-          `Signed in as ${userProfile.role}. Routing to your ${userProfile.role} portal.`
-        );
-        setRole(userProfile.role);
-      }
-      router.push(userProfile.role === "teacher" ? "/teacher" : "/student");
+      const targetRole = userProfile.role || role;
+      router.push(targetRole === "teacher" ? "/teacher" : "/student");
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : "Failed to sign in. Check credentials.";

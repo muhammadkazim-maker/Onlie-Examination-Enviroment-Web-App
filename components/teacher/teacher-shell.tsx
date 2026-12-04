@@ -21,6 +21,7 @@ import { useAuth } from "@/components/providers/auth-provider";
 import { SetupBanner } from "@/components/shared/setup-banner";
 import { Button } from "@/components/ui/button";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
+import { getStoredUserRole } from "@/lib/firebase-db";
 import { cn } from "@/lib/utils";
 
 const NAV_ITEMS = [
@@ -49,17 +50,20 @@ export function TeacherShell({
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
   const [updatedNoticeOpen, setUpdatedNoticeOpen] = React.useState(false);
 
+  const effectiveRole =
+    (profile ? getStoredUserRole(profile.uid) : null) ?? profile?.role;
+
   React.useEffect(() => {
     if (!loading && isConfigured) {
       if (!profile) {
         router.replace("/");
-      } else if (profile.role !== "teacher") {
+      } else if (effectiveRole !== "teacher") {
         router.replace("/student");
       }
     }
-  }, [loading, isConfigured, profile, router]);
+  }, [loading, isConfigured, profile, effectiveRole, router]);
 
-  if (isConfigured && (loading || !profile || profile.role !== "teacher")) {
+  if (isConfigured && (loading || !profile || effectiveRole !== "teacher")) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
         <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />

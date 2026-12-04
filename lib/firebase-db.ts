@@ -207,6 +207,40 @@ export const formatFirestoreError = formatSupabaseError;
 /* Row <-> Domain Mappers                                                     */
 /* -------------------------------------------------------------------------- */
 
+const ROLE_STORAGE_PREFIX = "sentelexam_role_";
+const ACTIVE_ROLE_STORAGE_KEY = "sentelexam_active_role";
+
+export function getStoredUserRole(uid?: string | null): UserRole | null {
+  if (typeof window === "undefined") return null;
+  try {
+    if (uid) {
+      const byUid = window.localStorage.getItem(`${ROLE_STORAGE_PREFIX}${uid}`);
+      if (byUid === "teacher" || byUid === "student") {
+        return byUid;
+      }
+    }
+    const active = window.localStorage.getItem(ACTIVE_ROLE_STORAGE_KEY);
+    if (active === "teacher" || active === "student") {
+      return active;
+    }
+  } catch {
+    // Ignore storage restrictions
+  }
+  return null;
+}
+
+export function setStoredUserRole(uid: string, role: UserRole): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (uid) {
+      window.localStorage.setItem(`${ROLE_STORAGE_PREFIX}${uid}`, role);
+    }
+    window.localStorage.setItem(ACTIVE_ROLE_STORAGE_KEY, role);
+  } catch {
+    // Ignore storage restrictions
+  }
+}
+
 function parseNumberArray(raw: unknown): number[] | null {
   if (!Array.isArray(raw) || raw.length === 0) return null;
   const nums = raw.map((n) => Number(n)).filter((n) => Number.isFinite(n));
@@ -215,7 +249,14 @@ function parseNumberArray(raw: unknown): number[] | null {
 
 function mapStudentProfileRowToUserProfile(row: StudentProfileRow): UserProfile {
   let faceDescriptor: number[] | null = null;
-  let role: UserRole = "student";
+  const storedRole = getStoredUserRole(row.uid);
+  const pathDefaultRole: UserRole =
+    typeof window !== "undefined" &&
+    window.location.pathname.startsWith("/teacher")
+      ? "teacher"
+      : "student";
+  let role: UserRole = storedRole ?? pathDefaultRole;
+  let hasExplicitDbRole = false;
   let photoUrl: string | null = null;
   let instituteId: string | null = null;
   let createdAt: unknown = row.updated_at;
@@ -228,6 +269,7 @@ function mapStudentProfileRowToUserProfile(row: StudentProfileRow): UserProfile 
     faceDescriptor = parseNumberArray(env.descriptor);
     if (env.role === "teacher" || env.role === "student") {
       role = env.role;
+      hasExplicitDbRole = true;
     }
     if (typeof env.photoUrl === "string" && env.photoUrl.trim()) {
       photoUrl = env.photoUrl;
@@ -238,6 +280,13 @@ function mapStudentProfileRowToUserProfile(row: StudentProfileRow): UserProfile 
     if (env.createdAt) {
       createdAt = env.createdAt;
     }
+  }
+
+  // If the user explicitly selected a role on login in this browser, keep localStorage in sync
+  if (hasExplicitDbRole && !storedRole) {
+    setStoredUserRole(row.uid, role);
+  } else if (storedRole && !hasExplicitDbRole) {
+    role = storedRole;
   }
 
   return {
@@ -630,6 +679,7 @@ export async function getUserProfile(
 export async function saveUserProfile(
   profile: Omit<UserProfile, "createdAt" | "updatedAt">
 ): Promise<void> {
+  setStoredUserRole(profile.uid, profile.role);
   const nowIso = new Date().toISOString();
   const payload = {
     uid: profile.uid,
