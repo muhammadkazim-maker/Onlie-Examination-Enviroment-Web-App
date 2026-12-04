@@ -2,7 +2,6 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { doc, getDoc, serverTimestamp, setDoc } from "firebase/firestore";
 import {
   Activity,
   AlertTriangle,
@@ -25,14 +24,10 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
-import {
-  detectWorkingFirestoreDatabaseId,
-  getConfiguredDatabaseId,
-  getFirebaseDb,
-  isFirebaseConfigured,
-} from "@/lib/firebase";
-import { sanitizeForFirestore } from "@/lib/firebase-db";
-import { restCommitDocumentWrite, restGetDocument } from "@/lib/firebase-rest";
+import { isFirebaseConfigured } from "@/lib/firebase";
+import { getUserProfile, saveUserProfile } from "@/lib/firebase-db";
+import { isSupabaseConfigured, supabase, supabaseUrl } from "@/lib/supabase";
+import type { UserRole } from "@/types/exam";
 
 interface HealthApiResponse {
   ok: boolean;
@@ -40,31 +35,17 @@ interface HealthApiResponse {
   actionRequired: string | null;
   projectId: string;
   authDomain: string;
-  configuredDatabaseId: string;
-  detectedDatabaseId: string | null;
+  supabaseUrl: string;
   auth: {
     reachable: boolean;
     httpStatus: number | null;
     latencyMs: number;
     detail: string;
   };
-  firestore: {
-    defaultParen: {
-      databaseId: string;
-      httpStatus: number | null;
-      latencyMs: number;
-      exists: boolean;
-      statusText: string;
-      detail: string;
-    };
-    literalDefault: {
-      databaseId: string;
-      httpStatus: number | null;
-      latencyMs: number;
-      exists: boolean;
-      statusText: string;
-      detail: string;
-    };
+  supabase: {
+    reachable: boolean;
+    latencyMs: number;
+    detail: string;
   };
   checkedAt: string;
 }
@@ -72,21 +53,21 @@ interface HealthApiResponse {
 interface SdkCheckResult {
   status: "idle" | "running" | "success" | "warning" | "error";
   latencyMs: number | null;
-  activeDatabaseId: string;
   summary: string;
   detail: string;
 }
 
-async function collectFirebaseDiagnostics(
+async function collectConnectivityDiagnostics(
   userId: string | null,
-  userRole: string | null
+  userEmail: string | null,
+  userName: string | null,
+  userRole: UserRole | null
 ): Promise<{
   serverHealth: HealthApiResponse | null;
   serverError: string | null;
   sdkRead: SdkCheckResult;
   sdkWrite: SdkCheckResult;
 }> {
-  const activeDbId = getConfiguredDatabaseId();
   let serverHealth: HealthApiResponse | null = null;
   let serverError: string | null = null;
 
@@ -98,22 +79,21 @@ async function collectFirebaseDiagnostics(
       err instanceof Error ? err.message : "Failed to call /api/health/firebase";
   }
 
-  if (!isFirebaseConfigured) {
+  if (!isSupabaseConfigured) {
     return {
       serverHealth,
       serverError,
       sdkRead: {
         status: "error",
         latencyMs: null,
-        activeDatabaseId: activeDbId,
-        summary: "Firebase env config missing",
-        detail: "Populate NEXT_PUBLIC_FIREBASE_* keys in .env.local.",
+        summary: "Supabase env config missing",
+        detail:
+          "Populate NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY in environment variables.",
       },
       sdkWrite: {
         status: "warning",
         latencyMs: null,
-        activeDatabaseId: activeDbId,
-        summary: "Skipped while Firebase is unconfigured",
+        summary: "Skipped while Supabase is unconfigured",
         detail: "",
       },
     };
@@ -122,123 +102,59 @@ async function collectFirebaseDiagnostics(
   let sdkRead: SdkCheckResult;
   const started = performance.now();
   try {
-    const db = getFirebaseDb();
-    const targetRef = userId
-      ? doc(db, "users", userId)
-      : doc(db, "exams", "_connectivity_probe");
-
-    let readViaRest = false;
-    try {
-      await Promise.race([
-        getDoc(targetRef),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error("SDK_READ_TIMEOUT")), 3500)
-        ),
-      ]);
-    } catch (sdkErr) {
-      if (sdkErr instanceof Error && sdkErr.message === "SDK_READ_TIMEOUT") {
-        readViaRest = true;
-        if (userId) {
-          await restGetDocument("users", userId, 10_000);
-        } else {
-          await restGetDocument("exams", "_connectivity_probe", 10_000);
-        }
-      } else {
-        throw sdkErr;
-      }
+    if (userId) {
+      await getUserProfile(userId);
+    } else {
+      const { error } = await supabase.from("exams").select("id").limit(1);
+      if (error) throw error;
     }
-
     const latencyMs = Math.round(performance.now() - started);
     sdkRead = {
       status: "success",
       latencyMs,
-      activeDatabaseId: activeDbId,
-      summary: `Read succeeded in ${latencyMs}ms${readViaRest ? " (REST fallback)" : ""}`,
+      summary: `Supabase read succeeded in ${latencyMs}ms`,
       detail: userId
-        ? `Read users/${userId} cleanly via database "${activeDbId}".`
-        : `Reached database "${activeDbId}" directly in ${latencyMs}ms.`,
+        ? `Queried public.student_profiles for uid=${userId} cleanly.`
+        : `Queried public.exams directly in ${latencyMs}ms.`,
     };
   } catch (err) {
     const latencyMs = Math.round(performance.now() - started);
-    const code =
-      typeof err === "object" && err && "code" in err
-        ? String((err as { code?: unknown }).code)
-        : "";
     const message = err instanceof Error ? err.message : String(err);
-
-    if (!userId && code === "permission-denied") {
-      sdkRead = {
-        status: "success",
-        latencyMs,
-        activeDatabaseId: activeDbId,
-        summary: `Firestore SDK connected in ${latencyMs}ms (security rules active)`,
-        detail: `Server returned "permission-denied" for unauthenticated read on database "${activeDbId}", confirming live long-polling connectivity under 2s.`,
-      };
-    } else {
-      const probe = await detectWorkingFirestoreDatabaseId();
-      sdkRead = {
-        status: "error",
-        latencyMs,
-        activeDatabaseId: activeDbId,
-        summary: code ? `SDK error (${code}) in ${latencyMs}ms` : message,
-        detail: `${message} — ${probe.diagnosticMessage}`,
-      };
-    }
+    sdkRead = {
+      status: "error",
+      latencyMs,
+      summary: `Supabase read failed (${latencyMs}ms)`,
+      detail: message,
+    };
   }
 
   let sdkWrite: SdkCheckResult;
   if (userId && userRole) {
     const writeStart = performance.now();
     try {
-      const db = getFirebaseDb();
-      let usedRest = false;
-      try {
-        await Promise.race([
-          setDoc(
-            doc(db, "users", userId),
-            sanitizeForFirestore({
-              uid: userId,
-              role: userRole,
-              lastDiagnosticAt: serverTimestamp(),
-            }),
-            { merge: true }
-          ),
-          new Promise<never>((_, reject) =>
-            setTimeout(() => reject(new Error("SDK_WRITE_TIMEOUT")), 3500)
-          ),
-        ]);
-      } catch (sdkErr) {
-        if (sdkErr instanceof Error && sdkErr.message === "SDK_WRITE_TIMEOUT") {
-          usedRest = true;
-          await restCommitDocumentWrite(
-            "users",
-            userId,
-            {
-              fields: { uid: userId, role: userRole },
-              updateMaskPaths: ["uid", "role"],
-              serverTimestampFields: ["lastDiagnosticAt"],
-            },
-            10_000
-          );
-        } else {
-          throw sdkErr;
-        }
-      }
+      const existing = await getUserProfile(userId);
+      await saveUserProfile({
+        uid: userId,
+        name: existing?.name || userName || "User",
+        email: existing?.email || userEmail || "",
+        role: existing?.role || userRole,
+        photoUrl: existing?.photoUrl ?? null,
+        faceDescriptor: existing?.faceDescriptor ?? null,
+        instituteId: existing?.instituteId ?? null,
+      });
       const writeLatency = Math.round(performance.now() - writeStart);
       sdkWrite = {
         status: "success",
         latencyMs: writeLatency,
-        activeDatabaseId: activeDbId,
-        summary: `Write succeeded in ${writeLatency}ms${usedRest ? " (REST fallback)" : ""}`,
-        detail: `Merged timestamp on users/${userId} cleanly via database "${activeDbId}".`,
+        summary: `Supabase upsert succeeded in ${writeLatency}ms`,
+        detail: `Upserted public.student_profiles row for uid=${userId}.`,
       };
     } catch (err) {
       const writeLatency = Math.round(performance.now() - writeStart);
       sdkWrite = {
         status: "error",
         latencyMs: writeLatency,
-        activeDatabaseId: activeDbId,
-        summary: `Write failed (${writeLatency}ms)`,
+        summary: `Supabase write failed (${writeLatency}ms)`,
         detail: err instanceof Error ? err.message : String(err),
       };
     }
@@ -246,11 +162,10 @@ async function collectFirebaseDiagnostics(
     sdkWrite = {
       status: "warning",
       latencyMs: null,
-      activeDatabaseId: activeDbId,
-      summary: userId
-        ? "Signed in, awaiting profile doc for write test"
-        : "Sign in on / to benchmark authenticated writes",
-      detail: "Firestore rules only allow authenticated users to write their own profile.",
+      summary: isFirebaseConfigured
+        ? "Sign in on / to benchmark profile upsert"
+        : "Firebase Auth not configured",
+      detail: "Authenticated profile upserts write to public.student_profiles.",
     };
   }
 
@@ -267,25 +182,30 @@ export default function DebugFirebasePage() {
   const [sdkRead, setSdkRead] = React.useState<SdkCheckResult>({
     status: "idle",
     latencyMs: null,
-    activeDatabaseId: getConfiguredDatabaseId(),
     summary: "Pending...",
     detail: "",
   });
   const [sdkWrite, setSdkWrite] = React.useState<SdkCheckResult>({
     status: "idle",
     latencyMs: null,
-    activeDatabaseId: getConfiguredDatabaseId(),
     summary: "Sign in to test authenticated profile write",
     detail: "",
   });
 
   const userId = user?.uid ?? null;
+  const userEmail = user?.email ?? null;
+  const userName = user?.displayName ?? null;
   const userRole = profile?.role ?? null;
 
   const runDiagnostics = async () => {
     setRunning(true);
     setServerError(null);
-    const res = await collectFirebaseDiagnostics(userId, userRole);
+    const res = await collectConnectivityDiagnostics(
+      userId,
+      userEmail,
+      userName,
+      userRole
+    );
     setServerHealth(res.serverHealth);
     setServerError(res.serverError);
     setSdkRead(res.sdkRead);
@@ -295,7 +215,12 @@ export default function DebugFirebasePage() {
 
   React.useEffect(() => {
     let cancelled = false;
-    void collectFirebaseDiagnostics(userId, userRole).then((res) => {
+    void collectConnectivityDiagnostics(
+      userId,
+      userEmail,
+      userName,
+      userRole
+    ).then((res) => {
       if (cancelled) return;
       setServerHealth(res.serverHealth);
       setServerError(res.serverError);
@@ -306,7 +231,7 @@ export default function DebugFirebasePage() {
     return () => {
       cancelled = true;
     };
-  }, [userId, userRole]);
+  }, [userId, userEmail, userName, userRole]);
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950">
@@ -322,7 +247,7 @@ export default function DebugFirebasePage() {
             <div className="flex min-w-0 items-center gap-1.5">
               <Activity className="h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400 sm:h-5 sm:w-5" />
               <span className="truncate text-sm font-bold text-slate-900 dark:text-white sm:text-base">
-                <span className="hidden sm:inline">Firebase Connectivity </span>
+                <span className="hidden sm:inline">Firebase Auth & Supabase </span>
                 Diagnostic
               </span>
             </div>
@@ -375,7 +300,7 @@ export default function DebugFirebasePage() {
               <CardTitle className="flex items-center justify-between text-base">
                 <span className="flex items-center gap-2">
                   <ShieldCheck className="h-4 w-4 text-indigo-600" />
-                  Firebase Auth & Project
+                  Firebase Authentication
                 </span>
                 {serverHealth?.auth.reachable ? (
                   <Badge variant="success">Reachable</Badge>
@@ -395,21 +320,11 @@ export default function DebugFirebasePage() {
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-slate-500 dark:text-slate-400">Configured DB ID</span>
-                <span className="font-mono font-semibold text-indigo-600 dark:text-indigo-400">
-                  {serverHealth?.configuredDatabaseId ?? getConfiguredDatabaseId()}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500 dark:text-slate-400">Detected DB ID</span>
-                <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
-                  {serverHealth?.detectedDatabaseId ?? "None"}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500 dark:text-slate-400">Auth API Latency</span>
+                <span className="text-slate-500 dark:text-slate-400">Auth Latency</span>
                 <span className="font-mono">
-                  {serverHealth ? `${serverHealth.auth.latencyMs}ms (HTTP ${serverHealth.auth.httpStatus})` : "..."}
+                  {serverHealth
+                    ? `${serverHealth.auth.latencyMs}ms (HTTP ${serverHealth.auth.httpStatus})`
+                    : "..."}
                 </span>
               </div>
             </CardContent>
@@ -419,11 +334,11 @@ export default function DebugFirebasePage() {
             <CardHeader>
               <CardTitle className="flex items-center justify-between text-base">
                 <span className="flex items-center gap-2">
-                  <Database className="h-4 w-4 text-indigo-600" />
-                  Firestore Database ID Probe
+                  <Database className="h-4 w-4 text-emerald-600" />
+                  Supabase PostgreSQL & Realtime
                 </span>
-                {serverHealth?.ok ? (
-                  <Badge variant="success">Healthy</Badge>
+                {serverHealth?.supabase.reachable ? (
+                  <Badge variant="success">Connected</Badge>
                 ) : serverHealth ? (
                   <Badge variant="destructive">{serverHealth.diagnosis}</Badge>
                 ) : (
@@ -431,50 +346,19 @@ export default function DebugFirebasePage() {
                 )}
               </CardTitle>
               <CardDescription>
-                Compares <code>(default)</code> vs literal <code>default</code> endpoints
+                Direct PostgreSQL & Realtime Engine ({supabaseUrl || "unconfigured"})
               </CardDescription>
             </CardHeader>
-            <CardContent className="space-y-3 text-sm">
-              {serverHealth && (
-                <>
-                  <div className="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
-                    <div className="flex items-center justify-between font-medium">
-                      <code>databases/(default)</code>
-                      <Badge
-                        variant={
-                          serverHealth.firestore.defaultParen.exists
-                            ? "success"
-                            : "destructive"
-                        }
-                      >
-                        {serverHealth.firestore.defaultParen.statusText} (
-                        {serverHealth.firestore.defaultParen.latencyMs}ms)
-                      </Badge>
-                    </div>
-                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                      {serverHealth.firestore.defaultParen.detail}
-                    </p>
-                  </div>
-                  <div className="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
-                    <div className="flex items-center justify-between font-medium">
-                      <code>databases/default</code>
-                      <Badge
-                        variant={
-                          serverHealth.firestore.literalDefault.exists
-                            ? "success"
-                            : "destructive"
-                        }
-                      >
-                        {serverHealth.firestore.literalDefault.statusText} (
-                        {serverHealth.firestore.literalDefault.latencyMs}ms)
-                      </Badge>
-                    </div>
-                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                      {serverHealth.firestore.literalDefault.detail}
-                    </p>
-                  </div>
-                </>
-              )}
+            <CardContent className="space-y-2 text-sm">
+              <div className="flex justify-between">
+                <span className="text-slate-500 dark:text-slate-400">Latency</span>
+                <span className="font-mono">
+                  {serverHealth ? `${serverHealth.supabase.latencyMs}ms` : "..."}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {serverHealth?.supabase.detail ?? "Checking public.exams table..."}
+              </p>
             </CardContent>
           </Card>
         </div>
@@ -482,16 +366,16 @@ export default function DebugFirebasePage() {
         <Card>
           <CardHeader>
             <CardTitle className="text-base">
-              Browser Client SDK Connectivity (Long-Polling + HMR Singleton)
+              Browser Client Supabase SDK Connectivity
             </CardTitle>
             <CardDescription>
-              Active SDK Database ID: <code>{sdkRead.activeDatabaseId}</code>
+              Tables: <code>exams</code>, <code>student_profiles</code>, <code>attempts</code>, <code>violations</code>
             </CardDescription>
           </CardHeader>
           <CardContent className="grid gap-4 md:grid-cols-2">
             {[
-              { title: "Client SDK Read Probe", item: sdkRead },
-              { title: "Authenticated Profile Write Probe", item: sdkWrite },
+              { title: "Supabase Read Probe", item: sdkRead },
+              { title: "Authenticated Profile Upsert Probe", item: sdkWrite },
             ].map(({ title, item }) => (
               <div
                 key={title}

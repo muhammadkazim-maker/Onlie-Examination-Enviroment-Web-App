@@ -20,7 +20,6 @@ import {
   getUserProfile,
   saveUserProfile,
 } from "@/lib/firebase-db";
-import { restGetDocument } from "@/lib/firebase-rest";
 import type { UserProfile, UserRole } from "@/types/exam";
 
 interface RegisterInput {
@@ -70,16 +69,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return null;
     }
     try {
-      const idToken = await user.getIdToken().catch(() => undefined);
-      let existing = await getUserProfile(user.uid, idToken);
-      if (!existing && idToken && reqGen === authGenRef.current) {
-        existing = await restGetDocument<UserProfile>(
-          "users",
-          user.uid,
-          12_000,
-          idToken
-        ).catch(() => null);
-      }
+      const existing = await getUserProfile(user.uid);
       if (reqGen !== authGenRef.current) return null;
       setProfile(existing);
       setProfileError(null);

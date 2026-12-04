@@ -1,72 +1,7 @@
 import { NextResponse } from "next/server";
+import { isSupabaseConfigured, supabase, supabaseUrl } from "@/lib/supabase";
 
 export const dynamic = "force-dynamic";
-
-interface EndpointProbe {
-  databaseId: string;
-  url: string;
-  httpStatus: number | null;
-  latencyMs: number;
-  exists: boolean;
-  statusText: string;
-  detail: string;
-}
-
-async function pingFirestoreRest(
-  projectId: string,
-  apiKey: string,
-  databaseId: string
-): Promise<EndpointProbe> {
-  const started = Date.now();
-  const safePath = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
-    projectId
-  )}/databases/${encodeURIComponent(databaseId)}/documents/health_check`;
-  const fullUrl = `${safePath}?key=${encodeURIComponent(apiKey)}`;
-
-  try {
-    const res = await fetch(fullUrl, {
-      method: "GET",
-      cache: "no-store",
-      signal: AbortSignal.timeout(6000),
-    });
-    const latencyMs = Date.now() - started;
-    let detail = "";
-    try {
-      const json = (await res.json()) as { error?: { message?: string; status?: string } };
-      detail = json?.error?.message || `HTTP ${res.status}`;
-    } catch {
-      detail = `HTTP ${res.status}`;
-    }
-
-    const exists = res.status === 200 || res.status === 403;
-    return {
-      databaseId,
-      url: safePath,
-      httpStatus: res.status,
-      latencyMs,
-      exists,
-      statusText:
-        res.status === 200
-          ? "EXISTS_OPEN"
-          : res.status === 403
-          ? "EXISTS_SECURED"
-          : res.status === 404
-          ? "NOT_FOUND"
-          : `HTTP_${res.status}`,
-      detail,
-    };
-  } catch (err) {
-    return {
-      databaseId,
-      url: safePath,
-      httpStatus: null,
-      latencyMs: Date.now() - started,
-      exists: false,
-      statusText: "NETWORK_ERROR",
-      detail: err instanceof Error ? err.message : "Request timed out or blocked",
-    };
-  }
-}
 
 async function pingFirebaseAuthRest(apiKey: string): Promise<{
   reachable: boolean;
@@ -115,80 +50,87 @@ async function pingFirebaseAuthRest(apiKey: string): Promise<{
   }
 }
 
+async function pingSupabaseTable(): Promise<{
+  reachable: boolean;
+  latencyMs: number;
+  detail: string;
+}> {
+  const started = Date.now();
+  if (!isSupabaseConfigured) {
+    return {
+      reachable: false,
+      latencyMs: 0,
+      detail:
+        "Missing NEXT_PUBLIC_SUPABASE_URL or NEXT_PUBLIC_SUPABASE_ANON_KEY in environment.",
+    };
+  }
+  try {
+    const { error } = await supabase
+      .from("exams")
+      .select("id")
+      .limit(1);
+
+    const latencyMs = Date.now() - started;
+    if (error) {
+      return {
+        reachable: false,
+        latencyMs,
+        detail: `${error.code ? `[${error.code}] ` : ""}${error.message}`,
+      };
+    }
+    return {
+      reachable: true,
+      latencyMs,
+      detail: `Connected to Supabase (${supabaseUrl}) in ${latencyMs}ms`,
+    };
+  } catch (err) {
+    return {
+      reachable: false,
+      latencyMs: Date.now() - started,
+      detail: err instanceof Error ? err.message : "Supabase query failed",
+    };
+  }
+}
+
 export async function GET() {
   const apiKey = process.env.NEXT_PUBLIC_FIREBASE_API_KEY?.trim() ?? "";
   const projectId = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID?.trim() ?? "";
   const authDomain = process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN?.trim() ?? "";
-  const configuredDatabaseId =
-    process.env.NEXT_PUBLIC_FIREBASE_DATABASE_ID?.trim().replace(
-      /^["']|["']$/g,
-      ""
-    ) || "default";
 
-  if (!apiKey || !projectId || !authDomain || apiKey.startsWith("your_")) {
-    return NextResponse.json(
-      {
-        ok: false,
-        diagnosis: "CONFIG_MISSING",
-        message:
-          "Missing or placeholder NEXT_PUBLIC_FIREBASE_* values in .env.local.",
-        projectId,
-        configuredDatabaseId,
-      },
-      { status: 500 }
-    );
-  }
-
-  const [auth, parenProbe, literalProbe] = await Promise.all([
-    pingFirebaseAuthRest(apiKey),
-    pingFirestoreRest(projectId, apiKey, "(default)"),
-    pingFirestoreRest(projectId, apiKey, "default"),
+  const [auth, supabaseHealth] = await Promise.all([
+    apiKey && !apiKey.startsWith("your_")
+      ? pingFirebaseAuthRest(apiKey)
+      : Promise.resolve({
+          reachable: false,
+          httpStatus: null,
+          latencyMs: 0,
+          detail: "Firebase Auth API key missing",
+        }),
+    pingSupabaseTable(),
   ]);
 
-  const activeProbe =
-    configuredDatabaseId === "default" ? literalProbe : parenProbe;
+  const ok = auth.reachable && supabaseHealth.reachable;
+  const diagnosis = ok
+    ? "OK"
+    : !supabaseHealth.reachable
+      ? "SUPABASE_UNREACHABLE"
+      : "FIREBASE_AUTH_UNREACHABLE";
 
-  let detectedDatabaseId: string | null = null;
-  if (parenProbe.exists && literalProbe.exists) {
-    detectedDatabaseId = configuredDatabaseId;
-  } else if (literalProbe.exists) {
-    detectedDatabaseId = "default";
-  } else if (parenProbe.exists) {
-    detectedDatabaseId = "(default)";
-  }
-
-  let diagnosis:
-    | "OK"
-    | "WRONG_DATABASE_ID"
-    | "FIRESTORE_NOT_CREATED"
-    | "NETWORK_BLOCKED" = "OK";
-  let actionRequired: string | null = null;
-
-  if (!parenProbe.httpStatus && !literalProbe.httpStatus) {
-    diagnosis = "NETWORK_BLOCKED";
-    actionRequired =
-      "Cannot reach firestore.googleapis.com from this network. Check firewall, proxy, VPN, or ISP blocking.";
-  } else if (!parenProbe.exists && !literalProbe.exists) {
-    diagnosis = "FIRESTORE_NOT_CREATED";
-    actionRequired = `Neither "(default)" nor "default" Firestore database exists in project "${projectId}". Create a Firestore database in Firebase Console.`;
-  } else if (!activeProbe.exists && detectedDatabaseId) {
-    diagnosis = "WRONG_DATABASE_ID";
-    actionRequired = `Configured database "${configuredDatabaseId}" returned 404, while "${detectedDatabaseId}" exists. Set NEXT_PUBLIC_FIREBASE_DATABASE_ID=${detectedDatabaseId} in .env.local.`;
-  }
+  const actionRequired = !supabaseHealth.reachable
+    ? "Verify NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY are configured and public.exams exists."
+    : !auth.reachable
+      ? "Verify NEXT_PUBLIC_FIREBASE_API_KEY and Firebase Authentication setup."
+      : null;
 
   return NextResponse.json({
-    ok: auth.reachable && activeProbe.exists,
+    ok,
     diagnosis,
     actionRequired,
     projectId,
     authDomain,
-    configuredDatabaseId,
-    detectedDatabaseId,
+    supabaseUrl,
     auth,
-    firestore: {
-      defaultParen: parenProbe,
-      literalDefault: literalProbe,
-    },
+    supabase: supabaseHealth,
     checkedAt: new Date().toISOString(),
   });
 }

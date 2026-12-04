@@ -1,31 +1,4 @@
-import {
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  getDocs,
-  increment,
-  onSnapshot,
-  query,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-  where,
-  type QueryConstraint,
-  type Unsubscribe,
-} from "firebase/firestore";
-import {
-  detectWorkingFirestoreDatabaseId,
-  getConfiguredDatabaseId,
-  getFirebaseDb,
-} from "@/lib/firebase";
-import {
-  restCommitDocumentWrite,
-  restDeleteDocument,
-  restGetDocument,
-  restQueryCollection,
-  type RestWhereFilter,
-} from "@/lib/firebase-rest";
+import { supabase } from "@/lib/supabase";
 import { generateId, shuffleArray, toEpochMs } from "@/lib/utils";
 import {
   isAttemptTerminated,
@@ -34,51 +7,108 @@ import {
   type ExamAttempt,
   type ExamDoc,
   type ExamQuestion,
+  type ExamStatus,
   type ProctoringLiveState,
+  type TeacherWarning,
   type UserProfile,
+  type UserRole,
   type ViolationDoc,
   type ViolationLogEntry,
   type ViolationSeverity,
   type ViolationType,
 } from "@/types/exam";
 
+export type Unsubscribe = () => void;
+
 const MAX_INLINE_IMAGE_CHARS = 180_000;
-const SDK_FAST_RACE_MS = 3_500;
-const SNAPSHOT_FALLBACK_DELAY_MS = 1_500;
-const SNAPSHOT_POLL_INTERVAL_MS = 5_000;
-const PREFER_REST_STORAGE_KEY = "sentelexam_prefer_rest";
 
-/**
- * Once a streaming channel (Write/channel or Listen/channel) stalls inside a
- * restricted proxy/mobile network during the current browser session, persist the
- * hint in sessionStorage so hard reloads (F5) also resolve in <1s via REST v1.
- */
-let preferRestTransport = false;
-
-function shouldPreferRest(): boolean {
-  if (preferRestTransport) return true;
-  if (typeof window !== "undefined") {
-    try {
-      if (window.sessionStorage.getItem(PREFER_REST_STORAGE_KEY) === "1") {
-        preferRestTransport = true;
-        return true;
-      }
-    } catch {
-      // Ignore storage access restrictions
-    }
-  }
-  return false;
+interface StudentProfileRow {
+  uid: string;
+  email: string | null;
+  display_name: string | null;
+  face_descriptor: unknown;
+  updated_at: string | null;
 }
 
-function markPreferRest(): void {
-  preferRestTransport = true;
-  if (typeof window !== "undefined") {
-    try {
-      window.sessionStorage.setItem(PREFER_REST_STORAGE_KEY, "1");
-    } catch {
-      // Ignore storage access restrictions
-    }
-  }
+interface PackedFaceDescriptorEnvelope {
+  __packedProfile?: boolean;
+  descriptor?: number[] | null;
+  role?: UserRole;
+  photoUrl?: string | null;
+  instituteId?: string | null;
+  createdAt?: string | number | null;
+}
+
+interface ExamRow {
+  id: string;
+  title: string;
+  description: string | null;
+  duration_minutes: number | null;
+  questions: unknown;
+  created_by: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+interface ExamMetaPayload {
+  status?: ExamStatus;
+  passingScorePercent?: number;
+  maxStrikes?: number;
+  gracePeriodSec?: number;
+  shuffleQuestions?: boolean;
+  shuffleOptions?: boolean;
+  createdByName?: string | null;
+}
+
+interface AttemptRow {
+  id: string;
+  exam_id: string;
+  student_uid: string;
+  student_name: string | null;
+  student_email: string | null;
+  status: string | null;
+  strikes: number | null;
+  identity_strikes: number | null;
+  answers: unknown;
+  score: number | string | null;
+  termination_reason: string | null;
+  teacher_command: string | null;
+  started_at: string | null;
+  submitted_at: string | null;
+  updated_at: string | null;
+}
+
+interface AttemptAnswersMeta {
+  examTitle?: string;
+  studentPhotoUrl?: string | null;
+  correctCount?: number;
+  totalQuestions?: number;
+  passed?: boolean;
+  faceStrikes?: number;
+  audioStrikes?: number;
+  deviceStrikes?: number;
+  locationStrikes?: number;
+  baselineLocation?: BaselineLocation | null;
+  currentQuestionIndex?: number;
+  markedForReview?: string[];
+  questionOrder?: string[];
+  optionOrders?: Record<string, number[]>;
+  proctoringStatus?: ProctoringLiveState;
+  liveFrameDataUrl?: string | null;
+  liveFrameUpdatedAt?: number | null;
+  violationLog?: ViolationLogEntry[];
+}
+
+interface ViolationRow {
+  id: string;
+  attempt_id: string;
+  exam_id: string | null;
+  student_uid: string | null;
+  student_name: string | null;
+  type: string | null;
+  message: string | null;
+  snapshot_url: string | null;
+  created_at: string | null;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -89,7 +119,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 /**
  * Recursively strips `undefined` properties and undefined array entries while
- * leaving `null`, primitives, `Date`, and Firestore `FieldValue` sentinels intact.
+ * leaving `null`, primitives, and `Date` intact.
  */
 export function sanitizeForFirestore<T>(data: T): T {
   if (data === undefined) {
@@ -156,289 +186,475 @@ export function formatAuthError(err: unknown): string {
   }
 }
 
-export function formatFirestoreError(err: unknown, context: string): Error {
-  const activeDbId = getConfiguredDatabaseId();
-  const rawCode =
-    err && typeof err === "object" && "code" in err
-      ? String((err as { code?: unknown }).code ?? "")
-      : "";
-  const rawMsg =
-    err instanceof Error ? err.message : String(err ?? "Unknown Firestore error");
-
-  console.warn(
-    `[Firestore:${activeDbId}] ${context}:`,
-    rawCode ? `code=${rawCode}` : "code=unknown",
-    rawMsg
-  );
-
-  if (rawCode === "permission-denied") {
-    return new Error(
-      `Firestore permission-denied on database "${activeDbId}" while ${context}. Verify your published Firestore Security Rules allow this operation.`
-    );
+export function formatSupabaseError(err: unknown, context: string): Error {
+  if (err && typeof err === "object" && "message" in err) {
+    const code =
+      "code" in err && (err as { code?: unknown }).code
+        ? `[${String((err as { code?: unknown }).code)}] `
+        : "";
+    const msg = String((err as { message?: unknown }).message ?? "Database error");
+    console.warn(`[Supabase] ${context}:`, `${code}${msg}`);
+    return new Error(`Supabase error while ${context}: ${code}${msg}`);
   }
-  if (rawCode === "unavailable" || rawMsg.toLowerCase().includes("offline")) {
-    return new Error(
-      `Firestore unavailable (${rawCode || "offline"}) on database "${activeDbId}" while ${context}. Verify the Firestore database exists and check your network.`
-    );
-  }
-  if (rawCode === "not-found") {
-    return new Error(
-      `Firestore not-found on database "${activeDbId}" while ${context}. Verify NEXT_PUBLIC_FIREBASE_DATABASE_ID matches your Firebase Console database ID ("(default)" vs "default").`
-    );
-  }
-  return new Error(rawCode ? `[${rawCode}] ${rawMsg}` : rawMsg);
+  const fallback = err instanceof Error ? err.message : String(err ?? "Unknown database error");
+  console.warn(`[Supabase] ${context}:`, fallback);
+  return new Error(`Supabase error while ${context}: ${fallback}`);
 }
 
-function isNonRetryableFirestoreError(err: unknown): boolean {
-  const rawCode =
-    err && typeof err === "object" && "code" in err
-      ? String((err as { code?: unknown }).code ?? "")
-      : "";
-  return rawCode === "permission-denied" || rawCode === "invalid-argument";
+export const formatFirestoreError = formatSupabaseError;
+
+/* -------------------------------------------------------------------------- */
+/* Row <-> Domain Mappers                                                     */
+/* -------------------------------------------------------------------------- */
+
+function parseNumberArray(raw: unknown): number[] | null {
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const nums = raw.map((n) => Number(n)).filter((n) => Number.isFinite(n));
+  return nums.length === raw.length ? nums : null;
 }
 
-async function withTimeout<T>(
-  promise: Promise<T>,
-  timeoutMs: number,
-  timeoutMessage: string
-): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          if (getConfiguredDatabaseId() === "(default)") {
-            void detectWorkingFirestoreDatabaseId().catch(() => null);
-          }
-          reject(new Error(timeoutMessage));
-        }, timeoutMs);
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
+function mapStudentProfileRowToUserProfile(row: StudentProfileRow): UserProfile {
+  let faceDescriptor: number[] | null = null;
+  let role: UserRole = "student";
+  let photoUrl: string | null = null;
+  let instituteId: string | null = null;
+  let createdAt: unknown = row.updated_at;
+
+  const rawFd = row.face_descriptor;
+  if (Array.isArray(rawFd)) {
+    faceDescriptor = parseNumberArray(rawFd);
+  } else if (isPlainObject(rawFd)) {
+    const env = rawFd as PackedFaceDescriptorEnvelope;
+    faceDescriptor = parseNumberArray(env.descriptor);
+    if (env.role === "teacher" || env.role === "student") {
+      role = env.role;
+    }
+    if (typeof env.photoUrl === "string" && env.photoUrl.trim()) {
+      photoUrl = env.photoUrl;
+    }
+    if (typeof env.instituteId === "string" && env.instituteId.trim()) {
+      instituteId = env.instituteId;
+    }
+    if (env.createdAt) {
+      createdAt = env.createdAt;
+    }
   }
+
+  return {
+    uid: row.uid,
+    name: row.display_name?.trim() || row.email?.split("@")[0] || "User",
+    email: (row.email || "").trim().toLowerCase(),
+    role,
+    photoUrl,
+    faceDescriptor,
+    instituteId,
+    createdAt,
+    updatedAt: row.updated_at,
+  };
 }
 
-async function raceFast<T>(promise: Promise<T>, fastMs: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("SDK_FAST_TIMEOUT")), fastMs);
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
+function packProfileFaceDescriptor(profile: {
+  faceDescriptor?: number[] | null;
+  role: UserRole;
+  photoUrl?: string | null;
+  instituteId?: string | null;
+  createdAt?: unknown;
+}): PackedFaceDescriptorEnvelope {
+  return {
+    __packedProfile: true,
+    descriptor: profile.faceDescriptor ?? null,
+    role: profile.role,
+    photoUrl: clampInlineImageDataUrl(profile.photoUrl),
+    instituteId: profile.instituteId?.trim() || null,
+    createdAt:
+      typeof profile.createdAt === "string" || typeof profile.createdAt === "number"
+        ? profile.createdAt
+        : new Date().toISOString(),
+  };
 }
 
-async function resilientGetDoc<T>(
-  collectionPath: string,
-  docId: string,
-  timeoutMessage: string,
-  explicitIdToken?: string
-): Promise<T | null> {
-  if (shouldPreferRest()) {
-    return restGetDocument<T>(collectionPath, docId, 15_000, explicitIdToken);
-  }
-
-  const db = getFirebaseDb();
-  try {
-    const snap = await raceFast(
-      getDoc(doc(db, collectionPath, docId)),
-      SDK_FAST_RACE_MS
-    );
-    if (!snap.exists()) return null;
-    return { ...(snap.data() as T), id: snap.id };
-  } catch (err) {
-    if (isNonRetryableFirestoreError(err)) throw err;
-    markPreferRest();
-    return withTimeout(
-      restGetDocument<T>(collectionPath, docId, 15_000, explicitIdToken),
-      15_000,
-      timeoutMessage
-    );
-  }
+function normalizeQuestionItem(raw: unknown, idx: number): ExamQuestion {
+  const obj = isPlainObject(raw) ? raw : {};
+  const rawOptions = Array.isArray(obj.options) ? obj.options : [];
+  const options = rawOptions.map((o) => String(o ?? "").trim());
+  const rawCorrect = Number(obj.correctOptionIndex);
+  return {
+    id: typeof obj.id === "string" && obj.id.trim() ? obj.id.trim() : `q_${idx + 1}`,
+    text: typeof obj.text === "string" ? obj.text.trim() : "",
+    options: options.length > 0 ? options : ["Option A", "Option B"],
+    correctOptionIndex:
+      Number.isInteger(rawCorrect) && rawCorrect >= 0 ? rawCorrect : 0,
+    explanation: typeof obj.explanation === "string" ? obj.explanation.trim() : "",
+  };
 }
 
-async function resilientQueryDocs<T>(
-  collectionId: string,
-  filters: RestWhereFilter[],
-  timeoutMessage: string
-): Promise<T[]> {
-  if (shouldPreferRest()) {
-    return restQueryCollection<T>(collectionId, filters, 15_000);
+function mapExamRowToExamDoc(row: ExamRow): ExamDoc {
+  let questions: ExamQuestion[] = [];
+  let meta: ExamMetaPayload = {};
+
+  if (Array.isArray(row.questions)) {
+    if (row.questions.length > 0 && isPlainObject(row.questions[0])) {
+      const firstObj = row.questions[0];
+      if (isPlainObject(firstObj._examMeta)) {
+        meta = firstObj._examMeta as ExamMetaPayload;
+      }
+    }
+    questions = row.questions.map((q, idx) => normalizeQuestionItem(q, idx));
+  } else if (isPlainObject(row.questions)) {
+    const wrapper = row.questions;
+    if (isPlainObject(wrapper._examMeta)) {
+      meta = wrapper._examMeta as ExamMetaPayload;
+    }
+    if (Array.isArray(wrapper.questions)) {
+      questions = wrapper.questions.map((q, idx) => normalizeQuestionItem(q, idx));
+    }
   }
 
-  const db = getFirebaseDb();
-  const constraints: QueryConstraint[] = filters.map((f) =>
-    where(f.field, "==", f.value)
-  );
-  const q = query(collection(db, collectionId), ...constraints);
+  const status: ExamStatus =
+    meta.status === "draft" || meta.status === "published" || meta.status === "archived"
+      ? meta.status
+      : "published";
 
-  try {
-    const snap = await raceFast(getDocs(q), SDK_FAST_RACE_MS);
-    return snap.docs.map((d) => ({ ...(d.data() as T), id: d.id }));
-  } catch (err) {
-    if (isNonRetryableFirestoreError(err)) throw err;
-    markPreferRest();
-    return withTimeout(
-      restQueryCollection<T>(collectionId, filters, 15_000),
-      15_000,
-      timeoutMessage
-    );
-  }
+  return {
+    id: row.id,
+    title: row.title || "Untitled Exam",
+    description: row.description ?? "",
+    createdBy: row.created_by ?? "",
+    createdByName: meta.createdByName ?? null,
+    durationMinutes:
+      typeof row.duration_minutes === "number" && row.duration_minutes > 0
+        ? row.duration_minutes
+        : 30,
+    passingScorePercent:
+      typeof meta.passingScorePercent === "number" ? meta.passingScorePercent : 50,
+    maxStrikes: typeof meta.maxStrikes === "number" ? meta.maxStrikes : 3,
+    gracePeriodSec:
+      typeof meta.gracePeriodSec === "number" ? meta.gracePeriodSec : 12,
+    status,
+    shuffleQuestions:
+      typeof meta.shuffleQuestions === "boolean" ? meta.shuffleQuestions : true,
+    shuffleOptions:
+      typeof meta.shuffleOptions === "boolean" ? meta.shuffleOptions : true,
+    questions,
+    createdAt: row.created_at ?? Date.now(),
+    updatedAt: row.updated_at ?? row.created_at ?? Date.now(),
+  };
 }
 
-interface ResilientWriteParams {
-  collectionPath: string;
-  docId: string;
-  mode: "set_replace" | "set_merge" | "update";
-  fields: Record<string, unknown>;
-  serverTimestampFields?: string[];
-  incrementFields?: Record<string, number>;
-  timeoutMessage: string;
+function packExamQuestionsJsonb(
+  exam: Omit<ExamDoc, "createdAt" | "updatedAt">
+): unknown {
+  const meta: ExamMetaPayload = {
+    status: exam.status ?? "published",
+    passingScorePercent: exam.passingScorePercent ?? 50,
+    maxStrikes: exam.maxStrikes ?? 3,
+    gracePeriodSec: exam.gracePeriodSec ?? 12,
+    shuffleQuestions: exam.shuffleQuestions ?? true,
+    shuffleOptions: exam.shuffleOptions ?? true,
+    createdByName: exam.createdByName?.trim() || null,
+  };
+
+  const cleanedQuestions = exam.questions.map((q, idx) => ({
+    id: q.id || `q_${idx + 1}`,
+    text: q.text.trim(),
+    options: q.options.map((o) => o.trim()),
+    correctOptionIndex: Number.isInteger(q.correctOptionIndex)
+      ? q.correctOptionIndex
+      : 0,
+    explanation: q.explanation?.trim() ?? "",
+    ...(idx === 0 ? { _examMeta: meta } : {}),
+  }));
+
+  if (cleanedQuestions.length === 0) {
+    return {
+      _examMeta: meta,
+      questions: [],
+    };
+  }
+  return cleanedQuestions;
 }
 
-async function resilientWriteDoc(params: ResilientWriteParams): Promise<void> {
-  const cleanFields = sanitizeForFirestore(params.fields);
-  const serverTsList = params.serverTimestampFields ?? [];
-  const incMap = params.incrementFields ?? {};
+function unpackAttemptAnswers(rawAnswers: unknown): {
+  answers: Record<string, number>;
+  meta: AttemptAnswersMeta;
+} {
+  const answers: Record<string, number> = {};
+  let meta: AttemptAnswersMeta = {};
 
-  const buildRestSpec = () => ({
-    fields: cleanFields,
-    ...(params.mode === "set_replace"
-      ? {}
-      : { updateMaskPaths: Object.keys(cleanFields) }),
-    serverTimestampFields: serverTsList,
-    incrementFields: incMap,
-  });
-
-  if (shouldPreferRest()) {
-    await withTimeout(
-      restCommitDocumentWrite(
-        params.collectionPath,
-        params.docId,
-        buildRestSpec(),
-        15_000
-      ),
-      16_000,
-      params.timeoutMessage
-    );
-    return;
+  if (isPlainObject(rawAnswers)) {
+    for (const [k, v] of Object.entries(rawAnswers)) {
+      if (k === "_meta" && isPlainObject(v)) {
+        meta = v as AttemptAnswersMeta;
+      } else if (typeof v === "number" && Number.isFinite(v)) {
+        answers[k] = v;
+      }
+    }
   }
 
-  const sdkPayload: Record<string, unknown> = { ...cleanFields };
-  for (const k of serverTsList) {
-    sdkPayload[k] = serverTimestamp();
-  }
-  for (const [k, delta] of Object.entries(incMap)) {
-    sdkPayload[k] = increment(delta);
-  }
-
-  const db = getFirebaseDb();
-  const ref = doc(db, params.collectionPath, params.docId);
-  const sdkOp =
-    params.mode === "update"
-      ? updateDoc(ref, sanitizeForFirestore(sdkPayload))
-      : params.mode === "set_merge"
-        ? setDoc(ref, sanitizeForFirestore(sdkPayload), { merge: true })
-        : setDoc(ref, sanitizeForFirestore(sdkPayload));
-
-  try {
-    await raceFast(sdkOp, SDK_FAST_RACE_MS);
-  } catch (err) {
-    if (isNonRetryableFirestoreError(err)) throw err;
-    markPreferRest();
-    await withTimeout(
-      restCommitDocumentWrite(
-        params.collectionPath,
-        params.docId,
-        buildRestSpec(),
-        15_000
-      ),
-      16_000,
-      params.timeoutMessage
-    );
-  }
+  return { answers, meta };
 }
 
-async function resilientDelete(
-  collectionPath: string,
-  docId: string,
-  timeoutMessage: string
-): Promise<void> {
-  if (shouldPreferRest()) {
-    await withTimeout(
-      restDeleteDocument(collectionPath, docId, 15_000),
-      16_000,
-      timeoutMessage
-    );
-    return;
+function packAttemptAnswers(
+  answers: Record<string, number>,
+  meta: AttemptAnswersMeta
+): Record<string, unknown> {
+  const cleanAnswers: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(answers)) {
+    if (k !== "_meta" && typeof v === "number" && Number.isFinite(v)) {
+      cleanAnswers[k] = v;
+    }
+  }
+  cleanAnswers._meta = sanitizeForFirestore(meta);
+  return cleanAnswers;
+}
+
+function parseTeacherCommand(
+  rawCommand: string | null,
+  updatedAt: string | null
+): {
+  warning: TeacherWarning | null;
+  forceSubmitCommand: boolean;
+  forceReason: string | null;
+} {
+  if (!rawCommand || typeof rawCommand !== "string") {
+    return { warning: null, forceSubmitCommand: false, forceReason: null };
+  }
+  const trimmed = rawCommand.trim();
+  if (!trimmed) {
+    return { warning: null, forceSubmitCommand: false, forceReason: null };
   }
 
-  const db = getFirebaseDb();
-  try {
-    await raceFast(
-      deleteDoc(doc(db, collectionPath, docId)),
-      SDK_FAST_RACE_MS
-    );
-  } catch (err) {
-    if (isNonRetryableFirestoreError(err)) throw err;
-    markPreferRest();
-    await withTimeout(
-      restDeleteDocument(collectionPath, docId, 15_000),
-      16_000,
-      timeoutMessage
-    );
+  if (trimmed.toUpperCase().startsWith("FORCE_SUBMIT")) {
+    const customReason = trimmed.slice("FORCE_SUBMIT".length).replace(/^[:\s-]+/, "").trim();
+    return {
+      warning: null,
+      forceSubmitCommand: true,
+      forceReason: customReason || "Terminated remotely by proctor in War Room.",
+    };
   }
+
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed) as {
+        type?: string;
+        message?: string;
+        reason?: string;
+        sentAt?: number;
+      };
+      if (parsed.type === "FORCE_SUBMIT") {
+        return {
+          warning: null,
+          forceSubmitCommand: true,
+          forceReason:
+            parsed.reason ||
+            parsed.message ||
+            "Terminated remotely by proctor in War Room.",
+        };
+      }
+      if (parsed.message && typeof parsed.message === "string") {
+        return {
+          warning: {
+            message: parsed.message,
+            sentAt:
+              typeof parsed.sentAt === "number"
+                ? parsed.sentAt
+                : toEpochMs(updatedAt) || Date.now(),
+          },
+          forceSubmitCommand: false,
+          forceReason: null,
+        };
+      }
+    } catch {
+      // Fall back to plain string parsing below
+    }
+  }
+
+  const cleanedMessage = trimmed.replace(/^WARN\s*:\s*/i, "").trim();
+  return {
+    warning: {
+      message: cleanedMessage || trimmed,
+      sentAt: toEpochMs(updatedAt) || Date.now(),
+    },
+    forceSubmitCommand: false,
+    forceReason: null,
+  };
 }
+
+function mapAttemptRowToExamAttempt(row: AttemptRow): ExamAttempt {
+  const { answers, meta } = unpackAttemptAnswers(row.answers);
+  const cmd = parseTeacherCommand(row.teacher_command, row.updated_at);
+
+  const rawStatus = (row.status || "in_progress") as AttemptStatus;
+  const effectiveStatus: AttemptStatus = cmd.forceSubmitCommand
+    ? "terminated"
+    : rawStatus;
+
+  const totalStrikes = typeof row.strikes === "number" ? row.strikes : 0;
+  const identityStrikes =
+    typeof row.identity_strikes === "number" ? row.identity_strikes : 0;
+  const numericScore =
+    typeof row.score === "number"
+      ? row.score
+      : typeof row.score === "string" && row.score.trim() !== ""
+        ? Number(row.score)
+        : 0;
+
+  const terminationReason =
+    row.termination_reason || cmd.forceReason || null;
+
+  const defaultProctoringStatus: ProctoringLiveState = isAttemptTerminated(
+    effectiveStatus
+  )
+    ? "violation"
+    : cmd.warning
+      ? "warning"
+      : meta.proctoringStatus ?? "safe";
+
+  return {
+    id: row.id,
+    examId: row.exam_id,
+    examTitle: meta.examTitle,
+    studentId: row.student_uid,
+    studentName: row.student_name ?? "Student",
+    studentEmail: row.student_email ?? "",
+    studentPhotoUrl: meta.studentPhotoUrl ?? null,
+    status: effectiveStatus,
+    answers,
+    score: Number.isFinite(numericScore) ? numericScore : 0,
+    correctCount: meta.correctCount ?? 0,
+    totalQuestions: meta.totalQuestions ?? 0,
+    passed: meta.passed ?? false,
+    strikeCount: totalStrikes,
+    strikes: totalStrikes,
+    faceStrikes: meta.faceStrikes ?? 0,
+    audioStrikes: meta.audioStrikes ?? 0,
+    deviceStrikes: meta.deviceStrikes ?? 0,
+    locationStrikes: meta.locationStrikes ?? 0,
+    identityStrikes,
+    baselineLocation: meta.baselineLocation ?? null,
+    currentQuestionIndex: meta.currentQuestionIndex ?? 0,
+    markedForReview: meta.markedForReview ?? [],
+    questionOrder: meta.questionOrder,
+    optionOrders: meta.optionOrders,
+    proctoringStatus: defaultProctoringStatus,
+    liveFrameDataUrl: meta.liveFrameDataUrl ?? null,
+    liveFrameUpdatedAt: meta.liveFrameUpdatedAt ?? null,
+    lastHeartbeatAt: row.updated_at ?? row.started_at ?? Date.now(),
+    teacherWarning: cmd.warning,
+    terminatedReason: terminationReason ?? undefined,
+    terminationReason,
+    violationLog: meta.violationLog ?? [],
+    startedAt: row.started_at ?? Date.now(),
+    submittedAt: row.submitted_at ?? null,
+  };
+}
+
+function inferSeverityFromType(
+  type: ViolationType,
+  rawMessage: string | null
+): { severity: ViolationSeverity; cleanMessage: string } {
+  const msg = (rawMessage ?? "").trim();
+  const match = msg.match(/^\[(low|medium|high|critical)\]\s*(.*)$/i);
+  if (match) {
+    return {
+      severity: match[1].toLowerCase() as ViolationSeverity,
+      cleanMessage: match[2] || msg,
+    };
+  }
+
+  if (
+    type === "multiple_faces" ||
+    type === "identity_mismatch" ||
+    type === "face_mismatch" ||
+    type === "phone_detected" ||
+    type === "device_detected"
+  ) {
+    return { severity: "critical", cleanMessage: msg };
+  }
+  if (
+    type === "no_face" ||
+    type === "book_detected" ||
+    type === "tab_switch" ||
+    type === "fullscreen_exit" ||
+    type === "location_changed"
+  ) {
+    return { severity: "high", cleanMessage: msg };
+  }
+  return { severity: "medium", cleanMessage: msg };
+}
+
+function mapViolationRowToViolationDoc(row: ViolationRow): ViolationDoc {
+  const vType = (row.type || "look_away") as ViolationType;
+  const { severity, cleanMessage } = inferSeverityFromType(vType, row.message);
+
+  return {
+    id: row.id,
+    attemptId: row.attempt_id,
+    examId: row.exam_id ?? "",
+    studentId: row.student_uid ?? "",
+    studentName: row.student_name ?? "Student",
+    type: vType,
+    severity,
+    description: cleanMessage,
+    snapshotUrl: row.snapshot_url ?? null,
+    timestamp: row.created_at ?? Date.now(),
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* User Profile Operations (public.student_profiles)                          */
+/* -------------------------------------------------------------------------- */
 
 export async function getUserProfile(
   uid: string,
-  explicitIdToken?: string
+  _explicitIdToken?: string
 ): Promise<UserProfile | null> {
-  const activeDbId = getConfiguredDatabaseId();
+  void _explicitIdToken;
   try {
-    return await resilientGetDoc<UserProfile>(
-      "users",
-      uid,
-      `Loading user profile from Firestore database "${activeDbId}" timed out.`,
-      explicitIdToken
-    );
+    const { data, error } = await supabase
+      .from("student_profiles")
+      .select("uid, email, display_name, face_descriptor, updated_at")
+      .eq("uid", uid)
+      .maybeSingle();
+
+    if (error) {
+      throw error;
+    }
+    if (!data) return null;
+    return mapStudentProfileRowToUserProfile(data as StudentProfileRow);
   } catch (err) {
-    throw formatFirestoreError(err, "loading user profile");
+    throw formatSupabaseError(err, "loading user profile");
   }
 }
 
 export async function saveUserProfile(
   profile: Omit<UserProfile, "createdAt" | "updatedAt">
 ): Promise<void> {
-  const activeDbId = getConfiguredDatabaseId();
-  const trimmedInstituteId = profile.instituteId?.trim();
-  const safeFields = sanitizeForFirestore({
+  const nowIso = new Date().toISOString();
+  const payload = {
     uid: profile.uid,
-    name: profile.name.trim(),
     email: profile.email.trim().toLowerCase(),
-    role: profile.role,
-    photoUrl: clampInlineImageDataUrl(profile.photoUrl),
-    faceDescriptor: profile.faceDescriptor ?? null,
-    instituteId: trimmedInstituteId ? trimmedInstituteId : null,
-  });
+    display_name: profile.name.trim(),
+    face_descriptor: packProfileFaceDescriptor({
+      faceDescriptor: profile.faceDescriptor ?? null,
+      role: profile.role,
+      photoUrl: profile.photoUrl,
+      instituteId: profile.instituteId,
+      createdAt: nowIso,
+    }),
+    updated_at: nowIso,
+  };
 
   try {
-    await resilientWriteDoc({
-      collectionPath: "users",
-      docId: profile.uid,
-      mode: "set_merge",
-      fields: safeFields,
-      serverTimestampFields: ["createdAt", "updatedAt"],
-      timeoutMessage: `Saving user profile to Firestore database "${activeDbId}" timed out. Verify database setup and security rules.`,
-    });
+    const { error } = await supabase
+      .from("student_profiles")
+      .upsert(payload, { onConflict: "uid" });
+
+    if (error) {
+      throw error;
+    }
   } catch (err) {
-    throw formatFirestoreError(err, "saving user profile");
+    throw formatSupabaseError(err, "saving user profile");
   }
 }
 
@@ -449,164 +665,101 @@ export async function updateUserFaceProfile(
 ): Promise<string> {
   const inlinePhotoUrl = clampInlineImageDataUrl(photoDataUrl) ?? "";
   try {
-    await resilientWriteDoc({
-      collectionPath: "users",
-      docId: uid,
-      mode: "update",
-      fields: {
-        photoUrl: inlinePhotoUrl || null,
+    const existing = await getUserProfile(uid);
+    const nowIso = new Date().toISOString();
+
+    const payload = {
+      uid,
+      email: existing?.email ?? "",
+      display_name: existing?.name ?? "Student",
+      face_descriptor: packProfileFaceDescriptor({
         faceDescriptor,
-      },
-      serverTimestampFields: ["updatedAt"],
-      timeoutMessage: "Updating face profile in Firestore timed out.",
-    });
+        role: existing?.role ?? "student",
+        photoUrl: inlinePhotoUrl || existing?.photoUrl || null,
+        instituteId: existing?.instituteId ?? null,
+        createdAt: existing?.createdAt ?? nowIso,
+      }),
+      updated_at: nowIso,
+    };
+
+    const { error } = await supabase
+      .from("student_profiles")
+      .upsert(payload, { onConflict: "uid" });
+
+    if (error) {
+      throw error;
+    }
     return inlinePhotoUrl;
   } catch (err) {
-    throw formatFirestoreError(err, "updating face enrollment");
+    throw formatSupabaseError(err, "updating face enrollment");
   }
 }
+
+/* -------------------------------------------------------------------------- */
+/* Exam Operations (public.exams)                                             */
+/* -------------------------------------------------------------------------- */
 
 export async function createOrUpdateExam(
   exam: Omit<ExamDoc, "createdAt" | "updatedAt">,
   isNew: boolean
 ): Promise<string> {
-  const activeDbId = getConfiguredDatabaseId();
   const id = exam.id || generateId("exam");
-  const normalized = sanitizeForFirestore({
-    ...exam,
+  const nowIso = new Date().toISOString();
+
+  const rowPayload: Record<string, unknown> = {
     id,
     title: exam.title.trim(),
     description: exam.description?.trim() ?? "",
-    createdByName: exam.createdByName?.trim() ?? "",
-    questions: exam.questions.map((q) => ({
-      id: q.id,
-      text: q.text.trim(),
-      options: q.options.map((o) => o.trim()),
-      correctOptionIndex: Number.isInteger(q.correctOptionIndex)
-        ? q.correctOptionIndex
-        : 0,
-      explanation: q.explanation?.trim() ?? "",
-    })),
-  });
+    duration_minutes: Math.max(1, Math.round(exam.durationMinutes || 30)),
+    questions: packExamQuestionsJsonb(exam),
+    created_by: exam.createdBy,
+    updated_at: nowIso,
+    ...(isNew ? { created_at: nowIso } : {}),
+  };
 
   try {
-    await resilientWriteDoc({
-      collectionPath: "exams",
-      docId: id,
-      mode: "set_merge",
-      fields: normalized,
-      serverTimestampFields: isNew ? ["createdAt", "updatedAt"] : ["updatedAt"],
-      timeoutMessage: `Saving exam to Firestore database "${activeDbId}" timed out. Check database setup and security rules.`,
-    });
+    const { error } = await supabase
+      .from("exams")
+      .upsert(rowPayload, { onConflict: "id" });
+
+    if (error) {
+      throw error;
+    }
     return id;
   } catch (err) {
-    throw formatFirestoreError(err, "saving exam");
+    throw formatSupabaseError(err, "saving exam");
   }
 }
 
 export async function deleteExam(examId: string): Promise<void> {
   try {
-    await resilientDelete("exams", examId, "Deleting exam timed out.");
+    const { error } = await supabase.from("exams").delete().eq("id", examId);
+    if (error) {
+      throw error;
+    }
   } catch (err) {
-    throw formatFirestoreError(err, "deleting exam");
+    throw formatSupabaseError(err, "deleting exam");
   }
 }
 
 export async function getExamById(examId: string): Promise<ExamDoc | null> {
   try {
-    return await resilientGetDoc<ExamDoc>(
-      "exams",
-      examId,
-      "Loading exam from Firestore timed out."
-    );
+    const { data, error } = await supabase
+      .from("exams")
+      .select(
+        "id, title, description, duration_minutes, questions, created_by, created_at, updated_at"
+      )
+      .eq("id", examId)
+      .maybeSingle();
+
+    if (error) {
+      throw error;
+    }
+    if (!data) return null;
+    return mapExamRowToExamDoc(data as ExamRow);
   } catch (err) {
-    throw formatFirestoreError(err, "loading exam");
+    throw formatSupabaseError(err, "loading exam");
   }
-}
-
-function subscribeCollectionResilient<T>(params: {
-  collectionId: string;
-  filters: RestWhereFilter[];
-  sortItems: (items: T[]) => T[];
-  onData: (items: T[]) => void;
-  onError?: (err: Error) => void;
-}): Unsubscribe {
-  const db = getFirebaseDb();
-  const q = query(
-    collection(db, params.collectionId),
-    ...params.filters.map((f) => where(f.field, "==", f.value))
-  );
-
-  let unsubscribed = false;
-  let sdkEmitted = false;
-  let pollTimer: ReturnType<typeof setInterval> | null = null;
-
-  const fetchViaRest = async () => {
-    if (unsubscribed || sdkEmitted) return;
-    try {
-      const items = await restQueryCollection<T>(
-        params.collectionId,
-        params.filters,
-        12_000
-      );
-      if (unsubscribed || sdkEmitted) return;
-      params.onData(params.sortItems(items));
-    } catch (err) {
-      if (!unsubscribed && !sdkEmitted) {
-        params.onError?.(
-          err instanceof Error ? err : new Error(String(err))
-        );
-      }
-    }
-  };
-
-  const fallbackDelay = shouldPreferRest() ? 50 : SNAPSHOT_FALLBACK_DELAY_MS;
-  const seedTimer = setTimeout(() => {
-    if (unsubscribed || sdkEmitted) return;
-    void fetchViaRest();
-    if (!pollTimer) {
-      pollTimer = setInterval(() => {
-        if (!unsubscribed && !sdkEmitted) {
-          void fetchViaRest();
-        }
-      }, SNAPSHOT_POLL_INTERVAL_MS);
-    }
-  }, fallbackDelay);
-
-  const sdkUnsub = onSnapshot(
-    q,
-    (snapshot) => {
-      if (snapshot.metadata.fromCache) return;
-      sdkEmitted = true;
-      clearTimeout(seedTimer);
-      if (pollTimer) {
-        clearInterval(pollTimer);
-        pollTimer = null;
-      }
-      const items = snapshot.docs.map((d) => ({
-        ...(d.data() as T),
-        id: d.id,
-      }));
-      params.onData(params.sortItems(items));
-    },
-    (error) => {
-      if (!sdkEmitted) {
-        void fetchViaRest();
-      } else {
-        params.onError?.(error);
-      }
-    }
-  );
-
-  return () => {
-    unsubscribed = true;
-    clearTimeout(seedTimer);
-    if (pollTimer) {
-      clearInterval(pollTimer);
-      pollTimer = null;
-    }
-    sdkUnsub();
-  };
 }
 
 export function subscribeTeacherExams(
@@ -614,35 +767,119 @@ export function subscribeTeacherExams(
   onData: (exams: ExamDoc[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  return subscribeCollectionResilient<ExamDoc>({
-    collectionId: "exams",
-    filters: [{ field: "createdBy", value: teacherUid }],
-    sortItems: (items) =>
-      items.sort((a, b) => toEpochMs(b.createdAt) - toEpochMs(a.createdAt)),
-    onData,
-    onError,
-  });
+  let active = true;
+
+  const fetchExams = async () => {
+    if (!active) return;
+    const { data, error } = await supabase
+      .from("exams")
+      .select(
+        "id, title, description, duration_minutes, questions, created_by, created_at, updated_at"
+      )
+      .eq("created_by", teacherUid)
+      .order("created_at", { ascending: false });
+
+    if (!active) return;
+    if (error) {
+      onError?.(formatSupabaseError(error, "loading teacher exams"));
+      return;
+    }
+    const mapped = ((data ?? []) as ExamRow[])
+      .map(mapExamRowToExamDoc)
+      .sort((a, b) => toEpochMs(b.createdAt) - toEpochMs(a.createdAt));
+    onData(mapped);
+  };
+
+  void fetchExams();
+
+  const channel = supabase
+    .channel(`teacher-exams-${teacherUid}-${generateId("ch")}`)
+    .on(
+      "postgres_changes",
+      {
+        event: "*",
+        schema: "public",
+        table: "exams",
+        filter: `created_by=eq.${teacherUid}`,
+      },
+      () => {
+        void fetchExams();
+      }
+    )
+    .subscribe();
+
+  return () => {
+    active = false;
+    void supabase.removeChannel(channel);
+  };
 }
 
 export function subscribePublishedExams(
   onData: (exams: ExamDoc[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  return subscribeCollectionResilient<ExamDoc>({
-    collectionId: "exams",
-    filters: [{ field: "status", value: "published" }],
-    sortItems: (items) =>
-      items.sort((a, b) => toEpochMs(b.createdAt) - toEpochMs(a.createdAt)),
-    onData,
-    onError,
-  });
+  let active = true;
+
+  const fetchPublished = async () => {
+    if (!active) return;
+    const { data, error } = await supabase
+      .from("exams")
+      .select(
+        "id, title, description, duration_minutes, questions, created_by, created_at, updated_at"
+      )
+      .order("created_at", { ascending: false });
+
+    if (!active) return;
+    if (error) {
+      onError?.(formatSupabaseError(error, "loading published exams"));
+      return;
+    }
+
+    const mapped = ((data ?? []) as ExamRow[])
+      .map(mapExamRowToExamDoc)
+      .filter((exam) => exam.status === "published")
+      .sort((a, b) => toEpochMs(b.createdAt) - toEpochMs(a.createdAt));
+
+    onData(mapped);
+  };
+
+  void fetchPublished();
+
+  const channel = supabase
+    .channel(`published-exams-${generateId("ch")}`)
+    .on(
+      "postgres_changes",
+      {
+        event: "*",
+        schema: "public",
+        table: "exams",
+      },
+      () => {
+        void fetchPublished();
+      }
+    )
+    .subscribe();
+
+  return () => {
+    active = false;
+    void supabase.removeChannel(channel);
+  };
 }
+
+/* -------------------------------------------------------------------------- */
+/* Attempt & Grading Operations (public.attempts)                             */
+/* -------------------------------------------------------------------------- */
 
 export function gradeAttempt(
   questions: ExamQuestion[],
   answers: Record<string, number>,
   passingScorePercent: number
-): { score: number; correctCount: number; totalQuestions: number; passed: boolean } {
+): {
+  score: number;
+  correctCount: number;
+  totalQuestions: number;
+  passed: boolean;
+} {
   const totalQuestions = questions.length;
   if (totalQuestions === 0) {
     return { score: 0, correctCount: 0, totalQuestions: 0, passed: false };
@@ -662,6 +899,19 @@ export function gradeAttempt(
   };
 }
 
+async function getAttemptRowById(attemptId: string): Promise<AttemptRow | null> {
+  const { data, error } = await supabase
+    .from("attempts")
+    .select("*")
+    .eq("id", attemptId)
+    .maybeSingle();
+
+  if (error) {
+    throw error;
+  }
+  return (data as AttemptRow | null) ?? null;
+}
+
 export async function startOrResumeAttempt(params: {
   exam: ExamDoc;
   student: UserProfile;
@@ -671,35 +921,37 @@ export async function startOrResumeAttempt(params: {
   const { exam, student, baselineLocation = null, forceNew = false } = params;
 
   try {
-    const existingList = await resilientQueryDocs<ExamAttempt>(
-      "attempts",
-      [
-        { field: "studentId", value: student.uid },
-        { field: "examId", value: exam.id },
-      ],
-      "Checking existing exam attempts timed out."
+    const { data: existingRows, error: queryErr } = await supabase
+      .from("attempts")
+      .select("*")
+      .eq("student_uid", student.uid)
+      .eq("exam_id", exam.id)
+      .order("started_at", { ascending: false });
+
+    if (queryErr) {
+      throw queryErr;
+    }
+
+    const existingList = ((existingRows ?? []) as AttemptRow[]).map(
+      mapAttemptRowToExamAttempt
     );
     const existingInProgressList = existingList.filter(
       (a) => a.status === "in_progress"
     );
 
     if (forceNew && existingInProgressList.length > 0) {
-      // Close any lingering in_progress attempt before starting a fresh retake attempt
+      const nowIso = new Date().toISOString();
       await Promise.all(
         existingInProgressList.map((oldAttempt) =>
-          resilientWriteDoc({
-            collectionPath: "attempts",
-            docId: oldAttempt.id,
-            mode: "update",
-            fields: sanitizeForFirestore({
+          supabase
+            .from("attempts")
+            .update({
               status: "terminated",
-              proctoringStatus: "violation",
-              terminatedReason: "Superseded by a new Retake Exam session.",
-              terminationReason: "Superseded by a new Retake Exam session.",
-            }),
-            serverTimestampFields: ["submittedAt"],
-            timeoutMessage: "Closing previous attempt timed out.",
-          }).catch(() => {})
+              termination_reason: "Superseded by a new Retake Exam session.",
+              submitted_at: nowIso,
+              updated_at: nowIso,
+            })
+            .eq("id", oldAttempt.id)
         )
       );
     } else if (!forceNew && existingInProgressList.length > 0) {
@@ -708,13 +960,10 @@ export async function startOrResumeAttempt(params: {
       )[0];
       if (existingInProgress) {
         if (baselineLocation && !existingInProgress.baselineLocation) {
-          void resilientWriteDoc({
-            collectionPath: "attempts",
-            docId: existingInProgress.id,
-            mode: "update",
-            fields: { baselineLocation },
-            timeoutMessage: "Updating baseline location timed out.",
-          }).catch(() => {});
+          void saveAttemptBaselineLocation(
+            existingInProgress.id,
+            baselineLocation
+          ).catch(() => {});
           return { ...existingInProgress, baselineLocation };
         }
         return existingInProgress;
@@ -733,53 +982,59 @@ export async function startOrResumeAttempt(params: {
     }
 
     const attemptId = generateId("att");
-    const newAttempt: ExamAttempt = sanitizeForFirestore({
-      id: attemptId,
-      examId: exam.id,
+    const nowIso = new Date().toISOString();
+    const studentPhotoUrl = clampInlineImageDataUrl(student.photoUrl);
+
+    const meta: AttemptAnswersMeta = {
       examTitle: exam.title,
-      studentId: student.uid,
-      studentName: student.name,
-      studentEmail: student.email,
-      studentPhotoUrl: clampInlineImageDataUrl(student.photoUrl),
-      status: "in_progress",
-      answers: {},
-      score: 0,
+      studentPhotoUrl,
       correctCount: 0,
       totalQuestions: exam.questions.length,
       passed: false,
-      strikeCount: 0,
-      strikes: 0,
       faceStrikes: 0,
       audioStrikes: 0,
       deviceStrikes: 0,
       locationStrikes: 0,
-      identityStrikes: 0,
-      violationLog: [],
-      terminatedReason: undefined,
-      terminationReason: null,
       baselineLocation,
       currentQuestionIndex: 0,
       markedForReview: [],
       questionOrder,
       optionOrders,
       proctoringStatus: "safe",
-      teacherWarning: null,
-      startedAt: Date.now(),
-      submittedAt: null,
-    });
+      liveFrameDataUrl: null,
+      liveFrameUpdatedAt: null,
+      violationLog: [],
+    };
 
-    await resilientWriteDoc({
-      collectionPath: "attempts",
-      docId: attemptId,
-      mode: "set_replace",
-      fields: newAttempt as unknown as Record<string, unknown>,
-      serverTimestampFields: ["startedAt", "lastHeartbeatAt"],
-      timeoutMessage: "Starting exam attempt timed out.",
-    });
+    const insertRow = {
+      id: attemptId,
+      exam_id: exam.id,
+      student_uid: student.uid,
+      student_name: student.name,
+      student_email: student.email,
+      status: "in_progress",
+      strikes: 0,
+      identity_strikes: 0,
+      answers: packAttemptAnswers({}, meta),
+      score: 0,
+      termination_reason: null,
+      teacher_command: null,
+      started_at: nowIso,
+      submitted_at: null,
+      updated_at: nowIso,
+    };
 
-    return newAttempt;
+    const { error: insertErr } = await supabase
+      .from("attempts")
+      .insert(insertRow);
+
+    if (insertErr) {
+      throw insertErr;
+    }
+
+    return mapAttemptRowToExamAttempt(insertRow);
   } catch (err) {
-    throw formatFirestoreError(err, "starting exam attempt");
+    throw formatSupabaseError(err, "starting exam attempt");
   }
 }
 
@@ -795,16 +1050,47 @@ export async function syncAttemptProgress(
   }
 ): Promise<void> {
   try {
-    await resilientWriteDoc({
-      collectionPath: "attempts",
-      docId: attemptId,
-      mode: "update",
-      fields: updates as Record<string, unknown>,
-      serverTimestampFields: ["lastHeartbeatAt"],
-      timeoutMessage: "Syncing exam progress timed out.",
-    });
+    const existingRow = await getAttemptRowById(attemptId);
+    if (!existingRow) return;
+
+    const { answers: existingAnswers, meta: existingMeta } =
+      unpackAttemptAnswers(existingRow.answers);
+
+    const mergedAnswers = updates.answers ?? existingAnswers;
+    const mergedMeta: AttemptAnswersMeta = {
+      ...existingMeta,
+      ...(typeof updates.currentQuestionIndex === "number"
+        ? { currentQuestionIndex: updates.currentQuestionIndex }
+        : {}),
+      ...(updates.markedForReview !== undefined
+        ? { markedForReview: updates.markedForReview }
+        : {}),
+      ...(updates.proctoringStatus !== undefined
+        ? { proctoringStatus: updates.proctoringStatus }
+        : {}),
+      ...(updates.liveFrameDataUrl !== undefined
+        ? {
+            liveFrameDataUrl: clampInlineImageDataUrl(updates.liveFrameDataUrl),
+          }
+        : {}),
+      ...(updates.liveFrameUpdatedAt !== undefined
+        ? { liveFrameUpdatedAt: updates.liveFrameUpdatedAt }
+        : {}),
+    };
+
+    const { error } = await supabase
+      .from("attempts")
+      .update({
+        answers: packAttemptAnswers(mergedAnswers, mergedMeta),
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", attemptId);
+
+    if (error) {
+      throw error;
+    }
   } catch (err) {
-    throw formatFirestoreError(err, "syncing attempt progress");
+    throw formatSupabaseError(err, "syncing attempt progress");
   }
 }
 
@@ -824,7 +1110,12 @@ export async function finalizeAttempt(params: {
   locationStrikes?: number;
   identityStrikes?: number;
   violationLog?: ViolationLogEntry[];
-}): Promise<{ score: number; correctCount: number; totalQuestions: number; passed: boolean }> {
+}): Promise<{
+  score: number;
+  correctCount: number;
+  totalQuestions: number;
+  passed: boolean;
+}> {
   const graded = gradeAttempt(
     params.exam.questions,
     params.answers,
@@ -832,52 +1123,62 @@ export async function finalizeAttempt(params: {
   );
 
   try {
-    await resilientWriteDoc({
-      collectionPath: "attempts",
-      docId: params.attemptId,
-      mode: "update",
-      fields: {
-        answers: params.answers,
-        status: params.status,
-        score: graded.score,
-        correctCount: graded.correctCount,
-        totalQuestions: graded.totalQuestions,
-        passed: graded.passed,
-        proctoringStatus: isAttemptTerminated(params.status)
-          ? "violation"
-          : "safe",
-        liveFrameDataUrl: null,
-        terminatedReason: params.terminatedReason ?? null,
-        terminationReason: params.terminatedReason ?? null,
-        ...(typeof params.strikes === "number"
-          ? {
-              strikeCount: params.strikes,
-              strikes: params.strikes,
-            }
-          : {}),
-        ...(typeof params.faceStrikes === "number"
-          ? { faceStrikes: params.faceStrikes }
-          : {}),
-        ...(typeof params.audioStrikes === "number"
-          ? { audioStrikes: params.audioStrikes }
-          : {}),
-        ...(typeof params.deviceStrikes === "number"
-          ? { deviceStrikes: params.deviceStrikes }
-          : {}),
-        ...(typeof params.locationStrikes === "number"
-          ? { locationStrikes: params.locationStrikes }
-          : {}),
-        ...(typeof params.identityStrikes === "number"
-          ? { identityStrikes: params.identityStrikes }
-          : {}),
-        ...(params.violationLog ? { violationLog: params.violationLog } : {}),
-      },
-      serverTimestampFields: ["submittedAt", "lastHeartbeatAt"],
-      timeoutMessage: "Submitting exam attempt timed out.",
-    });
+    const existingRow = await getAttemptRowById(params.attemptId);
+    const { meta: existingMeta } = unpackAttemptAnswers(existingRow?.answers);
+    const nowIso = new Date().toISOString();
+
+    const updatedMeta: AttemptAnswersMeta = {
+      ...existingMeta,
+      examTitle: params.exam.title,
+      correctCount: graded.correctCount,
+      totalQuestions: graded.totalQuestions,
+      passed: graded.passed,
+      proctoringStatus: isAttemptTerminated(params.status)
+        ? "violation"
+        : "safe",
+      liveFrameDataUrl: null,
+      ...(typeof params.faceStrikes === "number"
+        ? { faceStrikes: params.faceStrikes }
+        : {}),
+      ...(typeof params.audioStrikes === "number"
+        ? { audioStrikes: params.audioStrikes }
+        : {}),
+      ...(typeof params.deviceStrikes === "number"
+        ? { deviceStrikes: params.deviceStrikes }
+        : {}),
+      ...(typeof params.locationStrikes === "number"
+        ? { locationStrikes: params.locationStrikes }
+        : {}),
+      ...(params.violationLog ? { violationLog: params.violationLog } : {}),
+    };
+
+    const updatePayload: Record<string, unknown> = {
+      answers: packAttemptAnswers(params.answers, updatedMeta),
+      status: params.status,
+      score: graded.score,
+      termination_reason: params.terminatedReason ?? null,
+      submitted_at: nowIso,
+      updated_at: nowIso,
+      ...(typeof params.strikes === "number"
+        ? { strikes: params.strikes }
+        : {}),
+      ...(typeof params.identityStrikes === "number"
+        ? { identity_strikes: params.identityStrikes }
+        : {}),
+    };
+
+    const { error } = await supabase
+      .from("attempts")
+      .update(updatePayload)
+      .eq("id", params.attemptId);
+
+    if (error) {
+      throw error;
+    }
+
     return graded;
   } catch (err) {
-    throw formatFirestoreError(err, "submitting exam attempt");
+    throw formatSupabaseError(err, "submitting exam attempt");
   }
 }
 
@@ -886,35 +1187,43 @@ export async function sendTeacherWarning(
   message: string
 ): Promise<void> {
   try {
-    await resilientWriteDoc({
-      collectionPath: "attempts",
-      docId: attemptId,
-      mode: "update",
-      fields: {
-        teacherWarning: {
-          message,
-          sentAt: Date.now(),
-        },
-        proctoringStatus: "warning",
-      },
-      timeoutMessage: "Sending proctor warning timed out.",
+    const commandPayload = JSON.stringify({
+      type: "WARN",
+      message: message.trim(),
+      sentAt: Date.now(),
     });
+
+    const { error } = await supabase
+      .from("attempts")
+      .update({
+        teacher_command: commandPayload,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", attemptId);
+
+    if (error) {
+      throw error;
+    }
   } catch (err) {
-    throw formatFirestoreError(err, "sending teacher warning");
+    throw formatSupabaseError(err, "sending teacher warning");
   }
 }
 
 export async function dismissTeacherWarning(attemptId: string): Promise<void> {
   try {
-    await resilientWriteDoc({
-      collectionPath: "attempts",
-      docId: attemptId,
-      mode: "update",
-      fields: { teacherWarning: null },
-      timeoutMessage: "Dismissing warning timed out.",
-    });
+    const { error } = await supabase
+      .from("attempts")
+      .update({
+        teacher_command: null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", attemptId);
+
+    if (error) {
+      throw error;
+    }
   } catch (err) {
-    throw formatFirestoreError(err, "dismissing warning");
+    throw formatSupabaseError(err, "dismissing warning");
   }
 }
 
@@ -937,26 +1246,49 @@ export async function forceTerminateAttempt(
       };
 
   try {
-    await resilientWriteDoc({
-      collectionPath: "attempts",
-      docId: attempt.id,
-      mode: "update",
-      fields: {
+    const existingRow = await getAttemptRowById(attempt.id);
+    const { answers: existingAnswers, meta: existingMeta } =
+      unpackAttemptAnswers(existingRow?.answers);
+    const nowIso = new Date().toISOString();
+
+    const updatedMeta: AttemptAnswersMeta = {
+      ...existingMeta,
+      correctCount: graded.correctCount,
+      totalQuestions: graded.totalQuestions,
+      passed: graded.passed,
+      proctoringStatus: "violation",
+      liveFrameDataUrl: null,
+    };
+
+    const { error } = await supabase
+      .from("attempts")
+      .update({
         status: "terminated",
         score: graded.score,
-        correctCount: graded.correctCount,
-        totalQuestions: graded.totalQuestions,
-        passed: graded.passed,
-        proctoringStatus: "violation",
-        terminatedReason: reason,
-      },
-      serverTimestampFields: ["submittedAt"],
-      timeoutMessage: "Force-terminating exam timed out.",
-    });
+        termination_reason: reason,
+        teacher_command: "FORCE_SUBMIT",
+        answers: packAttemptAnswers(
+          Object.keys(existingAnswers).length > 0
+            ? existingAnswers
+            : (attempt.answers ?? {}),
+          updatedMeta
+        ),
+        submitted_at: nowIso,
+        updated_at: nowIso,
+      })
+      .eq("id", attempt.id);
+
+    if (error) {
+      throw error;
+    }
   } catch (err) {
-    throw formatFirestoreError(err, "terminating attempt");
+    throw formatSupabaseError(err, "terminating attempt");
   }
 }
+
+/* -------------------------------------------------------------------------- */
+/* Proctoring Violations (public.violations + public.attempts strike update)  */
+/* -------------------------------------------------------------------------- */
 
 export async function recordViolation(params: {
   attemptId: string;
@@ -972,117 +1304,206 @@ export async function recordViolation(params: {
 }): Promise<{ violationId: string; snapshotUrl: string | null }> {
   const violationId = generateId("vio");
   const snapshotUrl = clampInlineImageDataUrl(params.snapshotDataUrl);
+  const nowIso = new Date().toISOString();
 
   try {
-    await resilientWriteDoc({
-      collectionPath: "violations",
-      docId: violationId,
-      mode: "set_replace",
-      fields: {
-        id: violationId,
-        attemptId: params.attemptId,
-        examId: params.examId,
-        studentId: params.studentId,
-        studentName: params.studentName ?? "Student",
-        type: params.type,
-        severity: params.severity,
-        description: params.description,
-        snapshotUrl,
-      },
-      serverTimestampFields: ["timestamp"],
-      timeoutMessage: "Recording violation timed out.",
+    const { error: vioErr } = await supabase.from("violations").insert({
+      id: violationId,
+      attempt_id: params.attemptId,
+      exam_id: params.examId,
+      student_uid: params.studentId,
+      student_name: params.studentName ?? "Student",
+      type: params.type,
+      message: params.description,
+      snapshot_url: snapshotUrl,
+      created_at: nowIso,
     });
 
-    await resilientWriteDoc({
-      collectionPath: "attempts",
-      docId: params.attemptId,
-      mode: "update",
-      fields: {
-        ...(params.extraAttemptFields ?? {}),
-        proctoringStatus:
-          params.severity === "high" || params.severity === "critical"
-            ? "violation"
-            : "warning",
-      },
-      serverTimestampFields: ["lastHeartbeatAt"],
-      incrementFields: params.incrementStrike !== false ? { strikeCount: 1 } : {},
-      timeoutMessage: "Updating strike count timed out.",
-    });
+    if (vioErr) {
+      throw vioErr;
+    }
+
+    const existingRow = await getAttemptRowById(params.attemptId);
+    const currentStrikes =
+      typeof existingRow?.strikes === "number" ? existingRow.strikes : 0;
+    const currentIdentityStrikes =
+      typeof existingRow?.identity_strikes === "number"
+        ? existingRow.identity_strikes
+        : 0;
+
+    const extra = params.extraAttemptFields ?? {};
+    const nextStrikes =
+      typeof extra.strikes === "number"
+        ? extra.strikes
+        : typeof extra.strikeCount === "number"
+          ? extra.strikeCount
+          : params.incrementStrike !== false
+            ? currentStrikes + 1
+            : currentStrikes;
+
+    const nextIdentityStrikes =
+      typeof extra.identityStrikes === "number"
+        ? extra.identityStrikes
+        : currentIdentityStrikes;
+
+    const { answers: existingAnswers, meta: existingMeta } =
+      unpackAttemptAnswers(existingRow?.answers);
+
+    const updatedMeta: AttemptAnswersMeta = {
+      ...existingMeta,
+      proctoringStatus:
+        params.severity === "high" || params.severity === "critical"
+          ? "violation"
+          : "warning",
+      ...(typeof extra.faceStrikes === "number"
+        ? { faceStrikes: extra.faceStrikes }
+        : {}),
+      ...(typeof extra.audioStrikes === "number"
+        ? { audioStrikes: extra.audioStrikes }
+        : {}),
+      ...(typeof extra.deviceStrikes === "number"
+        ? { deviceStrikes: extra.deviceStrikes }
+        : {}),
+      ...(typeof extra.locationStrikes === "number"
+        ? { locationStrikes: extra.locationStrikes }
+        : {}),
+      ...(Array.isArray(extra.violationLog)
+        ? { violationLog: extra.violationLog as ViolationLogEntry[] }
+        : {}),
+    };
+
+    const { error: attErr } = await supabase
+      .from("attempts")
+      .update({
+        strikes: nextStrikes,
+        identity_strikes: nextIdentityStrikes,
+        answers: packAttemptAnswers(existingAnswers, updatedMeta),
+        updated_at: nowIso,
+      })
+      .eq("id", params.attemptId);
+
+    if (attErr) {
+      throw attErr;
+    }
 
     return { violationId, snapshotUrl };
   } catch (err) {
-    throw formatFirestoreError(err, "recording proctoring violation");
+    throw formatSupabaseError(err, "recording proctoring violation");
   }
 }
+
+export async function saveAttemptBaselineLocation(
+  attemptId: string,
+  baselineLocation: BaselineLocation
+): Promise<void> {
+  try {
+    const existingRow = await getAttemptRowById(attemptId);
+    if (!existingRow) return;
+
+    const { answers, meta } = unpackAttemptAnswers(existingRow.answers);
+    const updatedMeta: AttemptAnswersMeta = {
+      ...meta,
+      baselineLocation,
+    };
+
+    const { error } = await supabase
+      .from("attempts")
+      .update({
+        answers: packAttemptAnswers(answers, updatedMeta),
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", attemptId);
+
+    if (error) {
+      throw error;
+    }
+  } catch (err) {
+    throw formatSupabaseError(err, "saving baseline location");
+  }
+}
+
+export async function getAttemptViolations(
+  attemptId: string
+): Promise<ViolationDoc[]> {
+  try {
+    const { data, error } = await supabase
+      .from("violations")
+      .select("*")
+      .eq("attempt_id", attemptId)
+      .order("created_at", { ascending: false });
+
+    if (error) {
+      throw error;
+    }
+    return ((data ?? []) as ViolationRow[])
+      .map(mapViolationRowToViolationDoc)
+      .sort((a, b) => toEpochMs(b.timestamp) - toEpochMs(a.timestamp));
+  } catch (err) {
+    throw formatSupabaseError(err, "loading exam violations");
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Real-Time Subscriptions via supabase.channel(...) (`postgres_changes`)     */
+/* -------------------------------------------------------------------------- */
 
 export function subscribeAttempt(
   attemptId: string,
   onData: (attempt: ExamAttempt | null) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  const db = getFirebaseDb();
-  let unsubscribed = false;
-  let sdkEmitted = false;
-  let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let active = true;
 
-  const fetchViaRest = async () => {
-    if (unsubscribed || sdkEmitted) return;
-    try {
-      const item = await restGetDocument<ExamAttempt>(
-        "attempts",
-        attemptId,
-        12_000
-      );
-      if (unsubscribed || sdkEmitted) return;
-      onData(item);
-    } catch (err) {
-      if (!unsubscribed && !sdkEmitted) {
-        onError?.(err instanceof Error ? err : new Error(String(err)));
-      }
+  const fetchSingleAttempt = async () => {
+    if (!active) return;
+    const { data, error } = await supabase
+      .from("attempts")
+      .select("*")
+      .eq("id", attemptId)
+      .maybeSingle();
+
+    if (!active) return;
+    if (error) {
+      onError?.(formatSupabaseError(error, "subscribing to exam attempt"));
+      return;
     }
+    if (!data) {
+      onData(null);
+      return;
+    }
+    onData(mapAttemptRowToExamAttempt(data as AttemptRow));
   };
 
-  const fallbackDelay = shouldPreferRest() ? 50 : SNAPSHOT_FALLBACK_DELAY_MS;
-  const seedTimer = setTimeout(() => {
-    if (unsubscribed || sdkEmitted) return;
-    void fetchViaRest();
-    if (!pollTimer) {
-      pollTimer = setInterval(() => {
-        if (!unsubscribed && !sdkEmitted) void fetchViaRest();
-      }, SNAPSHOT_POLL_INTERVAL_MS);
-    }
-  }, fallbackDelay);
+  void fetchSingleAttempt();
 
-  const sdkUnsub = onSnapshot(
-    doc(db, "attempts", attemptId),
-    (snap) => {
-      if (snap.metadata.fromCache) return;
-      sdkEmitted = true;
-      clearTimeout(seedTimer);
-      if (pollTimer) {
-        clearInterval(pollTimer);
-        pollTimer = null;
+  const channel = supabase
+    .channel(`attempt-${attemptId}-${generateId("ch")}`)
+    .on(
+      "postgres_changes",
+      {
+        event: "*",
+        schema: "public",
+        table: "attempts",
+        filter: `id=eq.${attemptId}`,
+      },
+      (payload) => {
+        if (!active) return;
+        if (payload.eventType === "DELETE") {
+          onData(null);
+          return;
+        }
+        if (payload.new && typeof payload.new === "object" && "id" in payload.new) {
+          onData(mapAttemptRowToExamAttempt(payload.new as AttemptRow));
+        } else {
+          void fetchSingleAttempt();
+        }
       }
-      if (!snap.exists()) {
-        onData(null);
-        return;
-      }
-      onData({ ...(snap.data() as ExamAttempt), id: snap.id });
-    },
-    (err) => {
-      if (!sdkEmitted) void fetchViaRest();
-      else onError?.(err);
-    }
-  );
+    )
+    .subscribe();
 
   return () => {
-    unsubscribed = true;
-    clearTimeout(seedTimer);
-    if (pollTimer) {
-      clearInterval(pollTimer);
-      pollTimer = null;
-    }
-    sdkUnsub();
+    active = false;
+    void supabase.removeChannel(channel);
   };
 }
 
@@ -1091,14 +1512,49 @@ export function subscribeStudentAttempts(
   onData: (attempts: ExamAttempt[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  return subscribeCollectionResilient<ExamAttempt>({
-    collectionId: "attempts",
-    filters: [{ field: "studentId", value: studentId }],
-    sortItems: (items) =>
-      items.sort((a, b) => toEpochMs(b.startedAt) - toEpochMs(a.startedAt)),
-    onData,
-    onError,
-  });
+  let active = true;
+
+  const fetchAttempts = async () => {
+    if (!active) return;
+    const { data, error } = await supabase
+      .from("attempts")
+      .select("*")
+      .eq("student_uid", studentId)
+      .order("started_at", { ascending: false });
+
+    if (!active) return;
+    if (error) {
+      onError?.(formatSupabaseError(error, "loading student attempts"));
+      return;
+    }
+    const items = ((data ?? []) as AttemptRow[])
+      .map(mapAttemptRowToExamAttempt)
+      .sort((a, b) => toEpochMs(b.startedAt) - toEpochMs(a.startedAt));
+    onData(items);
+  };
+
+  void fetchAttempts();
+
+  const channel = supabase
+    .channel(`student-attempts-${studentId}-${generateId("ch")}`)
+    .on(
+      "postgres_changes",
+      {
+        event: "*",
+        schema: "public",
+        table: "attempts",
+        filter: `student_uid=eq.${studentId}`,
+      },
+      () => {
+        void fetchAttempts();
+      }
+    )
+    .subscribe();
+
+  return () => {
+    active = false;
+    void supabase.removeChannel(channel);
+  };
 }
 
 export function subscribeExamAttempts(
@@ -1106,14 +1562,49 @@ export function subscribeExamAttempts(
   onData: (attempts: ExamAttempt[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  return subscribeCollectionResilient<ExamAttempt>({
-    collectionId: "attempts",
-    filters: [{ field: "examId", value: examId }],
-    sortItems: (items) =>
-      items.sort((a, b) => toEpochMs(b.startedAt) - toEpochMs(a.startedAt)),
-    onData,
-    onError,
-  });
+  let active = true;
+
+  const fetchExamAttempts = async () => {
+    if (!active) return;
+    const { data, error } = await supabase
+      .from("attempts")
+      .select("*")
+      .eq("exam_id", examId)
+      .order("started_at", { ascending: false });
+
+    if (!active) return;
+    if (error) {
+      onError?.(formatSupabaseError(error, "loading War Room attempts"));
+      return;
+    }
+    const items = ((data ?? []) as AttemptRow[])
+      .map(mapAttemptRowToExamAttempt)
+      .sort((a, b) => toEpochMs(b.startedAt) - toEpochMs(a.startedAt));
+    onData(items);
+  };
+
+  void fetchExamAttempts();
+
+  const channel = supabase
+    .channel(`exam-attempts-${examId}-${generateId("ch")}`)
+    .on(
+      "postgres_changes",
+      {
+        event: "*",
+        schema: "public",
+        table: "attempts",
+        filter: `exam_id=eq.${examId}`,
+      },
+      () => {
+        void fetchExamAttempts();
+      }
+    )
+    .subscribe();
+
+  return () => {
+    active = false;
+    void supabase.removeChannel(channel);
+  };
 }
 
 export function subscribeExamViolations(
@@ -1121,45 +1612,47 @@ export function subscribeExamViolations(
   onData: (violations: ViolationDoc[]) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  return subscribeCollectionResilient<ViolationDoc>({
-    collectionId: "violations",
-    filters: [{ field: "examId", value: examId }],
-    sortItems: (items) =>
-      items.sort((a, b) => toEpochMs(b.timestamp) - toEpochMs(a.timestamp)),
-    onData,
-    onError,
-  });
-}
+  let active = true;
 
-export async function saveAttemptBaselineLocation(
-  attemptId: string,
-  baselineLocation: BaselineLocation
-): Promise<void> {
-  try {
-    await resilientWriteDoc({
-      collectionPath: "attempts",
-      docId: attemptId,
-      mode: "update",
-      fields: { baselineLocation },
-      timeoutMessage: "Saving baseline location timed out.",
-    });
-  } catch (err) {
-    throw formatFirestoreError(err, "saving baseline location");
-  }
-}
+  const fetchExamViolations = async () => {
+    if (!active) return;
+    const { data, error } = await supabase
+      .from("violations")
+      .select("*")
+      .eq("exam_id", examId)
+      .order("created_at", { ascending: false });
 
-export async function getAttemptViolations(
-  attemptId: string
-): Promise<ViolationDoc[]> {
-  try {
-    const items = await resilientQueryDocs<ViolationDoc>(
-      "violations",
-      [{ field: "attemptId", value: attemptId }],
-      "Loading exam violations timed out."
-    );
-    items.sort((a, b) => toEpochMs(b.timestamp) - toEpochMs(a.timestamp));
-    return items;
-  } catch (err) {
-    throw formatFirestoreError(err, "loading exam violations");
-  }
+    if (!active) return;
+    if (error) {
+      onError?.(formatSupabaseError(error, "loading War Room violations"));
+      return;
+    }
+    const items = ((data ?? []) as ViolationRow[])
+      .map(mapViolationRowToViolationDoc)
+      .sort((a, b) => toEpochMs(b.timestamp) - toEpochMs(a.timestamp));
+    onData(items);
+  };
+
+  void fetchExamViolations();
+
+  const channel = supabase
+    .channel(`exam-violations-${examId}-${generateId("ch")}`)
+    .on(
+      "postgres_changes",
+      {
+        event: "*",
+        schema: "public",
+        table: "violations",
+        filter: `exam_id=eq.${examId}`,
+      },
+      () => {
+        void fetchExamViolations();
+      }
+    )
+    .subscribe();
+
+  return () => {
+    active = false;
+    void supabase.removeChannel(channel);
+  };
 }
