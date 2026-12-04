@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { useParams, useRouter } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { Loader2, ArrowLeft } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
 import { PreFlightCheck } from "@/components/student/pre-flight-check";
@@ -9,15 +9,23 @@ import { SecureExamRoom } from "@/components/student/secure-exam-room";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { getExamById, startOrResumeAttempt } from "@/lib/firebase-db";
-import type { BaselineLocation, ExamAttempt, ExamDoc } from "@/types/exam";
+import {
+  clearExamSessionState,
+  type BaselineLocation,
+  type ExamAttempt,
+  type ExamDoc,
+} from "@/types/exam";
 
-export default function StudentExamPage() {
+function StudentExamPageContent() {
   const params = useParams<{ examId: string }>();
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const isRetakeParam = searchParams.get("retake") === "1";
   const { profile, loading: authLoading, isConfigured } = useAuth();
 
   const [exam, setExam] = React.useState<ExamDoc | null>(null);
   const [attempt, setAttempt] = React.useState<ExamAttempt | null>(null);
+  const forceNewAttemptRef = React.useRef<boolean>(isRetakeParam);
   const [unlockedStream, setUnlockedStream] =
     React.useState<MediaStream | null>(null);
   const [unlockedAudioCtx, setUnlockedAudioCtx] =
@@ -29,6 +37,13 @@ export default function StudentExamPage() {
   const [fullscreenSupported, setFullscreenSupported] = React.useState(true);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (isRetakeParam && params.examId) {
+      forceNewAttemptRef.current = true;
+      clearExamSessionState(params.examId, profile?.uid);
+    }
+  }, [isRetakeParam, params.examId, profile?.uid]);
 
   React.useEffect(() => {
     if (!authLoading && isConfigured) {
@@ -87,11 +102,17 @@ export default function StudentExamPage() {
     if (!exam || !profile) return;
     setError(null);
     try {
+      const shouldForceNew = forceNewAttemptRef.current || isRetakeParam;
+      if (shouldForceNew) {
+        clearExamSessionState(exam.id, profile.uid);
+      }
       const createdAttempt = await startOrResumeAttempt({
         exam,
         student: profile,
         baselineLocation: gpsBaseline,
+        forceNew: shouldForceNew,
       });
+      forceNewAttemptRef.current = false;
       setFullscreenSupported(fsSupported);
       setAttempt(createdAttempt);
       setBaselineLocation(
@@ -149,6 +170,7 @@ export default function StudentExamPage() {
 
   return (
     <SecureExamRoom
+      key={attempt.id}
       exam={exam}
       student={profile}
       initialAttempt={attempt}
@@ -158,11 +180,27 @@ export default function StudentExamPage() {
       initialLocationDenied={locationPermissionDenied}
       fullscreenSupported={fullscreenSupported}
       onRetake={() => {
+        clearExamSessionState(exam.id, profile.uid);
+        forceNewAttemptRef.current = true;
         setAttempt(null);
         setUnlockedStream(null);
         setUnlockedAudioCtx(null);
         setBaselineLocation(null);
       }}
     />
+  );
+}
+
+export default function StudentExamPage() {
+  return (
+    <React.Suspense
+      fallback={
+        <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
+          <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
+        </div>
+      }
+    >
+      <StudentExamPageContent />
+    </React.Suspense>
   );
 }

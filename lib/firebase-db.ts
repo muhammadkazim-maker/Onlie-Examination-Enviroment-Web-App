@@ -666,8 +666,9 @@ export async function startOrResumeAttempt(params: {
   exam: ExamDoc;
   student: UserProfile;
   baselineLocation?: BaselineLocation | null;
+  forceNew?: boolean;
 }): Promise<ExamAttempt> {
-  const { exam, student, baselineLocation = null } = params;
+  const { exam, student, baselineLocation = null, forceNew = false } = params;
 
   try {
     const existingList = await resilientQueryDocs<ExamAttempt>(
@@ -678,22 +679,46 @@ export async function startOrResumeAttempt(params: {
       ],
       "Checking existing exam attempts timed out."
     );
-    const existingInProgress = existingList.find(
+    const existingInProgressList = existingList.filter(
       (a) => a.status === "in_progress"
     );
 
-    if (existingInProgress) {
-      if (baselineLocation && !existingInProgress.baselineLocation) {
-        void resilientWriteDoc({
-          collectionPath: "attempts",
-          docId: existingInProgress.id,
-          mode: "update",
-          fields: { baselineLocation },
-          timeoutMessage: "Updating baseline location timed out.",
-        }).catch(() => {});
-        return { ...existingInProgress, baselineLocation };
+    if (forceNew && existingInProgressList.length > 0) {
+      // Close any lingering in_progress attempt before starting a fresh retake attempt
+      await Promise.all(
+        existingInProgressList.map((oldAttempt) =>
+          resilientWriteDoc({
+            collectionPath: "attempts",
+            docId: oldAttempt.id,
+            mode: "update",
+            fields: sanitizeForFirestore({
+              status: "terminated",
+              proctoringStatus: "violation",
+              terminatedReason: "Superseded by a new Retake Exam session.",
+              terminationReason: "Superseded by a new Retake Exam session.",
+            }),
+            serverTimestampFields: ["submittedAt"],
+            timeoutMessage: "Closing previous attempt timed out.",
+          }).catch(() => {})
+        )
+      );
+    } else if (!forceNew && existingInProgressList.length > 0) {
+      const existingInProgress = existingInProgressList.sort(
+        (a, b) => toEpochMs(b.startedAt) - toEpochMs(a.startedAt)
+      )[0];
+      if (existingInProgress) {
+        if (baselineLocation && !existingInProgress.baselineLocation) {
+          void resilientWriteDoc({
+            collectionPath: "attempts",
+            docId: existingInProgress.id,
+            mode: "update",
+            fields: { baselineLocation },
+            timeoutMessage: "Updating baseline location timed out.",
+          }).catch(() => {});
+          return { ...existingInProgress, baselineLocation };
+        }
+        return existingInProgress;
       }
-      return existingInProgress;
     }
 
     const questionIds = exam.questions.map((q) => q.id);
@@ -708,7 +733,7 @@ export async function startOrResumeAttempt(params: {
     }
 
     const attemptId = generateId("att");
-    const newAttempt: ExamAttempt = {
+    const newAttempt: ExamAttempt = sanitizeForFirestore({
       id: attemptId,
       examId: exam.id,
       examTitle: exam.title,
@@ -729,6 +754,9 @@ export async function startOrResumeAttempt(params: {
       deviceStrikes: 0,
       locationStrikes: 0,
       identityStrikes: 0,
+      violationLog: [],
+      terminatedReason: undefined,
+      terminationReason: null,
       baselineLocation,
       currentQuestionIndex: 0,
       markedForReview: [],
@@ -738,7 +766,7 @@ export async function startOrResumeAttempt(params: {
       teacherWarning: null,
       startedAt: Date.now(),
       submittedAt: null,
-    };
+    });
 
     await resilientWriteDoc({
       collectionPath: "attempts",

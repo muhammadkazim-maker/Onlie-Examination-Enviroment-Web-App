@@ -40,6 +40,7 @@ import {
 } from "@/lib/firebase-db";
 import { formatDuration, toEpochMs } from "@/lib/utils";
 import {
+  clearExamSessionState,
   isAttemptTerminated,
   type AttemptStatus,
   type BaselineLocation,
@@ -1055,14 +1056,15 @@ export function SecureExamRoom({
                 className="min-h-[44px] w-full bg-indigo-600 text-white hover:bg-indigo-500"
                 onClick={() => {
                   clearLocalBackup(backupKey);
+                  clearExamSessionState(exam.id, student.uid);
                   if (onRetake) {
                     onRetake();
                   } else {
-                    router.push(`/student/exam/${exam.id}`);
+                    router.push(`/student/exam/${exam.id}?retake=1`);
                   }
                 }}
               >
-                Re-Exam / Attempt Again
+                Retake Exam
               </Button>
             )}
 
@@ -1070,9 +1072,15 @@ export function SecureExamRoom({
               size="lg"
               variant={!finalResult.passed || wasTerminated ? "outline" : "default"}
               className="min-h-[44px] w-full"
-              onClick={() => router.push("/student")}
+              onClick={() => {
+                clearLocalBackup(backupKey);
+                if (wasTerminated || !finalResult.passed) {
+                  clearExamSessionState(exam.id, student.uid);
+                }
+                router.push("/student");
+              }}
             >
-              Return to Student Portal
+              Return to Home
             </Button>
           </CardContent>
         </Card>

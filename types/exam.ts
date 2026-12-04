@@ -44,7 +44,9 @@ export type AttemptStatus =
   | "in_progress"
   | "submitted"
   | "terminated"
-  | "terminated_violation";
+  | "terminated_violation"
+  | "auto_submitted"
+  | "forced_submit";
 export type ProctoringLiveState = "safe" | "warning" | "violation";
 
 export interface ViolationLogEntry {
@@ -54,8 +56,79 @@ export interface ViolationLogEntry {
   strikeNumber: number;
 }
 
-export function isAttemptTerminated(status?: string | null): boolean {
-  return status === "terminated" || status === "terminated_violation";
+export function isAttemptTerminated(
+  status?: string | null,
+  attempt?: Pick<ExamAttempt, "terminatedReason" | "terminationReason"> | null
+): boolean {
+  if (
+    status === "terminated" ||
+    status === "terminated_violation" ||
+    status === "auto_submitted" ||
+    status === "forced_submit"
+  ) {
+    return true;
+  }
+  if (
+    attempt &&
+    status !== "in_progress" &&
+    Boolean(attempt.terminatedReason || attempt.terminationReason)
+  ) {
+    // Only treat as terminated if reason explicitly indicates violation or termination (not normal duration expiry)
+    const reason = (
+      attempt.terminationReason ||
+      attempt.terminatedReason ||
+      ""
+    ).toLowerCase();
+    if (
+      reason.includes("terminat") ||
+      reason.includes("violation") ||
+      reason.includes("strike")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Wipes cached answers, timers, strike counters, or violation flags for a given examId
+ * from localStorage and sessionStorage so a retake starts with a 100% clean slate.
+ */
+export function clearExamSessionState(
+  examId: string,
+  studentUid?: string | null
+): void {
+  if (typeof window === "undefined" || !examId) return;
+  try {
+    if (studentUid) {
+      window.localStorage.removeItem(
+        `sentelexam_backup_${examId}_${studentUid}`
+      );
+    }
+    const localKeysToRemove: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (k && k.includes(examId)) {
+        localKeysToRemove.push(k);
+      }
+    }
+    for (const k of localKeysToRemove) {
+      window.localStorage.removeItem(k);
+    }
+
+    const sessionKeysToRemove: string[] = [];
+    for (let i = 0; i < window.sessionStorage.length; i++) {
+      const k = window.sessionStorage.key(i);
+      if (k && k.includes(examId)) {
+        sessionKeysToRemove.push(k);
+      }
+    }
+    for (const k of sessionKeysToRemove) {
+      window.sessionStorage.removeItem(k);
+    }
+  } catch {
+    // Ignore storage access errors in private browsing mode
+  }
 }
 
 export interface TeacherWarning {

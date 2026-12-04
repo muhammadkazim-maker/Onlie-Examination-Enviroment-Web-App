@@ -13,6 +13,7 @@ import {
   Loader2,
   LogOut,
   Play,
+  RotateCcw,
   ScanFace,
   ShieldAlert,
   ShieldCheck,
@@ -38,7 +39,12 @@ import {
   updateUserFaceProfile,
 } from "@/lib/firebase-db";
 import { formatDateTime } from "@/lib/utils";
-import { isAttemptTerminated, type ExamAttempt, type ExamDoc } from "@/types/exam";
+import {
+  clearExamSessionState,
+  isAttemptTerminated,
+  type ExamAttempt,
+  type ExamDoc,
+} from "@/types/exam";
 
 export default function StudentPortalPage() {
   const router = useRouter();
@@ -54,6 +60,14 @@ export default function StudentPortalPage() {
   } | null>(null);
   const [savingFace, setSavingFace] = React.useState(false);
   const [faceError, setFaceError] = React.useState<string | null>(null);
+
+  const handleRetakeExam = React.useCallback(
+    (examId: string) => {
+      clearExamSessionState(examId, profile?.uid);
+      router.push(`/student/exam/${examId}?retake=1`);
+    },
+    [profile?.uid, router]
+  );
 
   React.useEffect(() => {
     if (!loading && isConfigured) {
@@ -113,6 +127,11 @@ export default function StudentPortalPage() {
 
   const hasFaceEnrolled = Boolean(
     profile?.faceDescriptor && profile.faceDescriptor.length > 0
+  );
+
+  const publishedExamIds = React.useMemo(
+    () => new Set(exams.map((e) => e.id)),
+    [exams]
   );
 
   if (isConfigured && (loading || !profile || profile.role !== "student")) {
@@ -270,15 +289,28 @@ export default function StudentPortalPage() {
                     const latestCompleted = examAttempts.find(
                       (a) => a.status !== "in_progress"
                     );
+                    const latestWasTerminated = latestCompleted
+                      ? isAttemptTerminated(
+                          latestCompleted.status,
+                          latestCompleted
+                        )
+                      : false;
+                    const canRetake =
+                      Boolean(latestCompleted && !inProgress) &&
+                      (latestWasTerminated || !latestCompleted?.passed);
 
                     return (
                       <Card
                         key={exam.id}
-                        className="flex flex-col justify-between transition-all hover:shadow-md"
+                        className={`flex flex-col justify-between transition-all hover:shadow-md ${
+                          latestWasTerminated && !inProgress
+                            ? "border-red-300 dark:border-red-900/60"
+                            : ""
+                        }`}
                       >
                         <CardHeader className="pb-3">
                           <div className="flex items-center justify-between gap-2">
-                            <Badge variant="default">
+                            <Badge variant="default" className="tabular-nums">
                               {exam.questions.length} MCQs
                             </Badge>
                             {inProgress ? (
@@ -286,16 +318,19 @@ export default function StudentPortalPage() {
                             ) : latestCompleted ? (
                               <Badge
                                 variant={
-                                  isAttemptTerminated(latestCompleted.status)
+                                  latestWasTerminated
                                     ? "destructive"
                                     : latestCompleted.passed
                                       ? "success"
-                                      : "secondary"
+                                      : "warning"
                                 }
+                                className="tabular-nums"
                               >
-                                {isAttemptTerminated(latestCompleted.status)
+                                {latestWasTerminated
                                   ? "Terminated"
-                                  : `Score: ${latestCompleted.score}%`}
+                                  : latestCompleted.passed
+                                    ? `Passed: ${latestCompleted.score}%`
+                                    : `Score: ${latestCompleted.score}%`}
                               </Badge>
                             ) : (
                               <Badge variant="outline">Not Started</Badge>
@@ -310,8 +345,8 @@ export default function StudentPortalPage() {
                           </CardDescription>
                         </CardHeader>
 
-                        <CardContent className="pb-4">
-                          <div className="grid grid-cols-3 gap-2 rounded-xl bg-slate-50 p-2.5 text-center text-xs dark:bg-slate-950">
+                        <CardContent className="space-y-2.5 pb-4">
+                          <div className="grid grid-cols-3 gap-2 rounded-xl bg-slate-50 p-2.5 text-center text-xs tabular-nums dark:bg-slate-950">
                             <div>
                               <span className="text-slate-400 flex items-center justify-center gap-1">
                                 <Clock className="h-3 w-3" /> Duration
@@ -337,25 +372,50 @@ export default function StudentPortalPage() {
                               </p>
                             </div>
                           </div>
+
+                          {latestWasTerminated && !inProgress && (
+                            <div className="rounded-xl border border-red-200 bg-red-50/80 px-3 py-2 text-[11px] text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300">
+                              <span className="font-semibold">
+                                Previous attempt terminated:
+                              </span>{" "}
+                              {latestCompleted?.terminationReason ||
+                                latestCompleted?.terminatedReason ||
+                                "Exceeded maximum proctoring strikes."}
+                            </div>
+                          )}
                         </CardContent>
 
                         <CardFooter className="border-t border-slate-100 pt-3 dark:border-slate-800">
-                          {latestCompleted && !inProgress ? (
+                          {inProgress ? (
+                            <Button asChild className="w-full">
+                              <Link href={`/student/exam/${exam.id}`}>
+                                <Play className="h-4 w-4" />
+                                Resume Proctored Exam
+                              </Link>
+                            </Button>
+                          ) : canRetake ? (
+                            <Button
+                              type="button"
+                              className="w-full bg-indigo-600 text-white hover:bg-indigo-500"
+                              onClick={() => handleRetakeExam(exam.id)}
+                            >
+                              <RotateCcw className="h-4 w-4" />
+                              Retake Exam
+                            </Button>
+                          ) : latestCompleted ? (
                             <Button
                               variant="outline"
                               className="w-full"
                               disabled
                             >
                               <CheckCircle2 className="h-4 w-4 text-emerald-500" />
-                              Already Completed
+                              Completed (Passed)
                             </Button>
                           ) : (
                             <Button asChild className="w-full">
                               <Link href={`/student/exam/${exam.id}`}>
                                 <Play className="h-4 w-4" />
-                                {inProgress
-                                  ? "Resume Proctored Exam"
-                                  : "Begin Pre-Flight Check"}
+                                Begin Pre-Flight Check
                               </Link>
                             </Button>
                           )}
@@ -380,66 +440,95 @@ export default function StudentPortalPage() {
                 </Card>
               ) : (
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                  {attempts.map((attempt) => (
-                    <Card key={attempt.id}>
-                      <CardContent className="flex items-center justify-between gap-4 p-4 sm:p-5">
-                        <div className="min-w-0 space-y-1">
-                          <div className="flex items-center gap-2">
-                            <h3 className="truncate text-sm font-semibold text-slate-900 dark:text-white">
-                              {attempt.examTitle || attempt.examId}
-                            </h3>
-                            <Badge
-                              variant={
-                                isAttemptTerminated(attempt.status)
-                                  ? "destructive"
-                                  : attempt.status === "in_progress"
-                                    ? "warning"
-                                    : attempt.passed
-                                      ? "success"
-                                      : "secondary"
-                              }
-                            >
-                              {isAttemptTerminated(attempt.status)
-                                ? "Terminated"
-                                : attempt.status === "in_progress"
-                                  ? "In Progress"
-                                  : attempt.passed
-                                    ? "Passed"
-                                    : "Submitted"}
-                            </Badge>
-                          </div>
-                          <p className="text-xs text-slate-500 dark:text-slate-400">
-                            Submitted:{" "}
-                            {formatDateTime(
-                              attempt.submittedAt ?? attempt.startedAt
-                            )}{" "}
-                            • Strikes: {attempt.strikes ?? attempt.strikeCount}
-                          </p>
-                          {(attempt.terminationReason || attempt.terminatedReason) && (
-                            <p className="text-xs text-red-600 dark:text-red-400">
-                              {attempt.terminationReason || attempt.terminatedReason}
-                            </p>
-                          )}
-                        </div>
+                  {attempts.map((attempt) => {
+                    const attemptTerminated = isAttemptTerminated(
+                      attempt.status,
+                      attempt
+                    );
+                    const canRetakeAttempt =
+                      publishedExamIds.has(attempt.examId) &&
+                      attempt.status !== "in_progress" &&
+                      (attemptTerminated || !attempt.passed);
 
-                        <div className="text-right shrink-0">
-                          <div className="flex items-center justify-end gap-1.5">
-                            {isAttemptTerminated(attempt.status) ? (
-                              <XCircle className="h-5 w-5 text-red-500" />
-                            ) : (
-                              <span className="text-xl font-extrabold text-indigo-600 dark:text-indigo-400">
-                                {attempt.score}%
-                              </span>
+                    return (
+                      <Card key={attempt.id}>
+                        <CardContent className="flex items-center justify-between gap-4 p-4 sm:p-5">
+                          <div className="min-w-0 space-y-1.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h3 className="truncate text-sm font-semibold text-slate-900 dark:text-white">
+                                {attempt.examTitle || attempt.examId}
+                              </h3>
+                              <Badge
+                                variant={
+                                  attemptTerminated
+                                    ? "destructive"
+                                    : attempt.status === "in_progress"
+                                      ? "warning"
+                                      : attempt.passed
+                                        ? "success"
+                                        : "secondary"
+                                }
+                              >
+                                {attemptTerminated
+                                  ? "Terminated"
+                                  : attempt.status === "in_progress"
+                                    ? "In Progress"
+                                    : attempt.passed
+                                      ? "Passed"
+                                      : "Submitted"}
+                              </Badge>
+                            </div>
+                            <p className="text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                              Submitted:{" "}
+                              {formatDateTime(
+                                attempt.submittedAt ?? attempt.startedAt
+                              )}{" "}
+                              · Strikes: {attempt.strikes ?? attempt.strikeCount}
+                            </p>
+                            {(attempt.terminationReason ||
+                              attempt.terminatedReason) && (
+                              <p className="text-xs text-red-600 dark:text-red-400">
+                                {attempt.terminationReason ||
+                                  attempt.terminatedReason}
+                              </p>
+                            )}
+                            {canRetakeAttempt && (
+                              <div className="pt-1">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-8 gap-1.5 text-xs font-semibold text-indigo-600 border-indigo-200 hover:bg-indigo-50 dark:border-indigo-800 dark:text-indigo-300 dark:hover:bg-indigo-950/50"
+                                  onClick={() =>
+                                    handleRetakeExam(attempt.examId)
+                                  }
+                                >
+                                  <RotateCcw className="h-3.5 w-3.5" />
+                                  Retake Exam
+                                </Button>
+                              </div>
                             )}
                           </div>
-                          <p className="text-[11px] text-slate-400">
-                            {attempt.correctCount ?? 0}/
-                            {attempt.totalQuestions ?? 0} correct
-                          </p>
-                        </div>
-                      </CardContent>
-                    </Card>
-                  ))}
+
+                          <div className="text-right shrink-0 tabular-nums">
+                            <div className="flex items-center justify-end gap-1.5">
+                              {attemptTerminated ? (
+                                <XCircle className="h-5 w-5 text-red-500" />
+                              ) : (
+                                <span className="text-xl font-extrabold text-indigo-600 dark:text-indigo-400">
+                                  {attempt.score}%
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-slate-400">
+                              {attempt.correctCount ?? 0}/
+                              {attempt.totalQuestions ?? 0} correct
+                            </p>
+                          </div>
+                        </CardContent>
+                      </Card>
+                    );
+                  })}
                 </div>
               )}
             </section>
