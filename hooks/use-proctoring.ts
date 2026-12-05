@@ -32,12 +32,14 @@ import {
   type Step1ViolationCode,
 } from "@/lib/proctoring/head-gaze-tracker";
 import {
-  averageGrayscaleLocationFrames,
-  captureGrayscaleLocationFrame,
+  areLocationFramesStable,
+  averageLocationFrames,
+  captureLocationFrame,
   computeFaceBoxFromLandmarks,
   evaluateThreeZoneBackground,
-  LOCATION_BASELINE_SAMPLE_COUNT,
-  LOCATION_BASELINE_STABILIZE_MS,
+  LOCATION_BASELINE_MAX_WAIT_MS,
+  LOCATION_BASELINE_SAMPLE_INTERVAL_MS,
+  LOCATION_BASELINE_STABLE_FRAMES_REQUIRED,
   LOCATION_BG_CHECK_INTERVAL_MS,
   LOCATION_BG_CONSECUTIVE_REQUIRED,
   LOCATION_BG_WARNING_CONSECUTIVE_REQUIRED,
@@ -46,12 +48,14 @@ import {
   LOCATION_STAGGER_OFFSET_MS,
   LOCATION_STRIKE_COOLDOWN_MS,
   type FaceBoundingBox,
+  type LocationFrameData,
 } from "@/lib/proctoring/location-monitor";
 import { requestMicrophoneStream } from "@/lib/proctoring/media";
 import {
   isSpeechRecognitionSupported,
   startQuestionAwareSpeechMonitor,
   type SpeechGuardStatus,
+  type SpeechMatchReason,
   type SpeechMatchResult,
   type SpeechMonitorController,
 } from "@/lib/proctoring/speech-monitor";
@@ -87,14 +91,14 @@ export interface AudioViolationOverlayState {
   detail: string;
   matchedPhrase?: string;
   matchedWords?: string[];
-  reason?: "question" | "option" | "assistant";
+  reason?: SpeechMatchReason | "vad_voice";
 }
 
 export interface SpokenViolationAlertState {
   message: string;
   matchedPhrase: string;
   matchedWords: string[];
-  reason: "question" | "option" | "assistant";
+  reason: SpeechMatchReason | "vad_voice";
   strikeNumber: number;
   timestamp: number;
 }
@@ -209,7 +213,7 @@ const IDENTITY_COSINE_MIN_THRESHOLD = 0.69; // Adaptive cosine threshold for war
 const IDENTITY_ROLLING_WINDOW_SIZE = 5; // Rolling window of last 5 valid frontal checks (~5s)
 const IDENTITY_ROLLING_MISMATCH_REQUIRED = 4; // Require >= 4 out of 5 valid frontal checks below threshold
 const PER_VIOLATION_STRIKE_COOLDOWN_MS = 25_000; // 25s per-violation-type cooldown (20-30s range)
-const SPOKEN_STRIKE_COOLDOWN_MS = 20_000; // 20s anti-spam cooldown between spoken-content strikes
+const AUDIO_STRIKE_COOLDOWN_MS = 12_000; // Tight 12s unified cooldown between Engine A / Engine B voice strikes
 const SPOKEN_STARTUP_GRACE_MS = 1500; // Brief 1.5s startup settle for speech recognition
 const CONSECUTIVE_OK_RESET_FRAMES = 1; // Immediate reset when student returns to normal posture
 const CONTINUE_COOLDOWN_MS = 2500; // 2.5s cooldown after clicking Continue Exam
@@ -402,10 +406,10 @@ export function useProctoring(options: UseProctoringOptions) {
   const snapshotCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
   const appearanceCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
 
-  // Step 3 refs (Device Detector & 3-Zone Background Location Guard)
+  // Step 3 refs (Device Detector & Exposure-Invariant 3-Strip Location Guard)
   const deviceTrackerRef = React.useRef(createDeviceConsecutiveTracker());
-  const locationBaselineRef = React.useRef<Float32Array | null>(null);
-  const locationBaselineSamplesRef = React.useRef<Float32Array[]>([]);
+  const locationBaselineRef = React.useRef<LocationFrameData | null>(null);
+  const locationBaselineSamplesRef = React.useRef<LocationFrameData[]>([]);
   const activeFaceBoxRef = React.useRef<FaceBoundingBox | null>(null);
   const backgroundMismatchStreakRef = React.useRef<number>(0);
   const lastLocationStrikeAtRef = React.useRef<number>(0);
@@ -969,44 +973,85 @@ export function useProctoring(options: UseProctoringOptions) {
     ]
   );
 
-  // Step 2: Record Intelligent Spoken-Question / Voice-Assistant violation strike
+  // Step 2: Unified Dual-Engine Audio Violation Handler (Engine A Human-Voice VAD + Engine B SpeechRecognition)
+  // - Tight 12-second cooldown across both engines
+  // - Non-blocking red warning banner only (never interrupts exam question solving unless max strikes reached)
+  // - Logs `spoken_question_detected` on question/option/cheat matches or `voice_detected` on general speech/VAD
   const recordAudioViolationStrike = React.useCallback(
     async (
-      match: SpeechMatchResult & { transcript: string }
+      payload:
+        | {
+            source: "speech";
+            match: SpeechMatchResult & { transcript: string };
+          }
+        | {
+            source: "vad";
+            peakPercent: number;
+            durationMs: number;
+            activeFramesInWindow: number;
+          }
     ) => {
       if (!enabled || maxStrikeTriggeredRef.current || hasAnyOverlayOpen()) {
         return;
       }
 
       const now = Date.now();
-      if (now - lastSpokenStrikeAtRef.current < SPOKEN_STRIKE_COOLDOWN_MS) {
+      if (now - lastSpokenStrikeAtRef.current < AUDIO_STRIKE_COOLDOWN_MS) {
         return;
       }
       lastSpokenStrikeAtRef.current = now;
+      audioControllerRef.current?.applyCooldown(AUDIO_STRIKE_COOLDOWN_MS);
 
       const nextAudioStrikes = audioStrikeCountRef.current + 1;
       audioStrikeCountRef.current = nextAudioStrikes;
       setAudioStrikes(nextAudioStrikes);
 
-      const reason = match.reason ?? "question";
-      const snippet = (
-        match.matchedSnippet ||
-        match.matchedWords.join(" ") ||
-        match.transcript
-      ).trim();
+      let reason: SpeechMatchReason | "vad_voice" = "vad_voice";
+      let snippet = "";
+      let matchedWords: string[] = [];
+      let violationType: ViolationType = "voice_detected";
+      let description = "Human voice activity detected during exam";
 
-      const description =
-        reason === "assistant"
-          ? `Voice assistant wake phrase detected: "${snippet}"`
-          : `Spoken exam content detected: "${snippet}"`;
+      if (payload.source === "speech") {
+        const match = payload.match;
+        reason = match.reason ?? "general_speech";
+        snippet = (
+          match.matchedSnippet ||
+          match.matchedWords.join(" ") ||
+          match.transcript
+        ).trim();
+        matchedWords = match.matchedWords;
 
-      const prohibitionMessage =
-        "Reading questions aloud or using voice assistants is prohibited";
+        if (
+          reason === "question" ||
+          reason === "option" ||
+          reason === "assistant"
+        ) {
+          violationType = "spoken_question_detected";
+          description =
+            reason === "assistant"
+              ? `Cheating / voice assistant phrase detected: "${snippet}"`
+              : `Spoken exam content detected: "${snippet}"`;
+        } else {
+          violationType = "voice_detected";
+          description = snippet
+            ? `Human speech detected: "${snippet}"`
+            : "Sustained human speech detected during exam";
+        }
+      } else {
+        reason = "vad_voice";
+        violationType = "voice_detected";
+        const secs = Math.max(0.8, payload.durationMs / 1000).toFixed(1);
+        description = `Human voice detected via vocal-band monitor (${secs}s speech, ${payload.activeFramesInWindow} active frames)`;
+      }
+
+      const bannerMessage =
+        "Voice detected — speaking during the exam is prohibited";
 
       setSpokenAlert({
-        message: prohibitionMessage,
+        message: bannerMessage,
         matchedPhrase: snippet,
-        matchedWords: match.matchedWords,
+        matchedWords,
         reason,
         strikeNumber: nextAudioStrikes,
         timestamp: now,
@@ -1028,12 +1073,11 @@ export function useProctoring(options: UseProctoringOptions) {
         setRecentAlert(null);
       }, 6000);
 
-      console.info(
-        `[Audio Guard] Strike ${nextAudioStrikes}/${effectiveMaxStrikes} | ${description} | keywords=[${match.matchedWords.join(", ")}]`
-      );
-
       const entry: ViolationLogEntry = {
-        type: "SPOKEN_QUESTION_DETECTED",
+        type:
+          violationType === "spoken_question_detected"
+            ? "SPOKEN_QUESTION_DETECTED"
+            : "VOICE_DETECTED",
         reason: description,
         timestamp: now,
         strikeNumber: nextAudioStrikes,
@@ -1065,22 +1109,6 @@ export function useProctoring(options: UseProctoringOptions) {
           identityStrikes: identityStrikeCountRef.current,
           violationLog: finalLog,
         });
-      } else {
-        const nextOverlay: AudioViolationOverlayState = {
-          strikeNumber: nextAudioStrikes,
-          maxStrikes: effectiveMaxStrikes,
-          title:
-            reason === "assistant"
-              ? "Voice Assistant Detected"
-              : "Spoken Exam Content Detected",
-          message: prohibitionMessage,
-          detail: description,
-          matchedPhrase: snippet,
-          matchedWords: match.matchedWords,
-          reason,
-        };
-        audioOverlayRef.current = nextOverlay;
-        setAudioOverlay(nextOverlay);
       }
 
       await persistViolationResilient({
@@ -1088,7 +1116,7 @@ export function useProctoring(options: UseProctoringOptions) {
         examId,
         studentId,
         studentName,
-        type: "spoken_question_detected",
+        type: violationType,
         severity:
           nextAudioStrikes >= effectiveMaxStrikes ? "critical" : "high",
         description,
@@ -1552,7 +1580,9 @@ export function useProctoring(options: UseProctoringOptions) {
     typeof window !== "undefined" ? isSpeechRecognitionSupported() : true
   );
 
-  // 2A. Web Audio API Mic Level Meter & Health Monitor (never triggers strikes on raw noise)
+  // 2A. Audio Guard Engine A: Real-Time Human-Voice Frequency VAD (300-3400Hz, fftSize=2048, 100ms)
+  // - Works for all languages & whispers; rejects < 300ms keystrokes/clicks and steady < 220Hz fan/AC hum
+  // - Live mic level streams exclusively via DOM-ref listeners (zero React re-renders)
   React.useEffect(() => {
     if (!enabled || !stream) return;
     const controller = startVoiceActivityMonitor({
@@ -1572,8 +1602,16 @@ export function useProctoring(options: UseProctoringOptions) {
           status === "active" ? null : (reason ?? "Microphone unavailable.")
         );
       },
-      onSustainedSpeech: () => {
-        // Disabled: raw room noise / RMS decibel levels must never trigger audio strikes.
+      onSustainedSpeech: (details) => {
+        const now = Date.now();
+        if (now < continueCooldownUntilRef.current) return;
+        if (hasAnyOverlayOpen() || maxStrikeTriggeredRef.current) return;
+        void recordAudioViolationStrikeRef.current({
+          source: "vad",
+          peakPercent: details.peakPercent,
+          durationMs: details.durationMs,
+          activeFramesInWindow: details.activeFramesInWindow,
+        });
       },
     });
     audioControllerRef.current = controller;
@@ -1585,12 +1623,13 @@ export function useProctoring(options: UseProctoringOptions) {
     };
   }, [audioContext, enabled, hasAnyOverlayOpen, micEpoch, stream]);
 
-  // 2B. Intelligent Spoken-Question & Voice-Assistant Detector (Web Speech API)
-  // Mounts once while enabled=true; reads activeQuestionRef & recordAudioViolationStrikeRef live inside onresult.
+  // 2B. Audio Guard Engine B: Unbreakable Continuous SpeechRecognition (en-IN for English + Urdu cues)
+  // - Guarded 300ms restart + 5000ms watchdog interval; instant interim & final transcript matching
   React.useEffect(() => {
     if (!enabled) return;
 
     const speechCtrl = startQuestionAwareSpeechMonitor({
+      lang: "en-IN",
       getActiveQuestion: () => activeQuestionRef.current,
       onStatusChange: (status) => {
         setSpeechGuardStatus(status);
@@ -1600,7 +1639,10 @@ export function useProctoring(options: UseProctoringOptions) {
         if (now - examStartedAtRef.current < SPOKEN_STARTUP_GRACE_MS) return;
         if (now < continueCooldownUntilRef.current) return;
         if (hasAnyOverlayOpen() || maxStrikeTriggeredRef.current) return;
-        void recordAudioViolationStrikeRef.current(match);
+        void recordAudioViolationStrikeRef.current({
+          source: "speech",
+          match,
+        });
       },
     });
     speechControllerRef.current = speechCtrl;
@@ -2183,19 +2225,19 @@ export function useProctoring(options: UseProctoringOptions) {
     videoRef,
   ]);
 
-  // 4. Step 3 Feature B: Intelligent 3-Zone Background Verification (Zero Stationary False Positives)
+  // 4. SINGLE Location Guard: Exposure-Invariant Sobel Edge + Normalized Chromaticity 3-Strip Monitor
   // - Single reusable 64x48 offscreen canvas via ref (`willReadFrequently: true`)
-  // - Multi-frame averaged baseline (4 consecutive 3x3-smoothed frames over ~2s after webcam stabilizes)
-  // - Evaluates 3 independent outer perimeter zones (Top 22%, Left 20%, Right 20%) every 2000ms staggered at +700ms
-  // - Flat-wall / low-texture guard (std < 8) + global auto-exposure delta normalization
-  // - Multi-Zone Consensus: Requires >= 2 out of 3 perimeter zones to fail simultaneously
-  // - Stage 1 (Yellow Pre-Warning at 4s / 2 checks): "Background shift detected — please keep your camera in its original position"
-  // - Stage 2 (Official Red Strike at 8s / 4 checks): Logs `location_changed` with 30s cooldown
+  // - Waits for webcam auto-exposure & AWB to settle (4 consecutive stable 500ms frames, max 8s wait)
+  // - Wide 55% horizontal student + chair mask; skips check completely when no face box is detected
+  // - Evaluates Top 18%, Far-Left 16%, Far-Right 16% strips every 2500ms (paused when document.hidden === true)
+  // - Stage 1 (Yellow Warning at 5s / 2 consecutive fails): "Background shift detected — keep your camera in its original position"
+  // - Stage 2 (Red Strike at 10s / 4 consecutive fails): Logs `location_changed` with 320px JPEG & 30s cooldown
   React.useEffect(() => {
     if (!enabled) return;
 
     let cancelled = false;
     let videoReadySinceMs: number | null = null;
+    let allCalibrationFrames: LocationFrameData[] = [];
     locationBaselineRef.current = null;
     locationBaselineSamplesRef.current = [];
     backgroundMismatchStreakRef.current = 0;
@@ -2231,6 +2273,7 @@ export function useProctoring(options: UseProctoringOptions) {
           video.videoHeight <= 0
         ) {
           videoReadySinceMs = null;
+          allCalibrationFrames = [];
           locationBaselineSamplesRef.current = [];
           return;
         }
@@ -2240,11 +2283,7 @@ export function useProctoring(options: UseProctoringOptions) {
           videoReadySinceMs = nowMs;
         }
 
-        if (nowMs - videoReadySinceMs < 500) {
-          return;
-        }
-
-        const sampleFrame = captureGrayscaleLocationFrame(
+        const sampleFrame = captureLocationFrame(
           video,
           locationCanvasRef.current,
           LOCATION_GRID_WIDTH,
@@ -2252,27 +2291,55 @@ export function useProctoring(options: UseProctoringOptions) {
         );
         if (!sampleFrame) return;
 
-        locationBaselineSamplesRef.current.push(sampleFrame);
+        allCalibrationFrames.push(sampleFrame);
+        if (allCalibrationFrames.length > LOCATION_BASELINE_STABLE_FRAMES_REQUIRED) {
+          allCalibrationFrames = allCalibrationFrames.slice(
+            -LOCATION_BASELINE_STABLE_FRAMES_REQUIRED
+          );
+        }
 
-        if (
-          locationBaselineSamplesRef.current.length <
-            LOCATION_BASELINE_SAMPLE_COUNT ||
-          nowMs - videoReadySinceMs < LOCATION_BASELINE_STABILIZE_MS
-        ) {
+        const stableRun = locationBaselineSamplesRef.current;
+        if (stableRun.length === 0) {
+          stableRun.push(sampleFrame);
+        } else {
+          const prevFrame = stableRun[stableRun.length - 1];
+          if (
+            areLocationFramesStable(
+              prevFrame,
+              sampleFrame,
+              activeFaceBoxRef.current
+            )
+          ) {
+            stableRun.push(sampleFrame);
+          } else {
+            // Auto-exposure or AWB still shifting; restart stability streak from latest frame
+            locationBaselineSamplesRef.current = [sampleFrame];
+          }
+        }
+
+        const reachedStableQuota =
+          locationBaselineSamplesRef.current.length >=
+          LOCATION_BASELINE_STABLE_FRAMES_REQUIRED;
+        const reachedMaxWait =
+          nowMs - videoReadySinceMs >= LOCATION_BASELINE_MAX_WAIT_MS &&
+          allCalibrationFrames.length >= 2;
+
+        if (!reachedStableQuota && !reachedMaxWait) {
           return;
         }
 
-        const averagedBaseline = averageGrayscaleLocationFrames(
-          locationBaselineSamplesRef.current.slice(
-            -LOCATION_BASELINE_SAMPLE_COUNT
-          ),
-          LOCATION_GRID_WIDTH,
-          LOCATION_GRID_HEIGHT
-        );
+        const framesToAverage = reachedStableQuota
+          ? locationBaselineSamplesRef.current.slice(
+              -LOCATION_BASELINE_STABLE_FRAMES_REQUIRED
+            )
+          : allCalibrationFrames;
+
+        const averagedBaseline = averageLocationFrames(framesToAverage);
         if (!averagedBaseline) return;
 
         locationBaselineRef.current = averagedBaseline;
         locationBaselineSamplesRef.current = [];
+        allCalibrationFrames = [];
         setLocationStatus("locked");
 
         if (calibrationTimerId !== null) {
@@ -2284,7 +2351,10 @@ export function useProctoring(options: UseProctoringOptions) {
       }
     };
 
-    calibrationTimerId = window.setInterval(tryCaptureBaseline, 500);
+    calibrationTimerId = window.setInterval(
+      tryCaptureBaseline,
+      LOCATION_BASELINE_SAMPLE_INTERVAL_MS
+    );
 
     const runBackgroundCheck = () => {
       if (locationCheckInFlightRef.current) return;
@@ -2316,7 +2386,13 @@ export function useProctoring(options: UseProctoringOptions) {
           return;
         }
 
-        const currentFrame = captureGrayscaleLocationFrame(
+        // Fix #2: Skip background check completely whenever no face box is detected
+        const activeFaceBox = activeFaceBoxRef.current;
+        if (!activeFaceBox) {
+          return;
+        }
+
+        const currentFrame = captureLocationFrame(
           video,
           locationCanvasRef.current,
           LOCATION_GRID_WIDTH,
@@ -2327,33 +2403,38 @@ export function useProctoring(options: UseProctoringOptions) {
         const zoneEval = evaluateThreeZoneBackground(
           baseline,
           currentFrame,
-          activeFaceBoxRef.current,
-          LOCATION_GRID_WIDTH,
-          LOCATION_GRID_HEIGHT
+          activeFaceBox
         );
+        if (zoneEval.skipped) return;
 
         if (zoneEval.isMismatch) {
           backgroundMismatchStreakRef.current += 1;
-          const streak = backgroundMismatchStreakRef.current;
-
-          if (streak >= LOCATION_BG_CONSECUTIVE_REQUIRED) {
-            backgroundMismatchStreakRef.current = 0;
-            setPreWarningCategory("location_shift", null);
-            const changedZonesLabel = zoneEval.failedZones
-              .map((z) => z.toUpperCase())
-              .join(" & ");
-            void recordLocationViolationRef.current?.({
-              detail: `Exam background changed significantly across ${changedZonesLabel || "multiple"} perimeter zones`,
-            });
-          } else if (streak >= LOCATION_BG_WARNING_CONSECUTIVE_REQUIRED) {
-            setPreWarningCategory(
-              "location_shift",
-              "Background shift detected — please keep your camera in its original position"
-            );
-          }
         } else {
           backgroundMismatchStreakRef.current = 0;
           setPreWarningCategory("location_shift", null);
+        }
+
+        const consecutiveFails = backgroundMismatchStreakRef.current;
+        console.debug("[LocationGuard]", {
+          zoneScores: zoneEval.zoneScores,
+          failedZones: zoneEval.failedZones,
+          consecutiveFails,
+        });
+
+        if (consecutiveFails >= LOCATION_BG_CONSECUTIVE_REQUIRED) {
+          backgroundMismatchStreakRef.current = 0;
+          setPreWarningCategory("location_shift", null);
+          const changedZonesLabel = zoneEval.failedZones
+            .map((z) => z.toUpperCase())
+            .join(" & ");
+          void recordLocationViolationRef.current?.({
+            detail: `Exam background changed significantly across ${changedZonesLabel || "multiple"} perimeter zones`,
+          });
+        } else if (consecutiveFails >= LOCATION_BG_WARNING_CONSECUTIVE_REQUIRED) {
+          setPreWarningCategory(
+            "location_shift",
+            "Background shift detected — keep your camera in its original position"
+          );
         }
       } catch {
         // Never crash exam on canvas/frame processing errors
@@ -2387,6 +2468,7 @@ export function useProctoring(options: UseProctoringOptions) {
       }
       locationBaselineRef.current = null;
       locationBaselineSamplesRef.current = [];
+      allCalibrationFrames = [];
       locationCheckInFlightRef.current = false;
     };
     stopLocationWatchersRef.current = stopWatchers;

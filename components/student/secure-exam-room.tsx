@@ -577,15 +577,13 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
         ) : (
           <span className="inline-flex items-center gap-1.5">
             <span className="hidden sm:inline">
-              {!speechSupported || speechGuardStatus === "unsupported"
-                ? "Audio Guard: Unsupported |"
-                : speechGuardStatus === "error"
-                  ? "Audio Guard: Mic Blocked |"
-                  : speechGuardStatus === "starting"
-                    ? "Audio Guard: Starting... |"
-                    : speechGuardStatus === "paused"
-                      ? "Audio Guard: Active |"
-                      : "Audio Guard: Listening |"}
+              {speechGuardStatus === "error"
+                ? "Audio Guard: Mic Blocked |"
+                : speechGuardStatus === "paused"
+                  ? "Audio Guard: Active |"
+                  : speechGuardStatus === "starting" && speechSupported
+                    ? "Audio Guard: Listening (High Sensitivity) |"
+                    : "Audio Guard: Listening (High Sensitivity) |"}
             </span>
             Audio: {activeAudioStrikes}/{effectiveMaxStrikes}
             <HeaderMicLevelBar subscribeMicLevel={subscribeMicLevel} />
@@ -2701,10 +2699,15 @@ export function SecureExamRoom({
             <span className="flex items-center gap-2.5">
               <Mic className="h-5 w-5 shrink-0 animate-pulse" />
               <span>
-                {proctoring.spokenAlert.message} — Matched:{" "}
-                <span className="rounded bg-red-900/70 px-1.5 py-0.5 font-mono text-amber-200">
-                  &ldquo;{proctoring.spokenAlert.matchedPhrase}&rdquo;
-                </span>
+                {proctoring.spokenAlert.message}
+                {proctoring.spokenAlert.matchedPhrase ? (
+                  <>
+                    {" — "}
+                    <span className="rounded bg-red-900/70 px-1.5 py-0.5 font-mono text-amber-200">
+                      &ldquo;{proctoring.spokenAlert.matchedPhrase}&rdquo;
+                    </span>
+                  </>
+                ) : null}
               </span>
             </span>
             <div className="flex items-center gap-2 shrink-0">

@@ -691,7 +691,8 @@ function inferSeverityFromType(
     type === "tab_switch" ||
     type === "fullscreen_exit" ||
     type === "location_changed" ||
-    type === "spoken_question_detected"
+    type === "spoken_question_detected" ||
+    type === "voice_detected"
   ) {
     return { severity: "high", cleanMessage: msg };
   }

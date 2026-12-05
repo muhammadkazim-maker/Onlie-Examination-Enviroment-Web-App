@@ -1,20 +1,32 @@
 export type MicStreamStatus = "active" | "muted" | "ended" | "missing";
 
+export const AUDIO_SAMPLE_INTERVAL_MS = 100; // 100ms human-voice VAD ticks
+export const AUDIO_CALIBRATION_MS = 2500; // 2.5s adaptive ambient noise floor calibration
+export const AUDIO_CLICK_REJECT_MIN_FRAMES = 3; // Ignore isolated < 300ms spikes (keystrokes, clicks, pen drops)
+export const AUDIO_VIOLATION_CONTINUOUS_MS = 800; // >= 800ms continuous human voice triggers immediately
+export const AUDIO_ROLLING_WINDOW_MS = 2000; // Rolling 2000ms speech activity window
+export const AUDIO_ROLLING_FRAMES_REQUIRED = 10; // >= 10 active 100ms frames in 2000ms triggers immediately
+export const AUDIO_QUIET_RESET_MS = 250; // Reset continuous timer after 250ms of quiet
+export const AUDIO_MIN_VOICE_ENERGY_FLOOR = 0.012; // Sensitive absolute floor for soft whispers
+export const AUDIO_VOICE_NOISE_MULTIPLIER = 1.85; // Sensitive ratio above adaptive noise floor
+
 export interface AudioCalibrationState {
   startedAt: number;
-  ambientSpeechBaseline: number;
-  ambientRmsBaseline: number;
+  noiseFloor: number;
   calibrationSamples: number;
   calibrated: boolean;
   speechStartAt: number | null;
-  lastVoiceActiveAt: number | null;
+  lastConfirmedVoiceAt: number | null;
+  pendingBurstTimestamps: number[];
+  activeFrameTimestamps: number[];
   cooldownUntil: number;
   paused: boolean;
 }
 
 export interface AudioSampleMetrics {
-  speechAvg: number; // 0..255 average energy inside 300Hz-3400Hz voice band
-  rmsScore: number; // 0..255 normalized time-domain RMS level
+  voiceEnergy: number; // 0..1 RMS energy in 300Hz-3400Hz human vocal band
+  lowFreqEnergy: number; // 0..1 RMS energy in < 220Hz low-frequency fan/AC rumble band
+  voicePeak: number; // 0..1 peak vocal bin magnitude
   levelPercent: number; // 0..100 UI visualizer percentage
 }
 
@@ -23,68 +35,87 @@ export interface AudioEvaluationResult {
   isVoiceActive: boolean;
   triggered: boolean;
   durationMs: number;
+  activeFramesInWindow: number;
+  voiceEnergy: number;
+  noiseFloor: number;
 }
 
-export const AUDIO_SAMPLE_INTERVAL_MS = 120;
-export const AUDIO_CALIBRATION_MS = 2000;
-export const AUDIO_VIOLATION_CONTINUOUS_MS = 1000;
-export const AUDIO_QUIET_RESET_MS = 250;
-
-export function createInitialAudioState(startedAt = Date.now()): AudioCalibrationState {
+export function createInitialAudioState(
+  startedAt = Date.now()
+): AudioCalibrationState {
   return {
     startedAt,
-    ambientSpeechBaseline: 12,
-    ambientRmsBaseline: 6,
+    noiseFloor: 0.008,
     calibrationSamples: 0,
     calibrated: false,
     speechStartAt: null,
-    lastVoiceActiveAt: null,
+    lastConfirmedVoiceAt: null,
+    pendingBurstTimestamps: [],
+    activeFrameTimestamps: [],
     cooldownUntil: 0,
     paused: false,
   };
 }
 
 /**
- * Computes time-domain RMS and 300Hz-3400Hz voice-band energy from analyser buffers.
+ * Computes RMS energy specifically inside the human vocal band (300 Hz - 3400 Hz)
+ * and compares it against low-frequency fan/AC rumble (< 220 Hz).
  */
 export function computeAudioMetrics(
   freqData: Uint8Array,
   timeData: Uint8Array,
+  lowRumbleLowBin: number,
+  lowRumbleHighBin: number,
   speechLowBin: number,
   speechHighBin: number
 ): AudioSampleMetrics {
-  let speechSum = 0;
-  let peakBin = 0;
-  const binCount = Math.max(1, speechHighBin - speechLowBin + 1);
-  for (let i = speechLowBin; i <= speechHighBin; i++) {
-    const val = freqData[i] ?? 0;
-    speechSum += val;
-    if (val > peakBin) peakBin = val;
+  let voiceSqSum = 0;
+  let voicePeak = 0;
+  const voiceCount = Math.max(1, speechHighBin - speechLowBin + 1);
+  for (let i = speechLowBin; i <= speechHighBin; i += 1) {
+    const norm = (freqData[i] ?? 0) / 255;
+    voiceSqSum += norm * norm;
+    if (norm > voicePeak) voicePeak = norm;
   }
-  const speechMean = speechSum / binCount;
-  // Blend mean & peak slightly so resonant speech harmonics stand out against flat static
-  const speechAvg = speechMean * 0.75 + peakBin * 0.25;
+  const voiceEnergy = Math.sqrt(voiceSqSum / voiceCount);
 
-  let sqSum = 0;
-  const len = Math.max(1, timeData.length);
-  for (let i = 0; i < timeData.length; i++) {
-    const centered = ((timeData[i] ?? 128) - 128) / 128;
-    sqSum += centered * centered;
+  let lowSqSum = 0;
+  const lowCount = Math.max(1, lowRumbleHighBin - lowRumbleLowBin + 1);
+  for (let i = lowRumbleLowBin; i <= lowRumbleHighBin; i += 1) {
+    const norm = (freqData[i] ?? 0) / 255;
+    lowSqSum += norm * norm;
   }
-  const rms = Math.sqrt(sqSum / len);
-  const rmsScore = Math.min(255, rms * 255);
+  const lowFreqEnergy = Math.sqrt(lowSqSum / lowCount);
+
+  let timeSqSum = 0;
+  const len = Math.max(1, timeData.length);
+  for (let i = 0; i < timeData.length; i += 1) {
+    const centered = ((timeData[i] ?? 128) - 128) / 128;
+    timeSqSum += centered * centered;
+  }
+  const timeRms = Math.sqrt(timeSqSum / len);
+
   const levelPercent = Math.min(
     100,
-    Math.round(Math.max(speechMean / 125, rms * 3.2) * 100)
+    Math.round(Math.max(voiceEnergy * 2.2, timeRms * 3.4) * 100)
   );
 
-  return { speechAvg, rmsScore, levelPercent };
+  return {
+    voiceEnergy,
+    lowFreqEnergy,
+    voicePeak,
+    levelPercent,
+  };
 }
 
 /**
- * Pure state transition evaluated every ~100ms.
- * Calibrates room noise floor during the first 2 seconds, requires continuous
- * voice-band + RMS energy for 1000ms, and resets if quiet for >= 250ms.
+ * Pure human-voice VAD state transition evaluated every 100ms:
+ * 1. Calibrates room noise floor during the first 2.5 seconds.
+ * 2. Detects human voice when 300-3400Hz energy exceeds max(noiseFloor * 1.85, 0.012)
+ *    AND vocal harmonics exceed pure < 220Hz fan/AC rumble.
+ * 3. Rejects isolated < 300ms spikes (keyboard clicks, mouse clicks, pen drops).
+ * 4. Triggers when speech persists >= 800ms continuously OR >= 10 active 100ms frames
+ *    inside a rolling 2000ms window.
  */
 export function evaluateAudioSample(
   state: AudioCalibrationState,
@@ -93,99 +124,156 @@ export function evaluateAudioSample(
 ): AudioEvaluationResult {
   if (state.paused) {
     state.speechStartAt = null;
-    state.lastVoiceActiveAt = null;
+    state.lastConfirmedVoiceAt = null;
+    state.pendingBurstTimestamps = [];
+    state.activeFrameTimestamps = [];
     return {
       calibrating: !state.calibrated,
       isVoiceActive: false,
       triggered: false,
       durationMs: 0,
+      activeFramesInWindow: 0,
+      voiceEnergy: metrics.voiceEnergy,
+      noiseFloor: state.noiseFloor,
     };
   }
 
-  // First 2 seconds: calibrate room ambient noise baseline without triggering violations
+  // First 2.5 seconds: calibrate room ambient noise floor without triggering strikes
   if (!state.calibrated) {
     if (nowMs - state.startedAt < AUDIO_CALIBRATION_MS) {
       state.calibrationSamples += 1;
       const n = state.calibrationSamples;
-      state.ambientSpeechBaseline =
+      state.noiseFloor =
         n === 1
-          ? metrics.speechAvg
-          : (state.ambientSpeechBaseline * (n - 1) + metrics.speechAvg) / n;
-      state.ambientRmsBaseline =
-        n === 1
-          ? metrics.rmsScore
-          : (state.ambientRmsBaseline * (n - 1) + metrics.rmsScore) / n;
+          ? metrics.voiceEnergy
+          : (state.noiseFloor * (n - 1) + metrics.voiceEnergy) / n;
+      // Clamp noise floor to sane ambient bounds so loud startup talking doesn't blind VAD
+      state.noiseFloor = Math.min(0.08, Math.max(0.002, state.noiseFloor));
       return {
         calibrating: true,
         isVoiceActive: false,
         triggered: false,
         durationMs: 0,
+        activeFramesInWindow: 0,
+        voiceEnergy: metrics.voiceEnergy,
+        noiseFloor: state.noiseFloor,
       };
     }
     state.calibrated = true;
   }
 
+  // Always prune rolling 2000ms window
+  state.activeFrameTimestamps = state.activeFrameTimestamps.filter(
+    (ts) => nowMs - ts <= AUDIO_ROLLING_WINDOW_MS
+  );
+
   if (nowMs < state.cooldownUntil) {
     state.speechStartAt = null;
-    state.lastVoiceActiveAt = null;
+    state.lastConfirmedVoiceAt = null;
+    state.pendingBurstTimestamps = [];
+    state.activeFrameTimestamps = [];
     return {
       calibrating: false,
       isVoiceActive: false,
       triggered: false,
       durationMs: 0,
+      activeFramesInWindow: 0,
+      voiceEnergy: metrics.voiceEnergy,
+      noiseFloor: state.noiseFloor,
     };
   }
 
-  const speechThreshold = Math.max(28, state.ambientSpeechBaseline + 16);
-  const rmsThreshold = Math.max(10, state.ambientRmsBaseline + 6);
+  const voiceThreshold = Math.max(
+    state.noiseFloor * AUDIO_VOICE_NOISE_MULTIPLIER,
+    AUDIO_MIN_VOICE_ENERGY_FLOOR
+  );
 
-  const isVoiceActive =
-    (metrics.speechAvg > speechThreshold && metrics.rmsScore > rmsThreshold) ||
-    (metrics.speechAvg > speechThreshold + 12 && metrics.rmsScore > 6);
+  // Separate human vocal harmonics (300-3400Hz) from pure low-frequency fan/AC hum (<220Hz)
+  const hasVocalSpectralProfile =
+    metrics.lowFreqEnergy < 0.025 ||
+    metrics.voiceEnergy >= metrics.lowFreqEnergy * 0.35 ||
+    metrics.voicePeak >= metrics.lowFreqEnergy * 0.72 ||
+    metrics.voiceEnergy > state.noiseFloor * 2.5;
 
-  if (isVoiceActive) {
-    if (state.speechStartAt === null) {
-      state.speechStartAt = nowMs;
+  const isRawVoiceFrame =
+    metrics.voiceEnergy > voiceThreshold && hasVocalSpectralProfile;
+
+  if (isRawVoiceFrame) {
+    if (state.speechStartAt !== null) {
+      // Already in a confirmed (>= 300ms) speech burst
+      state.lastConfirmedVoiceAt = nowMs;
+      state.activeFrameTimestamps.push(nowMs);
+    } else {
+      // Accumulate pending burst frames to reject < 300ms clicks/typing
+      state.pendingBurstTimestamps.push(nowMs);
+      if (state.pendingBurstTimestamps.length >= AUDIO_CLICK_REJECT_MIN_FRAMES) {
+        const burstStart = state.pendingBurstTimestamps[0];
+        state.speechStartAt = burstStart;
+        state.lastConfirmedVoiceAt = nowMs;
+        for (const ts of state.pendingBurstTimestamps) {
+          state.activeFrameTimestamps.push(ts);
+        }
+        state.pendingBurstTimestamps = [];
+      }
     }
-    state.lastVoiceActiveAt = nowMs;
-    const durationMs = nowMs - state.speechStartAt;
 
-    if (durationMs >= AUDIO_VIOLATION_CONTINUOUS_MS) {
+    const durationMs =
+      state.speechStartAt !== null ? nowMs - state.speechStartAt : 0;
+    const activeFramesInWindow = state.activeFrameTimestamps.length;
+
+    const triggered =
+      durationMs >= AUDIO_VIOLATION_CONTINUOUS_MS ||
+      activeFramesInWindow >= AUDIO_ROLLING_FRAMES_REQUIRED;
+
+    if (triggered) {
       state.speechStartAt = null;
-      state.lastVoiceActiveAt = null;
+      state.lastConfirmedVoiceAt = null;
+      state.pendingBurstTimestamps = [];
+      state.activeFrameTimestamps = [];
       return {
         calibrating: false,
         isVoiceActive: true,
         triggered: true,
         durationMs,
+        activeFramesInWindow,
+        voiceEnergy: metrics.voiceEnergy,
+        noiseFloor: state.noiseFloor,
       };
     }
 
     return {
       calibrating: false,
-      isVoiceActive: true,
+      isVoiceActive: state.speechStartAt !== null,
       triggered: false,
       durationMs,
+      activeFramesInWindow,
+      voiceEnergy: metrics.voiceEnergy,
+      noiseFloor: state.noiseFloor,
     };
   }
 
-  // Quiet frame: slowly adapt baseline if genuinely quiet & reset timer after 250ms quiet
-  if (
-    state.lastVoiceActiveAt !== null &&
-    nowMs - state.lastVoiceActiveAt >= AUDIO_QUIET_RESET_MS
-  ) {
-    state.speechStartAt = null;
-    state.lastVoiceActiveAt = null;
-  }
+  // Quiet frame: discard any < 300ms transient click/keystroke immediately
+  state.pendingBurstTimestamps = [];
 
   if (
-    state.speechStartAt === null &&
-    metrics.speechAvg < state.ambientSpeechBaseline + 6
+    state.lastConfirmedVoiceAt !== null &&
+    nowMs - state.lastConfirmedVoiceAt >= AUDIO_QUIET_RESET_MS
   ) {
-    state.ambientSpeechBaseline =
-      state.ambientSpeechBaseline * 0.97 + metrics.speechAvg * 0.03;
-    state.ambientRmsBaseline =
-      state.ambientRmsBaseline * 0.97 + metrics.rmsScore * 0.03;
+    state.speechStartAt = null;
+    state.lastConfirmedVoiceAt = null;
+  }
+
+  // Gently adapt ambient noise floor during quiet frames:
+  // Faster downward adaptation when the room gets quieter; very slow upward adaptation for steady fans/AC.
+  if (state.speechStartAt === null) {
+    if (metrics.voiceEnergy < state.noiseFloor) {
+      state.noiseFloor =
+        state.noiseFloor * 0.94 + metrics.voiceEnergy * 0.06;
+    } else if (metrics.voiceEnergy < state.noiseFloor * 1.35) {
+      state.noiseFloor =
+        state.noiseFloor * 0.992 + metrics.voiceEnergy * 0.008;
+    }
+    state.noiseFloor = Math.min(0.08, Math.max(0.002, state.noiseFloor));
   }
 
   return {
@@ -193,6 +281,9 @@ export function evaluateAudioSample(
     isVoiceActive: false,
     triggered: false,
     durationMs: 0,
+    activeFramesInWindow: state.activeFrameTimestamps.length,
+    voiceEnergy: metrics.voiceEnergy,
+    noiseFloor: state.noiseFloor,
   };
 }
 
@@ -211,7 +302,13 @@ export function startVoiceActivityMonitor(params: {
   onVolumeChange?: (percent: number) => void;
   onCalibrationChange?: (calibrating: boolean) => void;
   onMicStatusChange?: (status: MicStreamStatus, reason?: string) => void;
-  onSustainedSpeech: (details: { peakPercent: number; durationMs: number }) => void;
+  onSustainedSpeech: (details: {
+    peakPercent: number;
+    durationMs: number;
+    activeFramesInWindow: number;
+    voiceEnergy: number;
+    noiseFloor: number;
+  }) => void;
 }): AudioMonitorController {
   const audioTracks = params.stream.getAudioTracks();
   if (audioTracks.length === 0 || typeof window === "undefined") {
@@ -247,14 +344,20 @@ export function startVoiceActivityMonitor(params: {
 
   const source = audioCtx.createMediaStreamSource(params.stream);
   const analyser = audioCtx.createAnalyser();
-  analyser.fftSize = 1024;
-  analyser.smoothingTimeConstant = 0.65;
+  analyser.fftSize = 2048;
+  analyser.smoothingTimeConstant = 0.5;
   source.connect(analyser);
 
   const freqData = new Uint8Array(analyser.frequencyBinCount);
   const timeData = new Uint8Array(analyser.fftSize);
   const sampleRate = audioCtx.sampleRate || 48000;
   const binHz = sampleRate / analyser.fftSize;
+
+  const lowRumbleLowBin = Math.max(1, Math.floor(20 / binHz));
+  const lowRumbleHighBin = Math.max(
+    lowRumbleLowBin,
+    Math.min(freqData.length - 1, Math.floor(220 / binHz))
+  );
   const speechLowBin = Math.max(1, Math.floor(300 / binHz));
   const speechHighBin = Math.min(
     freqData.length - 1,
@@ -326,49 +429,60 @@ export function startVoiceActivityMonitor(params: {
   params.onCalibrationChange?.(true);
 
   const tick = (nowMs: number = Date.now()) => {
-    if (stopped || state.paused) return;
-    if (audioCtx.state === "suspended") {
-      void audioCtx.resume().catch(() => {});
-    }
+    try {
+      if (stopped || state.paused) return;
+      if (typeof document !== "undefined" && document.hidden) return;
 
-    const trackOk = inspectTracks();
-    if (!trackOk) {
-      currentPercent = 0;
-      params.onVolumeChange?.(0);
-      return;
-    }
+      if (audioCtx.state === "suspended") {
+        void audioCtx.resume().catch(() => {});
+      }
 
-    analyser.getByteFrequencyData(freqData);
-    analyser.getByteTimeDomainData(timeData);
+      const trackOk = inspectTracks();
+      if (!trackOk) {
+        currentPercent = 0;
+        params.onVolumeChange?.(0);
+        return;
+      }
 
-    const metrics = computeAudioMetrics(
-      freqData,
-      timeData,
-      speechLowBin,
-      speechHighBin
-    );
-    currentPercent = metrics.levelPercent;
-    params.onVolumeChange?.(currentPercent);
+      analyser.getByteFrequencyData(freqData);
+      analyser.getByteTimeDomainData(timeData);
 
-    const res = evaluateAudioSample(state, metrics, nowMs);
-    if (wasCalibrating !== res.calibrating) {
-      wasCalibrating = res.calibrating;
-      params.onCalibrationChange?.(res.calibrating);
-    }
+      const metrics = computeAudioMetrics(
+        freqData,
+        timeData,
+        lowRumbleLowBin,
+        lowRumbleHighBin,
+        speechLowBin,
+        speechHighBin
+      );
+      currentPercent = metrics.levelPercent;
+      params.onVolumeChange?.(currentPercent);
 
-    if (res.isVoiceActive) {
-      peakDuringEpisode = Math.max(peakDuringEpisode, currentPercent);
-    } else if (state.speechStartAt === null) {
-      peakDuringEpisode = 0;
-    }
+      const res = evaluateAudioSample(state, metrics, nowMs);
+      if (wasCalibrating !== res.calibrating) {
+        wasCalibrating = res.calibrating;
+        params.onCalibrationChange?.(res.calibrating);
+      }
 
-    if (res.triggered) {
-      const peak = Math.max(peakDuringEpisode, currentPercent);
-      peakDuringEpisode = 0;
-      params.onSustainedSpeech({
-        peakPercent: peak,
-        durationMs: res.durationMs,
-      });
+      if (res.isVoiceActive) {
+        peakDuringEpisode = Math.max(peakDuringEpisode, currentPercent);
+      } else if (state.speechStartAt === null) {
+        peakDuringEpisode = 0;
+      }
+
+      if (res.triggered) {
+        const peak = Math.max(peakDuringEpisode, currentPercent);
+        peakDuringEpisode = 0;
+        params.onSustainedSpeech({
+          peakPercent: peak,
+          durationMs: res.durationMs,
+          activeFramesInWindow: res.activeFramesInWindow,
+          voiceEnergy: res.voiceEnergy,
+          noiseFloor: res.noiseFloor,
+        });
+      }
+    } catch {
+      // Never block or crash exam on transient audio buffer issues
     }
   };
 
@@ -401,7 +515,9 @@ export function startVoiceActivityMonitor(params: {
       state.paused = paused;
       if (paused) {
         state.speechStartAt = null;
-        state.lastVoiceActiveAt = null;
+        state.lastConfirmedVoiceAt = null;
+        state.pendingBurstTimestamps = [];
+        state.activeFrameTimestamps = [];
         peakDuringEpisode = 0;
         currentPercent = 0;
         params.onVolumeChange?.(0);
@@ -409,7 +525,9 @@ export function startVoiceActivityMonitor(params: {
     },
     applyCooldown: (cooldownMs: number) => {
       state.speechStartAt = null;
-      state.lastVoiceActiveAt = null;
+      state.lastConfirmedVoiceAt = null;
+      state.pendingBurstTimestamps = [];
+      state.activeFrameTimestamps = [];
       state.cooldownUntil = Date.now() + cooldownMs;
       peakDuringEpisode = 0;
     },
