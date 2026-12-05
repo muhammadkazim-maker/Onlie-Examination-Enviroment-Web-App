@@ -241,7 +241,7 @@ export async function extractSingleFaceDescriptorFromFile(
 export function compareFaceDescriptors(
   liveDescriptor: number[],
   storedDescriptor: number[],
-  maxDistanceThreshold = 0.58
+  maxDistanceThreshold = 0.55
 ): {
   matched: boolean;
   distance: number;
@@ -274,27 +274,23 @@ export function compareFaceDescriptors(
   const distance = Math.sqrt(sumSq);
   const denom = Math.sqrt(normA) * Math.sqrt(normB);
   const cosineSimilarity = denom > 1e-8 ? Math.max(-1, Math.min(1, dot / denom)) : 0;
-  const matched = distance <= maxDistanceThreshold;
+  const matched =
+    distance <= maxDistanceThreshold && cosineSimilarity >= 0.72;
 
-  // Calibrated lighting- and pose-resilient mapping:
-  // - distance <= 0.42: 88%..99% (strong same-room or same-angle match)
-  // - distance 0.42..maxDistanceThreshold (0.58): 68%..88% (same student in different room lighting/angle -> Verified)
-  // - distance 0.58..0.62: 62%..67% (hysteresis neutral band)
-  // - distance > 0.62: drops sharply below 62% (different person -> Mismatch)
+  // Calibrated mapping around 0.55 Euclidean threshold:
+  // - distance <= 0.40: 88%..99% (strong match)
+  // - distance 0.40..maxDistanceThreshold (0.55): 70%..88% (Verified)
+  // - distance > 0.55: drops below 65% immediately (Mismatch)
   const threshold = Math.max(0.35, maxDistanceThreshold);
   let similarityPercent: number;
-  if (distance <= 0.42) {
-    similarityPercent = Math.round(99 - (distance / 0.42) * 11);
+  if (distance <= 0.4) {
+    similarityPercent = Math.round(99 - (distance / 0.4) * 11);
   } else if (distance <= threshold) {
-    const span = Math.max(0.05, threshold - 0.42);
-    similarityPercent = Math.round(88 - ((distance - 0.42) / span) * 20);
-  } else if (distance <= threshold + 0.04) {
-    similarityPercent = Math.round(
-      67 - ((distance - threshold) / 0.04) * 5
-    );
+    const span = Math.max(0.05, threshold - 0.4);
+    similarityPercent = Math.round(88 - ((distance - 0.4) / span) * 18);
   } else {
     similarityPercent = Math.round(
-      61 - ((distance - (threshold + 0.04)) / 0.28) * 50
+      64 - ((distance - threshold) / 0.25) * 55
     );
   }
   similarityPercent = Math.max(0, Math.min(100, similarityPercent));
@@ -308,10 +304,9 @@ export function compareFaceDescriptors(
 }
 
 /**
- * Compares a live 128-D face embedding against BOTH the registered Firestore
- * embedding and the verified 5-frame in-room session baseline, returning the
- * higher (best) match score so moving to a different room/lighting/camera angle
- * never penalizes the verified student while still catching an impersonator.
+ * Compares a live 128-D face embedding against the student's enrolled Supabase
+ * face_descriptor (primary authority, falling back to sessionDescriptor only if
+ * no enrolledDescriptor exists).
  */
 export function compareDualAnchorFaceDescriptors(params: {
   liveDescriptor: number[];
@@ -329,40 +324,27 @@ export function compareDualAnchorFaceDescriptors(params: {
     liveDescriptor,
     enrolledDescriptor,
     sessionDescriptor,
-    maxDistanceThreshold = 0.58,
+    maxDistanceThreshold = 0.55,
   } = params;
 
-  const enrolledCmp =
-    enrolledDescriptor && enrolledDescriptor.length === 128
-      ? compareFaceDescriptors(
-          liveDescriptor,
-          enrolledDescriptor,
-          maxDistanceThreshold
-        )
-      : null;
-
-  const sessionCmp =
-    sessionDescriptor && sessionDescriptor.length === 128
-      ? compareFaceDescriptors(
-          liveDescriptor,
-          sessionDescriptor,
-          maxDistanceThreshold
-        )
-      : null;
-
-  if (enrolledCmp && sessionCmp) {
-    // Take the higher (best) match score (lowest Euclidean distance)
-    if (enrolledCmp.distance <= sessionCmp.distance) {
-      return { ...enrolledCmp, anchorUsed: "enrolled" };
-    }
-    return { ...sessionCmp, anchorUsed: "session" };
-  }
-  if (enrolledCmp) {
+  if (enrolledDescriptor && enrolledDescriptor.length === 128) {
+    const enrolledCmp = compareFaceDescriptors(
+      liveDescriptor,
+      enrolledDescriptor,
+      maxDistanceThreshold
+    );
     return { ...enrolledCmp, anchorUsed: "enrolled" };
   }
-  if (sessionCmp) {
+
+  if (sessionDescriptor && sessionDescriptor.length === 128) {
+    const sessionCmp = compareFaceDescriptors(
+      liveDescriptor,
+      sessionDescriptor,
+      maxDistanceThreshold
+    );
     return { ...sessionCmp, anchorUsed: "session" };
   }
+
   return {
     matched: false,
     distance: 1,
@@ -403,14 +385,26 @@ export async function extractFastFaceDescriptor(
     if (!ctx) return null;
     ctx.drawImage(video, 0, 0, targetW, targetH);
 
-    const options = new faceapi.TinyFaceDetectorOptions({
+    const primaryOpts = new faceapi.TinyFaceDetectorOptions({
       inputSize: 320,
-      scoreThreshold: 0.25,
+      scoreThreshold: 0.3,
     });
-    const detection = await faceapi
-      .detectSingleFace(fastVerifyCanvas, options)
+    let detection = await faceapi
+      .detectSingleFace(fastVerifyCanvas, primaryOpts)
       .withFaceLandmarks()
       .withFaceDescriptor();
+
+    if (!detection) {
+      const fallbackOpts = new faceapi.TinyFaceDetectorOptions({
+        inputSize: 224,
+        scoreThreshold: 0.22,
+      });
+      detection = await faceapi
+        .detectSingleFace(fastVerifyCanvas, fallbackOpts)
+        .withFaceLandmarks()
+        .withFaceDescriptor();
+    }
+
     if (!detection) return null;
     return Array.from(detection.descriptor);
   } catch {

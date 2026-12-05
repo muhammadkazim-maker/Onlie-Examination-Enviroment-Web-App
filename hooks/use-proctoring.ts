@@ -3,6 +3,8 @@
 import * as React from "react";
 import type { FaceLandmarker, ObjectDetector } from "@mediapipe/tasks-vision";
 import {
+  getUserProfile,
+  parseFaceDescriptorVector,
   recordViolation,
   saveAttemptBaselineLocation,
 } from "@/lib/firebase-db";
@@ -14,7 +16,7 @@ import {
 } from "@/lib/proctoring/audio-monitor";
 import {
   captureVideoFrameDataUrl,
-  compareDualAnchorFaceDescriptors,
+  compareFaceDescriptors,
   extractFastFaceDescriptor,
   loadFaceApiModels,
 } from "@/lib/proctoring/face-recognition";
@@ -170,7 +172,10 @@ const OBJECT_DETECTION_INTERVAL_MS = 600; // ~1.6 FPS
 const VIOLATION_CONTINUOUS_MS = 1000; // 1.0s sustained face violation
 const MULTI_PERSON_CONTINUOUS_MS = 900; // 900ms sustained 2+ faces violation
 const MULTI_PERSON_RESET_FRAMES = 3; // 3 consecutive frames <= 1 face required to reset timer
-const IDENTITY_CHECK_INTERVAL_MS = 800; // 800ms continuous identity verification interval
+const IDENTITY_CHECK_INTERVAL_MS = 1000; // 1000ms (1 second) continuous identity verification interval
+const IDENTITY_MISMATCH_DISTANCE_THRESHOLD = 0.55; // Euclidean distance > 0.55 = Different Person / Identity Mismatch
+const IDENTITY_COSINE_MIN_THRESHOLD = 0.72; // Cosine similarity < 0.72 = Mismatch
+const IDENTITY_STRIKE_COOLDOWN_MS = 4000; // 4.0s anti-spam cooldown between recorded identity mismatch strikes
 const CONSECUTIVE_OK_RESET_FRAMES = 2; // 2 consecutive centered frames reset violation timer
 const CONTINUE_COOLDOWN_MS = 2000; // 2.0s cooldown after clicking Continue Exam
 const STARTUP_GRACE_MS = 4000; // 4.0s startup calibration & grace period
@@ -302,13 +307,8 @@ export function useProctoring(options: UseProctoringOptions) {
   const baselineAppearanceRef = React.useRef<number[] | null>(null);
   const baselineAppearanceLockedRef = React.useRef(false);
   const enrolledFaceDescriptorRef = React.useRef<number[] | null>(
-    enrolledDescriptor && enrolledDescriptor.length === 128
-      ? enrolledDescriptor
-      : null
+    parseFaceDescriptorVector(enrolledDescriptor)
   );
-  const sessionFaceApiSamplesRef = React.useRef<number[][]>([]);
-  const sessionFaceApiDescriptorRef = React.useRef<number[] | null>(null);
-  const sessionFaceApiLockedRef = React.useRef(false);
   const faceApiCheckInFlightRef = React.useRef(false);
   const latestFaceApiMatchRef = React.useRef<{
     matched: boolean;
@@ -322,6 +322,7 @@ export function useProctoring(options: UseProctoringOptions) {
   const identityMismatchCountRef = React.useRef(0);
   const identityVerifiedStreakRef = React.useRef(0);
   const lastIdentityCheckAtRef = React.useRef(0);
+  const lastIdentityStrikeLoggedAtRef = React.useRef(0);
   const forceImmediateIdentityCheckRef = React.useRef(false);
   const postContinueFastVerifyUntilRef = React.useRef(0);
   const violationLogRef = React.useRef<ViolationLogEntry[]>([]);
@@ -431,15 +432,40 @@ export function useProctoring(options: UseProctoringOptions) {
     );
   }, [initialIdentityStrikes]);
   React.useEffect(() => {
-    // Lock enrolled descriptor from Firestore once loaded; never overwrite with null
-    if (
-      enrolledDescriptor &&
-      enrolledDescriptor.length === 128 &&
-      !enrolledFaceDescriptorRef.current
-    ) {
-      enrolledFaceDescriptorRef.current = enrolledDescriptor;
+    // Parse and lock enrolled descriptor from prop or directly from Supabase student_profiles.face_descriptor
+    const parsedProp = parseFaceDescriptorVector(enrolledDescriptor);
+    if (parsedProp && parsedProp.length === 128) {
+      enrolledFaceDescriptorRef.current = parsedProp;
+      console.info(
+        `[Proctoring] Enrolled 128-D face_descriptor loaded from student profile (length=${parsedProp.length}).`
+      );
+      return;
     }
-  }, [enrolledDescriptor]);
+
+    if (!enabled || !studentId || enrolledFaceDescriptorRef.current) return;
+    let active = true;
+    void getUserProfile(studentId)
+      .then((freshProfile) => {
+        if (!active || !freshProfile) return;
+        const parsedDb = parseFaceDescriptorVector(freshProfile.faceDescriptor);
+        if (parsedDb && parsedDb.length === 128) {
+          enrolledFaceDescriptorRef.current = parsedDb;
+          console.info(
+            `[Proctoring] Loaded student enrolled face_descriptor directly from Supabase student_profiles (length=${parsedDb.length}).`
+          );
+        } else {
+          console.warn(
+            "[Proctoring] No 128-D face_descriptor found in Supabase student_profiles; will lock initial live descriptor as baseline."
+          );
+        }
+      })
+      .catch((err) => {
+        console.warn("[Proctoring] Failed to fetch face_descriptor from Supabase:", err);
+      });
+    return () => {
+      active = false;
+    };
+  }, [enabled, enrolledDescriptor, studentId]);
 
   React.useEffect(() => {
     if (initialBaselineLocation && !baselineLocationRef.current) {
@@ -916,8 +942,15 @@ export function useProctoring(options: UseProctoringOptions) {
 
   // Step 3 Feature B: Record Location / Scene Change violation strike (0..3)
   const recordIdentityViolationStrike = React.useCallback(
-    async (reason: "multiple_people" | "identity_mismatch", detail: string) => {
-      if (!enabled || maxStrikeTriggeredRef.current || hasAnyOverlayOpen()) {
+    async (
+      reason: "multiple_people" | "identity_mismatch",
+      detail: string,
+      allowWhileIdentityOverlayOpen = false
+    ) => {
+      if (!enabled || maxStrikeTriggeredRef.current) {
+        return;
+      }
+      if (!allowWhileIdentityOverlayOpen && hasAnyOverlayOpen()) {
         return;
       }
 
@@ -931,11 +964,20 @@ export function useProctoring(options: UseProctoringOptions) {
       const title =
         reason === "multiple_people"
           ? "Multiple People Detected"
-          : "Unauthorized Person Detected";
+          : "Identity Mismatch — Different Person Detected";
       const message =
         reason === "multiple_people"
           ? "More than one person was detected in the camera frame. Only the registered student is allowed."
-          : "The face in the camera does not match the registered student. Only the logged-in student may take this exam.";
+          : "Different person detected — does not match logged-in student. Only the registered student may take this exam.";
+
+      setRecentAlert(`${title}: ${detail}`);
+      if (recentAlertTimerRef.current !== null) {
+        window.clearTimeout(recentAlertTimerRef.current);
+      }
+      recentAlertTimerRef.current = window.setTimeout(() => {
+        recentAlertTimerRef.current = null;
+        setRecentAlert(null);
+      }, 5000);
 
       const entry: ViolationLogEntry = {
         type:
@@ -950,13 +992,20 @@ export function useProctoring(options: UseProctoringOptions) {
       setViolationLog(violationLogRef.current);
 
       const snapshotDataUrl = captureSnapshot();
+      const totalStrikesUsed = Math.max(
+        computeMaxStrikesUsed(),
+        nextIdentityStrikes
+      );
 
-      if (nextIdentityStrikes >= effectiveMaxStrikes) {
+      if (
+        nextIdentityStrikes >= effectiveMaxStrikes ||
+        totalStrikesUsed >= effectiveMaxStrikes
+      ) {
         const finalLog = [...violationLogRef.current];
-        const total = computeMaxStrikesUsed();
+        const total = totalStrikesUsed;
         shutdownAllResources();
         onMaxStrikesReachedRef.current?.({
-          reason: `Exceeded ${effectiveMaxStrikes} identity/crowd violations (${title})`,
+          reason: `Exceeded ${effectiveMaxStrikes} identity proctoring violations (${title})`,
           strikes: total,
           faceStrikes: faceStrikeCountRef.current,
           audioStrikes: audioStrikeCountRef.current,
@@ -988,13 +1037,21 @@ export function useProctoring(options: UseProctoringOptions) {
             reason === "multiple_people"
               ? "multiple_faces"
               : "identity_mismatch",
-          severity: nextIdentityStrikes >= effectiveMaxStrikes ? "high" : "medium",
-          description: `${title}: ${detail}`,
+          severity:
+            nextIdentityStrikes >= effectiveMaxStrikes ? "critical" : "high",
+          description:
+            reason === "identity_mismatch"
+              ? `Different person detected — does not match logged-in student (${detail})`
+              : `${title}: ${detail}`,
           snapshotDataUrl: snapshotDataUrl || undefined,
-          extraAttemptFields: { identityStrikes: nextIdentityStrikes },
+          incrementStrike: true,
+          extraAttemptFields: {
+            identityStrikes: nextIdentityStrikes,
+            strikes: totalStrikesUsed,
+          },
         });
       } catch (err) {
-        console.warn("Failed to record identity violation:", err);
+        console.warn("Failed to record identity violation in Supabase:", err);
       }
     },
     [
@@ -1362,20 +1419,14 @@ export function useProctoring(options: UseProctoringOptions) {
             }
           }
 
-          // Step 4B: Lighting- & Pose-Resilient Student Identity Verification (Anti-Impersonation)
-          // 1. Dual Anchor: Permanent registered Firestore 128-D embedding + 5-frame verified in-room session baseline (taking the best/higher match score)
-          // 2. Pose & Quality Gate: Only judge identity when head is frontal (|yaw| <= 22° & |pitch| <= 20°), unclipped, and well-sized
-          // 3. 128-D Embedding Primary Authority + 3D Pose-Normalized Geometry + Low-Weight (10%) Illumination-Normalized Appearance
-          // 4. 5-Frame Rolling Window + Hysteresis: Verified if distance <= 0.58 (or rolling score >= 68%); Mismatch only if distance > 0.62 (or rolling score < 62%) for 4 consecutive frontal checks (resets after 2 consecutive verified checks)
+          // Step 4B: Continuous 1-Second (1000ms) Face Identity Verification (Anti-Impersonation)
+          // Runs every 1000ms against the live webcam video element and compares the live 128-D face
+          // descriptor against the logged-in student's enrolled Supabase face_descriptor (Euclidean distance > 0.55 = Mismatch).
           if (telemetry.faceCount === 1 && telemetry.primaryLandmarks) {
             const aspect =
               video.videoHeight > 0
                 ? video.videoWidth / video.videoHeight
                 : 1.333;
-            const poseGate = telemetry.poseGate;
-            const isFrontalValidFrame = Boolean(
-              poseGate ? poseGate.isFrontalAndValid : telemetry.status === "ok"
-            );
 
             const liveGeom = computeMediaPipeGeometryDescriptor(
               telemetry.primaryLandmarks,
@@ -1391,204 +1442,165 @@ export function useProctoring(options: UseProctoringOptions) {
               appearanceCanvasRef.current
             );
 
-            // 1. Capture 5-frame frontal MediaPipe 3D pose-normalized geometry baseline in current room
-            if (
-              !baselineGeometryLockedRef.current &&
-              liveGeom.length > 0 &&
-              (isFrontalValidFrame || !baselineGeometryRef.current)
-            ) {
+            // Lock 3-frame geometry & appearance fallback baselines from the start of the exam
+            if (!baselineGeometryLockedRef.current && liveGeom.length > 0) {
               geometrySamplesRef.current.push(liveGeom);
               baselineGeometryRef.current = averageNumericVectors(
                 geometrySamplesRef.current
               );
-              if (geometrySamplesRef.current.length >= 5) {
+              if (geometrySamplesRef.current.length >= 3) {
                 baselineGeometryLockedRef.current = true;
               }
             }
 
-            // 2. Capture 5-frame frontal illumination-normalized appearance baseline in current room
-            if (
-              !baselineAppearanceLockedRef.current &&
-              liveApp.length > 0 &&
-              (isFrontalValidFrame || !baselineAppearanceRef.current)
-            ) {
+            if (!baselineAppearanceLockedRef.current && liveApp.length > 0) {
               appearanceSamplesRef.current.push(liveApp);
               baselineAppearanceRef.current = averageNumericVectors(
                 appearanceSamplesRef.current
               );
-              if (appearanceSamplesRef.current.length >= 5) {
+              if (appearanceSamplesRef.current.length >= 3) {
                 baselineAppearanceLockedRef.current = true;
               }
             }
 
-            // 3. Capture 5-frame frontal 128-D in-room session baseline verified against registered Firestore embedding
             if (
-              !sessionFaceApiLockedRef.current &&
-              !faceApiCheckInFlightRef.current &&
-              isFrontalValidFrame
-            ) {
-              faceApiCheckInFlightRef.current = true;
-              void extractFastFaceDescriptor(video)
-                .then((desc) => {
-                  if (
-                    desc &&
-                    desc.length === 128 &&
-                    !sessionFaceApiLockedRef.current
-                  ) {
-                    const enrolledRef = enrolledFaceDescriptorRef.current;
-                    // Only admit frame into the in-room session baseline if it verifies against
-                    // the registered Firestore embedding (distance <= 0.60), or if no Firestore embedding exists
-                    const passesEnrolledAnchor =
-                      !enrolledRef ||
-                      enrolledRef.length !== 128 ||
-                      compareDualAnchorFaceDescriptors({
-                        liveDescriptor: desc,
-                        enrolledDescriptor: enrolledRef,
-                        maxDistanceThreshold: 0.6,
-                      }).matched;
-
-                    if (passesEnrolledAnchor) {
-                      sessionFaceApiSamplesRef.current.push(desc);
-                      sessionFaceApiDescriptorRef.current =
-                        averageNumericVectors(sessionFaceApiSamplesRef.current);
-                      if (sessionFaceApiSamplesRef.current.length >= 5) {
-                        sessionFaceApiLockedRef.current = true;
-                      }
-                    }
-                  }
-                })
-                .finally(() => {
-                  faceApiCheckInFlightRef.current = false;
-                });
-            }
-
-            if (
-              (pastGrace || forceImmediateIdentityCheckRef.current) &&
-              baselineGeometryRef.current &&
-              (forceImmediateIdentityCheckRef.current ||
-                nowMs - lastIdentityCheckAtRef.current >=
-                  IDENTITY_CHECK_INTERVAL_MS)
+              forceImmediateIdentityCheckRef.current ||
+              nowMs - lastIdentityCheckAtRef.current >= IDENTITY_CHECK_INTERVAL_MS
             ) {
               lastIdentityCheckAtRef.current = nowMs;
               forceImmediateIdentityCheckRef.current = false;
 
-              // Pose & Quality Gate: Skip identity judgment if the student is looking down at keyboard,
-              // tilting head beyond frontal gate (|yaw| > 22° or |pitch| > 20°), or near frame edge.
-              if (isFrontalValidFrame) {
-                const geomSim = compareGeometryDescriptors(
-                  liveGeom,
-                  baselineGeometryRef.current
-                );
-                const appSim =
-                  baselineAppearanceRef.current && liveApp.length > 0
-                    ? compareAppearanceSignatures(
-                        liveApp,
-                        baselineAppearanceRef.current
-                      )
-                    : geomSim;
+              const geomSim =
+                baselineGeometryRef.current && liveGeom.length > 0
+                  ? compareGeometryDescriptors(
+                      liveGeom,
+                      baselineGeometryRef.current
+                    )
+                  : 1;
+              const appSim =
+                baselineAppearanceRef.current && liveApp.length > 0
+                  ? compareAppearanceSignatures(
+                      liveApp,
+                      baselineAppearanceRef.current
+                    )
+                  : geomSim;
+              const visualSim = geomSim * 0.8 + appSim * 0.2;
 
-                // Pose-normalized 3D geometry is primary visual signal (85%), raw appearance is low-weight secondary (15%)
-                const visualSim = geomSim * 0.85 + appSim * 0.15;
-                const visualPct = Math.round(visualSim * 100);
+              if (!faceApiCheckInFlightRef.current) {
+                faceApiCheckInFlightRef.current = true;
+                void extractFastFaceDescriptor(video)
+                  .then((liveDesc) => {
+                    if (maxStrikeTriggeredRef.current) return;
 
-                // Run non-blocking 128-D face-api check against BOTH registered Firestore anchor & verified in-room baseline,
-                // taking the HIGHER (best) match score so different room lighting or camera angles never penalize the real student.
-                const enrolledRef = enrolledFaceDescriptorRef.current;
-                const sessionRef = sessionFaceApiDescriptorRef.current;
-                if (
-                  (enrolledRef || sessionRef) &&
-                  !faceApiCheckInFlightRef.current
-                ) {
-                  faceApiCheckInFlightRef.current = true;
-                  void extractFastFaceDescriptor(video)
-                    .then((liveDesc) => {
-                      if (!liveDesc || liveDesc.length !== 128) return;
-                      const dualCmp = compareDualAnchorFaceDescriptors({
-                        liveDescriptor: liveDesc,
-                        enrolledDescriptor: enrolledRef,
-                        sessionDescriptor: sessionRef,
-                        maxDistanceThreshold: 0.58,
-                      });
-                      if (dualCmp.anchorUsed !== "none") {
-                        latestFaceApiMatchRef.current = {
-                          ...dualCmp,
-                          updatedAt: Date.now(),
-                        };
+                    if (liveDesc && liveDesc.length === 128) {
+                      // If account had no stored face_descriptor in Supabase, lock the very first valid 128-D vector and never overwrite it
+                      if (
+                        !enrolledFaceDescriptorRef.current ||
+                        enrolledFaceDescriptorRef.current.length !== 128
+                      ) {
+                        enrolledFaceDescriptorRef.current = liveDesc;
+                        console.info(
+                          "[Identity 1s Check] Locked initial 128-D live face descriptor as immutable session baseline."
+                        );
                       }
-                    })
-                    .finally(() => {
-                      faceApiCheckInFlightRef.current = false;
-                    });
-                }
 
-                const recentFaceApi =
-                  latestFaceApiMatchRef.current &&
-                  nowMs - latestFaceApiMatchRef.current.updatedAt < 5000
-                    ? latestFaceApiMatchRef.current
-                    : null;
+                      const enrolledRef = enrolledFaceDescriptorRef.current;
+                      const cmp = compareFaceDescriptors(
+                        liveDesc,
+                        enrolledRef,
+                        IDENTITY_MISMATCH_DISTANCE_THRESHOLD
+                      );
 
-                // Prioritize 128-D deep neural embedding (75% weight) over 3D geometry (20%) and appearance (5%)
-                let instantScorePct = visualPct;
-                if (recentFaceApi) {
-                  const faceApiPct = recentFaceApi.similarityPercent;
-                  const geomPct = Math.round(geomSim * 100);
-                  const appPct = Math.round(appSim * 100);
-                  instantScorePct = Math.round(
-                    faceApiPct * 0.75 + geomPct * 0.2 + appPct * 0.05
-                  );
-                }
-                instantScorePct = Math.max(0, Math.min(100, instantScorePct));
+                      latestFaceApiMatchRef.current = {
+                        ...cmp,
+                        anchorUsed: "enrolled",
+                        updatedAt: Date.now(),
+                      };
 
-                // Maintain rolling window of last 5 valid frontal identity checks
-                const win = identityRollingWindowRef.current;
-                win.push(instantScorePct);
-                if (win.length > 5) {
-                  win.shift();
-                }
-                const rollingAvgPct = Math.round(
-                  win.reduce((acc, v) => acc + v, 0) / win.length
-                );
-                setLiveIdentityMatchPercent(rollingAvgPct);
+                      const isMismatch =
+                        cmp.distance > IDENTITY_MISMATCH_DISTANCE_THRESHOLD ||
+                        cmp.cosineSimilarity < IDENTITY_COSINE_MIN_THRESHOLD;
 
-                // Hysteresis decision gates:
-                // - Same Person (Verified): 128-D distance <= 0.58 OR rolling combined similarity >= 68%
-                // - Different Person (Mismatch): clear frontal face with 128-D distance > 0.62 OR (no face-api and rolling similarity < 62%)
-                const isVerifiedFrame =
-                  (recentFaceApi !== null && recentFaceApi.distance <= 0.58) ||
-                  rollingAvgPct >= 68;
+                      setLiveIdentityMatchPercent(cmp.similarityPercent);
+                      console.info(
+                        `[Identity 1s Check] Identity: ${
+                          isMismatch ? "Mismatch" : "Verified"
+                        } | Euclidean distance=${cmp.distance.toFixed(
+                          4
+                        )} (threshold <= ${IDENTITY_MISMATCH_DISTANCE_THRESHOLD}) | cosine=${cmp.cosineSimilarity.toFixed(
+                          4
+                        )} | match=${cmp.similarityPercent}%`
+                      );
 
-                const isClearMismatchFrame =
-                  !isVerifiedFrame &&
-                  ((recentFaceApi !== null &&
-                    recentFaceApi.distance > 0.62 &&
-                    rollingAvgPct < 62) ||
-                    (recentFaceApi === null && rollingAvgPct < 62));
+                      if (isMismatch) {
+                        identityVerifiedStreakRef.current = 0;
+                        identityMismatchCountRef.current += 1;
+                        setIdentityGuardStatus("mismatch");
 
-                if (isClearMismatchFrame) {
-                  identityVerifiedStreakRef.current = 0;
-                  identityMismatchCountRef.current += 1;
-                  setIdentityGuardStatus("mismatch");
+                        const nowTick = Date.now();
+                        const pastStrikeCooldown =
+                          nowTick - lastIdentityStrikeLoggedAtRef.current >=
+                          IDENTITY_STRIKE_COOLDOWN_MS;
 
-                  // Require 4 consecutive frontal mismatches (~3.2 seconds) before triggering an Unauthorized Person strike
-                  if (identityMismatchCountRef.current >= 4) {
-                    identityMismatchCountRef.current = 0;
-                    identityRollingWindowRef.current = [];
-                    void recordIdentityViolationStrike(
-                      "identity_mismatch",
-                      `Rolling frontal identity match dropped to ${rollingAvgPct}% across 4 consecutive checks (minimum 68% required).`
-                    );
-                  }
-                } else if (isVerifiedFrame) {
-                  identityVerifiedStreakRef.current += 1;
-                  // Smoothly reset mismatch streak once 2 consecutive frontal frames verify as the real student
-                  if (
-                    identityVerifiedStreakRef.current >= 2 ||
-                    identityMismatchCountRef.current === 0
-                  ) {
-                    identityMismatchCountRef.current = 0;
-                    setIdentityGuardStatus("verified");
-                  }
-                }
+                        if (pastStrikeCooldown) {
+                          lastIdentityStrikeLoggedAtRef.current = nowTick;
+                          void recordIdentityViolationStrike(
+                            "identity_mismatch",
+                            `Euclidean distance ${cmp.distance.toFixed(
+                              2
+                            )} > ${IDENTITY_MISMATCH_DISTANCE_THRESHOLD} (${
+                              cmp.similarityPercent
+                            }% match to enrolled student)`,
+                            true
+                          );
+                        }
+                      } else {
+                        identityMismatchCountRef.current = 0;
+                        identityVerifiedStreakRef.current += 1;
+                        setIdentityGuardStatus("verified");
+                      }
+                      return;
+                    }
+
+                    // Fallback if 128-D extraction returned null on this frame while MediaPipe sees 1 face
+                    if (baselineGeometryLockedRef.current) {
+                      const fallbackPct = Math.round(visualSim * 100);
+                      const isFallbackMismatch =
+                        visualSim < IDENTITY_COSINE_MIN_THRESHOLD;
+                      setLiveIdentityMatchPercent(fallbackPct);
+                      console.info(
+                        `[Identity 1s Check] Identity: ${
+                          isFallbackMismatch ? "Mismatch" : "Verified"
+                        } (MediaPipe geometry fallback) | similarity=${visualSim.toFixed(
+                          3
+                        )} (threshold >= ${IDENTITY_COSINE_MIN_THRESHOLD})`
+                      );
+
+                      if (isFallbackMismatch) {
+                        identityMismatchCountRef.current += 1;
+                        setIdentityGuardStatus("mismatch");
+                        const nowTick = Date.now();
+                        if (
+                          identityMismatchCountRef.current >= 2 &&
+                          nowTick - lastIdentityStrikeLoggedAtRef.current >=
+                            IDENTITY_STRIKE_COOLDOWN_MS
+                        ) {
+                          lastIdentityStrikeLoggedAtRef.current = nowTick;
+                          void recordIdentityViolationStrike(
+                            "identity_mismatch",
+                            `Craniofacial similarity ${fallbackPct}% < 72% threshold`,
+                            true
+                          );
+                        }
+                      } else {
+                        identityMismatchCountRef.current = 0;
+                        setIdentityGuardStatus("verified");
+                      }
+                    }
+                  })
+                  .finally(() => {
+                    faceApiCheckInFlightRef.current = false;
+                  });
               }
             }
           }
@@ -1732,6 +1744,118 @@ export function useProctoring(options: UseProctoringOptions) {
     recordLocationViolationStrike,
     videoRef,
   ]);
+
+  // 3B. Dedicated 1-Second (1000ms) Continuous Face Identity Verification Loop
+  // Guarantees anti-impersonation checks run every 1000ms against the live webcam feed
+  // even when an overlay is open or between MediaPipe frames.
+  React.useEffect(() => {
+    if (!enabled) return;
+
+    const timerId = window.setInterval(() => {
+      if (maxStrikeTriggeredRef.current) return;
+
+      const nowMs = Date.now();
+      if (
+        !forceImmediateIdentityCheckRef.current &&
+        nowMs - lastIdentityCheckAtRef.current < IDENTITY_CHECK_INTERVAL_MS - 80
+      ) {
+        return;
+      }
+
+      const video = videoRef.current;
+      if (
+        !video ||
+        video.readyState < 2 ||
+        video.videoWidth <= 0 ||
+        video.videoHeight <= 0 ||
+        faceApiCheckInFlightRef.current
+      ) {
+        return;
+      }
+
+      lastIdentityCheckAtRef.current = nowMs;
+      forceImmediateIdentityCheckRef.current = false;
+      faceApiCheckInFlightRef.current = true;
+
+      void extractFastFaceDescriptor(video)
+        .then((liveDesc) => {
+          if (maxStrikeTriggeredRef.current) return;
+          if (!liveDesc || liveDesc.length !== 128) return;
+
+          if (
+            !enrolledFaceDescriptorRef.current ||
+            enrolledFaceDescriptorRef.current.length !== 128
+          ) {
+            enrolledFaceDescriptorRef.current = liveDesc;
+            console.info(
+              "[Identity 1s Check] Locked initial 128-D live face descriptor as immutable session baseline."
+            );
+          }
+
+          const enrolledRef = enrolledFaceDescriptorRef.current;
+          const cmp = compareFaceDescriptors(
+            liveDesc,
+            enrolledRef,
+            IDENTITY_MISMATCH_DISTANCE_THRESHOLD
+          );
+
+          latestFaceApiMatchRef.current = {
+            ...cmp,
+            anchorUsed: "enrolled",
+            updatedAt: Date.now(),
+          };
+
+          const isMismatch =
+            cmp.distance > IDENTITY_MISMATCH_DISTANCE_THRESHOLD ||
+            cmp.cosineSimilarity < IDENTITY_COSINE_MIN_THRESHOLD;
+
+          setLiveIdentityMatchPercent(cmp.similarityPercent);
+          console.info(
+            `[Identity 1s Check] Identity: ${
+              isMismatch ? "Mismatch" : "Verified"
+            } | Euclidean distance=${cmp.distance.toFixed(
+              4
+            )} (threshold <= ${IDENTITY_MISMATCH_DISTANCE_THRESHOLD}) | cosine=${cmp.cosineSimilarity.toFixed(
+              4
+            )} | match=${cmp.similarityPercent}%`
+          );
+
+          if (isMismatch) {
+            identityVerifiedStreakRef.current = 0;
+            identityMismatchCountRef.current += 1;
+            setIdentityGuardStatus("mismatch");
+
+            const nowTick = Date.now();
+            if (
+              nowTick - lastIdentityStrikeLoggedAtRef.current >=
+              IDENTITY_STRIKE_COOLDOWN_MS
+            ) {
+              lastIdentityStrikeLoggedAtRef.current = nowTick;
+              void recordIdentityViolationStrike(
+                "identity_mismatch",
+                `Euclidean distance ${cmp.distance.toFixed(
+                  2
+                )} > ${IDENTITY_MISMATCH_DISTANCE_THRESHOLD} (${
+                  cmp.similarityPercent
+                }% match to enrolled student)`,
+                true
+              );
+            }
+          } else {
+            identityMismatchCountRef.current = 0;
+            identityVerifiedStreakRef.current += 1;
+            setIdentityGuardStatus("verified");
+          }
+        })
+        .finally(() => {
+          faceApiCheckInFlightRef.current = false;
+        });
+    }, IDENTITY_CHECK_INTERVAL_MS);
+
+    return () => {
+      window.clearInterval(timerId);
+    };
+  }, [enabled, recordIdentityViolationStrike, videoRef]);
 
   // 4. Step 3 Feature B Layer 1: GPS Geofence Watch + 15s Fallback Poll
   React.useEffect(() => {

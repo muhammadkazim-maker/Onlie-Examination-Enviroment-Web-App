@@ -1660,8 +1660,8 @@ export function SecureExamRoom({
                 {proctoring.identityGuardStatus === "multiple_people"
                   ? "MULTIPLE PEOPLE!"
                   : proctoring.identityGuardStatus === "mismatch"
-                    ? `ID: MISMATCH (${proctoring.liveIdentityMatchPercent}%)`
-                    : `ID: Verified (${proctoring.liveIdentityMatchPercent}%)`}{" "}
+                    ? `Identity: Mismatch (${proctoring.liveIdentityMatchPercent}%)`
+                    : `Identity: Verified (${proctoring.liveIdentityMatchPercent}%)`}{" "}
                 | Strikes: {activeIdentityStrikes}/{effectiveMaxStrikes}
               </span>
             </Badge>
@@ -1679,6 +1679,23 @@ export function SecureExamRoom({
           </div>
         </div>
       </header>
+
+      {/* Immediate Red Warning Alert Banner on Identity Mismatch */}
+      {proctoring.identityGuardStatus === "mismatch" && (
+        <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-red-500 bg-red-600 px-4 py-3 text-xs sm:text-sm font-bold text-white shadow-lg">
+            <span className="flex items-center gap-2.5">
+              <AlertTriangle className="h-5 w-5 shrink-0 animate-bounce" />
+              <span>
+                IDENTITY MISMATCH DETECTED: Different person detected — live face does not match logged-in student ({proctoring.liveIdentityMatchPercent}% match). Violation recorded &amp; sent to Proctor War Room!
+              </span>
+            </span>
+            <span className="shrink-0 rounded-lg bg-red-800/80 px-2.5 py-1 font-mono text-xs">
+              Strike {activeIdentityStrikes}/{effectiveMaxStrikes}
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Non-blocking Live Alert Toasts */}
       {submitError && (
