@@ -17,19 +17,33 @@ export const DEVICE_SCORE_THRESHOLD = 0.60;
 export const DEVICE_SCAN_INTERVAL_MS = 500;
 export const DEVICE_CONSECUTIVE_REQUIRED = 3;
 
+// Layer 3: Staggered AI Mobile-Phone Detection Constants
+export const PHONE_SCAN_INTERVAL_MS = 2500; // Staggered low-frequency 2500ms interval
+export const PHONE_STAGGER_OFFSET_MS = 1100; // Offset +1100ms from Face/Location loops
+export const PHONE_DETECTION_MIN_SCORE = 0.48; // Category "cell phone" score >= 0.48
+export const PHONE_INSTANT_STRIKE_SCORE = 0.78; // Instant Stage-2 red strike if score >= 0.78
+export const PHONE_CONSECUTIVE_REQUIRED = 2; // 2 consecutive detections (~5s) for Stage-2 red strike
+export const PHONE_STRIKE_COOLDOWN_MS = 20_000; // 20-second cooldown between phone strikes
+
 export interface DetectedProhibitedDevice {
   category: string;
   label: string;
   score: number;
   violationType: Extract<
     ViolationType,
-    "phone_detected" | "book_detected" | "device_detected"
+    "phone_detected" | "mobile_phone_detected" | "book_detected" | "device_detected"
   >;
 }
 
 export interface ObjectScanResult {
   flagged: DetectedProhibitedDevice | null;
   detections: DetectedProhibitedDevice[];
+}
+
+export interface MobilePhoneScanResult {
+  detected: boolean;
+  score: number;
+  isInstantHighConfidence: boolean;
 }
 
 export interface DeviceConsecutiveTracker {
@@ -41,10 +55,17 @@ const ALWAYS_PROHIBITED_MAP: Record<
   string,
   {
     label: string;
-    violationType: "phone_detected" | "book_detected" | "device_detected";
+    violationType:
+      | "phone_detected"
+      | "mobile_phone_detected"
+      | "book_detected"
+      | "device_detected";
   }
 > = {
-  "cell phone": { label: "Mobile Phone", violationType: "phone_detected" },
+  "cell phone": {
+    label: "Mobile Phone",
+    violationType: "mobile_phone_detected",
+  },
   book: { label: "Book / Study Notes", violationType: "book_detected" },
   remote: {
     label: "Remote / Handheld Device",
@@ -80,8 +101,6 @@ function isHeldUpInForeground(
   const centerX = (box.originX + box.width / 2) / videoWidth;
   const centerY = (box.originY + box.height / 2) / videoHeight;
 
-  // Must occupy meaningful foreground area and appear raised in front of camera
-  // rather than just a tiny corner or bottom keyboard edge.
   return (
     areaRatio >= 0.06 &&
     wRatio >= 0.14 &&
@@ -104,11 +123,15 @@ export function evaluateDetectionsForProhibitedDevices(
 
   for (const det of detections) {
     const primary = det.categories?.[0];
-    if (!primary || primary.score < minScore) {
+    if (!primary) continue;
+
+    const rawCategory = (primary.categoryName || "").trim().toLowerCase();
+    const effectiveMinScore =
+      rawCategory === "cell phone" ? PHONE_DETECTION_MIN_SCORE : minScore;
+    if (primary.score < effectiveMinScore) {
       continue;
     }
 
-    const rawCategory = (primary.categoryName || "").trim().toLowerCase();
     const directRule = ALWAYS_PROHIBITED_MAP[rawCategory];
     if (directRule) {
       matched.push({
@@ -135,10 +158,13 @@ export function evaluateDetectionsForProhibitedDevices(
     }
   }
 
-  // Prioritize cell phone > book > other prohibited devices, then highest score
   matched.sort((a, b) => {
     const rank = (v: DetectedProhibitedDevice["violationType"]) =>
-      v === "phone_detected" ? 3 : v === "book_detected" ? 2 : 1;
+      v === "mobile_phone_detected" || v === "phone_detected"
+        ? 3
+        : v === "book_detected"
+          ? 2
+          : 1;
     const rankDiff = rank(b.violationType) - rank(a.violationType);
     if (rankDiff !== 0) return rankDiff;
     return b.score - a.score;
@@ -148,6 +174,48 @@ export function evaluateDetectionsForProhibitedDevices(
     flagged: matched[0] ?? null,
     detections: matched,
   };
+}
+
+/**
+ * Evaluates a single video frame strictly for category "cell phone" with score >= 0.48.
+ */
+export function detectMobilePhoneInVideo(
+  detector: ObjectDetector,
+  video: HTMLVideoElement,
+  timestampMs: number
+): MobilePhoneScanResult {
+  if (
+    !video ||
+    video.readyState < 2 ||
+    video.videoWidth === 0 ||
+    video.videoHeight === 0
+  ) {
+    return { detected: false, score: 0, isInstantHighConfidence: false };
+  }
+
+  const result = detector.detectForVideo(video, timestampMs);
+  let bestPhoneScore = 0;
+
+  for (const det of result.detections ?? []) {
+    for (const cat of det.categories ?? []) {
+      const name = (cat.categoryName || "").trim().toLowerCase();
+      if (name === "cell phone" && cat.score >= PHONE_DETECTION_MIN_SCORE) {
+        if (cat.score > bestPhoneScore) {
+          bestPhoneScore = cat.score;
+        }
+      }
+    }
+  }
+
+  if (bestPhoneScore >= PHONE_DETECTION_MIN_SCORE) {
+    return {
+      detected: true,
+      score: bestPhoneScore,
+      isInstantHighConfidence: bestPhoneScore >= PHONE_INSTANT_STRIKE_SCORE,
+    };
+  }
+
+  return { detected: false, score: 0, isInstantHighConfidence: false };
 }
 
 export function createDeviceConsecutiveTracker(): DeviceConsecutiveTracker {
@@ -213,7 +281,8 @@ export async function loadObjectDetector(
             delegate,
           },
           runningMode: "VIDEO",
-          scoreThreshold: DEVICE_SCORE_THRESHOLD,
+          // Lower scoreThreshold to 0.45 so "cell phone" detections >= 0.48 are returned
+          scoreThreshold: 0.45,
           maxResults: 10,
         });
 

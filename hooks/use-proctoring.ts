@@ -63,8 +63,13 @@ import {
 import {
   closeObjectDetector,
   createDeviceConsecutiveTracker,
+  detectMobilePhoneInVideo,
   detectProhibitedObjects,
   loadObjectDetector,
+  PHONE_CONSECUTIVE_REQUIRED,
+  PHONE_SCAN_INTERVAL_MS,
+  PHONE_STAGGER_OFFSET_MS,
+  PHONE_STRIKE_COOLDOWN_MS,
   stepDeviceConsecutiveTracker,
   type DetectedProhibitedDevice,
 } from "@/lib/proctoring/object-detector";
@@ -117,6 +122,18 @@ export interface DeviceViolationOverlayState {
 }
 
 export interface LocationAlertState {
+  message: string;
+  detail: string;
+  strikeNumber: number;
+  timestamp: number;
+}
+
+export interface ScreenShieldAlertState {
+  type:
+    | "screenshot_attempt"
+    | "mobile_phone_detected"
+    | "tampering_detected"
+    | "shortcut_blocked";
   message: string;
   detail: string;
   strikeNumber: number;
@@ -193,6 +210,7 @@ export interface PreWarningAlertState {
     | "no_face"
     | "multiple_faces"
     | "face_mismatch"
+    | "mobile_phone"
     | "location_shift"
     | "window_blur"
     | "tab_switch";
@@ -200,7 +218,6 @@ export interface PreWarningAlertState {
 }
 
 const FACE_DETECTION_INTERVAL_MS = 120; // ~8 FPS
-const OBJECT_DETECTION_INTERVAL_MS = 600; // ~1.6 FPS
 const GAZE_AWAY_WARNING_MS = 2500; // Stage-1 yellow warning at 2.5s of sharp off-screen gaze
 const GAZE_AWAY_CONTINUOUS_MS = 5000; // Stage-2 strike after 5.0s continuous sharp off-screen gaze
 const NO_FACE_WARNING_MS = 2500; // Stage-1 yellow warning at 2.5s of missing face
@@ -217,6 +234,7 @@ const IDENTITY_COSINE_MIN_THRESHOLD = 0.69; // Adaptive cosine threshold for war
 const IDENTITY_ROLLING_WINDOW_SIZE = 5; // Rolling window of last 5 valid frontal checks (~5s)
 const IDENTITY_ROLLING_MISMATCH_REQUIRED = 4; // Require >= 4 out of 5 valid frontal checks below threshold
 const PER_VIOLATION_STRIKE_COOLDOWN_MS = 25_000; // 25s per-violation-type cooldown (20-30s range)
+const SCREEN_SHIELD_COOLDOWN_MS = 15_000; // 15s cooldown for screenshot / print / tampering strikes
 const AUDIO_STRIKE_COOLDOWN_MS = 6_000; // Responsive 6-second cooldown between spoken context-word strikes (resets on question change)
 const SPOKEN_STARTUP_GRACE_MS = 1500; // Brief 1.5s startup settle for speech recognition
 const CONSECUTIVE_OK_RESET_FRAMES = 1; // Immediate reset when student returns to normal posture
@@ -304,6 +322,19 @@ export function useProctoring(options: UseProctoringOptions) {
   const [locationAlert, setLocationAlert] =
     React.useState<LocationAlertState | null>(null);
   const locationAlertTimerRef = React.useRef<number | null>(null);
+
+  // Layer 1-4: Screen Shield, Instant Blackout Curtain DOM Ref, Fullscreen & Phone/Capture Alert State
+  const blackoutRef = React.useRef<HTMLDivElement | null>(null);
+  const blackoutClearTimerRef = React.useRef<number | null>(null);
+  const blackoutHoldWhileBlurredRef = React.useRef(false);
+  const winShiftArmedUntilRef = React.useRef<number>(0);
+  const mobileInterruptionStartedAtRef = React.useRef<number>(0);
+  const phoneConsecutiveHitsRef = React.useRef<number>(0);
+  const isPhoneCheckBusyRef = React.useRef(false);
+  const [screenShieldAlert, setScreenShieldAlert] =
+    React.useState<ScreenShieldAlertState | null>(null);
+  const screenShieldAlertTimerRef = React.useRef<number | null>(null);
+  const [isFullscreenExited, setIsFullscreenExited] = React.useState(false);
 
   // Strictly isolated strike counters & overlays
   const [faceStrikes, setFaceStrikes] = React.useState(initialFaceStrikes);
@@ -613,6 +644,7 @@ export function useProctoring(options: UseProctoringOptions) {
   const syncPreWarningState = React.useCallback(() => {
     const map = activePreWarningsRef.current;
     const priorityOrder: PreWarningAlertState["category"][] = [
+      "mobile_phone",
       "window_blur",
       "tab_switch",
       "no_face",
@@ -649,12 +681,56 @@ export function useProctoring(options: UseProctoringOptions) {
     [syncPreWarningState]
   );
 
+  /**
+   * LAYER 1 & 2: Imperative < 1ms DOM-Ref Blackout Shield.
+   * Synchronously mutates `blackoutRef.current.style.display = "flex"` without waiting
+   * for any React state re-render so OS snipping tools capture a solid black screen.
+   */
+  const triggerBlackout = React.useCallback((durationMs = 2500) => {
+    try {
+      const el = blackoutRef.current;
+      if (el) {
+        el.style.display = "flex";
+        el.style.visibility = "visible";
+        el.style.opacity = "1";
+      }
+      if (blackoutClearTimerRef.current !== null) {
+        window.clearTimeout(blackoutClearTimerRef.current);
+        blackoutClearTimerRef.current = null;
+      }
+      if (durationMs > 0 && typeof window !== "undefined") {
+        blackoutClearTimerRef.current = window.setTimeout(() => {
+          blackoutClearTimerRef.current = null;
+          if (
+            blackoutHoldWhileBlurredRef.current ||
+            (typeof document !== "undefined" && document.hidden)
+          ) {
+            return;
+          }
+          if (blackoutRef.current) {
+            blackoutRef.current.style.display = "none";
+          }
+        }, durationMs);
+      }
+    } catch {
+      // Never crash exam on DOM style mutation
+    }
+  }, []);
+
   // Complete teardown of rAF, timers, watchers, MediaPipe models, AudioContext & tracks
   const shutdownAllResources = React.useCallback(() => {
     maxStrikeTriggeredRef.current = true;
     if (unifiedRafIdRef.current) {
       window.cancelAnimationFrame(unifiedRafIdRef.current);
       unifiedRafIdRef.current = 0;
+    }
+    if (blackoutClearTimerRef.current !== null) {
+      window.clearTimeout(blackoutClearTimerRef.current);
+      blackoutClearTimerRef.current = null;
+    }
+    if (screenShieldAlertTimerRef.current !== null) {
+      window.clearTimeout(screenShieldAlertTimerRef.current);
+      screenShieldAlertTimerRef.current = null;
     }
     if (recentAlertTimerRef.current !== null) {
       window.clearTimeout(recentAlertTimerRef.current);
@@ -678,6 +754,7 @@ export function useProctoring(options: UseProctoringOptions) {
     }
     activePreWarningsRef.current = {};
     setYellowPreWarning(null);
+    setScreenShieldAlert(null);
 
     audioControllerRef.current?.stop(true);
     audioControllerRef.current = null;
@@ -1111,32 +1188,91 @@ export function useProctoring(options: UseProctoringOptions) {
     ]
   );
 
-  // Step 3 Feature A: Record Unauthorized Device violation strike (0..3)
-  const recordDeviceViolationStrike = React.useCallback(
-    async (device: DetectedProhibitedDevice) => {
-      if (!enabled || maxStrikeTriggeredRef.current || hasAnyOverlayOpen()) {
+  // Step 3 Feature A + Layer 1/2/3/4: Unified Screen Shield & Prohibited Device Strike Handler
+  // - Shows non-blocking red warning banner only (never interrupts exam question solving unless max strikes reached)
+  // - Routes screenshot_attempt, mobile_phone_detected, tampering_detected, book_detected, device_detected
+  //   through resilient /api/supabase/[...path] + 3x exponential backoff + offline queue with 320px JPEG (0.5)
+  const recordScreenShieldViolation = React.useCallback(
+    async (params: {
+      type:
+        | "screenshot_attempt"
+        | "mobile_phone_detected"
+        | "tampering_detected"
+        | "shortcut_blocked"
+        | "phone_detected"
+        | "book_detected"
+        | "device_detected";
+      bannerMessage: string;
+      description: string;
+      cooldownMs?: number;
+    }) => {
+      if (!enabled || maxStrikeTriggeredRef.current) {
         return;
       }
 
       const now = Date.now();
-      const lastDeviceStrike =
-        strikeCooldownByTypeRef.current[device.violationType] ?? 0;
-      if (now - lastDeviceStrike < PER_VIOLATION_STRIKE_COOLDOWN_MS) {
+      const cooldown =
+        params.cooldownMs ??
+        (params.type === "mobile_phone_detected" ||
+        params.type === "phone_detected"
+          ? PHONE_STRIKE_COOLDOWN_MS
+          : SCREEN_SHIELD_COOLDOWN_MS);
+
+      const lastAt = strikeCooldownByTypeRef.current[params.type] ?? 0;
+      if (now - lastAt < cooldown) {
         return;
       }
-      strikeCooldownByTypeRef.current[device.violationType] = now;
+      strikeCooldownByTypeRef.current[params.type] = now;
+
+      if (
+        params.type === "mobile_phone_detected" ||
+        params.type === "phone_detected"
+      ) {
+        setPreWarningCategory("mobile_phone", null);
+      }
 
       const nextDeviceStrikes = deviceStrikeCountRef.current + 1;
       deviceStrikeCountRef.current = nextDeviceStrikes;
       setDeviceStrikes(nextDeviceStrikes);
 
-      const confidencePct = Math.round(device.score * 100);
-      const description = `${device.label} detected in camera view (${confidencePct}% confidence)`;
+      const alertType: ScreenShieldAlertState["type"] =
+        params.type === "mobile_phone_detected" ||
+        params.type === "phone_detected"
+          ? "mobile_phone_detected"
+          : params.type === "tampering_detected"
+            ? "tampering_detected"
+            : params.type === "shortcut_blocked"
+              ? "shortcut_blocked"
+              : "screenshot_attempt";
+
+      setScreenShieldAlert({
+        type: alertType,
+        message: params.bannerMessage,
+        detail: params.description,
+        strikeNumber: nextDeviceStrikes,
+        timestamp: now,
+      });
+      if (screenShieldAlertTimerRef.current !== null) {
+        window.clearTimeout(screenShieldAlertTimerRef.current);
+      }
+      screenShieldAlertTimerRef.current = window.setTimeout(() => {
+        screenShieldAlertTimerRef.current = null;
+        setScreenShieldAlert(null);
+      }, 10000);
+
+      setRecentAlert(params.bannerMessage);
+      if (recentAlertTimerRef.current !== null) {
+        window.clearTimeout(recentAlertTimerRef.current);
+      }
+      recentAlertTimerRef.current = window.setTimeout(() => {
+        recentAlertTimerRef.current = null;
+        setRecentAlert(null);
+      }, 6000);
 
       const entry: ViolationLogEntry = {
-        type: "PROHIBITED_DEVICE_DETECTED",
-        reason: description,
-        timestamp: Date.now(),
+        type: params.type.toUpperCase(),
+        reason: params.description,
+        timestamp: now,
         strikeNumber: nextDeviceStrikes,
       };
       violationLogRef.current = [...violationLogRef.current, entry];
@@ -1144,14 +1280,20 @@ export function useProctoring(options: UseProctoringOptions) {
       onDeviceStrikeLoggedRef.current?.(nextDeviceStrikes);
 
       const snapshotDataUrl = captureSnapshot();
+      const totalStrikesUsed = Math.max(
+        computeMaxStrikesUsed(),
+        nextDeviceStrikes
+      );
 
-      if (nextDeviceStrikes >= effectiveMaxStrikes) {
+      if (
+        nextDeviceStrikes >= effectiveMaxStrikes ||
+        totalStrikesUsed >= effectiveMaxStrikes
+      ) {
         const finalLog = [...violationLogRef.current];
-        const total = computeMaxStrikesUsed();
         shutdownAllResources();
         onMaxStrikesReachedRef.current?.({
-          reason: `Exceeded ${effectiveMaxStrikes} unauthorized device violations (${device.label} detected)`,
-          strikes: total,
+          reason: `Exceeded ${effectiveMaxStrikes} security / device proctoring violations (${params.description})`,
+          strikes: totalStrikesUsed,
           faceStrikes: faceStrikeCountRef.current,
           audioStrikes: audioStrikeCountRef.current,
           deviceStrikes: deviceStrikeCountRef.current,
@@ -1159,18 +1301,6 @@ export function useProctoring(options: UseProctoringOptions) {
           identityStrikes: identityStrikeCountRef.current,
           violationLog: finalLog,
         });
-      } else {
-        const nextOverlay: DeviceViolationOverlayState = {
-          strikeNumber: nextDeviceStrikes,
-          maxStrikes: effectiveMaxStrikes,
-          deviceLabel: device.label,
-          title: "Prohibited Device Detected",
-          message:
-            "An unauthorized phone, book, or secondary device was spotted on camera. Remove all helping materials immediately before continuing.",
-          detail: description,
-        };
-        deviceOverlayRef.current = nextOverlay;
-        setDeviceOverlay(nextOverlay);
       }
 
       await persistViolationResilient({
@@ -1178,12 +1308,20 @@ export function useProctoring(options: UseProctoringOptions) {
         examId,
         studentId,
         studentName,
-        type: device.violationType,
-        severity: "critical",
-        description,
-        snapshotDataUrl,
+        type: params.type,
+        severity:
+          params.type === "mobile_phone_detected" ||
+          params.type === "tampering_detected" ||
+          nextDeviceStrikes >= effectiveMaxStrikes
+            ? "critical"
+            : "high",
+        description: params.description,
+        snapshotDataUrl: snapshotDataUrl || undefined,
         incrementStrike: true,
-        extraAttemptFields: { deviceStrikes: nextDeviceStrikes },
+        extraAttemptFields: {
+          deviceStrikes: nextDeviceStrikes,
+          strikes: totalStrikesUsed,
+        },
       });
     },
     [
@@ -1193,12 +1331,58 @@ export function useProctoring(options: UseProctoringOptions) {
       effectiveMaxStrikes,
       enabled,
       examId,
-      hasAnyOverlayOpen,
       persistViolationResilient,
+      setPreWarningCategory,
       shutdownAllResources,
       studentId,
       studentName,
     ]
+  );
+
+  const recordScreenShieldViolationRef = React.useRef(
+    recordScreenShieldViolation
+  );
+  React.useEffect(() => {
+    recordScreenShieldViolationRef.current = recordScreenShieldViolation;
+  }, [recordScreenShieldViolation]);
+
+  const reportTamperingViolation = React.useCallback(
+    (detail = "Security overlay tampering detected") => {
+      triggerBlackout(2000);
+      void recordScreenShieldViolationRef.current({
+        type: "tampering_detected",
+        bannerMessage:
+          "Security overlay tampering detected — modifying exam protection layers is strictly prohibited",
+        description: detail,
+        cooldownMs: SCREEN_SHIELD_COOLDOWN_MS,
+      });
+    },
+    [triggerBlackout]
+  );
+
+  const recordDeviceViolationStrike = React.useCallback(
+    async (device: DetectedProhibitedDevice) => {
+      const confidencePct = Math.round(device.score * 100);
+      const isPhone =
+        device.violationType === "mobile_phone_detected" ||
+        device.violationType === "phone_detected";
+      const bannerMessage = isPhone
+        ? "Mobile phone detected in camera frame — photographing or using phones is prohibited"
+        : `${device.label} detected in camera view — unauthorized study materials are prohibited`;
+      const description = isPhone
+        ? `Mobile phone detected in camera frame — photographing or using phones is prohibited (${confidencePct}% confidence)`
+        : `${device.label} detected in camera view (${confidencePct}% confidence)`;
+
+      await recordScreenShieldViolation({
+        type: device.violationType,
+        bannerMessage,
+        description,
+        cooldownMs: isPhone
+          ? PHONE_STRIKE_COOLDOWN_MS
+          : PER_VIOLATION_STRIKE_COOLDOWN_MS,
+      });
+    },
+    [recordScreenShieldViolation]
   );
 
   // Step 3 Feature B: Record Location / Scene Change violation strike (0..3)
@@ -1638,10 +1822,8 @@ export function useProctoring(options: UseProctoringOptions) {
 
     let cancelled = false;
     let lastFacePerf = -FACE_DETECTION_INTERVAL_MS;
-    let lastObjectPerf = -300; // staggered 300ms away from initial FaceLandmarker frame
     let lastAudioPerf = -60;
     let lastFaceMonoMs = 0;
-    let lastObjectMonoMs = 0;
 
     deviceTrackerRef.current = createDeviceConsecutiveTracker();
 
@@ -1885,40 +2067,6 @@ export function useProctoring(options: UseProctoringOptions) {
         return;
       }
 
-      // Task B: MediaPipe ObjectDetector (600ms, never same frame as FaceLandmarker)
-      if (
-        !didHeavyVideoInference &&
-        videoReady &&
-        video &&
-        deviceDetectorStatusRef.current === "active" &&
-        objectDetectorRef.current &&
-        nowPerf - lastObjectPerf >= OBJECT_DETECTION_INTERVAL_MS
-      ) {
-        lastObjectPerf = nowPerf;
-        didHeavyVideoInference = true;
-
-        const monotonicMs = Math.max(lastObjectMonoMs + 1, Math.round(nowPerf));
-        lastObjectMonoMs = monotonicMs;
-
-        try {
-          const scanResult = detectProhibitedObjects(
-            objectDetectorRef.current,
-            video,
-            monotonicMs
-          );
-          const objStep = stepDeviceConsecutiveTracker(
-            deviceTrackerRef.current,
-            scanResult
-          );
-          if (objStep.triggered && objStep.device) {
-            deviceTrackerRef.current = createDeviceConsecutiveTracker();
-            void recordDeviceViolationStrike(objStep.device);
-          }
-        } catch (err) {
-          console.warn("MediaPipe ObjectDetector scan error:", err);
-        }
-      }
-
       // Task C: Web Audio RMS/speech check (120ms, deferred off heavy WASM frames)
       if (
         !didHeavyVideoInference &&
@@ -1943,9 +2091,150 @@ export function useProctoring(options: UseProctoringOptions) {
     enabled,
     hasAnyOverlayOpen,
     publishIdentityMatchPercent,
-    recordDeviceViolationStrike,
     recordFaceViolationStrike,
     recordIdentityViolationStrike,
+    setPreWarningCategory,
+    videoRef,
+  ]);
+
+  // 3A-Phone. LAYER 3: Dedicated Staggered AI Mobile-Phone Detection Loop (2500ms interval, +1100ms offset)
+  // - Uses existing webcam <video> stream with an `isPhoneCheckBusyRef` lock, paused when `document.hidden === true`.
+  // - Inspects strictly for category "cell phone" with score >= 0.48:
+  //   * Stage 1 (Yellow Warning on 1st Detection): "Mobile phone detected in camera view — remove it immediately" (0 strikes)
+  //   * Stage 2 (Red Strike on 2nd Consecutive Detection ~5s OR Instant High-Confidence >= 0.78):
+  //     Logs `mobile_phone_detected` ("Mobile phone detected in camera frame — photographing or using phones is prohibited")
+  //     with 320px JPEG (0.5) snapshot and 20s cooldown.
+  //   * Resets consecutive counter to 0 immediately if the phone disappears on the next check.
+  React.useEffect(() => {
+    if (!enabled) return;
+
+    let cancelled = false;
+    let phoneIntervalId: number | null = null;
+    let lastMonoTimestampMs = 0;
+
+    const runPhoneDetectionTick = () => {
+      if (isPhoneCheckBusyRef.current) return;
+      isPhoneCheckBusyRef.current = true;
+      try {
+        if (
+          cancelled ||
+          maxStrikeTriggeredRef.current ||
+          (typeof document !== "undefined" && document.hidden)
+        ) {
+          return;
+        }
+
+        const nowMs = Date.now();
+        if (
+          nowMs - examStartedAtRef.current < STARTUP_GRACE_MS ||
+          nowMs < continueCooldownUntilRef.current ||
+          hasAnyOverlayOpen()
+        ) {
+          return;
+        }
+
+        const video = videoRef.current;
+        const detector = objectDetectorRef.current;
+        if (
+          !detector ||
+          deviceDetectorStatusRef.current !== "active" ||
+          !video ||
+          video.readyState < 2 ||
+          video.videoWidth <= 0 ||
+          video.videoHeight <= 0
+        ) {
+          return;
+        }
+
+        const monoMs = Math.max(
+          lastMonoTimestampMs + 1,
+          Math.round(performance.now())
+        );
+        lastMonoTimestampMs = monoMs;
+
+        const phoneResult = detectMobilePhoneInVideo(detector, video, monoMs);
+        if (phoneResult.detected) {
+          phoneConsecutiveHitsRef.current += 1;
+          const hits = phoneConsecutiveHitsRef.current;
+          const confidencePct = Math.round(phoneResult.score * 100);
+
+          if (
+            phoneResult.isInstantHighConfidence ||
+            hits >= PHONE_CONSECUTIVE_REQUIRED
+          ) {
+            phoneConsecutiveHitsRef.current = 0;
+            setPreWarningCategory("mobile_phone", null);
+            void recordScreenShieldViolationRef.current({
+              type: "mobile_phone_detected",
+              bannerMessage:
+                "Mobile phone detected in camera frame — photographing or using phones is prohibited",
+              description: `Mobile phone detected in camera frame — photographing or using phones is prohibited (${confidencePct}% confidence)`,
+              cooldownMs: PHONE_STRIKE_COOLDOWN_MS,
+            });
+          } else {
+            // Stage 1: Yellow Pre-Warning on 1st detection (0 strikes)
+            setPreWarningCategory(
+              "mobile_phone",
+              "Mobile phone detected in camera view — remove it immediately"
+            );
+          }
+          return;
+        }
+
+        // Phone disappeared -> immediately reset consecutive counter to 0 & clear pre-warning
+        if (phoneConsecutiveHitsRef.current > 0) {
+          phoneConsecutiveHitsRef.current = 0;
+          setPreWarningCategory("mobile_phone", null);
+        }
+
+        // Also check other prohibited objects (books / tablets / secondary laptops) with consecutive tracker
+        const otherMonoMs = Math.max(
+          lastMonoTimestampMs + 1,
+          Math.round(performance.now())
+        );
+        lastMonoTimestampMs = otherMonoMs;
+        const scanResult = detectProhibitedObjects(
+          detector,
+          video,
+          otherMonoMs
+        );
+        const objStep = stepDeviceConsecutiveTracker(
+          deviceTrackerRef.current,
+          scanResult
+        );
+        if (objStep.triggered && objStep.device) {
+          deviceTrackerRef.current = createDeviceConsecutiveTracker();
+          void recordDeviceViolationStrike(objStep.device);
+        }
+      } catch (err) {
+        console.warn("Staggered AI Mobile-Phone scan error:", err);
+      } finally {
+        isPhoneCheckBusyRef.current = false;
+      }
+    };
+
+    const staggerTimeoutId = window.setTimeout(() => {
+      if (cancelled) return;
+      phoneIntervalId = window.setInterval(
+        runPhoneDetectionTick,
+        PHONE_SCAN_INTERVAL_MS
+      );
+    }, PHONE_STAGGER_OFFSET_MS);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(staggerTimeoutId);
+      if (phoneIntervalId !== null) {
+        window.clearInterval(phoneIntervalId);
+        phoneIntervalId = null;
+      }
+      isPhoneCheckBusyRef.current = false;
+      phoneConsecutiveHitsRef.current = 0;
+    };
+  }, [
+    enabled,
+    hasAnyOverlayOpen,
+    recordDeviceViolationStrike,
     setPreWarningCategory,
     videoRef,
   ]);
@@ -2453,12 +2742,39 @@ export function useProctoring(options: UseProctoringOptions) {
     };
   }, [enabled, hasAnyOverlayOpen, setPreWarningCategory, videoRef]);
 
-  // 5. Smart Fullscreen, Tab-Switch (2s Grace), and Window-Blur (3.5s Grace) Lockdown
+  // 5. LAYER 1 & LAYER 2: Instant DOM-Ref Blackout Shield, PC/Mac Screenshot & Print Blocker,
+  //    Mobile Anti-Screenshot/Overlay Guard, Tab-Switch (2s Grace), and Window-Blur (3.5s Grace)
   React.useEffect(() => {
     if (!enabled) return;
 
     const isWithinStartupGrace = () =>
       Date.now() - examStartedAtRef.current < STARTUP_GRACE_MS;
+
+    const isMobileOrTouchDevice = () => {
+      if (typeof navigator === "undefined") return false;
+      return (
+        /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "") ||
+        (navigator.maxTouchPoints ?? 0) > 1
+      );
+    };
+
+    const isFormInputElementFocused = () => {
+      if (typeof document === "undefined") return false;
+      const tag = document.activeElement?.tagName?.toUpperCase() ?? "";
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+    };
+
+    const wipeClipboardOnCaptureAttempt = () => {
+      try {
+        void navigator.clipboard
+          ?.writeText?.(
+            "Screenshots are strictly prohibited during SentinelExam."
+          )
+          .catch(() => {});
+      } catch {
+        // Ignore clipboard permission errors
+      }
+    };
 
     const clearTabSwitchTimer = () => {
       if (tabSwitchGraceTimerRef.current !== null) {
@@ -2480,31 +2796,217 @@ export function useProctoring(options: UseProctoringOptions) {
       e.preventDefault();
     };
 
-    const handleKeyDown = (e: KeyboardEvent) => {
-      const key = e.key.toLowerCase();
-      const mod = e.ctrlKey || e.metaKey;
-      const isBlockedShortcut =
-        e.key === "F12" ||
-        e.key === "PrintScreen" ||
-        (mod && e.shiftKey && ["i", "j", "c"].includes(key)) ||
-        (mod && ["c", "v", "x", "u", "s", "p", "a"].includes(key));
+    // Windows PrintScreen & macOS/Win capture shortcuts on BOTH keydown and keyup (capture phase)
+    const handleCaptureKeyEvent = (
+      e: KeyboardEvent,
+      phase: "keydown" | "keyup"
+    ) => {
+      try {
+        const rawKey = e.key || "";
+        const key = rawKey.toLowerCase();
+        const code = e.code || "";
+        const mod = e.ctrlKey || e.metaKey;
 
-      if (isBlockedShortcut) {
-        e.preventDefault();
-        e.stopPropagation();
-        void logBrowserEvent({
-          type: "shortcut_blocked",
-          severity: "low",
-          description: `Restricted key combination blocked (${e.key})`,
-          cooldownMs: PER_VIOLATION_STRIKE_COOLDOWN_MS,
+        // 1. Windows PrintScreen (frequently fires only on keyup)
+        if (
+          rawKey === "PrintScreen" ||
+          code === "PrintScreen" ||
+          e.keyCode === 44
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          triggerBlackout(2500);
+          wipeClipboardOnCaptureAttempt();
+          void recordScreenShieldViolationRef.current({
+            type: "screenshot_attempt",
+            bannerMessage:
+              "Screen capture blocked — taking screenshots during the exam is strictly prohibited",
+            description: `Screenshot attempt blocked (PrintScreen ${phase})`,
+            cooldownMs: SCREEN_SHIELD_COOLDOWN_MS,
+          });
+          return;
+        }
+
+        // 2. Windows Snipping Tool (Win+Shift+S):
+        // The instant Meta+Shift is held on keydown (before 'S' even arrives), immediately blackout!
+        if (phase === "keydown" && e.metaKey && e.shiftKey) {
+          triggerBlackout(2500);
+          winShiftArmedUntilRef.current = Date.now() + 1500;
+
+          if (key === "s") {
+            e.preventDefault();
+            e.stopPropagation();
+            winShiftArmedUntilRef.current = 0;
+            wipeClipboardOnCaptureAttempt();
+            void recordScreenShieldViolationRef.current({
+              type: "screenshot_attempt",
+              bannerMessage:
+                "Screen snipping tool blocked — capturing exam content is strictly prohibited",
+              description:
+                "Screen snipping tool attempt blocked (Win/Meta+Shift+S)",
+              cooldownMs: SCREEN_SHIELD_COOLDOWN_MS,
+            });
+            return;
+          }
+        }
+
+        if (
+          phase === "keyup" &&
+          key === "s" &&
+          ( (e.metaKey && e.shiftKey) ||
+            Date.now() <= winShiftArmedUntilRef.current )
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          winShiftArmedUntilRef.current = 0;
+          triggerBlackout(2500);
+          wipeClipboardOnCaptureAttempt();
+          void recordScreenShieldViolationRef.current({
+            type: "screenshot_attempt",
+            bannerMessage:
+              "Screen snipping tool blocked — capturing exam content is strictly prohibited",
+            description:
+              "Screen snipping tool attempt blocked (Win/Meta+Shift+S)",
+            cooldownMs: SCREEN_SHIELD_COOLDOWN_MS,
+          });
+          return;
+        }
+
+        // 3. macOS Screenshots (Cmd+Shift+3 / 4 / 5 / 6)
+        if (
+          e.metaKey &&
+          e.shiftKey &&
+          (["3", "4", "5", "6"].includes(rawKey) ||
+            ["Digit3", "Digit4", "Digit5", "Digit6"].includes(code))
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          winShiftArmedUntilRef.current = 0;
+          triggerBlackout(2500);
+          wipeClipboardOnCaptureAttempt();
+          void recordScreenShieldViolationRef.current({
+            type: "screenshot_attempt",
+            bannerMessage:
+              "macOS screenshot blocked — capturing exam content is strictly prohibited",
+            description: `macOS screenshot shortcut blocked (Cmd+Shift+${rawKey || code})`,
+            cooldownMs: SCREEN_SHIELD_COOLDOWN_MS,
+          });
+          return;
+        }
+
+        if (phase !== "keydown") return;
+
+        // 4. Print / Save as PDF (Ctrl/Cmd + P)
+        if (mod && key === "p") {
+          e.preventDefault();
+          e.stopPropagation();
+          triggerBlackout(2500);
+          void recordScreenShieldViolationRef.current({
+            type: "screenshot_attempt",
+            bannerMessage:
+              "Printing or saving the exam as PDF is strictly prohibited",
+            description: "Print / Save as PDF shortcut blocked (Ctrl/Cmd+P)",
+            cooldownMs: SCREEN_SHIELD_COOLDOWN_MS,
+          });
+          return;
+        }
+
+        // 5. Save Page / View Source (Ctrl/Cmd + S / U)
+        if (mod && (key === "s" || key === "u")) {
+          e.preventDefault();
+          e.stopPropagation();
+          triggerBlackout(2000);
+          void recordScreenShieldViolationRef.current({
+            type: "screenshot_attempt",
+            bannerMessage:
+              "Saving or inspecting exam page source is strictly prohibited",
+            description: `Restricted page capture shortcut blocked (Ctrl/Cmd+${key.toUpperCase()})`,
+            cooldownMs: SCREEN_SHIELD_COOLDOWN_MS,
+          });
+          return;
+        }
+
+        // 6. Developer Tools (F12, Ctrl+Shift+I/J/C, Cmd+Option+I/J/C)
+        if (
+          rawKey === "F12" ||
+          (mod && (e.shiftKey || e.altKey) && ["i", "j", "c"].includes(key))
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          triggerBlackout(2000);
+          void recordScreenShieldViolationRef.current({
+            type: "tampering_detected",
+            bannerMessage:
+              "Developer Tools blocked — inspecting or modifying the exam page is prohibited",
+            description: `Developer Tools shortcut blocked (${rawKey.toUpperCase()})`,
+            cooldownMs: SCREEN_SHIELD_COOLDOWN_MS,
+          });
+          return;
+        }
+
+        // 7. Copy / Cut / Paste / Select-All shortcuts
+        if (mod && ["c", "v", "x", "a"].includes(key)) {
+          e.preventDefault();
+          e.stopPropagation();
+          void logBrowserEvent({
+            type: "shortcut_blocked",
+            severity: "low",
+            description: `Clipboard / selection shortcut blocked (Ctrl/Cmd+${key.toUpperCase()})`,
+            cooldownMs: PER_VIOLATION_STRIKE_COOLDOWN_MS,
+          });
+        }
+      } catch {
+        // Never crash exam on keyboard event edge cases
+      }
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) =>
+      handleCaptureKeyEvent(e, "keydown");
+    const handleKeyUp = (e: KeyboardEvent) =>
+      handleCaptureKeyEvent(e, "keyup");
+
+    const handleBeforePrint = () => {
+      triggerBlackout(3000);
+      void recordScreenShieldViolationRef.current({
+        type: "screenshot_attempt",
+        bannerMessage:
+          "Browser Print / Save as PDF blocked — printing exam content is prohibited",
+        description: "Browser print / Save as PDF menu attempt blocked",
+        cooldownMs: SCREEN_SHIELD_COOLDOWN_MS,
+      });
+    };
+
+    const evaluateMobileCaptureFlickerOnResume = () => {
+      const startedAt = mobileInterruptionStartedAtRef.current;
+      mobileInterruptionStartedAtRef.current = 0;
+      if (!startedAt || isWithinStartupGrace()) return;
+      if (!isMobileOrTouchDevice()) return;
+      if (isFormInputElementFocused()) return;
+
+      const durationMs = Date.now() - startedAt;
+      // Mobile OS screenshot overlays / hardware button combos or quick control-center pulls
+      // often cause a rapid < 1200ms blur/visibility flicker.
+      if (durationMs >= 40 && durationMs < 1200) {
+        void recordScreenShieldViolationRef.current({
+          type: "screenshot_attempt",
+          bannerMessage:
+            "Screen capture or OS overlay detected — taking screenshots is prohibited",
+          description: `Mobile screen capture or OS overlay flicker detected (${durationMs}ms interruption)`,
+          cooldownMs: SCREEN_SHIELD_COOLDOWN_MS,
         });
       }
     };
 
     const handleVisibilityChange = () => {
-      if (isWithinStartupGrace()) return;
       if (document.hidden) {
-        // Cancel any pending window.blur timer since this is an actual tab hide
+        // Immediately activate DOM-ref Blackout Curtain while hidden
+        blackoutHoldWhileBlurredRef.current = true;
+        triggerBlackout(2000);
+        if (mobileInterruptionStartedAtRef.current === 0) {
+          mobileInterruptionStartedAtRef.current = Date.now();
+        }
+
+        if (isWithinStartupGrace()) return;
         clearWindowBlurTimer();
         if (tabSwitchGraceTimerRef.current === null) {
           setPreWarningCategory(
@@ -2533,17 +3035,41 @@ export function useProctoring(options: UseProctoringOptions) {
           }, TAB_SWITCH_GRACE_MS);
         }
       } else {
-        // Returned within 2s grace period -> cancel timer with 0 violations
+        // Student returned visibility -> release blackout hold after brief 300ms guard
+        blackoutHoldWhileBlurredRef.current = false;
+        triggerBlackout(300);
         clearTabSwitchTimer();
+        evaluateMobileCaptureFlickerOnResume();
       }
     };
 
     const handleWindowBlur = () => {
+      // Immediately activate DOM-ref Blackout Curtain on any window blur / OS overlay
+      blackoutHoldWhileBlurredRef.current = true;
+      triggerBlackout(2000);
+
+      // If Win+Shift was pressed within the last 1.5s and window blurred, Snipping Tool overlay opened!
+      if (Date.now() <= winShiftArmedUntilRef.current) {
+        winShiftArmedUntilRef.current = 0;
+        wipeClipboardOnCaptureAttempt();
+        void recordScreenShieldViolationRef.current({
+          type: "screenshot_attempt",
+          bannerMessage:
+            "Screen snipping tool overlay detected — capturing exam content is strictly prohibited",
+          description:
+            "OS screen snipping overlay triggered (Win+Shift+S + window blur)",
+          cooldownMs: SCREEN_SHIELD_COOLDOWN_MS,
+        });
+      }
+
+      if (mobileInterruptionStartedAtRef.current === 0) {
+        mobileInterruptionStartedAtRef.current = Date.now();
+      }
+
       if (isWithinStartupGrace()) return;
       if (document.hidden) return;
       if (windowBlurGraceTimerRef.current !== null) return;
 
-      // Show soft yellow banner immediately and start 3.5-second grace timer
       setPreWarningCategory(
         "window_blur",
         "Exam window lost focus — click back inside the exam"
@@ -2578,28 +3104,28 @@ export function useProctoring(options: UseProctoringOptions) {
     };
 
     const handleWindowFocus = () => {
+      blackoutHoldWhileBlurredRef.current = false;
+      triggerBlackout(300);
       clearWindowBlurTimer();
       if (!document.hidden) {
         clearTabSwitchTimer();
       }
+      evaluateMobileCaptureFlickerOnResume();
     };
 
     const handleFullscreenChange = () => {
+      const exited = Boolean(
+        fullscreenSupported && !document.fullscreenElement
+      );
+      setIsFullscreenExited(exited);
       if (isWithinStartupGrace()) return;
-      if (fullscreenSupported && !document.fullscreenElement) {
+      if (exited) {
         lastFocusViolationAtRef.current = Date.now();
         void logBrowserEvent({
           type: "fullscreen_exit",
           severity: "high",
           description: "Exited fullscreen mode during exam",
           cooldownMs: PER_VIOLATION_STRIKE_COOLDOWN_MS,
-          overlay: {
-            type: "fullscreen_exit",
-            title: "Fullscreen Mode Required",
-            message:
-              "You exited fullscreen mode. Re-enter fullscreen to resume your exam.",
-            requiresFullscreenRestore: true,
-          },
         });
       }
     };
@@ -2611,6 +3137,8 @@ export function useProctoring(options: UseProctoringOptions) {
     document.addEventListener("selectstart", preventDefault);
     document.addEventListener("dragstart", preventDefault);
     window.addEventListener("keydown", handleKeyDown, { capture: true });
+    window.addEventListener("keyup", handleKeyUp, { capture: true });
+    window.addEventListener("beforeprint", handleBeforePrint);
     document.addEventListener("visibilitychange", handleVisibilityChange);
     window.addEventListener("blur", handleWindowBlur);
     window.addEventListener("focus", handleWindowFocus);
@@ -2626,6 +3154,8 @@ export function useProctoring(options: UseProctoringOptions) {
       document.removeEventListener("selectstart", preventDefault);
       document.removeEventListener("dragstart", preventDefault);
       window.removeEventListener("keydown", handleKeyDown, { capture: true });
+      window.removeEventListener("keyup", handleKeyUp, { capture: true });
+      window.removeEventListener("beforeprint", handleBeforePrint);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("blur", handleWindowBlur);
       window.removeEventListener("focus", handleWindowFocus);
@@ -2636,6 +3166,7 @@ export function useProctoring(options: UseProctoringOptions) {
     fullscreenSupported,
     logBrowserEvent,
     setPreWarningCategory,
+    triggerBlackout,
   ]);
 
   const applySharedContinueReset = React.useCallback(() => {
@@ -2748,6 +3279,26 @@ export function useProctoring(options: UseProctoringOptions) {
     setLocationAlert(null);
   }, []);
 
+  const dismissScreenShieldAlert = React.useCallback(() => {
+    if (screenShieldAlertTimerRef.current !== null) {
+      window.clearTimeout(screenShieldAlertTimerRef.current);
+      screenShieldAlertTimerRef.current = null;
+    }
+    setScreenShieldAlert(null);
+  }, []);
+
+  const returnToFullscreen = React.useCallback(async () => {
+    if (typeof document === "undefined") return;
+    try {
+      if (fullscreenSupported && !document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+      }
+      setIsFullscreenExited(false);
+    } catch {
+      // Ignore user gesture / fullscreen denial errors
+    }
+  }, [fullscreenSupported]);
+
   return {
     visionStatus,
     visionError,
@@ -2756,6 +3307,13 @@ export function useProctoring(options: UseProctoringOptions) {
     locationStatus,
     locationAlert,
     dismissLocationAlert,
+    blackoutRef,
+    triggerBlackout,
+    screenShieldAlert,
+    dismissScreenShieldAlert,
+    reportTamperingViolation,
+    isFullscreenExited,
+    returnToFullscreen,
     modelsLoading,
     modelStatus,
     fallbackNotices,

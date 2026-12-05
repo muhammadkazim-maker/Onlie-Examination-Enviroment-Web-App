@@ -456,6 +456,9 @@ const ExamVideoPreview = React.memo(function ExamVideoPreview({
         autoPlay
         playsInline
         muted
+        disablePictureInPicture
+        controlsList="nodownload nofullscreen noremoteplayback"
+        onContextMenu={(e) => e.preventDefault()}
         className="h-full w-full -scale-x-100 object-cover"
       />
       <span
@@ -467,6 +470,283 @@ const ExamVideoPreview = React.memo(function ExamVideoPreview({
   );
 });
 
+const WATERMARK_TILE_INDICES = Array.from({ length: 28 }, (_, i) => i);
+
+function formatLiveHHMM(date = new Date()): string {
+  const hh = String(date.getHours()).padStart(2, "0");
+  const mm = String(date.getMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+
+/**
+ * LAYER 1 & LAYER 4:
+ * 1. Pre-Mounted Zero-Latency DOM-Ref Blackout Curtain (`position: fixed; inset: 0; z-index: 99999; background: #020617; display: none;`)
+ * 2. Subtle Tiled Forensic Student Watermark (`z-index: 40; opacity: 0.08; pointer-events: none;`)
+ *    that shifts `transform: translate(...)` every 30 seconds strictly via a DOM ref (zero React re-renders).
+ * 3. Anti-Tampering `MutationObserver` Watchdog that immediately self-heals & logs `tampering_detected`
+ *    if DevTools or an extension removes, hides, or alters the watermark or blackout curtain nodes.
+ */
+const ForensicWatermarkAndBlackoutShield = React.memo(
+  function ForensicWatermarkAndBlackoutShield({
+    hostContainerRef,
+    blackoutRef,
+    studentName,
+    studentIdentifier,
+    shortExamId,
+    onTamperingDetected,
+  }: {
+    hostContainerRef: React.RefObject<HTMLDivElement | null>;
+    blackoutRef: React.RefObject<HTMLDivElement | null>;
+    studentName: string;
+    studentIdentifier: string;
+    shortExamId: string;
+    onTamperingDetected: (detail: string) => void;
+  }) {
+    const watermarkRootRef = React.useRef<HTMLDivElement | null>(null);
+    const watermarkShiftRef = React.useRef<HTMLDivElement | null>(null);
+    const isRestoringRef = React.useRef(false);
+    const onTamperingRef = React.useRef(onTamperingDetected);
+
+    React.useEffect(() => {
+      onTamperingRef.current = onTamperingDetected;
+    }, [onTamperingDetected]);
+
+    const [initialHHMM] = React.useState(() => formatLiveHHMM());
+
+    // Shift watermark position via DOM ref every 30 seconds & update live HH:MM stamp (zero React re-renders)
+    React.useEffect(() => {
+      let stepIdx = 0;
+      const offsets: Array<[number, number]> = [
+        [0, 0],
+        [18, -12],
+        [-16, 14],
+        [12, 16],
+        [-14, -10],
+        [22, 8],
+      ];
+
+      const updateWatermarkDom = () => {
+        try {
+          stepIdx = (stepIdx + 1) % offsets.length;
+          const [dx, dy] = offsets[stepIdx];
+          if (watermarkShiftRef.current) {
+            watermarkShiftRef.current.style.transform = `translate3d(${dx}px, ${dy}px, 0) rotate(-22deg)`;
+          }
+          const hhmm = formatLiveHHMM();
+          const root = watermarkRootRef.current;
+          if (root) {
+            const clockNodes = root.querySelectorAll(
+              '[data-sentinel-wm-clock="true"]'
+            );
+            clockNodes.forEach((node) => {
+              if (node.textContent !== hhmm) {
+                node.textContent = hhmm;
+              }
+            });
+          }
+        } catch {
+          // Never crash exam on DOM watermark shift
+        }
+      };
+
+      const intervalId = window.setInterval(updateWatermarkDom, 30_000);
+      return () => window.clearInterval(intervalId);
+    }, []);
+
+    // Anti-Tampering MutationObserver Watchdog
+    React.useEffect(() => {
+      if (typeof MutationObserver === "undefined") return;
+      const host = hostContainerRef.current;
+      if (!host) return;
+
+      const enforceSecurityOverlayIntegrity = () => {
+        if (isRestoringRef.current) return;
+        try {
+          const wm = watermarkRootRef.current;
+          const bo = blackoutRef.current;
+          let tamperedReason: string | null = null;
+
+          if (wm) {
+            if (!wm.isConnected && host.isConnected) {
+              tamperedReason =
+                "Security overlay tampering detected (forensic watermark node removed from DOM)";
+            } else {
+              const s = wm.style;
+              const opacityVal = Number.parseFloat(s.opacity || "0.08");
+              if (
+                wm.hidden ||
+                s.display === "none" ||
+                s.visibility === "hidden" ||
+                (Number.isFinite(opacityVal) && opacityVal < 0.04)
+              ) {
+                tamperedReason =
+                  "Security overlay tampering detected (forensic watermark hidden or opacity zeroed)";
+              }
+            }
+          }
+
+          if (bo) {
+            if (!bo.isConnected && host.isConnected) {
+              tamperedReason =
+                "Security overlay tampering detected (screen blackout shield removed from DOM)";
+            } else {
+              const s = bo.style;
+              const zVal = Number.parseInt(s.zIndex || "99999", 10);
+              if (
+                bo.hidden ||
+                s.visibility === "hidden" ||
+                s.opacity === "0" ||
+                (Number.isFinite(zVal) && zVal < 90000)
+              ) {
+                tamperedReason =
+                  "Security overlay tampering detected (screen blackout shield style modified)";
+              }
+            }
+          }
+
+          if (tamperedReason) {
+            isRestoringRef.current = true;
+            if (wm) {
+              if (!wm.isConnected && host.isConnected) {
+                host.appendChild(wm);
+              }
+              wm.hidden = false;
+              wm.style.position = "fixed";
+              wm.style.inset = "0";
+              wm.style.zIndex = "40";
+              wm.style.pointerEvents = "none";
+              wm.style.display = "block";
+              wm.style.visibility = "visible";
+              wm.style.opacity = "0.08";
+            }
+            if (bo) {
+              if (!bo.isConnected && host.isConnected) {
+                host.appendChild(bo);
+              }
+              bo.hidden = false;
+              bo.style.position = "fixed";
+              bo.style.inset = "0";
+              bo.style.zIndex = "99999";
+              bo.style.backgroundColor = "#020617";
+              bo.style.visibility = "visible";
+              bo.style.opacity = "1";
+              bo.style.display = "flex";
+            }
+
+            onTamperingRef.current(tamperedReason);
+            window.setTimeout(() => {
+              isRestoringRef.current = false;
+            }, 150);
+          }
+        } catch {
+          isRestoringRef.current = false;
+        }
+      };
+
+      const observer = new MutationObserver(() => {
+        enforceSecurityOverlayIntegrity();
+      });
+
+      try {
+        observer.observe(host, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ["style", "class", "hidden"],
+        });
+      } catch {
+        // Fallback if MutationObserver fails on older browsers
+      }
+
+      return () => {
+        try {
+          observer.disconnect();
+        } catch {
+          // Ignore disconnect errors
+        }
+      };
+    }, [blackoutRef, hostContainerRef]);
+
+    const stampPrefix = `${studentName} • ${studentIdentifier} • EXAM-${shortExamId} • `;
+
+    return (
+      <>
+        {/* LAYER 1: Pre-Mounted Zero-Latency DOM-Ref Blackout Curtain (< 1ms direct display flip) */}
+        <div
+          ref={blackoutRef}
+          data-sentinel-blackout="true"
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 99999,
+            backgroundColor: "#020617",
+            display: "none",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "1.5rem",
+          }}
+          className="select-none text-center text-white"
+        >
+          <div className="max-w-md space-y-3 rounded-2xl border border-red-500/60 bg-slate-900/95 p-6 shadow-2xl">
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-red-500/20 text-red-400 ring-1 ring-red-500/40">
+              <ShieldAlert className="h-8 w-8" />
+            </div>
+            <p className="text-lg font-extrabold tracking-tight text-white">
+              Protected Exam Content — Screen Capture Blocked
+            </p>
+            <p className="text-xs leading-relaxed text-slate-300">
+              Screenshots, screen recording, snipping tools, printing, and OS
+              capture overlays are strictly prohibited during SentinelExam and
+              are logged immediately to the Proctor War Room.
+            </p>
+          </div>
+        </div>
+
+        {/* LAYER 4: Subtle Tiled Diagonal Forensic Watermark (z-index: 40, opacity: 0.08, pointer-events: none) */}
+        <div
+          ref={watermarkRootRef}
+          data-sentinel-watermark="true"
+          aria-hidden="true"
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 40,
+            pointerEvents: "none",
+            overflow: "hidden",
+            opacity: 0.08,
+            userSelect: "none",
+          }}
+        >
+          <div
+            ref={watermarkShiftRef}
+            style={{
+              position: "absolute",
+              inset: "-35%",
+              display: "grid",
+              gridTemplateColumns: "repeat(4, minmax(260px, 1fr))",
+              gap: "4.25rem 2.75rem",
+              alignContent: "space-around",
+              justifyItems: "center",
+              transform: "translate3d(0px, 0px, 0) rotate(-22deg)",
+              transition: "transform 600ms ease-out",
+            }}
+          >
+            {WATERMARK_TILE_INDICES.map((idx) => (
+              <div
+                key={idx}
+                className="whitespace-nowrap font-mono text-xs font-bold tracking-wider text-slate-900 dark:text-slate-100"
+              >
+                <span>{stampPrefix}</span>
+                <span data-sentinel-wm-clock="true">{initialHHMM}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </>
+    );
+  }
+);
+
 const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
   visionStatus,
   activeFaceStrikes,
@@ -477,6 +757,7 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
   hasSpokenAlert,
   activeAudioStrikes,
   deviceDetectorStatus,
+  hasScreenShieldAlert,
   activeDeviceStrikes,
   locationStatus,
   hasLocationAlert,
@@ -504,6 +785,7 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
   hasSpokenAlert: boolean;
   activeAudioStrikes: number;
   deviceDetectorStatus: "loading" | "active" | "error";
+  hasScreenShieldAlert: boolean;
   activeDeviceStrikes: number;
   locationStatus: "calibrating" | "locked";
   hasLocationAlert: boolean;
@@ -595,15 +877,17 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
 
       <Badge
         variant={
-          deviceDetectorStatus === "error"
+          hasScreenShieldAlert
             ? "destructive"
-            : deviceDetectorStatus === "loading"
-              ? "secondary"
-              : activeDeviceStrikes >= effectiveMaxStrikes - 1
-                ? "destructive"
-                : activeDeviceStrikes > 0
-                  ? "warning"
-                  : "success"
+            : deviceDetectorStatus === "error"
+              ? "destructive"
+              : deviceDetectorStatus === "loading"
+                ? "secondary"
+                : activeDeviceStrikes >= effectiveMaxStrikes - 1
+                  ? "destructive"
+                  : activeDeviceStrikes > 0
+                    ? "warning"
+                    : "success"
         }
         className="shrink-0 gap-1.5 whitespace-nowrap"
       >
@@ -613,6 +897,7 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
           <Smartphone className="h-3 w-3" />
         )}
         <span>
+          <span className="hidden sm:inline">Screen Shield: Active | </span>
           Device: {activeDeviceStrikes}/{effectiveMaxStrikes}
         </span>
       </Badge>
@@ -1149,6 +1434,7 @@ export function SecureExamRoom({
   const debouncedSyncTimerRef = React.useRef<number | null>(null);
   const lastSuccessfulDbSyncRef = React.useRef<number>(Date.now());
   const pendingProgressDirtyRef = React.useRef<boolean>(false);
+  const containerRef = React.useRef<HTMLDivElement | null>(null);
 
   const strikesRef = React.useRef({
     strikes: Math.max(
@@ -2275,8 +2561,29 @@ export function SecureExamRoom({
   const optionOrderForCurrent =
     (currentQuestion && optionOrdersByQuestionId[currentQuestion.id]) || [];
 
+  const studentWatermarkIdentifier =
+    student.email?.trim() || student.uid.slice(0, 10);
+  const shortExamWatermarkCode = exam.id.slice(0, 6).toUpperCase();
+
   return (
-    <div className="exam-lockdown-surface min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950">
+    <div
+      ref={containerRef}
+      onContextMenu={(e) => e.preventDefault()}
+      onCopy={(e) => e.preventDefault()}
+      onCut={(e) => e.preventDefault()}
+      onDragStart={(e) => e.preventDefault()}
+      className="exam-lockdown-surface min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950 select-none"
+    >
+      {/* Layer 1 & Layer 4: Pre-Mounted < 1ms Blackout Curtain + Dynamic Tiled Forensic Watermark + MutationObserver */}
+      <ForensicWatermarkAndBlackoutShield
+        hostContainerRef={containerRef}
+        blackoutRef={proctoring.blackoutRef}
+        studentName={student.name || "Student"}
+        studentIdentifier={studentWatermarkIdentifier}
+        shortExamId={shortExamWatermarkCode}
+        onTamperingDetected={proctoring.reportTamperingViolation}
+      />
+
       {/* Step 1: Smooth Face Violation Overlay */}
       {proctoring.faceOverlay && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm transition-all duration-200 ease-out">
@@ -2638,6 +2945,7 @@ export function SecureExamRoom({
             hasSpokenAlert={Boolean(proctoring.spokenAlert)}
             activeAudioStrikes={activeAudioStrikes}
             deviceDetectorStatus={proctoring.deviceDetectorStatus}
+            hasScreenShieldAlert={Boolean(proctoring.screenShieldAlert)}
             activeDeviceStrikes={activeDeviceStrikes}
             locationStatus={proctoring.locationStatus}
             hasLocationAlert={Boolean(proctoring.locationAlert)}
@@ -2659,6 +2967,31 @@ export function SecureExamRoom({
         </div>
       </header>
 
+      {/* Desktop Fullscreen Return Prompt Banner */}
+      {proctoring.isFullscreenExited && !proctoring.isBlurred && (
+        <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500 bg-amber-500/95 px-4 py-2.5 text-xs font-bold text-slate-950 shadow-md sm:text-sm">
+            <span className="flex items-center gap-2.5">
+              <Maximize2 className="h-4 w-4 shrink-0" />
+              <span>
+                Fullscreen mode exited — please keep your exam window in
+                fullscreen mode at all times.
+              </span>
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              onClick={() => void proctoring.returnToFullscreen()}
+              className="min-h-[34px] bg-slate-950 text-white hover:bg-slate-800"
+            >
+              <Maximize2 className="h-3.5 w-3.5" />
+              Return to Fullscreen
+            </Button>
+          </div>
+        </div>
+      )}
+
       {/* Stage 1 (Non-Strike) Yellow Pre-Warning Toast Banner */}
       {proctoring.yellowPreWarning && !proctoring.isBlurred && (
         <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
@@ -2670,6 +3003,30 @@ export function SecureExamRoom({
             <span className="rounded-md bg-amber-200/80 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-900 dark:bg-amber-900/70 dark:text-amber-200">
               Pre-Warning • 0 Strikes Logged
             </span>
+          </div>
+        </div>
+      )}
+
+      {/* Immediate Red Warning Alert Banner on Screenshot / Screen Capture / AI Mobile Phone / Tampering */}
+      {proctoring.screenShieldAlert && (
+        <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500 bg-red-600 px-4 py-3 text-xs sm:text-sm font-bold text-white shadow-lg">
+            <span className="flex items-center gap-2.5">
+              <Smartphone className="h-5 w-5 shrink-0 animate-pulse" />
+              <span>{proctoring.screenShieldAlert.message}</span>
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="rounded-lg bg-red-800/80 px-2.5 py-1 font-mono text-xs">
+                Screen/Device Strike {activeDeviceStrikes}/{effectiveMaxStrikes}
+              </span>
+              <button
+                type="button"
+                onClick={proctoring.dismissScreenShieldAlert}
+                className="rounded-lg bg-white/15 px-2 py-1 text-xs font-semibold hover:bg-white/25"
+              >
+                Dismiss
+              </button>
+            </div>
           </div>
         </div>
       )}

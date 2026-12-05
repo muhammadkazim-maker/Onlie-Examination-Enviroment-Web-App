@@ -25,6 +25,7 @@ import {
   OctagonX,
   Radio,
   ShieldAlert,
+  Smartphone,
   Volume2,
   VolumeX,
 } from "lucide-react";
@@ -77,6 +78,26 @@ interface RemoteMediaTracks {
 }
 
 const WAR_ROOM_PAGE_SIZE = 12;
+
+function renderViolationTypeIcon(type: ViolationDoc["type"]) {
+  if (
+    type === "mobile_phone_detected" ||
+    type === "phone_detected" ||
+    type === "device_detected"
+  ) {
+    return <Smartphone className="h-3 w-3 shrink-0" />;
+  }
+  if (type === "screenshot_attempt" || type === "shortcut_blocked") {
+    return <Camera className="h-3 w-3 shrink-0" />;
+  }
+  if (type === "tampering_detected") {
+    return <ShieldAlert className="h-3 w-3 shrink-0" />;
+  }
+  if (type === "spoken_question_detected" || type === "voice_detected") {
+    return <Volume2 className="h-3 w-3 shrink-0" />;
+  }
+  return <AlertTriangle className="h-3 w-3 shrink-0" />;
+}
 
 function StudentLiveVideo({
   videoTrack,
@@ -1170,9 +1191,10 @@ export function LiveWarRoomContent() {
                                 ? "destructive"
                                 : "warning"
                             }
-                            className="text-[10px]"
+                            className="inline-flex items-center gap-1 text-[10px]"
                           >
-                            {VIOLATION_LABELS[v.type] ?? v.type}
+                            {renderViolationTypeIcon(v.type)}
+                            <span>{VIOLATION_LABELS[v.type] ?? v.type}</span>
                           </Badge>
                           <span className="text-[10px] text-slate-400">
                             {formatDateTime(v.timestamp)}
@@ -1230,7 +1252,8 @@ export function LiveWarRoomContent() {
             <div className="flex flex-wrap gap-1.5">
               {[
                 "Look directly at your camera.",
-                "Clear books/notes from desk immediately.",
+                "Remove mobile phones and notes from your desk immediately.",
+                "Do not attempt screenshots or screen captures.",
                 "Maintain silence during exam.",
               ].map((preset) => (
                 <button

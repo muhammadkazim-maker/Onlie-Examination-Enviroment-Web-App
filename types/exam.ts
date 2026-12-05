@@ -203,7 +203,10 @@ export type ViolationType =
   | "window_blur"
   | "fullscreen_exit"
   | "shortcut_blocked"
-  | "face_mismatch";
+  | "face_mismatch"
+  | "screenshot_attempt"
+  | "mobile_phone_detected"
+  | "tampering_detected";
 
 export type ViolationSeverity = "low" | "medium" | "high" | "critical";
 
@@ -235,6 +238,7 @@ export const VIOLATION_LABELS: Record<ViolationType, string> = {
   multiple_faces: "Multiple People Detected",
   identity_mismatch: "Unauthorized Person / Identity Mismatch",
   phone_detected: "Mobile Phone Detected",
+  mobile_phone_detected: "Mobile Phone Detected on Camera",
   book_detected: "Book / Notes Detected",
   device_detected: "Prohibited Device Detected",
   voice_detected: "Speech / Voice Activity Detected",
@@ -245,4 +249,6 @@ export const VIOLATION_LABELS: Record<ViolationType, string> = {
   fullscreen_exit: "Exited Fullscreen Mode",
   shortcut_blocked: "Restricted Shortcut Attempted",
   face_mismatch: "Identity Mismatch Detected",
+  screenshot_attempt: "Screenshot / Screen Capture Blocked",
+  tampering_detected: "Security Overlay Tampering Detected",
 };

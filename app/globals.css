@@ -82,10 +82,27 @@ body {
 }
 
 .exam-lockdown-surface {
-  -webkit-user-select: none;
-  -moz-user-select: none;
-  user-select: none;
-  -webkit-touch-callout: none;
+  -webkit-user-select: none !important;
+  -moz-user-select: none !important;
+  user-select: none !important;
+  -webkit-touch-callout: none !important;
+}
+
+.exam-lockdown-surface * {
+  -webkit-user-select: none !important;
+  -moz-user-select: none !important;
+  user-select: none !important;
+  -webkit-touch-callout: none !important;
+}
+
+@media print {
+  html,
+  body,
+  body * {
+    visibility: hidden !important;
+    display: none !important;
+    opacity: 0 !important;
+  }
 }
 
 @keyframes pulse-ring {

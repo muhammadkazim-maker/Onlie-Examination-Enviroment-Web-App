@@ -681,7 +681,9 @@ function inferSeverityFromType(
     type === "identity_mismatch" ||
     type === "face_mismatch" ||
     type === "phone_detected" ||
-    type === "device_detected"
+    type === "mobile_phone_detected" ||
+    type === "device_detected" ||
+    type === "tampering_detected"
   ) {
     return { severity: "critical", cleanMessage: msg };
   }
@@ -692,7 +694,8 @@ function inferSeverityFromType(
     type === "fullscreen_exit" ||
     type === "location_changed" ||
     type === "spoken_question_detected" ||
-    type === "voice_detected"
+    type === "voice_detected" ||
+    type === "screenshot_attempt"
   ) {
     return { severity: "high", cleanMessage: msg };
   }
