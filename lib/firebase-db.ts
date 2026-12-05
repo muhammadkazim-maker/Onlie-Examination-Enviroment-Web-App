@@ -1563,25 +1563,32 @@ export function subscribeAttempt(
   onError?: (err: Error) => void
 ): Unsubscribe {
   let active = true;
+  let realtimeSubscribed = false;
+  let inFlight = false;
 
   const fetchSingleAttempt = async () => {
-    if (!active) return;
-    const { data, error } = await supabase
-      .from("attempts")
-      .select("*")
-      .eq("id", attemptId)
-      .maybeSingle();
+    if (!active || inFlight) return;
+    inFlight = true;
+    try {
+      const { data, error } = await supabase
+        .from("attempts")
+        .select("*")
+        .eq("id", attemptId)
+        .maybeSingle();
 
-    if (!active) return;
-    if (error) {
-      onError?.(formatSupabaseError(error, "subscribing to exam attempt"));
-      return;
+      if (!active) return;
+      if (error) {
+        onError?.(formatSupabaseError(error, "subscribing to exam attempt"));
+        return;
+      }
+      if (!data) {
+        onData(null);
+        return;
+      }
+      onData(mapAttemptRowToExamAttempt(data as AttemptRow));
+    } finally {
+      inFlight = false;
     }
-    if (!data) {
-      onData(null);
-      return;
-    }
-    onData(mapAttemptRowToExamAttempt(data as AttemptRow));
   };
 
   void fetchSingleAttempt();
@@ -1609,10 +1616,21 @@ export function subscribeAttempt(
         }
       }
     )
-    .subscribe();
+    .subscribe((status) => {
+      realtimeSubscribed = status === "SUBSCRIBED";
+    });
+
+  const pollTimer =
+    typeof window !== "undefined"
+      ? window.setInterval(() => {
+          if (!active || realtimeSubscribed) return;
+          void fetchSingleAttempt();
+        }, 3500)
+      : null;
 
   return () => {
     active = false;
+    if (pollTimer !== null) window.clearInterval(pollTimer);
     void supabase.removeChannel(channel);
   };
 }
@@ -1623,24 +1641,31 @@ export function subscribeStudentAttempts(
   onError?: (err: Error) => void
 ): Unsubscribe {
   let active = true;
+  let realtimeSubscribed = false;
+  let inFlight = false;
 
   const fetchAttempts = async () => {
-    if (!active) return;
-    const { data, error } = await supabase
-      .from("attempts")
-      .select("*")
-      .eq("student_uid", studentId)
-      .order("started_at", { ascending: false });
+    if (!active || inFlight) return;
+    inFlight = true;
+    try {
+      const { data, error } = await supabase
+        .from("attempts")
+        .select("*")
+        .eq("student_uid", studentId)
+        .order("started_at", { ascending: false });
 
-    if (!active) return;
-    if (error) {
-      onError?.(formatSupabaseError(error, "loading student attempts"));
-      return;
+      if (!active) return;
+      if (error) {
+        onError?.(formatSupabaseError(error, "loading student attempts"));
+        return;
+      }
+      const items = ((data ?? []) as AttemptRow[])
+        .map(mapAttemptRowToExamAttempt)
+        .sort((a, b) => toEpochMs(b.startedAt) - toEpochMs(a.startedAt));
+      onData(items);
+    } finally {
+      inFlight = false;
     }
-    const items = ((data ?? []) as AttemptRow[])
-      .map(mapAttemptRowToExamAttempt)
-      .sort((a, b) => toEpochMs(b.startedAt) - toEpochMs(a.startedAt));
-    onData(items);
   };
 
   void fetchAttempts();
@@ -1659,10 +1684,21 @@ export function subscribeStudentAttempts(
         void fetchAttempts();
       }
     )
-    .subscribe();
+    .subscribe((status) => {
+      realtimeSubscribed = status === "SUBSCRIBED";
+    });
+
+  const pollTimer =
+    typeof window !== "undefined"
+      ? window.setInterval(() => {
+          if (!active || realtimeSubscribed) return;
+          void fetchAttempts();
+        }, 6000)
+      : null;
 
   return () => {
     active = false;
+    if (pollTimer !== null) window.clearInterval(pollTimer);
     void supabase.removeChannel(channel);
   };
 }
@@ -1673,24 +1709,31 @@ export function subscribeExamAttempts(
   onError?: (err: Error) => void
 ): Unsubscribe {
   let active = true;
+  let realtimeSubscribed = false;
+  let inFlight = false;
 
   const fetchExamAttempts = async () => {
-    if (!active) return;
-    const { data, error } = await supabase
-      .from("attempts")
-      .select("*")
-      .eq("exam_id", examId)
-      .order("started_at", { ascending: false });
+    if (!active || inFlight) return;
+    inFlight = true;
+    try {
+      const { data, error } = await supabase
+        .from("attempts")
+        .select("*")
+        .eq("exam_id", examId)
+        .order("started_at", { ascending: false });
 
-    if (!active) return;
-    if (error) {
-      onError?.(formatSupabaseError(error, "loading War Room attempts"));
-      return;
+      if (!active) return;
+      if (error) {
+        onError?.(formatSupabaseError(error, "loading War Room attempts"));
+        return;
+      }
+      const items = ((data ?? []) as AttemptRow[])
+        .map(mapAttemptRowToExamAttempt)
+        .sort((a, b) => toEpochMs(b.startedAt) - toEpochMs(a.startedAt));
+      onData(items);
+    } finally {
+      inFlight = false;
     }
-    const items = ((data ?? []) as AttemptRow[])
-      .map(mapAttemptRowToExamAttempt)
-      .sort((a, b) => toEpochMs(b.startedAt) - toEpochMs(a.startedAt));
-    onData(items);
   };
 
   void fetchExamAttempts();
@@ -1709,10 +1752,21 @@ export function subscribeExamAttempts(
         void fetchExamAttempts();
       }
     )
-    .subscribe();
+    .subscribe((status) => {
+      realtimeSubscribed = status === "SUBSCRIBED";
+    });
+
+  const pollTimer =
+    typeof window !== "undefined"
+      ? window.setInterval(() => {
+          if (!active || realtimeSubscribed) return;
+          void fetchExamAttempts();
+        }, 3500)
+      : null;
 
   return () => {
     active = false;
+    if (pollTimer !== null) window.clearInterval(pollTimer);
     void supabase.removeChannel(channel);
   };
 }
@@ -1723,24 +1777,31 @@ export function subscribeExamViolations(
   onError?: (err: Error) => void
 ): Unsubscribe {
   let active = true;
+  let realtimeSubscribed = false;
+  let inFlight = false;
 
   const fetchExamViolations = async () => {
-    if (!active) return;
-    const { data, error } = await supabase
-      .from("violations")
-      .select("*")
-      .eq("exam_id", examId)
-      .order("created_at", { ascending: false });
+    if (!active || inFlight) return;
+    inFlight = true;
+    try {
+      const { data, error } = await supabase
+        .from("violations")
+        .select("*")
+        .eq("exam_id", examId)
+        .order("created_at", { ascending: false });
 
-    if (!active) return;
-    if (error) {
-      onError?.(formatSupabaseError(error, "loading War Room violations"));
-      return;
+      if (!active) return;
+      if (error) {
+        onError?.(formatSupabaseError(error, "loading War Room violations"));
+        return;
+      }
+      const items = ((data ?? []) as ViolationRow[])
+        .map(mapViolationRowToViolationDoc)
+        .sort((a, b) => toEpochMs(b.timestamp) - toEpochMs(a.timestamp));
+      onData(items);
+    } finally {
+      inFlight = false;
     }
-    const items = ((data ?? []) as ViolationRow[])
-      .map(mapViolationRowToViolationDoc)
-      .sort((a, b) => toEpochMs(b.timestamp) - toEpochMs(a.timestamp));
-    onData(items);
   };
 
   void fetchExamViolations();
@@ -1759,10 +1820,21 @@ export function subscribeExamViolations(
         void fetchExamViolations();
       }
     )
-    .subscribe();
+    .subscribe((status) => {
+      realtimeSubscribed = status === "SUBSCRIBED";
+    });
+
+  const pollTimer =
+    typeof window !== "undefined"
+      ? window.setInterval(() => {
+          if (!active || realtimeSubscribed) return;
+          void fetchExamViolations();
+        }, 3500)
+      : null;
 
   return () => {
     active = false;
+    if (pollTimer !== null) window.clearInterval(pollTimer);
     void supabase.removeChannel(channel);
   };
 }

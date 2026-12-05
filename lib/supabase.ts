@@ -68,11 +68,25 @@ const CLIENT_OPTIONS = {
   },
 };
 
+function resolveClientSupabaseUrl(): string {
+  // In the browser, route all Supabase traffic through our same-origin Next.js API proxy
+  // so local ISPs blocking *.supabase.co cannot break teacher/student requests.
+  if (typeof window !== "undefined") {
+    const origin = window.location?.origin;
+    if (origin && isValidHttpUrl(origin)) {
+      return `${origin.replace(/\/+$/, "")}/api/supabase`;
+    }
+  }
+
+  // On the server (Cloudflare Workers / Node), talk directly to Supabase to avoid self-loops.
+  const serverUrl = resolveSupabaseUrl();
+  return isValidHttpUrl(serverUrl) ? serverUrl : FALLBACK_URL;
+}
+
 export function getSupabaseClient(): SupabaseClient {
-  const currentUrl = resolveSupabaseUrl();
   const currentKey = cleanEnvValue(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
 
-  const targetUrl = isValidHttpUrl(currentUrl) ? currentUrl : FALLBACK_URL;
+  const targetUrl = resolveClientSupabaseUrl();
   const targetKey = currentKey || FALLBACK_ANON_KEY;
 
   if (
