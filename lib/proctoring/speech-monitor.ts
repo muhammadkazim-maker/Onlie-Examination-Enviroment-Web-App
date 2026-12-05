@@ -1,4 +1,5 @@
 export type SpeechGuardStatus =
+  | "starting"
   | "listening"
   | "paused"
   | "unsupported"
@@ -45,22 +46,25 @@ const STOP_WORDS = new Set([
   "by",
   "on",
   "at",
-  "as",
-  "it",
-  "its",
   "from",
   "this",
   "these",
   "those",
-  "can",
-  "could",
-  "do",
   "does",
+  "do",
   "did",
-  "has",
   "have",
+  "has",
   "had",
   "not",
+  "can",
+  "could",
+  "will",
+  "would",
+  "should",
+  "as",
+  "it",
+  "its",
   "but",
   "if",
   "so",
@@ -99,49 +103,25 @@ const STOP_WORDS = new Set([
 ]);
 
 /**
- * Common >=7-char filler words frequently found in everyday speech or exam stems
- * that should NOT trigger a violation on their own (they still count toward >=2 keyword matches).
+ * Very generic exam scaffolding words >= 6 chars that should not trigger alone
+ * (they still count toward the >= 2 distinct meaningful keyword rule).
  */
-const GENERIC_LONG_WORDS = new Set([
+const GENERIC_SINGLE_TRIGGER_EXCLUSIONS = new Set([
   "following",
   "correct",
   "incorrect",
-  "statement",
-  "statements",
   "question",
   "questions",
-  "because",
-  "between",
-  "example",
-  "examples",
-  "another",
-  "through",
-  "without",
-  "actually",
-  "something",
-  "nothing",
-  "anything",
-  "everything",
-  "someone",
-  "everyone",
-  "different",
-  "important",
-  "general",
-  "usually",
-  "already",
-  "however",
-  "although",
-  "describe",
-  "describes",
-  "explain",
-  "explains",
-  "identify",
-  "select",
-  "choose",
   "answer",
   "answers",
   "option",
   "options",
+  "select",
+  "choose",
+  "because",
+  "between",
+  "something",
+  "nothing",
 ]);
 
 const NUMBER_WORD_MAP: Record<string, string> = {
@@ -168,10 +148,9 @@ const ASSISTANT_WAKE_PHRASES = [
   "hey gemini",
 ];
 
-// Sliding transcript buffer window (~9 seconds, within 8-10s requirement)
-const ROLLING_WINDOW_MS = 9000;
-const MIN_FINAL_CONFIDENCE = 0.55;
-const DISTINCTIVE_WORD_MIN_LENGTH = 7;
+const ROLLING_WINDOW_MS = 10_000; // Last 10 seconds of recognized speech
+const MIN_FINAL_CONFIDENCE = 0.45; // Only filter final results with 0 < confidence < 0.45
+const DISTINCTIVE_WORD_MIN_LENGTH = 6; // >= 6-char distinctive word triggers immediately
 
 export function normalizePlainText(text: string): string {
   if (!text) return "";
@@ -261,12 +240,40 @@ function levenshteinDistance(a: string, b: string): number {
   return dp[n];
 }
 
+/**
+ * Exact match OR 5+ character prefix/stem match (plus 4-char root prefix such as
+ * "bond" <-> "bonding" and "ion"/"ionic" <-> "ionization").
+ */
 function tokensMatch(target: string, spoken: string): boolean {
   if (target === spoken) return true;
+
+  // 5+ character shared prefix / stem match (e.g., "coval" in "covalent"/"covalently", "ioniz" in "ionization"/"ionized")
+  if (target.length >= 5 && spoken.length >= 5) {
+    if (target.slice(0, 5) === spoken.slice(0, 5)) return true;
+    if (target.startsWith(spoken) || spoken.startsWith(target)) return true;
+  }
+
+  // 4-char root prefix against a 6+ char inflected stem (e.g., "bond" <-> "bonding", "atom" <-> "atomic")
+  if (
+    (target.length >= 4 && spoken.length >= 6 && spoken.startsWith(target)) ||
+    (spoken.length >= 4 && target.length >= 6 && target.startsWith(spoken))
+  ) {
+    return true;
+  }
+
+  // 3-char root like "ion" matching "ionic" / "ionization"
+  if (
+    (target === "ion" && spoken.startsWith("ion")) ||
+    (spoken === "ion" && target.startsWith("ion"))
+  ) {
+    return true;
+  }
+
+  // 1-char typo tolerance for longer technical words (>= 6 chars)
   if (target.length >= 6 && spoken.length >= 6) {
-    if (target.includes(spoken) || spoken.includes(target)) return true;
     if (levenshteinDistance(target, spoken) <= 1) return true;
   }
+
   return false;
 }
 
@@ -309,7 +316,7 @@ export function doesSpeechMatchActiveQuestion(
     };
   }
 
-  // Condition 2: Voice-Assistant Wake Word
+  // Condition 3: Voice-Assistant Wake Phrase
   for (const phrase of ASSISTANT_WAKE_PHRASES) {
     const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const regex = new RegExp(`(?:^|\\s)${escaped}(?:$|\\s)`, "i");
@@ -337,7 +344,7 @@ export function doesSpeechMatchActiveQuestion(
     };
   }
 
-  // Build combined distinct meaningful keyword dictionary from active question + all options
+  // Extract meaningful words from active question + all options
   const combinedMap = new Map<string, KeywordEntry>();
   for (const entry of extractDistinctKeywords(questionText, "question")) {
     combinedMap.set(entry.normalized, entry);
@@ -368,6 +375,8 @@ export function doesSpeechMatchActiveQuestion(
     }
   }
 
+  const allMatchedWords = matchedEntries.map((e) => e.raw);
+
   if (matchedEntries.length === 0) {
     return {
       matched: false,
@@ -378,25 +387,24 @@ export function doesSpeechMatchActiveQuestion(
     };
   }
 
-  // Condition 1A: At least 2 distinct meaningful keywords from active question/options
+  // Condition 1: 2 or more distinct meaningful words from active question/options
   if (matchedEntries.length >= 2) {
-    const matchedWords = matchedEntries.map((e) => e.raw);
     const hasQuestionWord = matchedEntries.some((e) => e.source === "question");
     return {
       matched: true,
       reason: hasQuestionWord ? "question" : "option",
-      matchedWords,
-      matchedSnippet: extractCompactSnippet(transcript, matchedWords),
+      matchedWords: allMatchedWords,
+      matchedSnippet: extractCompactSnippet(transcript, allMatchedWords),
       matchRatio: matchedEntries.length / allKeywords.length,
     };
   }
 
-  // Condition 1B: At least 1 distinctive technical/long keyword >= 7 characters
+  // Condition 2: 1 distinctive word (>= 6 characters) from active question/options
   const distinctiveEntry = matchedEntries.find(
     (e) =>
       e.raw.length >= DISTINCTIVE_WORD_MIN_LENGTH &&
-      !GENERIC_LONG_WORDS.has(e.raw) &&
-      !GENERIC_LONG_WORDS.has(e.normalized)
+      !GENERIC_SINGLE_TRIGGER_EXCLUSIONS.has(e.raw) &&
+      !GENERIC_SINGLE_TRIGGER_EXCLUSIONS.has(e.normalized)
   );
   if (distinctiveEntry) {
     const matchedWords = [distinctiveEntry.raw];
@@ -409,12 +417,13 @@ export function doesSpeechMatchActiveQuestion(
     };
   }
 
+  // Return matchedWords for debug logging even if below trigger threshold
   return {
     matched: false,
     reason: null,
-    matchedWords: [],
+    matchedWords: allMatchedWords,
     matchedSnippet: "",
-    matchRatio: 0,
+    matchRatio: matchedEntries.length / allKeywords.length,
   };
 }
 
@@ -440,7 +449,7 @@ interface BrowserSpeechRecognition {
   lang: string;
   onstart?: (() => void) | null;
   onresult: ((event: SpeechRecognitionResultEvent) => void) | null;
-  onerror: ((event: { error?: string }) => void) | null;
+  onerror: ((event: { error?: string; message?: string }) => void) | null;
   onend: (() => void) | null;
   start: () => void;
   stop: () => void;
@@ -471,6 +480,7 @@ export function startQuestionAwareSpeechMonitor(params: {
 }): SpeechMonitorController {
   const Ctor = getSpeechRecognitionCtor();
   if (!Ctor) {
+    console.warn("[AudioGuard] Web Speech API is not supported in this browser.");
     params.onStatusChange?.("unsupported");
     return {
       supported: false,
@@ -483,12 +493,20 @@ export function startQuestionAwareSpeechMonitor(params: {
 
   let stopped = false;
   let paused = false;
-  let fatalError = false;
+  let isRunning = false;
+  let lastErrorCode: string | null = null;
   let finalChunks: Array<{ text: string; ts: number }> = [];
   let latestInterim = "";
   let latestInterimTs = 0;
   let restartTimer: number | null = null;
   let recognition: BrowserSpeechRecognition | null = null;
+
+  const clearRestartTimer = () => {
+    if (restartTimer !== null) {
+      window.clearTimeout(restartTimer);
+      restartTimer = null;
+    }
+  };
 
   const buildSlidingTranscript = (now: number): string => {
     finalChunks = finalChunks.filter((c) => now - c.ts <= ROLLING_WINDOW_MS);
@@ -499,28 +517,44 @@ export function startQuestionAwareSpeechMonitor(params: {
     return parts.join(" ").replace(/\s+/g, " ").trim();
   };
 
+  const scheduleRestart = (delayMs: number) => {
+    if (stopped || paused) return;
+    clearRestartTimer();
+    restartTimer = window.setTimeout(() => {
+      restartTimer = null;
+      startInstance();
+    }, delayMs);
+  };
+
   const startInstance = () => {
-    if (stopped || paused || fatalError) return;
+    if (stopped || paused || isRunning) return;
+    clearRestartTimer();
+
     try {
       const rec = new Ctor();
       rec.continuous = true;
       rec.interimResults = true;
       rec.lang = "en-US";
+      recognition = rec;
+      isRunning = true;
+      lastErrorCode = null;
+      params.onStatusChange?.("starting");
 
       rec.onstart = () => {
-        if (!stopped && !paused) {
-          params.onStatusChange?.("listening");
-        }
+        if (recognition !== rec || stopped || paused) return;
+        console.log("[AudioGuard] SpeechRecognition started (listening).");
+        params.onStatusChange?.("listening");
       };
 
       rec.onresult = (event) => {
-        if (stopped || paused) return;
+        if (recognition !== rec || stopped || paused) return;
 
         const now = Date.now();
         let nextInterim = "";
-        let addedAny = false;
+        let sawAnyTranscript = false;
+        const startIdx = Math.max(0, event.resultIndex ?? 0);
 
-        for (let i = event.resultIndex; i < event.results.length; i += 1) {
+        for (let i = startIdx; i < event.results.length; i += 1) {
           const result = event.results[i];
           const alt = result?.[0];
           const transcript = alt?.transcript?.trim() ?? "";
@@ -528,36 +562,49 @@ export function startQuestionAwareSpeechMonitor(params: {
 
           if (result?.isFinal) {
             const confidence = alt?.confidence;
-            // Ignore low-confidence final transcripts (confidence > 0 && confidence < 0.55)
+            // Only apply confidence check if isFinal && confidence > 0 && confidence < 0.45
             if (
               typeof confidence === "number" &&
               confidence > 0 &&
               confidence < MIN_FINAL_CONFIDENCE
             ) {
+              console.log(
+                `[AudioGuard] Ignored low-confidence final transcript (${confidence.toFixed(
+                  2
+                )}): "${transcript}"`
+              );
               continue;
             }
             finalChunks.push({ text: transcript, ts: now });
-            addedAny = true;
+            sawAnyTranscript = true;
           } else {
+            // Never discard interim results or confidence === 0
             nextInterim = nextInterim
               ? `${nextInterim} ${transcript}`
               : transcript;
-            addedAny = true;
+            sawAnyTranscript = true;
           }
         }
 
-        if (!addedAny) return;
+        if (!sawAnyTranscript) return;
         latestInterim = nextInterim;
         latestInterimTs = nextInterim ? now : 0;
 
         const slidingTranscript = buildSlidingTranscript(now);
         if (!slidingTranscript) return;
 
-        const q = params.getActiveQuestion();
+        // Always read the latest active question & options via ref-backed getter
+        const activeQ = params.getActiveQuestion();
         const match = doesSpeechMatchActiveQuestion(
           slidingTranscript,
-          q?.text ?? "",
-          q?.options ?? []
+          activeQ?.text ?? "",
+          activeQ?.options ?? []
+        );
+
+        console.log(
+          `[AudioGuard] Heard: "${slidingTranscript}" | Matched: ${JSON.stringify(
+            match.matchedWords
+          )}`
         );
 
         if (match.matched) {
@@ -572,33 +619,43 @@ export function startQuestionAwareSpeechMonitor(params: {
       };
 
       rec.onerror = (event) => {
-        const code = event?.error ?? "";
+        if (recognition !== rec) return;
+        const code = event?.error ?? "unknown";
+        lastErrorCode = code;
+        if (code !== "no-speech") {
+          console.warn(
+            `[AudioGuard] SpeechRecognition error: ${code}`,
+            event?.message ?? ""
+          );
+        }
         if (code === "not-allowed" || code === "service-not-allowed") {
-          fatalError = true;
           params.onStatusChange?.("error");
         }
-        // Ignore transient no-speech / network / aborted errors; onend restarts cleanly
       };
 
       rec.onend = () => {
-        if (stopped || paused || fatalError) return;
-        if (restartTimer !== null) window.clearTimeout(restartTimer);
-        restartTimer = window.setTimeout(() => {
-          restartTimer = null;
-          startInstance();
-        }, 350);
+        if (recognition !== rec) return;
+        isRunning = false;
+        recognition = null;
+        if (stopped || paused) return;
+
+        // Clean auto-restart with gentle backoff on hardware/network/permission errors
+        const backoffMs =
+          lastErrorCode === "not-allowed" ||
+          lastErrorCode === "service-not-allowed"
+            ? 3000
+            : lastErrorCode === "audio-capture" || lastErrorCode === "network"
+              ? 1200
+              : 300;
+        scheduleRestart(backoffMs);
       };
 
-      recognition = rec;
       rec.start();
-    } catch {
-      // Ignore InvalidStateError / start race; retry shortly if still active
-      if (!stopped && !paused && !fatalError && restartTimer === null) {
-        restartTimer = window.setTimeout(() => {
-          restartTimer = null;
-          startInstance();
-        }, 600);
-      }
+    } catch (err) {
+      isRunning = false;
+      recognition = null;
+      console.warn("[AudioGuard] SpeechRecognition start error:", err);
+      scheduleRestart(800);
     }
   };
 
@@ -607,23 +664,25 @@ export function startQuestionAwareSpeechMonitor(params: {
   return {
     supported: true,
     pause: () => {
+      if (paused) return;
       paused = true;
       finalChunks = [];
       latestInterim = "";
       latestInterimTs = 0;
+      clearRestartTimer();
       params.onStatusChange?.("paused");
-      if (restartTimer !== null) {
-        window.clearTimeout(restartTimer);
-        restartTimer = null;
-      }
+      const activeRec = recognition;
+      isRunning = false;
+      recognition = null;
       try {
-        recognition?.stop();
+        activeRec?.stop();
       } catch {
         // Ignore stop race
       }
     },
     resume: () => {
-      if (stopped || fatalError) return;
+      if (stopped) return;
+      if (!paused && isRunning) return; // Prevent duplicate rec.start() race on mount!
       paused = false;
       finalChunks = [];
       latestInterim = "";
@@ -638,20 +697,19 @@ export function startQuestionAwareSpeechMonitor(params: {
     stop: () => {
       stopped = true;
       paused = true;
+      isRunning = false;
       finalChunks = [];
       latestInterim = "";
       latestInterimTs = 0;
-      if (restartTimer !== null) {
-        window.clearTimeout(restartTimer);
-        restartTimer = null;
-      }
+      clearRestartTimer();
+      const activeRec = recognition;
+      recognition = null;
       try {
-        recognition?.abort?.();
-        recognition?.stop();
+        activeRec?.abort?.();
+        activeRec?.stop();
       } catch {
         // Ignore abort/stop race
       }
-      recognition = null;
     },
   };
 }

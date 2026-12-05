@@ -190,7 +190,8 @@ const IDENTITY_CHECK_INTERVAL_MS = 1000; // 1000ms (1 second) continuous identit
 const IDENTITY_MISMATCH_DISTANCE_THRESHOLD = 0.55; // Euclidean distance > 0.55 = Different Person / Identity Mismatch
 const IDENTITY_COSINE_MIN_THRESHOLD = 0.72; // Cosine similarity < 0.72 = Mismatch
 const IDENTITY_STRIKE_COOLDOWN_MS = 4000; // 4.0s anti-spam cooldown between recorded identity mismatch strikes
-const SPOKEN_STRIKE_COOLDOWN_MS = 10000; // 10.0s anti-spam cooldown between spoken-content strikes
+const SPOKEN_STRIKE_COOLDOWN_MS = 6000; // 6.0s anti-spam cooldown between spoken-content strikes
+const SPOKEN_STARTUP_GRACE_MS = 1500; // Brief 1.5s startup settle for speech recognition
 const CONSECUTIVE_OK_RESET_FRAMES = 2; // 2 consecutive centered frames reset violation timer
 const CONTINUE_COOLDOWN_MS = 2000; // 2.0s cooldown after clicking Continue Exam
 const STARTUP_GRACE_MS = 4000; // 4.0s startup calibration & grace period
@@ -252,7 +253,7 @@ export function useProctoring(options: UseProctoringOptions) {
     React.useState<SpeechGuardStatus>(() =>
       typeof window !== "undefined" && !isSpeechRecognitionSupported()
         ? "unsupported"
-        : "listening"
+        : "starting"
     );
   const [spokenAlert, setSpokenAlert] =
     React.useState<SpokenViolationAlertState | null>(null);
@@ -534,7 +535,8 @@ export function useProctoring(options: UseProctoringOptions) {
     );
   }, []);
 
-  // Sync audio & speech pause state whenever any overlay opens/closes
+  // Sync audio & speech pause state only when anyOverlayOpen transitions
+  const prevOverlayOpenRef = React.useRef(false);
   React.useEffect(() => {
     const anyOpen = Boolean(
       faceOverlay ||
@@ -545,11 +547,12 @@ export function useProctoring(options: UseProctoringOptions) {
         browserOverlay
     );
     audioControllerRef.current?.setPaused(anyOpen);
-    if (anyOpen) {
+    if (anyOpen && !prevOverlayOpenRef.current) {
       speechControllerRef.current?.pause();
-    } else {
+    } else if (!anyOpen && prevOverlayOpenRef.current) {
       speechControllerRef.current?.resume();
     }
+    prevOverlayOpenRef.current = anyOpen;
   }, [
     audioOverlay,
     browserOverlay,
@@ -1340,6 +1343,12 @@ export function useProctoring(options: UseProctoringOptions) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeQuestionSignature]);
 
+  // Always keep latest spoken violation callback in a ref so SpeechRecognition.onresult never holds a stale closure
+  const recordAudioViolationStrikeRef = React.useRef(recordAudioViolationStrike);
+  React.useEffect(() => {
+    recordAudioViolationStrikeRef.current = recordAudioViolationStrike;
+  }, [recordAudioViolationStrike]);
+
   const [speechSupported] = React.useState(() =>
     typeof window !== "undefined" ? isSpeechRecognitionSupported() : true
   );
@@ -1378,7 +1387,7 @@ export function useProctoring(options: UseProctoringOptions) {
   }, [audioContext, enabled, hasAnyOverlayOpen, micEpoch, stream]);
 
   // 2B. Intelligent Spoken-Question & Voice-Assistant Detector (Web Speech API)
-  // Runs independently alongside LiveKit WebRTC without muting or touching MediaStream tracks.
+  // Mounts once while enabled=true; reads activeQuestionRef & recordAudioViolationStrikeRef live inside onresult.
   React.useEffect(() => {
     if (!enabled) return;
 
@@ -1389,10 +1398,10 @@ export function useProctoring(options: UseProctoringOptions) {
       },
       onQuestionReadAloud: (match) => {
         const now = Date.now();
-        if (now - examStartedAtRef.current < STARTUP_GRACE_MS) return;
+        if (now - examStartedAtRef.current < SPOKEN_STARTUP_GRACE_MS) return;
         if (now < continueCooldownUntilRef.current) return;
         if (hasAnyOverlayOpen() || maxStrikeTriggeredRef.current) return;
-        void recordAudioViolationStrike(match);
+        void recordAudioViolationStrikeRef.current(match);
       },
     });
     speechControllerRef.current = speechCtrl;
@@ -1404,7 +1413,7 @@ export function useProctoring(options: UseProctoringOptions) {
       speechControllerRef.current = null;
       speechCtrl.stop();
     };
-  }, [enabled, hasAnyOverlayOpen, recordAudioViolationStrike]);
+  }, [enabled, hasAnyOverlayOpen]);
 
   // 3. SINGLE UNIFIED STAGGERED SCHEDULER:
   // - FaceLandmarker: every 120ms (~8 FPS)

@@ -1599,9 +1599,11 @@ export function SecureExamRoom({
                       ? "Audio Guard: Unsupported |"
                       : proctoring.speechGuardStatus === "error"
                         ? "Audio Guard: Mic Blocked |"
-                        : proctoring.speechGuardStatus === "paused"
-                          ? "Audio Guard: Active |"
-                          : "Audio Guard: Listening |"}
+                        : proctoring.speechGuardStatus === "starting"
+                          ? "Audio Guard: Starting... |"
+                          : proctoring.speechGuardStatus === "paused"
+                            ? "Audio Guard: Active |"
+                            : "Audio Guard: Listening |"}
                   </span>
                   Audio: {activeAudioStrikes}/{effectiveMaxStrikes}
                   <HeaderMicLevelBar
