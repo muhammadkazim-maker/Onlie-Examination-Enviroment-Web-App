@@ -1,4 +1,13 @@
 import { supabase } from "@/lib/supabase";
+import {
+  getCachedExam,
+  invalidateCachedExam,
+  readOfflineQueue,
+  setCachedExam,
+  withExponentialBackoff,
+  writeOfflineQueue,
+  type QueuedMutation,
+} from "@/lib/resilient-network";
 import { generateId, shuffleArray, toEpochMs } from "@/lib/utils";
 import {
   isAttemptTerminated,
@@ -821,13 +830,16 @@ export async function createOrUpdateExam(
   };
 
   try {
-    const { error } = await supabase
-      .from("exams")
-      .upsert(rowPayload, { onConflict: "id" });
+    await withExponentialBackoff(async () => {
+      const { error } = await supabase
+        .from("exams")
+        .upsert(rowPayload, { onConflict: "id" });
 
-    if (error) {
-      throw error;
-    }
+      if (error) {
+        throw error;
+      }
+    });
+    invalidateCachedExam(id);
     return id;
   } catch (err) {
     throw formatSupabaseError(err, "saving exam");
@@ -836,30 +848,49 @@ export async function createOrUpdateExam(
 
 export async function deleteExam(examId: string): Promise<void> {
   try {
-    const { error } = await supabase.from("exams").delete().eq("id", examId);
-    if (error) {
-      throw error;
-    }
+    await withExponentialBackoff(async () => {
+      const { error } = await supabase.from("exams").delete().eq("id", examId);
+      if (error) {
+        throw error;
+      }
+    });
+    invalidateCachedExam(examId);
   } catch (err) {
     throw formatSupabaseError(err, "deleting exam");
   }
 }
 
-export async function getExamById(examId: string): Promise<ExamDoc | null> {
-  try {
-    const { data, error } = await supabase
-      .from("exams")
-      .select(
-        "id, title, description, duration_minutes, questions, created_by, created_at, updated_at"
-      )
-      .eq("id", examId)
-      .maybeSingle();
-
-    if (error) {
-      throw error;
+export async function getExamById(
+  examId: string,
+  options?: { skipCache?: boolean }
+): Promise<ExamDoc | null> {
+  if (!options?.skipCache) {
+    const cached = getCachedExam(examId);
+    if (cached) {
+      return cached;
     }
+  }
+
+  try {
+    const data = await withExponentialBackoff(async () => {
+      const { data: row, error } = await supabase
+        .from("exams")
+        .select(
+          "id, title, description, duration_minutes, questions, created_by, created_at, updated_at"
+        )
+        .eq("id", examId)
+        .maybeSingle();
+
+      if (error) {
+        throw error;
+      }
+      return row;
+    });
+
     if (!data) return null;
-    return mapExamRowToExamDoc(data as ExamRow);
+    const mapped = mapExamRowToExamDoc(data as ExamRow);
+    setCachedExam(mapped);
+    return mapped;
   } catch (err) {
     throw formatSupabaseError(err, "loading exam");
   }
@@ -1153,45 +1184,49 @@ export async function syncAttemptProgress(
   }
 ): Promise<void> {
   try {
-    const existingRow = await getAttemptRowById(attemptId);
-    if (!existingRow) return;
+    await withExponentialBackoff(async () => {
+      const existingRow = await getAttemptRowById(attemptId);
+      if (!existingRow) return;
 
-    const { answers: existingAnswers, meta: existingMeta } =
-      unpackAttemptAnswers(existingRow.answers);
+      const { answers: existingAnswers, meta: existingMeta } =
+        unpackAttemptAnswers(existingRow.answers);
 
-    const mergedAnswers = updates.answers ?? existingAnswers;
-    const mergedMeta: AttemptAnswersMeta = {
-      ...existingMeta,
-      ...(typeof updates.currentQuestionIndex === "number"
-        ? { currentQuestionIndex: updates.currentQuestionIndex }
-        : {}),
-      ...(updates.markedForReview !== undefined
-        ? { markedForReview: updates.markedForReview }
-        : {}),
-      ...(updates.proctoringStatus !== undefined
-        ? { proctoringStatus: updates.proctoringStatus }
-        : {}),
-      ...(updates.liveFrameDataUrl !== undefined
-        ? {
-            liveFrameDataUrl: clampInlineImageDataUrl(updates.liveFrameDataUrl),
-          }
-        : {}),
-      ...(updates.liveFrameUpdatedAt !== undefined
-        ? { liveFrameUpdatedAt: updates.liveFrameUpdatedAt }
-        : {}),
-    };
+      const mergedAnswers = updates.answers ?? existingAnswers;
+      const mergedMeta: AttemptAnswersMeta = {
+        ...existingMeta,
+        ...(typeof updates.currentQuestionIndex === "number"
+          ? { currentQuestionIndex: updates.currentQuestionIndex }
+          : {}),
+        ...(updates.markedForReview !== undefined
+          ? { markedForReview: updates.markedForReview }
+          : {}),
+        ...(updates.proctoringStatus !== undefined
+          ? { proctoringStatus: updates.proctoringStatus }
+          : {}),
+        ...(updates.liveFrameDataUrl !== undefined
+          ? {
+              liveFrameDataUrl: clampInlineImageDataUrl(
+                updates.liveFrameDataUrl
+              ),
+            }
+          : {}),
+        ...(updates.liveFrameUpdatedAt !== undefined
+          ? { liveFrameUpdatedAt: updates.liveFrameUpdatedAt }
+          : {}),
+      };
 
-    const { error } = await supabase
-      .from("attempts")
-      .update({
-        answers: packAttemptAnswers(mergedAnswers, mergedMeta),
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", attemptId);
+      const { error } = await supabase
+        .from("attempts")
+        .update({
+          answers: packAttemptAnswers(mergedAnswers, mergedMeta),
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", attemptId);
 
-    if (error) {
-      throw error;
-    }
+      if (error) {
+        throw error;
+      }
+    });
   } catch (err) {
     throw formatSupabaseError(err, "syncing attempt progress");
   }
@@ -1226,58 +1261,60 @@ export async function finalizeAttempt(params: {
   );
 
   try {
-    const existingRow = await getAttemptRowById(params.attemptId);
-    const { meta: existingMeta } = unpackAttemptAnswers(existingRow?.answers);
-    const nowIso = new Date().toISOString();
+    await withExponentialBackoff(async () => {
+      const existingRow = await getAttemptRowById(params.attemptId);
+      const { meta: existingMeta } = unpackAttemptAnswers(existingRow?.answers);
+      const nowIso = new Date().toISOString();
 
-    const updatedMeta: AttemptAnswersMeta = {
-      ...existingMeta,
-      examTitle: params.exam.title,
-      correctCount: graded.correctCount,
-      totalQuestions: graded.totalQuestions,
-      passed: graded.passed,
-      proctoringStatus: isAttemptTerminated(params.status)
-        ? "violation"
-        : "safe",
-      liveFrameDataUrl: null,
-      ...(typeof params.faceStrikes === "number"
-        ? { faceStrikes: params.faceStrikes }
-        : {}),
-      ...(typeof params.audioStrikes === "number"
-        ? { audioStrikes: params.audioStrikes }
-        : {}),
-      ...(typeof params.deviceStrikes === "number"
-        ? { deviceStrikes: params.deviceStrikes }
-        : {}),
-      ...(typeof params.locationStrikes === "number"
-        ? { locationStrikes: params.locationStrikes }
-        : {}),
-      ...(params.violationLog ? { violationLog: params.violationLog } : {}),
-    };
+      const updatedMeta: AttemptAnswersMeta = {
+        ...existingMeta,
+        examTitle: params.exam.title,
+        correctCount: graded.correctCount,
+        totalQuestions: graded.totalQuestions,
+        passed: graded.passed,
+        proctoringStatus: isAttemptTerminated(params.status)
+          ? "violation"
+          : "safe",
+        liveFrameDataUrl: null,
+        ...(typeof params.faceStrikes === "number"
+          ? { faceStrikes: params.faceStrikes }
+          : {}),
+        ...(typeof params.audioStrikes === "number"
+          ? { audioStrikes: params.audioStrikes }
+          : {}),
+        ...(typeof params.deviceStrikes === "number"
+          ? { deviceStrikes: params.deviceStrikes }
+          : {}),
+        ...(typeof params.locationStrikes === "number"
+          ? { locationStrikes: params.locationStrikes }
+          : {}),
+        ...(params.violationLog ? { violationLog: params.violationLog } : {}),
+      };
 
-    const updatePayload: Record<string, unknown> = {
-      answers: packAttemptAnswers(params.answers, updatedMeta),
-      status: params.status,
-      score: graded.score,
-      termination_reason: params.terminatedReason ?? null,
-      submitted_at: nowIso,
-      updated_at: nowIso,
-      ...(typeof params.strikes === "number"
-        ? { strikes: params.strikes }
-        : {}),
-      ...(typeof params.identityStrikes === "number"
-        ? { identity_strikes: params.identityStrikes }
-        : {}),
-    };
+      const updatePayload: Record<string, unknown> = {
+        answers: packAttemptAnswers(params.answers, updatedMeta),
+        status: params.status,
+        score: graded.score,
+        termination_reason: params.terminatedReason ?? null,
+        submitted_at: nowIso,
+        updated_at: nowIso,
+        ...(typeof params.strikes === "number"
+          ? { strikes: params.strikes }
+          : {}),
+        ...(typeof params.identityStrikes === "number"
+          ? { identity_strikes: params.identityStrikes }
+          : {}),
+      };
 
-    const { error } = await supabase
-      .from("attempts")
-      .update(updatePayload)
-      .eq("id", params.attemptId);
+      const { error } = await supabase
+        .from("attempts")
+        .update(updatePayload)
+        .eq("id", params.attemptId);
 
-    if (error) {
-      throw error;
-    }
+      if (error) {
+        throw error;
+      }
+    });
 
     return graded;
   } catch (err) {
@@ -1410,96 +1447,218 @@ export async function recordViolation(params: {
   const nowIso = new Date().toISOString();
 
   try {
-    const { error: vioErr } = await supabase.from("violations").insert({
-      id: violationId,
-      attempt_id: params.attemptId,
-      exam_id: params.examId,
-      student_uid: params.studentId,
-      student_name: params.studentName ?? "Student",
-      type: params.type,
-      message: params.description,
-      snapshot_url: snapshotUrl,
-      created_at: nowIso,
+    await withExponentialBackoff(async () => {
+      const { error: vioErr } = await supabase.from("violations").upsert(
+        {
+          id: violationId,
+          attempt_id: params.attemptId,
+          exam_id: params.examId,
+          student_uid: params.studentId,
+          student_name: params.studentName ?? "Student",
+          type: params.type,
+          message: params.description,
+          snapshot_url: snapshotUrl,
+          created_at: nowIso,
+        },
+        { onConflict: "id" }
+      );
+
+      if (vioErr) {
+        throw vioErr;
+      }
+
+      const existingRow = await getAttemptRowById(params.attemptId);
+      const currentStrikes =
+        typeof existingRow?.strikes === "number" ? existingRow.strikes : 0;
+      const currentIdentityStrikes =
+        typeof existingRow?.identity_strikes === "number"
+          ? existingRow.identity_strikes
+          : 0;
+
+      const extra = params.extraAttemptFields ?? {};
+      const isIdentityType =
+        params.type === "identity_mismatch" ||
+        params.type === "face_mismatch" ||
+        params.type === "multiple_faces";
+
+      const nextIdentityStrikes =
+        typeof extra.identityStrikes === "number"
+          ? Math.max(
+              extra.identityStrikes,
+              currentIdentityStrikes + (isIdentityType ? 1 : 0)
+            )
+          : isIdentityType
+            ? currentIdentityStrikes + 1
+            : currentIdentityStrikes;
+
+      const nextStrikes =
+        typeof extra.strikes === "number"
+          ? Math.max(
+              extra.strikes,
+              currentStrikes + (params.incrementStrike !== false ? 1 : 0)
+            )
+          : typeof extra.strikeCount === "number"
+            ? Math.max(
+                extra.strikeCount,
+                currentStrikes + (params.incrementStrike !== false ? 1 : 0)
+              )
+            : params.incrementStrike !== false
+              ? Math.max(currentStrikes + 1, nextIdentityStrikes)
+              : currentStrikes;
+
+      const { answers: existingAnswers, meta: existingMeta } =
+        unpackAttemptAnswers(existingRow?.answers);
+
+      const updatedMeta: AttemptAnswersMeta = {
+        ...existingMeta,
+        proctoringStatus:
+          params.severity === "high" || params.severity === "critical"
+            ? "violation"
+            : "warning",
+        ...(typeof extra.faceStrikes === "number"
+          ? { faceStrikes: extra.faceStrikes }
+          : {}),
+        ...(typeof extra.audioStrikes === "number"
+          ? { audioStrikes: extra.audioStrikes }
+          : {}),
+        ...(typeof extra.deviceStrikes === "number"
+          ? { deviceStrikes: extra.deviceStrikes }
+          : {}),
+        ...(typeof extra.locationStrikes === "number"
+          ? { locationStrikes: extra.locationStrikes }
+          : {}),
+        ...(Array.isArray(extra.violationLog)
+          ? { violationLog: extra.violationLog as ViolationLogEntry[] }
+          : {}),
+      };
+
+      const { error: attErr } = await supabase
+        .from("attempts")
+        .update({
+          strikes: nextStrikes,
+          identity_strikes: nextIdentityStrikes,
+          answers: packAttemptAnswers(existingAnswers, updatedMeta),
+          updated_at: nowIso,
+        })
+        .eq("id", params.attemptId);
+
+      if (attErr) {
+        throw attErr;
+      }
     });
-
-    if (vioErr) {
-      throw vioErr;
-    }
-
-    const existingRow = await getAttemptRowById(params.attemptId);
-    const currentStrikes =
-      typeof existingRow?.strikes === "number" ? existingRow.strikes : 0;
-    const currentIdentityStrikes =
-      typeof existingRow?.identity_strikes === "number"
-        ? existingRow.identity_strikes
-        : 0;
-
-    const extra = params.extraAttemptFields ?? {};
-    const isIdentityType =
-      params.type === "identity_mismatch" ||
-      params.type === "face_mismatch" ||
-      params.type === "multiple_faces";
-
-    const nextIdentityStrikes =
-      typeof extra.identityStrikes === "number"
-        ? Math.max(extra.identityStrikes, currentIdentityStrikes + (isIdentityType ? 1 : 0))
-        : isIdentityType
-          ? currentIdentityStrikes + 1
-          : currentIdentityStrikes;
-
-    const nextStrikes =
-      typeof extra.strikes === "number"
-        ? Math.max(extra.strikes, currentStrikes + (params.incrementStrike !== false ? 1 : 0))
-        : typeof extra.strikeCount === "number"
-          ? Math.max(extra.strikeCount, currentStrikes + (params.incrementStrike !== false ? 1 : 0))
-          : params.incrementStrike !== false
-            ? Math.max(currentStrikes + 1, nextIdentityStrikes)
-            : currentStrikes;
-
-    const { answers: existingAnswers, meta: existingMeta } =
-      unpackAttemptAnswers(existingRow?.answers);
-
-    const updatedMeta: AttemptAnswersMeta = {
-      ...existingMeta,
-      proctoringStatus:
-        params.severity === "high" || params.severity === "critical"
-          ? "violation"
-          : "warning",
-      ...(typeof extra.faceStrikes === "number"
-        ? { faceStrikes: extra.faceStrikes }
-        : {}),
-      ...(typeof extra.audioStrikes === "number"
-        ? { audioStrikes: extra.audioStrikes }
-        : {}),
-      ...(typeof extra.deviceStrikes === "number"
-        ? { deviceStrikes: extra.deviceStrikes }
-        : {}),
-      ...(typeof extra.locationStrikes === "number"
-        ? { locationStrikes: extra.locationStrikes }
-        : {}),
-      ...(Array.isArray(extra.violationLog)
-        ? { violationLog: extra.violationLog as ViolationLogEntry[] }
-        : {}),
-    };
-
-    const { error: attErr } = await supabase
-      .from("attempts")
-      .update({
-        strikes: nextStrikes,
-        identity_strikes: nextIdentityStrikes,
-        answers: packAttemptAnswers(existingAnswers, updatedMeta),
-        updated_at: nowIso,
-      })
-      .eq("id", params.attemptId);
-
-    if (attErr) {
-      throw attErr;
-    }
 
     return { violationId, snapshotUrl };
   } catch (err) {
     throw formatSupabaseError(err, "recording proctoring violation");
   }
+}
+
+export async function flushExamOfflineQueue(
+  examId: string,
+  userId: string,
+  exam: ExamDoc
+): Promise<{
+  flushedCount: number;
+  remainingCount: number;
+  finalizedResult?: {
+    status: AttemptStatus;
+    score: number;
+    correctCount: number;
+    totalQuestions: number;
+    passed: boolean;
+    reason?: string;
+    strikes?: number;
+    faceStrikes?: number;
+    audioStrikes?: number;
+    deviceStrikes?: number;
+    locationStrikes?: number;
+    identityStrikes?: number;
+    violationLog?: ViolationLogEntry[];
+  };
+}> {
+  const queue = readOfflineQueue(examId, userId);
+  if (queue.length === 0) {
+    return { flushedCount: 0, remainingCount: 0 };
+  }
+
+  const remaining: QueuedMutation[] = [];
+  let flushedCount = 0;
+  let finalizedResult:
+    | {
+        status: AttemptStatus;
+        score: number;
+        correctCount: number;
+        totalQuestions: number;
+        passed: boolean;
+        reason?: string;
+        strikes?: number;
+        faceStrikes?: number;
+        audioStrikes?: number;
+        deviceStrikes?: number;
+        locationStrikes?: number;
+        identityStrikes?: number;
+        violationLog?: ViolationLogEntry[];
+      }
+    | undefined;
+
+  for (let i = 0; i < queue.length; i += 1) {
+    const item = queue[i];
+    try {
+      if (item.kind === "sync_progress") {
+        await syncAttemptProgress(item.attemptId, item.updates);
+      } else if (item.kind === "record_violation") {
+        await recordViolation(item.payload);
+      } else if (item.kind === "finalize_attempt") {
+        const finalStatus =
+          item.payload.status === "terminated" ||
+          item.payload.status === "terminated_violation"
+            ? item.payload.status
+            : "submitted";
+        const graded = await finalizeAttempt({
+          attemptId: item.payload.attemptId,
+          exam: {
+            ...exam,
+            questions: item.payload.questions,
+            passingScorePercent: item.payload.passingScorePercent,
+          },
+          answers: item.payload.answers,
+          status: finalStatus,
+          terminatedReason: item.payload.terminatedReason,
+          strikes: item.payload.strikes,
+          faceStrikes: item.payload.faceStrikes,
+          audioStrikes: item.payload.audioStrikes,
+          deviceStrikes: item.payload.deviceStrikes,
+          locationStrikes: item.payload.locationStrikes,
+          identityStrikes: item.payload.identityStrikes,
+          violationLog: item.payload.violationLog,
+        });
+        finalizedResult = {
+          status: finalStatus,
+          ...graded,
+          reason: item.payload.terminatedReason,
+          strikes: item.payload.strikes,
+          faceStrikes: item.payload.faceStrikes,
+          audioStrikes: item.payload.audioStrikes,
+          deviceStrikes: item.payload.deviceStrikes,
+          locationStrikes: item.payload.locationStrikes,
+          identityStrikes: item.payload.identityStrikes,
+          violationLog: item.payload.violationLog,
+        };
+      }
+      flushedCount += 1;
+    } catch {
+      // Preserve this item and any subsequent items to maintain ordering
+      remaining.push(...queue.slice(i));
+      break;
+    }
+  }
+
+  writeOfflineQueue(examId, userId, remaining);
+  return {
+    flushedCount,
+    remainingCount: remaining.length,
+    finalizedResult,
+  };
 }
 
 export async function saveAttemptBaselineLocation(
@@ -1556,6 +1715,41 @@ export async function getAttemptViolations(
 /* -------------------------------------------------------------------------- */
 /* Real-Time Subscriptions via supabase.channel(...) (`postgres_changes`)     */
 /* -------------------------------------------------------------------------- */
+
+const FALLBACK_POLL_INTERVAL_MS = 12_000; // 12s fallback poll (paused when document.hidden === true)
+
+function createVisibilityAwareFallbackPoller(
+  pollFn: () => void,
+  isRealtimeSubscribed: () => boolean,
+  intervalMs = FALLBACK_POLL_INTERVAL_MS
+): () => void {
+  if (typeof window === "undefined") {
+    return () => {};
+  }
+
+  const timer = window.setInterval(() => {
+    if (isRealtimeSubscribed()) return;
+    if (typeof document !== "undefined" && document.hidden) return;
+    pollFn();
+  }, intervalMs);
+
+  const handleVisibility = () => {
+    if (typeof document !== "undefined" && !document.hidden && !isRealtimeSubscribed()) {
+      pollFn();
+    }
+  };
+
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", handleVisibility);
+  }
+
+  return () => {
+    window.clearInterval(timer);
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", handleVisibility);
+    }
+  };
+}
 
 export function subscribeAttempt(
   attemptId: string,
@@ -1620,17 +1814,17 @@ export function subscribeAttempt(
       realtimeSubscribed = status === "SUBSCRIBED";
     });
 
-  const pollTimer =
-    typeof window !== "undefined"
-      ? window.setInterval(() => {
-          if (!active || realtimeSubscribed) return;
-          void fetchSingleAttempt();
-        }, 3500)
-      : null;
+  const stopPolling = createVisibilityAwareFallbackPoller(
+    () => {
+      if (active) void fetchSingleAttempt();
+    },
+    () => realtimeSubscribed,
+    FALLBACK_POLL_INTERVAL_MS
+  );
 
   return () => {
     active = false;
-    if (pollTimer !== null) window.clearInterval(pollTimer);
+    stopPolling();
     void supabase.removeChannel(channel);
   };
 }
@@ -1688,17 +1882,17 @@ export function subscribeStudentAttempts(
       realtimeSubscribed = status === "SUBSCRIBED";
     });
 
-  const pollTimer =
-    typeof window !== "undefined"
-      ? window.setInterval(() => {
-          if (!active || realtimeSubscribed) return;
-          void fetchAttempts();
-        }, 6000)
-      : null;
+  const stopPolling = createVisibilityAwareFallbackPoller(
+    () => {
+      if (active) void fetchAttempts();
+    },
+    () => realtimeSubscribed,
+    15_000
+  );
 
   return () => {
     active = false;
-    if (pollTimer !== null) window.clearInterval(pollTimer);
+    stopPolling();
     void supabase.removeChannel(channel);
   };
 }
@@ -1756,17 +1950,17 @@ export function subscribeExamAttempts(
       realtimeSubscribed = status === "SUBSCRIBED";
     });
 
-  const pollTimer =
-    typeof window !== "undefined"
-      ? window.setInterval(() => {
-          if (!active || realtimeSubscribed) return;
-          void fetchExamAttempts();
-        }, 3500)
-      : null;
+  const stopPolling = createVisibilityAwareFallbackPoller(
+    () => {
+      if (active) void fetchExamAttempts();
+    },
+    () => realtimeSubscribed,
+    FALLBACK_POLL_INTERVAL_MS
+  );
 
   return () => {
     active = false;
-    if (pollTimer !== null) window.clearInterval(pollTimer);
+    stopPolling();
     void supabase.removeChannel(channel);
   };
 }
@@ -1824,17 +2018,17 @@ export function subscribeExamViolations(
       realtimeSubscribed = status === "SUBSCRIBED";
     });
 
-  const pollTimer =
-    typeof window !== "undefined"
-      ? window.setInterval(() => {
-          if (!active || realtimeSubscribed) return;
-          void fetchExamViolations();
-        }, 3500)
-      : null;
+  const stopPolling = createVisibilityAwareFallbackPoller(
+    () => {
+      if (active) void fetchExamViolations();
+    },
+    () => realtimeSubscribed,
+    FALLBACK_POLL_INTERVAL_MS
+  );
 
   return () => {
     active = false;
-    if (pollTimer !== null) window.clearInterval(pollTimer);
+    stopPolling();
     void supabase.removeChannel(channel);
   };
 }

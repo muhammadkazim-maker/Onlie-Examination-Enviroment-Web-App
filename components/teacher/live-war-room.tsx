@@ -17,6 +17,8 @@ import {
   AlertTriangle,
   Camera,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Eye,
   MessageSquareWarning,
   OctagonX,
@@ -71,6 +73,8 @@ interface RemoteMediaTracks {
   videoTrack?: RemoteVideoTrack;
   audioTrack?: RemoteAudioTrack;
 }
+
+const WAR_ROOM_PAGE_SIZE = 12;
 
 function StudentLiveVideo({
   videoTrack,
@@ -331,6 +335,9 @@ export function LiveWarRoomContent() {
   const [listeningAttemptId, setListeningAttemptId] = React.useState<
     string | null
   >(null);
+  const [currentPage, setCurrentPage] = React.useState<number>(1);
+  const livekitRoomRef = React.useRef<Room | null>(null);
+  const visibleKeysRef = React.useRef<Set<string>>(new Set());
 
   const [warnTarget, setWarnTarget] = React.useState<ExamAttempt | null>(null);
   const [warnMessage, setWarnMessage] = React.useState(
@@ -380,11 +387,52 @@ export function LiveWarRoomContent() {
     };
   }, [selectedExamId, isConfigured]);
 
-  // Connect Teacher LiveKit Room subscriber for active exam
+  const displayedAttempts = React.useMemo(
+    () => (selectedExamId && isConfigured ? attempts : []),
+    [attempts, isConfigured, selectedExamId]
+  );
+  const displayedViolations = React.useMemo(
+    () => (selectedExamId && isConfigured ? violations : []),
+    [isConfigured, selectedExamId, violations]
+  );
+  const selectedExam = exams.find((e) => e.id === selectedExamId);
+  const activeAttempts = React.useMemo(
+    () => displayedAttempts.filter((a) => a.status === "in_progress"),
+    [displayedAttempts]
+  );
+  const totalPages = Math.max(
+    1,
+    Math.ceil(activeAttempts.length / WAR_ROOM_PAGE_SIZE)
+  );
+  const safePage = Math.max(1, Math.min(currentPage, totalPages));
+  const paginatedAttempts = React.useMemo(() => {
+    const startIdx = (safePage - 1) * WAR_ROOM_PAGE_SIZE;
+    return activeAttempts.slice(startIdx, startIdx + WAR_ROOM_PAGE_SIZE);
+  }, [activeAttempts, safePage]);
+
+  const visibleAttemptKeys = React.useMemo(() => {
+    const set = new Set<string>();
+    for (const att of paginatedAttempts) {
+      if (att.id) set.add(att.id);
+      if (att.studentId) set.add(att.studentId);
+      if (att.studentId && att.id) {
+        set.add(`student_${att.studentId}_${att.id}`);
+      }
+    }
+    return set;
+  }, [paginatedAttempts]);
+
+  React.useEffect(() => {
+    visibleKeysRef.current = visibleAttemptKeys;
+  }, [visibleAttemptKeys]);
+
+  // Connect Teacher LiveKit Room subscriber for active exam (autoSubscribe: false for 200-student scale)
   React.useEffect(() => {
     if (!selectedExamId || !profile) return;
     let cancelled = false;
     let room: Room | null = null;
+    const abortController = new AbortController();
+    const fetchTimeout = window.setTimeout(() => abortController.abort(), 8000);
 
     (async () => {
       setLivekitConnected(false);
@@ -394,6 +442,7 @@ export function LiveWarRoomContent() {
         const res = await fetch("/api/livekit/token", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          signal: abortController.signal,
           body: JSON.stringify({
             roomName: `exam-${selectedExamId}`,
             participantIdentity: `teacher_${profile.uid}`,
@@ -401,7 +450,8 @@ export function LiveWarRoomContent() {
             role: "teacher",
           }),
         });
-        const data = (await res.json()) as {
+        window.clearTimeout(fetchTimeout);
+        const data = (await res.json().catch(() => ({}))) as {
           configured?: boolean;
           token?: string;
           url?: string;
@@ -415,12 +465,13 @@ export function LiveWarRoomContent() {
             "LiveKit keys (LIVEKIT_API_KEY / LIVEKIT_API_SECRET / NEXT_PUBLIC_LIVEKIT_URL) not configured";
           setLivekitConnected(false);
           setLivekitDisconnectReason(reason);
-          setLivekitStatus(`LiveKit Disconnected (${reason})`);
+          setLivekitStatus(`LiveKit Offline (${reason})`);
           return;
         }
 
         // adaptiveStream: false prevents LiveKit from pausing remote video frames
         room = new Room({ adaptiveStream: false });
+        livekitRoomRef.current = room;
         setTracksByAttempt({ examId: selectedExamId, map: {} });
 
         const upsertTrack = (
@@ -453,18 +504,33 @@ export function LiveWarRoomContent() {
           });
         };
 
+        const isParticipantOnVisiblePage = (participant: RemoteParticipant) => {
+          const keys = parseParticipantAttemptKeys(participant);
+          return keys.some((k) => visibleKeysRef.current.has(k));
+        };
+
         const syncParticipantPublications = (
           participant: RemoteParticipant
         ) => {
+          const shouldSubscribe = isParticipantOnVisiblePage(participant);
           participant.trackPublications.forEach((pub) => {
-            if (!pub.isSubscribed) {
+            if (shouldSubscribe && !pub.isSubscribed) {
               try {
                 pub.setSubscribed(true);
               } catch {
                 // Ignore subscription errors
               }
+            } else if (!shouldSubscribe && pub.isSubscribed) {
+              try {
+                pub.setSubscribed(false);
+              } catch {
+                // Ignore unsubscribe errors
+              }
+              if (pub.track) {
+                upsertTrack(pub.track as RemoteTrack, participant, false);
+              }
             }
-            if (pub.track) {
+            if (shouldSubscribe && pub.track) {
               upsertTrack(pub.track as RemoteTrack, participant, true);
             }
           });
@@ -477,7 +543,9 @@ export function LiveWarRoomContent() {
             _pub: RemoteTrackPublication,
             participant: RemoteParticipant
           ) => {
-            upsertTrack(track, participant, true);
+            if (isParticipantOnVisiblePage(participant)) {
+              upsertTrack(track, participant, true);
+            }
           }
         );
 
@@ -495,6 +563,16 @@ export function LiveWarRoomContent() {
         room.on(
           RoomEvent.TrackPublished,
           (pub: RemoteTrackPublication, participant: RemoteParticipant) => {
+            if (!isParticipantOnVisiblePage(participant)) {
+              if (pub.isSubscribed) {
+                try {
+                  pub.setSubscribed(false);
+                } catch {
+                  // Ignore
+                }
+              }
+              return;
+            }
             if (!pub.isSubscribed) {
               try {
                 pub.setSubscribed(true);
@@ -538,21 +616,24 @@ export function LiveWarRoomContent() {
           }
         });
 
-        await room.connect(data.url, data.token, { autoSubscribe: true });
+        await room.connect(data.url, data.token, { autoSubscribe: false });
         if (cancelled) {
           await room.disconnect();
           return;
         }
 
-        // Attach tracks for students who were already in the room before the teacher joined
+        // Subscribe ONLY for students currently shown on the active War Room page
         room.remoteParticipants.forEach((participant) => {
           syncParticipantPublications(participant);
         });
 
         setLivekitConnected(true);
         setLivekitDisconnectReason("");
-        setLivekitStatus("LiveKit WebRTC War Room Connected (LIVE • WebRTC)");
+        setLivekitStatus(
+          "LiveKit WebRTC Connected (Page-Scoped 12-Stream Mode)"
+        );
       } catch (err) {
+        window.clearTimeout(fetchTimeout);
         const reason =
           err instanceof Error ? err.message : "LiveKit server unreachable";
         console.warn("War Room LiveKit connection error:", err);
@@ -566,24 +647,59 @@ export function LiveWarRoomContent() {
 
     return () => {
       cancelled = true;
+      window.clearTimeout(fetchTimeout);
+      abortController.abort();
+      if (livekitRoomRef.current === room) {
+        livekitRoomRef.current = null;
+      }
       room?.disconnect().catch(() => {});
     };
   }, [profile, selectedExamId]);
 
+  // Dynamically toggle LiveKit subscriptions whenever the teacher flips War Room pages
+  React.useEffect(() => {
+    const room = livekitRoomRef.current;
+    if (!room || !livekitConnected) return;
+
+    room.remoteParticipants.forEach((participant) => {
+      const keys = parseParticipantAttemptKeys(participant);
+      const shouldSubscribe = keys.some((k) => visibleAttemptKeys.has(k));
+
+      participant.trackPublications.forEach((pub) => {
+        if (shouldSubscribe && !pub.isSubscribed) {
+          try {
+            pub.setSubscribed(true);
+          } catch {
+            // Ignore subscribe errors
+          }
+        } else if (!shouldSubscribe && pub.isSubscribed) {
+          try {
+            pub.setSubscribed(false);
+          } catch {
+            // Ignore unsubscribe errors
+          }
+        }
+      });
+
+      if (!shouldSubscribe) {
+        setTracksByAttempt((prev) => {
+          if (prev.examId !== selectedExamId) return prev;
+          const copy = { ...prev.map };
+          let changed = false;
+          for (const k of keys) {
+            if (copy[k]) {
+              delete copy[k];
+              changed = true;
+            }
+          }
+          return changed ? { examId: selectedExamId, map: copy } : prev;
+        });
+      }
+    });
+  }, [livekitConnected, selectedExamId, visibleAttemptKeys]);
+
   const activeTrackMap =
     tracksByAttempt.examId === selectedExamId ? tracksByAttempt.map : {};
-  const displayedAttempts = React.useMemo(
-    () => (selectedExamId && isConfigured ? attempts : []),
-    [attempts, isConfigured, selectedExamId]
-  );
-  const displayedViolations = React.useMemo(
-    () => (selectedExamId && isConfigured ? violations : []),
-    [isConfigured, selectedExamId, violations]
-  );
-  const selectedExam = exams.find((e) => e.id === selectedExamId);
-  const activeAttempts = displayedAttempts.filter(
-    (a) => a.status === "in_progress"
-  );
   const totalQuestions = selectedExam?.questions.length ?? 0;
 
   const latestSnapshotByAttempt = React.useMemo(() => {
@@ -640,7 +756,13 @@ export function LiveWarRoomContent() {
       subtitle="Monitor live WebRTC video/audio feeds, AI strikes, and send instant commands"
       actions={
         <div className="w-48 sm:w-64">
-          <Select value={selectedExamId} onValueChange={setSelectedExamId}>
+          <Select
+            value={selectedExamId}
+            onValueChange={(nextExamId) => {
+              setSelectedExamId(nextExamId);
+              setCurrentPage(1);
+            }}
+          >
             <SelectTrigger className="h-9 text-xs sm:text-sm">
               <SelectValue placeholder="Select an exam..." />
             </SelectTrigger>
@@ -710,8 +832,54 @@ export function LiveWarRoomContent() {
               </CardContent>
             </Card>
           ) : (
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              {activeAttempts.map((attempt) => {
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs dark:border-slate-800 dark:bg-slate-900">
+                <span className="font-medium text-slate-600 dark:text-slate-300">
+                  Showing{" "}
+                  <span className="font-bold text-slate-900 dark:text-white">
+                    {(safePage - 1) * WAR_ROOM_PAGE_SIZE + 1}–
+                    {Math.min(
+                      safePage * WAR_ROOM_PAGE_SIZE,
+                      activeAttempts.length
+                    )}
+                  </span>{" "}
+                  of{" "}
+                  <span className="font-bold text-slate-900 dark:text-white">
+                    {activeAttempts.length}
+                  </span>{" "}
+                  active students (12 WebRTC streams/page)
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={safePage <= 1}
+                    onClick={() => setCurrentPage(Math.max(1, safePage - 1))}
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                    Previous
+                  </Button>
+                  <span className="px-2 font-mono text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    Page {safePage} of {totalPages}
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={safePage >= totalPages}
+                    onClick={() =>
+                      setCurrentPage(Math.min(totalPages, safePage + 1))
+                    }
+                  >
+                    Next
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                {paginatedAttempts.map((attempt) => {
                 const tracks = resolveTracksForAttempt(attempt, activeTrackMap);
                 const hasLiveWebRTC = Boolean(tracks.videoTrack);
                 const isListening = listeningAttemptId === attempt.id;
@@ -877,7 +1045,8 @@ export function LiveWarRoomContent() {
                     </CardContent>
                   </Card>
                 );
-              })}
+                })}
+              </div>
             </div>
           )}
         </section>

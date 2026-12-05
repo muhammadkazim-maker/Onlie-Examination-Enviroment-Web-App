@@ -65,7 +65,12 @@ export async function POST(request: NextRequest) {
     console.warn("PDF-to-MCQ extraction failed:", err);
     const message =
       err instanceof Error ? err.message : "Failed to extract questions from PDF.";
-    const status = message.includes("GEMINI_API_KEY") ? 503 : 500;
+    const lower = message.toLowerCase();
+    const status = message.includes("GEMINI_API_KEY")
+      ? 503
+      : lower.includes("timed out") || lower.includes("timeout")
+        ? 504
+        : 500;
     return NextResponse.json({ error: message }, { status });
   }
 }

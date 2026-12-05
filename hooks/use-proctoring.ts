@@ -8,6 +8,8 @@ import {
   recordViolation,
   saveAttemptBaselineLocation,
 } from "@/lib/firebase-db";
+import { enqueueOfflineMutation } from "@/lib/resilient-network";
+import { generateId } from "@/lib/utils";
 import {
   AUDIO_SAMPLE_INTERVAL_MS,
   startVoiceActivityMonitor,
@@ -179,6 +181,7 @@ interface UseProctoringOptions {
   onDeviceStrikeLogged?: (nextDeviceStrikes: number) => void;
   onLocationStrikeLogged?: (nextLocationStrikes: number) => void;
   onMaxStrikesReached?: (payload: MaxStrikesTerminationPayload) => void;
+  onNetworkUnstable?: () => void;
 }
 
 const FACE_DETECTION_INTERVAL_MS = 120; // ~8 FPS
@@ -222,6 +225,7 @@ export function useProctoring(options: UseProctoringOptions) {
     onDeviceStrikeLogged,
     onLocationStrikeLogged,
     onMaxStrikesReached,
+    onNetworkUnstable,
   } = options;
 
   const effectiveMaxStrikes = maxStrikes > 0 ? maxStrikes : 3;
@@ -635,6 +639,43 @@ export function useProctoring(options: UseProctoringOptions) {
     };
   }, [shutdownAllResources]);
 
+  const onNetworkUnstableRef = React.useRef(onNetworkUnstable);
+  React.useEffect(() => {
+    onNetworkUnstableRef.current = onNetworkUnstable;
+  }, [onNetworkUnstable]);
+
+  const persistViolationResilient = React.useCallback(
+    async (payload: {
+      attemptId: string;
+      examId: string;
+      studentId: string;
+      studentName: string;
+      type: ViolationType;
+      severity: ViolationSeverity;
+      description: string;
+      snapshotDataUrl?: string | null;
+      incrementStrike?: boolean;
+      extraAttemptFields?: Record<string, unknown>;
+    }) => {
+      try {
+        await recordViolation(payload);
+      } catch (err) {
+        console.warn(
+          `[Proctoring] Network error saving ${payload.type}; queuing offline for automatic retry:`,
+          err
+        );
+        enqueueOfflineMutation(payload.examId, payload.studentId, {
+          id: generateId("qvio"),
+          kind: "record_violation",
+          createdAt: Date.now(),
+          payload,
+        });
+        onNetworkUnstableRef.current?.();
+      }
+    },
+    []
+  );
+
   const captureSnapshot = React.useCallback(() => {
     if (
       videoRef.current &&
@@ -645,10 +686,11 @@ export function useProctoring(options: UseProctoringOptions) {
       if (!snapshotCanvasRef.current) {
         snapshotCanvasRef.current = document.createElement("canvas");
       }
+      // Compressed evidence snapshot: max 320px width, JPEG quality 0.5 (~10-20 KB)
       return captureVideoFrameDataUrl(
         videoRef.current,
         320,
-        0.6,
+        0.5,
         snapshotCanvasRef.current
       );
     }
@@ -701,23 +743,27 @@ export function useProctoring(options: UseProctoringOptions) {
         setRecentAlert(null);
       }, 5000);
 
-      try {
-        await recordViolation({
-          attemptId,
-          examId,
-          studentId,
-          studentName,
-          type: params.type,
-          severity: params.severity,
-          description: params.description,
-          snapshotDataUrl: captureSnapshot(),
-          incrementStrike: false,
-        });
-      } catch (err) {
-        console.warn("Failed to log browser proctoring event:", err);
-      }
+      await persistViolationResilient({
+        attemptId,
+        examId,
+        studentId,
+        studentName,
+        type: params.type,
+        severity: params.severity,
+        description: params.description,
+        snapshotDataUrl: captureSnapshot(),
+        incrementStrike: false,
+      });
     },
-    [attemptId, captureSnapshot, enabled, examId, studentId, studentName]
+    [
+      attemptId,
+      captureSnapshot,
+      enabled,
+      examId,
+      persistViolationResilient,
+      studentId,
+      studentName,
+    ]
   );
 
   // Step 1: Record Face violation strike (0..3)
@@ -777,22 +823,18 @@ export function useProctoring(options: UseProctoringOptions) {
         setFaceOverlay(nextOverlay);
       }
 
-      try {
-        await recordViolation({
-          attemptId,
-          examId,
-          studentId,
-          studentName,
-          type: violationType,
-          severity: "high",
-          description: telemetry.reason,
-          snapshotDataUrl,
-          incrementStrike: true,
-          extraAttemptFields: { faceStrikes: nextFaceStrikes },
-        });
-      } catch (err) {
-        console.warn("Failed to persist face violation to Firestore:", err);
-      }
+      await persistViolationResilient({
+        attemptId,
+        examId,
+        studentId,
+        studentName,
+        type: violationType,
+        severity: "high",
+        description: telemetry.reason,
+        snapshotDataUrl,
+        incrementStrike: true,
+        extraAttemptFields: { faceStrikes: nextFaceStrikes },
+      });
     },
     [
       attemptId,
@@ -802,6 +844,7 @@ export function useProctoring(options: UseProctoringOptions) {
       enabled,
       examId,
       hasAnyOverlayOpen,
+      persistViolationResilient,
       shutdownAllResources,
       studentId,
       studentName,
@@ -922,26 +965,22 @@ export function useProctoring(options: UseProctoringOptions) {
         setAudioOverlay(nextOverlay);
       }
 
-      try {
-        await recordViolation({
-          attemptId,
-          examId,
-          studentId,
-          studentName,
-          type: "spoken_question_detected",
-          severity:
-            nextAudioStrikes >= effectiveMaxStrikes ? "critical" : "high",
-          description,
-          snapshotDataUrl: snapshotDataUrl || undefined,
-          incrementStrike: true,
-          extraAttemptFields: {
-            audioStrikes: nextAudioStrikes,
-            strikes: totalStrikesUsed,
-          },
-        });
-      } catch (err) {
-        console.warn("Failed to persist spoken-content violation to Supabase:", err);
-      }
+      await persistViolationResilient({
+        attemptId,
+        examId,
+        studentId,
+        studentName,
+        type: "spoken_question_detected",
+        severity:
+          nextAudioStrikes >= effectiveMaxStrikes ? "critical" : "high",
+        description,
+        snapshotDataUrl: snapshotDataUrl || undefined,
+        incrementStrike: true,
+        extraAttemptFields: {
+          audioStrikes: nextAudioStrikes,
+          strikes: totalStrikesUsed,
+        },
+      });
     },
     [
       attemptId,
@@ -951,6 +990,7 @@ export function useProctoring(options: UseProctoringOptions) {
       enabled,
       examId,
       hasAnyOverlayOpen,
+      persistViolationResilient,
       shutdownAllResources,
       studentId,
       studentName,
@@ -1011,22 +1051,18 @@ export function useProctoring(options: UseProctoringOptions) {
         setDeviceOverlay(nextOverlay);
       }
 
-      try {
-        await recordViolation({
-          attemptId,
-          examId,
-          studentId,
-          studentName,
-          type: device.violationType,
-          severity: "critical",
-          description,
-          snapshotDataUrl,
-          incrementStrike: true,
-          extraAttemptFields: { deviceStrikes: nextDeviceStrikes },
-        });
-      } catch (err) {
-        console.warn("Failed to persist device violation to Firestore:", err);
-      }
+      await persistViolationResilient({
+        attemptId,
+        examId,
+        studentId,
+        studentName,
+        type: device.violationType,
+        severity: "critical",
+        description,
+        snapshotDataUrl,
+        incrementStrike: true,
+        extraAttemptFields: { deviceStrikes: nextDeviceStrikes },
+      });
     },
     [
       attemptId,
@@ -1036,6 +1072,7 @@ export function useProctoring(options: UseProctoringOptions) {
       enabled,
       examId,
       hasAnyOverlayOpen,
+      persistViolationResilient,
       shutdownAllResources,
       studentId,
       studentName,
@@ -1129,32 +1166,28 @@ export function useProctoring(options: UseProctoringOptions) {
         setIdentityOverlay(nextOverlay);
       }
 
-      try {
-        await recordViolation({
-          attemptId,
-          examId,
-          studentId,
-          studentName,
-          type:
-            reason === "multiple_people"
-              ? "multiple_faces"
-              : "identity_mismatch",
-          severity:
-            nextIdentityStrikes >= effectiveMaxStrikes ? "critical" : "high",
-          description:
-            reason === "identity_mismatch"
-              ? `Different person detected — does not match logged-in student (${detail})`
-              : `${title}: ${detail}`,
-          snapshotDataUrl: snapshotDataUrl || undefined,
-          incrementStrike: true,
-          extraAttemptFields: {
-            identityStrikes: nextIdentityStrikes,
-            strikes: totalStrikesUsed,
-          },
-        });
-      } catch (err) {
-        console.warn("Failed to record identity violation in Supabase:", err);
-      }
+      await persistViolationResilient({
+        attemptId,
+        examId,
+        studentId,
+        studentName,
+        type:
+          reason === "multiple_people"
+            ? "multiple_faces"
+            : "identity_mismatch",
+        severity:
+          nextIdentityStrikes >= effectiveMaxStrikes ? "critical" : "high",
+        description:
+          reason === "identity_mismatch"
+            ? `Different person detected — does not match logged-in student (${detail})`
+            : `${title}: ${detail}`,
+        snapshotDataUrl: snapshotDataUrl || undefined,
+        incrementStrike: true,
+        extraAttemptFields: {
+          identityStrikes: nextIdentityStrikes,
+          strikes: totalStrikesUsed,
+        },
+      });
     },
     [
       attemptId,
@@ -1164,6 +1197,7 @@ export function useProctoring(options: UseProctoringOptions) {
       enabled,
       examId,
       hasAnyOverlayOpen,
+      persistViolationResilient,
       shutdownAllResources,
       studentId,
       studentName,
@@ -1225,22 +1259,18 @@ export function useProctoring(options: UseProctoringOptions) {
         setLocationOverlay(nextOverlay);
       }
 
-      try {
-        await recordViolation({
-          attemptId,
-          examId,
-          studentId,
-          studentName,
-          type: "location_changed",
-          severity: "critical",
-          description: params.detail,
-          snapshotDataUrl,
-          incrementStrike: true,
-          extraAttemptFields: { locationStrikes: nextLocationStrikes },
-        });
-      } catch (err) {
-        console.warn("Failed to persist location violation to Firestore:", err);
-      }
+      await persistViolationResilient({
+        attemptId,
+        examId,
+        studentId,
+        studentName,
+        type: "location_changed",
+        severity: "critical",
+        description: params.detail,
+        snapshotDataUrl,
+        incrementStrike: true,
+        extraAttemptFields: { locationStrikes: nextLocationStrikes },
+      });
     },
     [
       attemptId,
@@ -1250,6 +1280,7 @@ export function useProctoring(options: UseProctoringOptions) {
       enabled,
       examId,
       hasAnyOverlayOpen,
+      persistViolationResilient,
       shutdownAllResources,
       studentId,
       studentName,

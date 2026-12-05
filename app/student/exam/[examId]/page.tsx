@@ -8,6 +8,7 @@ import { PreFlightCheck } from "@/components/student/pre-flight-check";
 import { SecureExamRoom } from "@/components/student/secure-exam-room";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { ErrorBoundary } from "@/components/ui/error-boundary";
 import { getExamById, startOrResumeAttempt } from "@/lib/firebase-db";
 import {
   clearExamSessionState,
@@ -193,14 +194,19 @@ function StudentExamPageContent() {
 
 export default function StudentExamPage() {
   return (
-    <React.Suspense
-      fallback={
-        <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
-          <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
-        </div>
-      }
+    <ErrorBoundary
+      title="Something went wrong — Reload without losing answers"
+      preserveHint="All selected answers, timer progress, and strike logs remain safely saved locally."
     >
-      <StudentExamPageContent />
-    </React.Suspense>
+      <React.Suspense
+        fallback={
+          <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
+            <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
+          </div>
+        }
+      >
+        <StudentExamPageContent />
+      </React.Suspense>
+    </ErrorBoundary>
   );
 }

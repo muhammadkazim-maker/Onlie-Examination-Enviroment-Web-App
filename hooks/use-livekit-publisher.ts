@@ -37,6 +37,10 @@ export function useLiveKitPublisher(options: UseLiveKitPublisherOptions) {
 
     const sourceVideoTrack = stream.getVideoTracks()[0];
     const sourceAudioTrack = stream.getAudioTracks()[0];
+    const abortController = new AbortController();
+    const fetchTimeout = window.setTimeout(() => {
+      abortController.abort();
+    }, 8000);
 
     (async () => {
       setStatus("connecting");
@@ -44,6 +48,7 @@ export function useLiveKitPublisher(options: UseLiveKitPublisherOptions) {
         const res = await fetch("/api/livekit/token", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          signal: abortController.signal,
           body: JSON.stringify({
             roomName: `exam-${examId}`,
             participantIdentity: `student_${studentId}_${attemptId}`,
@@ -52,15 +57,21 @@ export function useLiveKitPublisher(options: UseLiveKitPublisherOptions) {
             metadata: JSON.stringify({ studentId, studentName, attemptId }),
           }),
         });
+        window.clearTimeout(fetchTimeout);
 
-        const data = await res.json();
+        const data = (await res.json().catch(() => ({}))) as {
+          configured?: boolean;
+          token?: string;
+          url?: string;
+          error?: string;
+        };
         if (cancelled) return;
 
-        if (!data.configured || !data.token || !data.url) {
+        if (!res.ok || !data.configured || !data.token || !data.url) {
           setStatus("unavailable");
           setStatusMessage(
             data.error ||
-              "LiveKit WebRTC credentials not configured on server."
+              "LiveKit WebRTC unavailable — local AI proctoring continues."
           );
           return;
         }
@@ -76,8 +87,10 @@ export function useLiveKitPublisher(options: UseLiveKitPublisherOptions) {
 
         room.on(RoomEvent.Disconnected, () => {
           if (!cancelled) {
-            setStatus("idle");
-            setStatusMessage("LiveKit room disconnected");
+            setStatus("unavailable");
+            setStatusMessage(
+              "LiveKit stream paused — local AI proctoring continues."
+            );
           }
         });
 
@@ -129,13 +142,20 @@ export function useLiveKitPublisher(options: UseLiveKitPublisherOptions) {
           setStatusMessage("LIVE • WebRTC streaming to Teacher War Room");
         }
       } catch (err) {
-        console.warn("LiveKit publisher warning:", err);
+        window.clearTimeout(fetchTimeout);
+        console.warn("LiveKit publisher degraded cleanly:", err);
         if (!cancelled) {
-          setStatus("error");
+          const msg =
+            err instanceof Error ? err.message : "LiveKit WebRTC connection failed";
+          const isLimitOrNetwork =
+            msg.toLowerCase().includes("limit") ||
+            msg.toLowerCase().includes("quota") ||
+            msg.toLowerCase().includes("abort");
+          setStatus(isLimitOrNetwork ? "unavailable" : "error");
           setStatusMessage(
-            err instanceof Error
-              ? `LiveKit error: ${err.message}`
-              : "LiveKit WebRTC connection failed"
+            isLimitOrNetwork
+              ? "LiveKit stream fallback active — local AI proctoring continues."
+              : `LiveKit degraded (${msg}) — local AI proctoring continues.`
           );
         }
       }
@@ -143,6 +163,8 @@ export function useLiveKitPublisher(options: UseLiveKitPublisherOptions) {
 
     return () => {
       cancelled = true;
+      window.clearTimeout(fetchTimeout);
+      abortController.abort();
       if (room) {
         if (localVideoTrack) {
           room.localParticipant

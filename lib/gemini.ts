@@ -96,7 +96,7 @@ export async function extractMcqsFromPdf(params: {
   const apiKey = params.apiKey || process.env.GEMINI_API_KEY;
   if (!apiKey || apiKey.startsWith("your_")) {
     throw new Error(
-      "GEMINI_API_KEY is not configured on the server. Add GEMINI_API_KEY to .env.local."
+      "AI PDF extraction is unavailable because GEMINI_API_KEY is not configured on the server. Add GEMINI_API_KEY in Cloudflare Workers Secrets / .env.local, or create questions manually."
     );
   }
 
@@ -116,6 +116,12 @@ export async function extractMcqsFromPdf(params: {
         return { text, model };
       } catch (err) {
         lastErr = err;
+        const msg = err instanceof Error ? err.message.toLowerCase() : "";
+        if (msg.includes("timeout") || msg.includes("timed out") || msg.includes("abort")) {
+          throw new Error(
+            "The AI parser timed out while reading this PDF. Please retry or upload a smaller PDF."
+          );
+        }
         if (!isTransientDemandError(err)) {
           throw err;
         }

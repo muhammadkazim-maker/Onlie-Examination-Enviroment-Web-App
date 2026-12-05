@@ -102,6 +102,12 @@ export function clearExamSessionState(
   try {
     if (studentUid) {
       window.localStorage.removeItem(
+        `exam_state_${examId}_${studentUid}`
+      );
+      window.localStorage.removeItem(
+        `exam_offline_queue_${examId}_${studentUid}`
+      );
+      window.localStorage.removeItem(
         `sentelexam_backup_${examId}_${studentUid}`
       );
     }

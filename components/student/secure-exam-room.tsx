@@ -9,6 +9,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  CloudOff,
   Eye,
   Flag,
   Grid,
@@ -18,12 +19,14 @@ import {
   Maximize2,
   Mic,
   Radio,
+  RefreshCw,
   Send,
   ShieldAlert,
   ShieldCheck,
   Smartphone,
   UserCheck,
   Users,
+  WifiOff,
   X,
   XCircle,
 } from "lucide-react";
@@ -35,10 +38,16 @@ import { useProctoring } from "@/hooks/use-proctoring";
 import {
   dismissTeacherWarning,
   finalizeAttempt,
+  flushExamOfflineQueue,
   subscribeAttempt,
   syncAttemptProgress,
 } from "@/lib/firebase-db";
-import { formatDuration, toEpochMs } from "@/lib/utils";
+import {
+  clearOfflineQueue,
+  enqueueOfflineMutation,
+  readOfflineQueue,
+} from "@/lib/resilient-network";
+import { formatDuration, generateId, toEpochMs } from "@/lib/utils";
 import {
   clearExamSessionState,
   isAttemptTerminated,
@@ -68,40 +77,84 @@ interface LocalExamBackup {
   currentIndex: number;
   markedForReview: string[];
   remainingSec: number;
+  strikes: number;
+  faceStrikes: number;
+  audioStrikes: number;
+  deviceStrikes: number;
+  locationStrikes: number;
+  identityStrikes: number;
   updatedAt: number;
 }
 
 const OPTION_LETTERS = ["A", "B", "C", "D", "E", "F"];
+const DEBOUNCED_SYNC_MS = 12_000;
+const HEARTBEAT_INTERVAL_MS = 15_000;
 
-function readLocalBackup(key: string): LocalExamBackup | null {
+function readLocalBackup(
+  primaryKey: string,
+  legacyKey?: string
+): LocalExamBackup | null {
   if (typeof window === "undefined") return null;
-  try {
-    const raw = window.localStorage.getItem(key);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<LocalExamBackup>;
-    if (!parsed || typeof parsed !== "object") return null;
-    return {
-      answers:
-        parsed.answers && typeof parsed.answers === "object"
-          ? parsed.answers
-          : {},
-      currentIndex:
-        typeof parsed.currentIndex === "number" && parsed.currentIndex >= 0
-          ? parsed.currentIndex
-          : 0,
-      markedForReview: Array.isArray(parsed.markedForReview)
-        ? parsed.markedForReview.filter((x): x is string => typeof x === "string")
-        : [],
-      remainingSec:
-        typeof parsed.remainingSec === "number" && parsed.remainingSec >= 0
-          ? parsed.remainingSec
-          : -1,
-      updatedAt:
-        typeof parsed.updatedAt === "number" ? parsed.updatedAt : Date.now(),
-    };
-  } catch {
-    return null;
+  const keysToTry = legacyKey ? [primaryKey, legacyKey] : [primaryKey];
+  for (const key of keysToTry) {
+    try {
+      const raw = window.localStorage.getItem(key);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw) as Partial<LocalExamBackup>;
+      if (!parsed || typeof parsed !== "object") continue;
+      const restored: LocalExamBackup = {
+        answers:
+          parsed.answers && typeof parsed.answers === "object"
+            ? parsed.answers
+            : {},
+        currentIndex:
+          typeof parsed.currentIndex === "number" && parsed.currentIndex >= 0
+            ? parsed.currentIndex
+            : 0,
+        markedForReview: Array.isArray(parsed.markedForReview)
+          ? parsed.markedForReview.filter(
+              (x): x is string => typeof x === "string"
+            )
+          : [],
+        remainingSec:
+          typeof parsed.remainingSec === "number" && parsed.remainingSec >= 0
+            ? parsed.remainingSec
+            : -1,
+        strikes:
+          typeof parsed.strikes === "number" && parsed.strikes >= 0
+            ? parsed.strikes
+            : 0,
+        faceStrikes:
+          typeof parsed.faceStrikes === "number" && parsed.faceStrikes >= 0
+            ? parsed.faceStrikes
+            : 0,
+        audioStrikes:
+          typeof parsed.audioStrikes === "number" && parsed.audioStrikes >= 0
+            ? parsed.audioStrikes
+            : 0,
+        deviceStrikes:
+          typeof parsed.deviceStrikes === "number" && parsed.deviceStrikes >= 0
+            ? parsed.deviceStrikes
+            : 0,
+        locationStrikes:
+          typeof parsed.locationStrikes === "number" &&
+          parsed.locationStrikes >= 0
+            ? parsed.locationStrikes
+            : 0,
+        identityStrikes:
+          typeof parsed.identityStrikes === "number" &&
+          parsed.identityStrikes >= 0
+            ? parsed.identityStrikes
+            : 0,
+        updatedAt:
+          typeof parsed.updatedAt === "number" ? parsed.updatedAt : Date.now(),
+      };
+      return restored;
+    } catch {
+      // Try next fallback key
+    }
   }
+  return null;
 }
 
 function writeLocalBackup(key: string, payload: LocalExamBackup): void {
@@ -113,10 +166,13 @@ function writeLocalBackup(key: string, payload: LocalExamBackup): void {
   }
 }
 
-function clearLocalBackup(key: string): void {
+function clearLocalBackup(primaryKey: string, legacyKey?: string): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.removeItem(key);
+    window.localStorage.removeItem(primaryKey);
+    if (legacyKey) {
+      window.localStorage.removeItem(legacyKey);
+    }
   } catch {
     // Ignore storage access errors
   }
@@ -423,11 +479,12 @@ export function SecureExamRoom({
   const submitLockRef = React.useRef(false);
   const shutdownProctoringRef = React.useRef<(() => void) | null>(null);
 
-  const backupKey = `sentelexam_backup_${exam.id}_${student.uid}`;
+  const backupKey = `exam_state_${exam.id}_${student.uid}`;
+  const legacyBackupKey = `sentelexam_backup_${exam.id}_${student.uid}`;
 
   // Hydrate initial state merging localStorage recovery backup cleanly
   const [initialLocalBackup] = React.useState<LocalExamBackup | null>(() =>
-    readLocalBackup(backupKey)
+    readLocalBackup(backupKey, legacyBackupKey)
   );
 
   const [attempt, setAttempt] = React.useState<ExamAttempt>(initialAttempt);
@@ -444,7 +501,9 @@ export function SecureExamRoom({
   });
   const [currentIndex, setCurrentIndex] = React.useState<number>(() => {
     const candidate =
-      initialLocalBackup && Object.keys(initialLocalBackup.answers).length > 0
+      initialLocalBackup &&
+      (Object.keys(initialLocalBackup.answers).length > 0 ||
+        initialLocalBackup.currentIndex > 0)
         ? initialLocalBackup.currentIndex
         : (initialAttempt.currentQuestionIndex ?? 0);
     return Math.max(0, Math.min(Math.max(0, exam.questions.length - 1), candidate));
@@ -454,6 +513,20 @@ export function SecureExamRoom({
   const [confirmSubmitOpen, setConfirmSubmitOpen] = React.useState(false);
   const [submitting, setSubmitting] = React.useState(false);
   const [submitError, setSubmitError] = React.useState<string | null>(null);
+  const [networkUnstable, setNetworkUnstable] = React.useState<boolean>(() =>
+    readOfflineQueue(exam.id, student.uid).length > 0
+  );
+  const [isOffline, setIsOffline] = React.useState<boolean>(() =>
+    typeof navigator !== "undefined" ? !navigator.onLine : false
+  );
+  const [pendingSync, setPendingSync] = React.useState<{
+    answeredCount: number;
+    totalQuestions: number;
+    reason?: string;
+    queuedAt: number;
+    lastAttemptError?: string | null;
+  } | null>(null);
+  const [retryingQueue, setRetryingQueue] = React.useState(false);
   const [finalResult, setFinalResult] = React.useState<{
     status: AttemptStatus;
     score: number;
@@ -475,6 +548,36 @@ export function SecureExamRoom({
   const currentIndexRef = React.useRef(currentIndex);
   const markedForReviewRef = React.useRef(markedForReview);
   const remainingSecRef = React.useRef(0);
+  const debouncedSyncTimerRef = React.useRef<number | null>(null);
+  const lastSuccessfulDbSyncRef = React.useRef<number>(Date.now());
+  const pendingProgressDirtyRef = React.useRef<boolean>(false);
+
+  const strikesRef = React.useRef({
+    strikes: Math.max(
+      initialAttempt.strikes ?? initialAttempt.strikeCount ?? 0,
+      initialLocalBackup?.strikes ?? 0
+    ),
+    faceStrikes: Math.max(
+      initialAttempt.faceStrikes ?? 0,
+      initialLocalBackup?.faceStrikes ?? 0
+    ),
+    audioStrikes: Math.max(
+      initialAttempt.audioStrikes ?? 0,
+      initialLocalBackup?.audioStrikes ?? 0
+    ),
+    deviceStrikes: Math.max(
+      initialAttempt.deviceStrikes ?? 0,
+      initialLocalBackup?.deviceStrikes ?? 0
+    ),
+    locationStrikes: Math.max(
+      initialAttempt.locationStrikes ?? 0,
+      initialLocalBackup?.locationStrikes ?? 0
+    ),
+    identityStrikes: Math.max(
+      initialAttempt.identityStrikes ?? 0,
+      initialLocalBackup?.identityStrikes ?? 0
+    ),
+  });
 
   React.useEffect(() => {
     answersRef.current = answers;
@@ -486,27 +589,77 @@ export function SecureExamRoom({
     markedForReviewRef.current = markedForReview;
   }, [markedForReview]);
 
-  // Sync any offline/reload-recovered answers to Firestore right away
+  const persistLocalSnapshot = React.useCallback(
+    (
+      nextAnswers: Record<string, number>,
+      nextIdx: number,
+      nextMarked: string[],
+      secLeft: number
+    ) => {
+      writeLocalBackup(backupKey, {
+        answers: nextAnswers,
+        currentIndex: nextIdx,
+        markedForReview: nextMarked,
+        remainingSec: secLeft,
+        strikes: strikesRef.current.strikes,
+        faceStrikes: strikesRef.current.faceStrikes,
+        audioStrikes: strikesRef.current.audioStrikes,
+        deviceStrikes: strikesRef.current.deviceStrikes,
+        locationStrikes: strikesRef.current.locationStrikes,
+        identityStrikes: strikesRef.current.identityStrikes,
+        updatedAt: Date.now(),
+      });
+    },
+    [backupKey]
+  );
+
+  // Sync any offline/reload-recovered answers to Supabase right away
   React.useEffect(() => {
     if (
       initialLocalBackup &&
       Object.keys(initialLocalBackup.answers).length > 0
     ) {
+      const mergedAnswers = {
+        ...(initialAttempt.answers ?? {}),
+        ...initialLocalBackup.answers,
+      };
+      const mergedMarked = Array.from(
+        new Set([
+          ...(initialAttempt.markedForReview ?? []),
+          ...initialLocalBackup.markedForReview,
+        ])
+      );
       void syncAttemptProgress(initialAttempt.id, {
-        answers: {
-          ...(initialAttempt.answers ?? {}),
-          ...initialLocalBackup.answers,
-        },
-        markedForReview: Array.from(
-          new Set([
-            ...(initialAttempt.markedForReview ?? []),
-            ...initialLocalBackup.markedForReview,
-          ])
-        ),
+        answers: mergedAnswers,
+        markedForReview: mergedMarked,
         currentQuestionIndex: currentIndexRef.current,
-      }).catch(() => {});
+      })
+        .then(() => {
+          lastSuccessfulDbSyncRef.current = Date.now();
+        })
+        .catch(() => {
+          enqueueOfflineMutation(exam.id, student.uid, {
+            id: generateId("qsync"),
+            kind: "sync_progress",
+            createdAt: Date.now(),
+            attemptId: initialAttempt.id,
+            updates: {
+              answers: mergedAnswers,
+              markedForReview: mergedMarked,
+              currentQuestionIndex: currentIndexRef.current,
+            },
+          });
+          setNetworkUnstable(true);
+        });
     }
-  }, [initialAttempt.answers, initialAttempt.id, initialAttempt.markedForReview, initialLocalBackup]);
+  }, [
+    exam.id,
+    initialAttempt.answers,
+    initialAttempt.id,
+    initialAttempt.markedForReview,
+    initialLocalBackup,
+    student.uid,
+  ]);
 
   // Build ordered question list respecting per-attempt shuffle order
   const orderedQuestions = React.useMemo<ExamQuestion[]>(() => {
@@ -536,6 +689,10 @@ export function SecureExamRoom({
 
   // Stop media tracks, AudioContext, proctoring loops, and exit fullscreen
   const cleanupHardware = React.useCallback(() => {
+    if (debouncedSyncTimerRef.current !== null) {
+      window.clearTimeout(debouncedSyncTimerRef.current);
+      debouncedSyncTimerRef.current = null;
+    }
     shutdownProctoringRef.current?.();
     stream.getTracks().forEach((t) => {
       try {
@@ -572,6 +729,125 @@ export function SecureExamRoom({
     };
   }, [cleanupHardware]);
 
+  const flushPendingOfflineOperations = React.useCallback(async () => {
+    if (retryingQueue) return;
+    const currentQueue = readOfflineQueue(exam.id, student.uid);
+    if (currentQueue.length === 0 && !pendingSync) {
+      setNetworkUnstable(false);
+      return;
+    }
+
+    setRetryingQueue(true);
+    try {
+      const result = await flushExamOfflineQueue(exam.id, student.uid, exam);
+      if (result.finalizedResult) {
+        clearLocalBackup(backupKey, legacyBackupKey);
+        clearOfflineQueue(exam.id, student.uid);
+        cleanupHardware();
+        setPendingSync(null);
+        setNetworkUnstable(false);
+        setFinalResult({
+          ...result.finalizedResult,
+          saveWarning: null,
+        });
+        return;
+      }
+
+      if (result.remainingCount === 0) {
+        setNetworkUnstable(false);
+        lastSuccessfulDbSyncRef.current = Date.now();
+        // If user is on pendingSync without a finalize item in queue, submit now directly
+        if (pendingSync) {
+          const direct = await finalizeAttempt({
+            attemptId: attempt.id,
+            exam,
+            answers: answersRef.current,
+            status: "submitted",
+            terminatedReason: pendingSync.reason,
+            strikes: strikesRef.current.strikes,
+            faceStrikes: strikesRef.current.faceStrikes,
+            audioStrikes: strikesRef.current.audioStrikes,
+            deviceStrikes: strikesRef.current.deviceStrikes,
+            locationStrikes: strikesRef.current.locationStrikes,
+            identityStrikes: strikesRef.current.identityStrikes,
+          });
+          clearLocalBackup(backupKey, legacyBackupKey);
+          clearOfflineQueue(exam.id, student.uid);
+          setPendingSync(null);
+          setFinalResult({
+            status: "submitted",
+            ...direct,
+            reason: pendingSync.reason,
+            strikes: strikesRef.current.strikes,
+            faceStrikes: strikesRef.current.faceStrikes,
+            audioStrikes: strikesRef.current.audioStrikes,
+            deviceStrikes: strikesRef.current.deviceStrikes,
+            locationStrikes: strikesRef.current.locationStrikes,
+            identityStrikes: strikesRef.current.identityStrikes,
+            saveWarning: null,
+          });
+        }
+      } else {
+        setNetworkUnstable(true);
+      }
+    } catch (err) {
+      if (pendingSync) {
+        setPendingSync((prev) =>
+          prev
+            ? {
+                ...prev,
+                lastAttemptError:
+                  err instanceof Error ? err.message : "Still offline — waiting to reconnect.",
+              }
+            : null
+        );
+      }
+    } finally {
+      setRetryingQueue(false);
+    }
+  }, [
+    attempt.id,
+    backupKey,
+    cleanupHardware,
+    exam,
+    legacyBackupKey,
+    pendingSync,
+    retryingQueue,
+    student.uid,
+  ]);
+
+  // Listen to browser online/offline transitions + periodic queue retry when unstable or pendingSync
+  React.useEffect(() => {
+    const handleOnline = () => {
+      setIsOffline(false);
+      void flushPendingOfflineOperations();
+    };
+    const handleOffline = () => {
+      setIsOffline(true);
+      setNetworkUnstable(true);
+    };
+
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, [flushPendingOfflineOperations]);
+
+  React.useEffect(() => {
+    if (finalResult) return;
+    if (!networkUnstable && !pendingSync) return;
+
+    const timer = window.setInterval(() => {
+      if (typeof navigator !== "undefined" && !navigator.onLine) return;
+      void flushPendingOfflineOperations();
+    }, pendingSync ? 6000 : 10_000);
+
+    return () => window.clearInterval(timer);
+  }, [finalResult, flushPendingOfflineOperations, networkUnstable, pendingSync]);
+
   const handleFinishExam = React.useCallback(
     async (
       status: Extract<
@@ -591,6 +867,10 @@ export function SecureExamRoom({
     ) => {
       if (submitLockRef.current) return;
       submitLockRef.current = true;
+      if (debouncedSyncTimerRef.current !== null) {
+        window.clearTimeout(debouncedSyncTimerRef.current);
+        debouncedSyncTimerRef.current = null;
+      }
       setConfirmSubmitOpen(false);
       setSubmitting(true);
       setSubmitError(null);
@@ -602,16 +882,21 @@ export function SecureExamRoom({
           answers: answersRef.current,
           status,
           terminatedReason: reason,
-          strikes: extra?.strikes,
-          faceStrikes: extra?.faceStrikes,
-          audioStrikes: extra?.audioStrikes,
-          deviceStrikes: extra?.deviceStrikes,
-          locationStrikes: extra?.locationStrikes,
-          identityStrikes: extra?.identityStrikes,
+          strikes: extra?.strikes ?? strikesRef.current.strikes,
+          faceStrikes: extra?.faceStrikes ?? strikesRef.current.faceStrikes,
+          audioStrikes: extra?.audioStrikes ?? strikesRef.current.audioStrikes,
+          deviceStrikes: extra?.deviceStrikes ?? strikesRef.current.deviceStrikes,
+          locationStrikes:
+            extra?.locationStrikes ?? strikesRef.current.locationStrikes,
+          identityStrikes:
+            extra?.identityStrikes ?? strikesRef.current.identityStrikes,
           violationLog: extra?.violationLog,
         });
-        clearLocalBackup(backupKey);
+        clearLocalBackup(backupKey, legacyBackupKey);
+        clearOfflineQueue(exam.id, student.uid);
         cleanupHardware();
+        setPendingSync(null);
+        setNetworkUnstable(false);
         setFinalResult({
           status,
           score: res.score,
@@ -619,12 +904,14 @@ export function SecureExamRoom({
           totalQuestions: res.totalQuestions,
           passed: res.passed,
           reason,
-          strikes: extra?.strikes,
-          faceStrikes: extra?.faceStrikes,
-          audioStrikes: extra?.audioStrikes,
-          deviceStrikes: extra?.deviceStrikes,
-          locationStrikes: extra?.locationStrikes,
-          identityStrikes: extra?.identityStrikes,
+          strikes: extra?.strikes ?? strikesRef.current.strikes,
+          faceStrikes: extra?.faceStrikes ?? strikesRef.current.faceStrikes,
+          audioStrikes: extra?.audioStrikes ?? strikesRef.current.audioStrikes,
+          deviceStrikes: extra?.deviceStrikes ?? strikesRef.current.deviceStrikes,
+          locationStrikes:
+            extra?.locationStrikes ?? strikesRef.current.locationStrikes,
+          identityStrikes:
+            extra?.identityStrikes ?? strikesRef.current.identityStrikes,
           violationLog: extra?.violationLog,
           saveWarning: null,
         });
@@ -633,10 +920,35 @@ export function SecureExamRoom({
         const msg =
           err instanceof Error
             ? err.message
-            : "Could not submit exam to Firestore. Please retry.";
+            : "Connection unstable — final submission queued for automatic sync.";
+
+        enqueueOfflineMutation(exam.id, student.uid, {
+          id: generateId("qfin"),
+          kind: "finalize_attempt",
+          createdAt: Date.now(),
+          payload: {
+            attemptId: attempt.id,
+            questions: exam.questions,
+            answers: answersRef.current,
+            passingScorePercent: exam.passingScorePercent ?? 50,
+            status,
+            terminatedReason: reason,
+            strikes: extra?.strikes ?? strikesRef.current.strikes,
+            faceStrikes: extra?.faceStrikes ?? strikesRef.current.faceStrikes,
+            audioStrikes: extra?.audioStrikes ?? strikesRef.current.audioStrikes,
+            deviceStrikes:
+              extra?.deviceStrikes ?? strikesRef.current.deviceStrikes,
+            locationStrikes:
+              extra?.locationStrikes ?? strikesRef.current.locationStrikes,
+            identityStrikes:
+              extra?.identityStrikes ?? strikesRef.current.identityStrikes,
+            violationLog: extra?.violationLog,
+          },
+        });
+        setNetworkUnstable(true);
+        cleanupHardware();
+
         if (isAttemptTerminated(status)) {
-          clearLocalBackup(backupKey);
-          cleanupHardware();
           const totalQ = exam.questions.length;
           let correct = 0;
           for (const q of exam.questions) {
@@ -657,17 +969,31 @@ export function SecureExamRoom({
             locationStrikes: extra?.locationStrikes,
             identityStrikes: extra?.identityStrikes,
             violationLog: extra?.violationLog,
-            saveWarning: `Firestore sync warning: ${msg}`,
+            saveWarning:
+              "Connection unstable — termination record saved locally and queued for sync.",
           });
         } else {
-          setSubmitError(msg);
-          submitLockRef.current = false;
+          // Lock student's answers on the dedicated Pending Sync screen and auto-submit when online
+          setPendingSync({
+            answeredCount: Object.keys(answersRef.current).length,
+            totalQuestions: exam.questions.length,
+            reason,
+            queuedAt: Date.now(),
+            lastAttemptError: msg,
+          });
         }
       } finally {
         setSubmitting(false);
       }
     },
-    [attempt.id, backupKey, cleanupHardware, exam]
+    [
+      attempt.id,
+      backupKey,
+      cleanupHardware,
+      exam,
+      legacyBackupKey,
+      student.uid,
+    ]
   );
 
   // Subscribe to remote teacher commands & live strike sync
@@ -681,8 +1007,10 @@ export function SecureExamRoom({
         !submitLockRef.current
       ) {
         submitLockRef.current = true;
-        clearLocalBackup(backupKey);
+        clearLocalBackup(backupKey, legacyBackupKey);
+        clearOfflineQueue(exam.id, student.uid);
         cleanupHardware();
+        setPendingSync(null);
         setFinalResult({
           status: liveAttempt.status,
           score: liveAttempt.score ?? 0,
@@ -704,7 +1032,15 @@ export function SecureExamRoom({
       }
     });
     return () => unsub();
-  }, [attempt.id, backupKey, cleanupHardware, exam.questions.length]);
+  }, [
+    attempt.id,
+    backupKey,
+    cleanupHardware,
+    exam.id,
+    exam.questions.length,
+    legacyBackupKey,
+    student.uid,
+  ]);
 
   // Countdown Timer + continuous localStorage time backup
   const [fallbackStartMs] = React.useState(() => Date.now());
@@ -727,7 +1063,7 @@ export function SecureExamRoom({
   });
 
   React.useEffect(() => {
-    if (finalResult) return;
+    if (finalResult || pendingSync) return;
     const endMs = startedAtMs + exam.durationMinutes * 60_000;
     const initialLeft = Math.max(0, Math.floor((endMs - Date.now()) / 1000));
     remainingSecRef.current =
@@ -746,26 +1082,96 @@ export function SecureExamRoom({
         currentIndex: currentIndexRef.current,
         markedForReview: markedForReviewRef.current,
         remainingSec: left,
+        strikes: strikesRef.current.strikes,
+        faceStrikes: strikesRef.current.faceStrikes,
+        audioStrikes: strikesRef.current.audioStrikes,
+        deviceStrikes: strikesRef.current.deviceStrikes,
+        locationStrikes: strikesRef.current.locationStrikes,
+        identityStrikes: strikesRef.current.identityStrikes,
         updatedAt: Date.now(),
       });
       if (left === 0) {
         window.clearInterval(interval);
-        void handleFinishExam("submitted", "Exam duration expired (auto-submitted).");
+        void handleFinishExam(
+          "submitted",
+          "Exam duration expired (auto-submitted)."
+        );
       }
     }, 1000);
     return () => window.clearInterval(interval);
-  }, [backupKey, exam.durationMinutes, finalResult, handleFinishExam, initialLocalBackup, startedAtMs]);
+  }, [
+    backupKey,
+    exam.durationMinutes,
+    finalResult,
+    handleFinishExam,
+    initialLocalBackup,
+    pendingSync,
+    startedAtMs,
+  ]);
 
-  // Heartbeat every 15s using ref so question navigation never resets interval
+  // Debounced / Batched Progress Sync (every 12s after edits)
+  const flushProgressToDb = React.useCallback(async () => {
+    if (submitLockRef.current) return;
+    pendingProgressDirtyRef.current = false;
+    const payload = {
+      answers: answersRef.current,
+      markedForReview: markedForReviewRef.current,
+      currentQuestionIndex: currentIndexRef.current,
+    };
+    try {
+      await syncAttemptProgress(attempt.id, payload);
+      lastSuccessfulDbSyncRef.current = Date.now();
+      if (readOfflineQueue(exam.id, student.uid).length === 0) {
+        setNetworkUnstable(false);
+      }
+    } catch {
+      enqueueOfflineMutation(exam.id, student.uid, {
+        id: generateId("qsync"),
+        kind: "sync_progress",
+        createdAt: Date.now(),
+        attemptId: attempt.id,
+        updates: payload,
+      });
+      setNetworkUnstable(true);
+    }
+  }, [attempt.id, exam.id, student.uid]);
+
+  const scheduleDebouncedSync = React.useCallback(() => {
+    pendingProgressDirtyRef.current = true;
+    if (debouncedSyncTimerRef.current !== null) return;
+    debouncedSyncTimerRef.current = window.setTimeout(() => {
+      debouncedSyncTimerRef.current = null;
+      void flushProgressToDb();
+    }, DEBOUNCED_SYNC_MS);
+  }, [flushProgressToDb]);
+
+  // Lightweight heartbeat every 15s (only pings if no DB sync succeeded in last 15s)
   React.useEffect(() => {
-    if (finalResult) return;
+    if (finalResult || pendingSync) return;
     const timer = window.setInterval(() => {
+      if (Date.now() - lastSuccessfulDbSyncRef.current < HEARTBEAT_INTERVAL_MS - 1000) {
+        return;
+      }
+      if (pendingProgressDirtyRef.current) {
+        if (debouncedSyncTimerRef.current !== null) {
+          window.clearTimeout(debouncedSyncTimerRef.current);
+          debouncedSyncTimerRef.current = null;
+        }
+        void flushProgressToDb();
+        return;
+      }
       syncAttemptProgress(attempt.id, {
         currentQuestionIndex: currentIndexRef.current,
-      }).catch(() => {});
-    }, 15_000);
+      })
+        .then(() => {
+          lastSuccessfulDbSyncRef.current = Date.now();
+        })
+        .catch(() => {
+          // Heartbeat failure is non-fatal; real answers are safe in localStorage
+        });
+    }, HEARTBEAT_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [attempt.id, finalResult]);
+  }, [attempt.id, finalResult, flushProgressToDb, pendingSync]);
 
   const effectiveMaxStrikes = exam.maxStrikes > 0 ? exam.maxStrikes : 3;
 
@@ -779,7 +1185,7 @@ export function SecureExamRoom({
 
   // Unified AI Proctoring Hook (zero per-frame re-renders + unified scheduler)
   const proctoring = useProctoring({
-    enabled: !finalResult,
+    enabled: !finalResult && !pendingSync,
     examId: exam.id,
     attemptId: attempt.id,
     studentId: student.uid,
@@ -791,13 +1197,29 @@ export function SecureExamRoom({
     initialBaselineLocation: attempt.baselineLocation ?? initialBaselineLocation,
     initialLocationDenied,
     videoRef,
-    initialFaceStrikes: attempt.faceStrikes ?? 0,
-    initialAudioStrikes: attempt.audioStrikes ?? 0,
-    initialDeviceStrikes: attempt.deviceStrikes ?? 0,
-    initialLocationStrikes: attempt.locationStrikes ?? 0,
-    initialIdentityStrikes: attempt.identityStrikes ?? 0,
+    initialFaceStrikes: Math.max(
+      attempt.faceStrikes ?? 0,
+      initialLocalBackup?.faceStrikes ?? 0
+    ),
+    initialAudioStrikes: Math.max(
+      attempt.audioStrikes ?? 0,
+      initialLocalBackup?.audioStrikes ?? 0
+    ),
+    initialDeviceStrikes: Math.max(
+      attempt.deviceStrikes ?? 0,
+      initialLocalBackup?.deviceStrikes ?? 0
+    ),
+    initialLocationStrikes: Math.max(
+      attempt.locationStrikes ?? 0,
+      initialLocalBackup?.locationStrikes ?? 0
+    ),
+    initialIdentityStrikes: Math.max(
+      attempt.identityStrikes ?? 0,
+      initialLocalBackup?.identityStrikes ?? 0
+    ),
     enrolledDescriptor: student.faceDescriptor ?? null,
     activeQuestion: activeQuestionForProctoring,
+    onNetworkUnstable: () => setNetworkUnstable(true),
     onMaxStrikesReached: ({
       reason,
       strikes,
@@ -820,13 +1242,68 @@ export function SecureExamRoom({
     },
   });
 
+  // Keep latest strike counters synced into localStorage immediately
+  React.useEffect(() => {
+    const face = Math.max(attempt.faceStrikes ?? 0, proctoring.faceStrikes);
+    const audio = Math.max(attempt.audioStrikes ?? 0, proctoring.audioStrikes);
+    const device = Math.max(attempt.deviceStrikes ?? 0, proctoring.deviceStrikes);
+    const location = Math.max(
+      attempt.locationStrikes ?? 0,
+      proctoring.locationStrikes
+    );
+    const identity = Math.max(
+      attempt.identityStrikes ?? 0,
+      proctoring.identityStrikes
+    );
+    const total = Math.max(
+      attempt.strikes ?? attempt.strikeCount ?? 0,
+      face,
+      audio,
+      device,
+      location,
+      identity
+    );
+    strikesRef.current = {
+      strikes: total,
+      faceStrikes: face,
+      audioStrikes: audio,
+      deviceStrikes: device,
+      locationStrikes: location,
+      identityStrikes: identity,
+    };
+    if (!finalResult && !pendingSync) {
+      persistLocalSnapshot(
+        answersRef.current,
+        currentIndexRef.current,
+        markedForReviewRef.current,
+        remainingSecRef.current
+      );
+    }
+  }, [
+    attempt.audioStrikes,
+    attempt.deviceStrikes,
+    attempt.faceStrikes,
+    attempt.identityStrikes,
+    attempt.locationStrikes,
+    attempt.strikeCount,
+    attempt.strikes,
+    finalResult,
+    pendingSync,
+    persistLocalSnapshot,
+    proctoring.audioStrikes,
+    proctoring.deviceStrikes,
+    proctoring.faceStrikes,
+    proctoring.identityStrikes,
+    proctoring.locationStrikes,
+  ]);
+
   React.useEffect(() => {
     shutdownProctoringRef.current = proctoring.shutdownAllResources;
   }, [proctoring.shutdownAllResources]);
 
-  // LiveKit WebRTC Stream Publisher
+  // LiveKit WebRTC Stream Publisher (non-blocking if unavailable or disconnected)
   const livekit = useLiveKitPublisher({
-    enabled: !finalResult,
+    enabled: !finalResult && !pendingSync,
     examId: exam.id,
     attemptId: attempt.id,
     studentId: student.uid,
@@ -834,42 +1311,22 @@ export function SecureExamRoom({
     stream,
   });
 
-  const persistLocalSnapshot = React.useCallback(
-    (
-      nextAnswers: Record<string, number>,
-      nextIdx: number,
-      nextMarked: string[],
-      secLeft: number
-    ) => {
-      writeLocalBackup(backupKey, {
-        answers: nextAnswers,
-        currentIndex: nextIdx,
-        markedForReview: nextMarked,
-        remainingSec: secLeft,
-        updatedAt: Date.now(),
-      });
-    },
-    [backupKey]
-  );
-
   const handleSelectOption = React.useCallback(
     (questionId: string, originalOptionIndex: number) => {
       setAnswers((prev) => {
         const nextAnswers = { ...prev, [questionId]: originalOptionIndex };
+        answersRef.current = nextAnswers;
         persistLocalSnapshot(
           nextAnswers,
           currentIndexRef.current,
           markedForReviewRef.current,
           remainingSecRef.current
         );
-        syncAttemptProgress(attempt.id, {
-          answers: nextAnswers,
-          currentQuestionIndex: currentIndexRef.current,
-        }).catch((err) => console.warn("Auto-save failed:", err));
+        scheduleDebouncedSync();
         return nextAnswers;
       });
     },
-    [attempt.id, persistLocalSnapshot]
+    [persistLocalSnapshot, scheduleDebouncedSync]
   );
 
   const handleToggleMarkReview = React.useCallback(
@@ -878,25 +1335,25 @@ export function SecureExamRoom({
         const nextMarked = prev.includes(questionId)
           ? prev.filter((id) => id !== questionId)
           : [...prev, questionId];
+        markedForReviewRef.current = nextMarked;
         persistLocalSnapshot(
           answersRef.current,
           currentIndexRef.current,
           nextMarked,
           remainingSecRef.current
         );
-        syncAttemptProgress(attempt.id, { markedForReview: nextMarked }).catch(
-          () => {}
-        );
+        scheduleDebouncedSync();
         return nextMarked;
       });
     },
-    [attempt.id, persistLocalSnapshot]
+    [persistLocalSnapshot, scheduleDebouncedSync]
   );
 
   const goToQuestion = React.useCallback(
     (idx: number) => {
       const clamped = Math.max(0, Math.min(orderedQuestions.length - 1, idx));
       setCurrentIndex(clamped);
+      currentIndexRef.current = clamped;
       setMobilePaletteOpen(false);
       persistLocalSnapshot(
         answersRef.current,
@@ -904,17 +1361,81 @@ export function SecureExamRoom({
         markedForReviewRef.current,
         remainingSecRef.current
       );
-      syncAttemptProgress(attempt.id, { currentQuestionIndex: clamped }).catch(
-        () => {}
-      );
+      scheduleDebouncedSync();
     },
-    [attempt.id, orderedQuestions.length, persistLocalSnapshot]
+    [orderedQuestions.length, persistLocalSnapshot, scheduleDebouncedSync]
   );
 
   const handleRequestSubmit = React.useCallback(() => {
     setMobilePaletteOpen(false);
     setConfirmSubmitOpen(true);
   }, []);
+
+  if (pendingSync && !finalResult) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 px-4 py-10 dark:bg-slate-950">
+        <Card className="w-full max-w-lg text-center shadow-xl border-amber-300 dark:border-amber-800">
+          <CardHeader className="space-y-3">
+            <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-amber-100 text-amber-600 dark:bg-amber-950/60 dark:text-amber-400">
+              {retryingQueue ? (
+                <Loader2 className="h-8 w-8 animate-spin" />
+              ) : (
+                <CloudOff className="h-8 w-8" />
+              )}
+            </div>
+            <Badge variant="warning" className="mx-auto px-3 py-1">
+              Submission Pending Sync • Answers Locked Safely
+            </Badge>
+            <CardTitle className="text-2xl">{exam.title}</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-5">
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+              <p className="font-semibold">
+                {isOffline
+                  ? "You are currently offline."
+                  : "Connection unstable — waiting for server confirmation."}
+              </p>
+              <p className="mt-1.5 text-xs leading-relaxed">
+                All{" "}
+                <span className="font-bold">
+                  {pendingSync.answeredCount} of {pendingSync.totalQuestions}
+                </span>{" "}
+                answered questions are locked and saved locally on this device. Do
+                not clear browser data—your exam will auto-submit automatically as
+                soon as connection stabilizes.
+              </p>
+            </div>
+
+            {pendingSync.lastAttemptError && (
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Latest sync check: {pendingSync.lastAttemptError}
+              </p>
+            )}
+
+            <Button
+              type="button"
+              size="lg"
+              className="min-h-[44px] w-full"
+              disabled={retryingQueue}
+              onClick={() => void flushPendingOfflineOperations()}
+            >
+              {retryingQueue ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Syncing Submission...
+                </>
+              ) : (
+                <>
+                  <RefreshCw className="h-4 w-4" />
+                  Retry Submission Now
+                </>
+              )}
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
 
   if (finalResult) {
     const wasTerminated = isAttemptTerminated(finalResult.status);
@@ -1061,7 +1582,7 @@ export function SecureExamRoom({
                 size="lg"
                 className="min-h-[44px] w-full bg-indigo-600 text-white hover:bg-indigo-500"
                 onClick={() => {
-                  clearLocalBackup(backupKey);
+                  clearLocalBackup(backupKey, legacyBackupKey);
                   clearExamSessionState(exam.id, student.uid);
                   if (onRetake) {
                     onRetake();
@@ -1079,7 +1600,7 @@ export function SecureExamRoom({
               variant={!finalResult.passed || wasTerminated ? "outline" : "default"}
               className="min-h-[44px] w-full"
               onClick={() => {
-                clearLocalBackup(backupKey);
+                clearLocalBackup(backupKey, legacyBackupKey);
                 if (wasTerminated || !finalResult.passed) {
                   clearExamSessionState(exam.id, student.uid);
                 }
@@ -1748,6 +2269,29 @@ export function SecureExamRoom({
       )}
 
       {/* Non-blocking Live Alert Toasts */}
+      {(networkUnstable || isOffline) && (
+        <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+            <span className="flex items-center gap-2">
+              <WifiOff className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span>
+                Connection unstable — answers saved locally, retrying...
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={() => void flushPendingOfflineOperations()}
+              disabled={retryingQueue}
+              className="inline-flex items-center gap-1 rounded-lg border border-amber-400/60 bg-white/70 px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-white dark:bg-amber-900/40 dark:text-amber-100"
+            >
+              <RefreshCw
+                className={`h-3 w-3 ${retryingQueue ? "animate-spin" : ""}`}
+              />
+              {retryingQueue ? "Retrying..." : "Retry Now"}
+            </button>
+          </div>
+        </div>
+      )}
       {submitError && (
         <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
           <div className="flex items-center justify-between gap-2 rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
@@ -1964,6 +2508,13 @@ export function SecureExamRoom({
               </div>
 
               <SidebarMicMeter subscribeMicLevel={proctoring.subscribeMicLevel} />
+
+              {(livekit.status === "error" || livekit.status === "unavailable") && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-[11px] text-slate-600 dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-300">
+                  WebRTC video stream unavailable — local AI proctoring &amp;
+                  violation snapshots remain fully active.
+                </div>
+              )}
 
               {proctoring.fallbackNotices.length > 0 && (
                 <div className="rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-300">

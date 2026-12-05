@@ -32,7 +32,7 @@ export async function POST(request: NextRequest) {
         {
           configured: false,
           missingEnvVars: missingVars,
-          error: `LiveKit WebRTC credentials are not configured (${missingVars.join(", ")}). Falling back to live Firestore frame stream.`,
+          error: `LiveKit WebRTC credentials (${missingVars.join(", ")}) are not configured on the server. Local AI proctoring and violation snapshots remain active.`,
         },
         { status: 200 }
       );
