@@ -6,7 +6,6 @@ import {
   getUserProfile,
   parseFaceDescriptorVector,
   recordViolation,
-  saveAttemptBaselineLocation,
 } from "@/lib/firebase-db";
 import { enqueueOfflineMutation } from "@/lib/resilient-network";
 import { generateId } from "@/lib/utils";
@@ -35,16 +34,19 @@ import {
   type Step1ViolationCode,
 } from "@/lib/proctoring/head-gaze-tracker";
 import {
-  captureGrayscaleSceneFrame,
-  createGpsTrackerState,
-  createSceneLockState,
-  evaluateSceneSample,
-  GPS_POLL_INTERVAL_MS,
-  requestCurrentBaselineLocation,
-  resetSceneMismatchWindow,
-  SCENE_POLL_INTERVAL_MS,
-  stepGpsConsecutiveCheck,
-  type GeoCoordsReading,
+  captureGrayscaleLocationFrame,
+  computeFaceBoxFromLandmarks,
+  computeMaskedZncc,
+  LOCATION_BASELINE_STABILIZE_MS,
+  LOCATION_BG_CHECK_INTERVAL_MS,
+  LOCATION_BG_CONSECUTIVE_REQUIRED,
+  LOCATION_GRID_HEIGHT,
+  LOCATION_GRID_WIDTH,
+  LOCATION_RELOCATION_CONSECUTIVE_REQUIRED,
+  LOCATION_RELOCATION_INTERVAL_MS,
+  LOCATION_STRIKE_COOLDOWN_MS,
+  LOCATION_ZNCC_THRESHOLD,
+  type FaceBoundingBox,
 } from "@/lib/proctoring/location-monitor";
 import { requestMicrophoneStream } from "@/lib/proctoring/media";
 import {
@@ -107,13 +109,12 @@ export interface DeviceViolationOverlayState {
   detail: string;
 }
 
-export interface LocationViolationOverlayState {
-  strikeNumber: number;
-  maxStrikes: number;
-  source: "gps" | "scene";
-  title: string;
+export interface LocationAlertState {
   message: string;
   detail: string;
+  reason: "background_shift" | "heavy_movement";
+  strikeNumber: number;
+  timestamp: number;
 }
 
 export interface IdentityViolationOverlayState {
@@ -139,11 +140,7 @@ export interface BrowserOverlayState {
 }
 
 export type VisionEngineStatus = "loading" | "active" | "error";
-export type LocationLockStatus =
-  | "calibrating"
-  | "locked"
-  | "gps_unavailable"
-  | "denied";
+export type LocationLockStatus = "calibrating" | "locked";
 
 export interface MaxStrikesTerminationPayload {
   reason: string;
@@ -211,8 +208,6 @@ export function useProctoring(options: UseProctoringOptions) {
     stream,
     audioContext = null,
     activeQuestion = null,
-    initialBaselineLocation = null,
-    initialLocationDenied = false,
     videoRef,
     initialFaceStrikes = 0,
     initialAudioStrikes = 0,
@@ -275,17 +270,12 @@ export function useProctoring(options: UseProctoringOptions) {
     string | null
   >(null);
 
-  // Step 3 Feature B: Dual Location Lock status
+  // Step 3 Feature B: Webcam-only ZNCC Location Guard status (no GPS)
   const [locationStatus, setLocationStatus] =
-    React.useState<LocationLockStatus>(
-      initialLocationDenied ? "denied" : "calibrating"
-    );
-  const [locationWarning, setLocationWarning] = React.useState<string | null>(
-    initialLocationDenied
-      ? "Location permission was denied. Please enable Location access in browser settings (Room visual lock remains active)."
-      : null
-  );
-  const [locationEpoch, setLocationEpoch] = React.useState(0);
+    React.useState<LocationLockStatus>("calibrating");
+  const [locationAlert, setLocationAlert] =
+    React.useState<LocationAlertState | null>(null);
+  const locationAlertTimerRef = React.useRef<number | null>(null);
 
   // Strictly isolated strike counters & overlays
   const [faceStrikes, setFaceStrikes] = React.useState(initialFaceStrikes);
@@ -310,8 +300,6 @@ export function useProctoring(options: UseProctoringOptions) {
     React.useState<AudioViolationOverlayState | null>(null);
   const [deviceOverlay, setDeviceOverlay] =
     React.useState<DeviceViolationOverlayState | null>(null);
-  const [locationOverlay, setLocationOverlay] =
-    React.useState<LocationViolationOverlayState | null>(null);
   const [identityOverlay, setIdentityOverlay] =
     React.useState<IdentityViolationOverlayState | null>(null);
   const [browserOverlay, setBrowserOverlay] =
@@ -376,18 +364,25 @@ export function useProctoring(options: UseProctoringOptions) {
   const maxStrikeTriggeredRef = React.useRef(false);
 
   // Reusable offscreen canvases (allocated once, never inside loops)
-  const sceneCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
+  const locationCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
   const snapshotCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
   const appearanceCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
 
-  // Step 3 refs
+  // Step 3 refs (Device Detector & ZNCC Location Guard)
   const deviceTrackerRef = React.useRef(createDeviceConsecutiveTracker());
-  const baselineLocationRef = React.useRef<BaselineLocation | null>(
-    initialBaselineLocation
-  );
-  const gpsTrackerRef = React.useRef(createGpsTrackerState());
-  const sceneLockRef = React.useRef(createSceneLockState(0));
-  const sceneStartedWithValidVideoRef = React.useRef(false);
+  const locationBaselineRef = React.useRef<Float32Array | null>(null);
+  const locationPrevFrameRef = React.useRef<Float32Array | null>(null);
+  const activeFaceBoxRef = React.useRef<FaceBoundingBox | null>(null);
+  const backgroundMismatchStreakRef = React.useRef<number>(0);
+  const relocationMovementStreakRef = React.useRef<number>(0);
+  const lastLocationStrikeAtRef = React.useRef<number>(0);
+  const recordLocationViolationRef = React.useRef<
+    | ((params: {
+        reason: "background_shift" | "heavy_movement";
+        detail: string;
+      }) => Promise<void>)
+    | null
+  >(null);
 
   // Hardware / model refs
   const visionStatusRef = React.useRef<VisionEngineStatus>("loading");
@@ -403,8 +398,6 @@ export function useProctoring(options: UseProctoringOptions) {
   const faceOverlayRef = React.useRef<FaceViolationOverlayState | null>(null);
   const audioOverlayRef = React.useRef<AudioViolationOverlayState | null>(null);
   const deviceOverlayRef = React.useRef<DeviceViolationOverlayState | null>(null);
-  const locationOverlayRef =
-    React.useRef<LocationViolationOverlayState | null>(null);
   const identityOverlayRef =
     React.useRef<IdentityViolationOverlayState | null>(null);
   const browserOverlayRef = React.useRef<BrowserOverlayState | null>(null);
@@ -497,11 +490,7 @@ export function useProctoring(options: UseProctoringOptions) {
     };
   }, [enabled, enrolledDescriptor, studentId]);
 
-  React.useEffect(() => {
-    if (initialBaselineLocation && !baselineLocationRef.current) {
-      baselineLocationRef.current = initialBaselineLocation;
-    }
-  }, [initialBaselineLocation]);
+
 
   React.useEffect(() => {
     visionStatusRef.current = visionStatus;
@@ -533,7 +522,6 @@ export function useProctoring(options: UseProctoringOptions) {
       faceOverlayRef.current ||
         audioOverlayRef.current ||
         deviceOverlayRef.current ||
-        locationOverlayRef.current ||
         identityOverlayRef.current ||
         browserOverlayRef.current
     );
@@ -546,7 +534,6 @@ export function useProctoring(options: UseProctoringOptions) {
       faceOverlay ||
         audioOverlay ||
         deviceOverlay ||
-        locationOverlay ||
         identityOverlay ||
         browserOverlay
     );
@@ -563,7 +550,6 @@ export function useProctoring(options: UseProctoringOptions) {
     deviceOverlay,
     faceOverlay,
     identityOverlay,
-    locationOverlay,
   ]);
 
   // Complete teardown of rAF, timers, watchers, MediaPipe models, AudioContext & tracks
@@ -581,6 +567,10 @@ export function useProctoring(options: UseProctoringOptions) {
       window.clearTimeout(spokenAlertTimerRef.current);
       spokenAlertTimerRef.current = null;
     }
+    if (locationAlertTimerRef.current !== null) {
+      window.clearTimeout(locationAlertTimerRef.current);
+      locationAlertTimerRef.current = null;
+    }
 
     audioControllerRef.current?.stop(true);
     audioControllerRef.current = null;
@@ -590,6 +580,15 @@ export function useProctoring(options: UseProctoringOptions) {
 
     stopLocationWatchersRef.current?.();
     stopLocationWatchersRef.current = null;
+
+    if (locationCanvasRef.current) {
+      locationCanvasRef.current.width = 0;
+      locationCanvasRef.current.height = 0;
+      locationCanvasRef.current = null;
+    }
+    locationBaselineRef.current = null;
+    locationPrevFrameRef.current = null;
+    activeFaceBoxRef.current = null;
 
     landmarkerRef.current = null;
     objectDetectorRef.current = null;
@@ -612,13 +611,12 @@ export function useProctoring(options: UseProctoringOptions) {
     faceOverlayRef.current = null;
     audioOverlayRef.current = null;
     deviceOverlayRef.current = null;
-    locationOverlayRef.current = null;
     identityOverlayRef.current = null;
     browserOverlayRef.current = null;
     setFaceOverlay(null);
     setAudioOverlay(null);
     setDeviceOverlay(null);
-    setLocationOverlay(null);
+    setLocationAlert(null);
     setIdentityOverlay(null);
     setBrowserOverlay(null);
   }, [audioContext, stream]);
@@ -1205,22 +1203,28 @@ export function useProctoring(options: UseProctoringOptions) {
   );
 
   const recordLocationViolationStrike = React.useCallback(
-    async (params: { source: "gps" | "scene"; detail: string }) => {
-      if (!enabled || maxStrikeTriggeredRef.current || hasAnyOverlayOpen()) {
+    async (params: {
+      reason: "background_shift" | "heavy_movement";
+      detail: string;
+    }) => {
+      if (!enabled || maxStrikeTriggeredRef.current) {
         return;
       }
+
+      const now = Date.now();
+      if (now - lastLocationStrikeAtRef.current < LOCATION_STRIKE_COOLDOWN_MS) {
+        return;
+      }
+      lastLocationStrikeAtRef.current = now;
 
       const nextLocationStrikes = locationStrikeCountRef.current + 1;
       locationStrikeCountRef.current = nextLocationStrikes;
       setLocationStrikes(nextLocationStrikes);
 
       const entry: ViolationLogEntry = {
-        type:
-          params.source === "gps"
-            ? "GPS_GEOFENCE_VIOLATION"
-            : "ENVIRONMENT_SCENE_CHANGED",
+        type: "ENVIRONMENT_SCENE_CHANGED",
         reason: params.detail,
-        timestamp: Date.now(),
+        timestamp: now,
         strikeNumber: nextLocationStrikes,
       };
       violationLogRef.current = [...violationLogRef.current, entry];
@@ -1228,14 +1232,20 @@ export function useProctoring(options: UseProctoringOptions) {
       onLocationStrikeLoggedRef.current?.(nextLocationStrikes);
 
       const snapshotDataUrl = captureSnapshot();
+      const totalStrikesUsed = Math.max(
+        computeMaxStrikesUsed(),
+        nextLocationStrikes
+      );
 
-      if (nextLocationStrikes >= effectiveMaxStrikes) {
+      if (
+        nextLocationStrikes >= effectiveMaxStrikes ||
+        totalStrikesUsed >= effectiveMaxStrikes
+      ) {
         const finalLog = [...violationLogRef.current];
-        const total = computeMaxStrikesUsed();
         shutdownAllResources();
         onMaxStrikesReachedRef.current?.({
           reason: `Exceeded ${effectiveMaxStrikes} location / environment lock violations (${params.detail})`,
-          strikes: total,
+          strikes: totalStrikesUsed,
           faceStrikes: faceStrikeCountRef.current,
           audioStrikes: audioStrikeCountRef.current,
           deviceStrikes: deviceStrikeCountRef.current,
@@ -1244,19 +1254,30 @@ export function useProctoring(options: UseProctoringOptions) {
           violationLog: finalLog,
         });
       } else {
-        const nextOverlay: LocationViolationOverlayState = {
-          strikeNumber: nextLocationStrikes,
-          maxStrikes: effectiveMaxStrikes,
-          source: params.source,
-          title: "Location / Environment Change Detected",
-          message:
-            params.source === "gps"
-              ? "Your GPS location moved away from the exam starting place. Stay in your original exam room to continue."
-              : "Your room background changed significantly. Return to your original seat and keep the camera steady.",
+        // Non-blocking red warning banner only (never blocks exam with a blur modal)
+        setLocationAlert({
+          message: "Changing your exam location is prohibited",
           detail: params.detail,
-        };
-        locationOverlayRef.current = nextOverlay;
-        setLocationOverlay(nextOverlay);
+          reason: params.reason,
+          strikeNumber: nextLocationStrikes,
+          timestamp: now,
+        });
+        if (locationAlertTimerRef.current !== null) {
+          window.clearTimeout(locationAlertTimerRef.current);
+        }
+        locationAlertTimerRef.current = window.setTimeout(() => {
+          locationAlertTimerRef.current = null;
+          setLocationAlert(null);
+        }, 12000);
+
+        setRecentAlert(params.detail);
+        if (recentAlertTimerRef.current !== null) {
+          window.clearTimeout(recentAlertTimerRef.current);
+        }
+        recentAlertTimerRef.current = window.setTimeout(() => {
+          recentAlertTimerRef.current = null;
+          setRecentAlert(null);
+        }, 6000);
       }
 
       await persistViolationResilient({
@@ -1267,9 +1288,12 @@ export function useProctoring(options: UseProctoringOptions) {
         type: "location_changed",
         severity: "critical",
         description: params.detail,
-        snapshotDataUrl,
+        snapshotDataUrl: snapshotDataUrl || undefined,
         incrementStrike: true,
-        extraAttemptFields: { locationStrikes: nextLocationStrikes },
+        extraAttemptFields: {
+          locationStrikes: nextLocationStrikes,
+          strikes: totalStrikesUsed,
+        },
       });
     },
     [
@@ -1279,13 +1303,16 @@ export function useProctoring(options: UseProctoringOptions) {
       effectiveMaxStrikes,
       enabled,
       examId,
-      hasAnyOverlayOpen,
       persistViolationResilient,
       shutdownAllResources,
       studentId,
       studentName,
     ]
   );
+
+  React.useEffect(() => {
+    recordLocationViolationRef.current = recordLocationViolationStrike;
+  }, [recordLocationViolationStrike]);
 
   // 1. Load FaceLandmarker + MediaPipe ObjectDetector (explicit error reporting on failure)
   React.useEffect(() => {
@@ -1449,7 +1476,6 @@ export function useProctoring(options: UseProctoringOptions) {
   // 3. SINGLE UNIFIED STAGGERED SCHEDULER:
   // - FaceLandmarker: every 120ms (~8 FPS)
   // - ObjectDetector: every 600ms (~1.6 FPS), offset to separate frames from FaceLandmarker
-  // - Background Scene Diff: every 1500ms (reusing one offscreen canvas ref)
   // - Web Audio RMS/speech evaluation: every 120ms (never sharing a frame with heavy WASM)
   React.useEffect(() => {
     if (!enabled) return;
@@ -1457,13 +1483,10 @@ export function useProctoring(options: UseProctoringOptions) {
     let cancelled = false;
     let lastFacePerf = -FACE_DETECTION_INTERVAL_MS;
     let lastObjectPerf = -300; // staggered 300ms away from initial FaceLandmarker frame
-    let lastScenePerf = 0;
     let lastAudioPerf = -60;
     let lastFaceMonoMs = 0;
     let lastObjectMonoMs = 0;
 
-    sceneStartedWithValidVideoRef.current = false;
-    sceneLockRef.current = createSceneLockState(Date.now());
     deviceTrackerRef.current = createDeviceConsecutiveTracker();
 
     const step = (nowPerf: number) => {
@@ -1477,7 +1500,6 @@ export function useProctoring(options: UseProctoringOptions) {
         violationStartTimeRef.current = null;
         consecutiveOkFramesRef.current = 0;
         deviceTrackerRef.current = createDeviceConsecutiveTracker();
-        resetSceneMismatchWindow(sceneLockRef.current);
         unifiedRafIdRef.current = window.requestAnimationFrame(step);
         return;
       }
@@ -1516,6 +1538,12 @@ export function useProctoring(options: UseProctoringOptions) {
           );
           const prev = gazeTelemetryRef.current;
           gazeTelemetryRef.current = telemetry;
+
+          // Keep latest normalized face bounding box in a ref for dynamic Location Guard masking
+          activeFaceBoxRef.current =
+            telemetry.faceCount >= 1 && telemetry.primaryLandmarks
+              ? computeFaceBoxFromLandmarks(telemetry.primaryLandmarks)
+              : null;
 
           // Update React state when visible status, reason, or faceCount changes
           if (
@@ -1781,7 +1809,6 @@ export function useProctoring(options: UseProctoringOptions) {
 
       if (inContinueCooldown) {
         deviceTrackerRef.current = createDeviceConsecutiveTracker();
-        resetSceneMismatchWindow(sceneLockRef.current);
         unifiedRafIdRef.current = window.requestAnimationFrame(step);
         return;
       }
@@ -1820,48 +1847,7 @@ export function useProctoring(options: UseProctoringOptions) {
         }
       }
 
-      // Task C: Outer-Border Room Scene Diff (1500ms, reusing single offscreen canvas)
-      if (
-        !didHeavyVideoInference &&
-        videoReady &&
-        video &&
-        nowPerf - lastScenePerf >= SCENE_POLL_INTERVAL_MS
-      ) {
-        lastScenePerf = nowPerf;
-        didHeavyVideoInference = true;
-
-        if (!sceneStartedWithValidVideoRef.current) {
-          sceneStartedWithValidVideoRef.current = true;
-          sceneLockRef.current = createSceneLockState(nowMs);
-        }
-        if (!sceneCanvasRef.current && typeof document !== "undefined") {
-          sceneCanvasRef.current = document.createElement("canvas");
-        }
-
-        const frame = captureGrayscaleSceneFrame(video, sceneCanvasRef.current);
-        if (frame) {
-          const evalRes = evaluateSceneSample(
-            sceneLockRef.current,
-            frame,
-            nowMs
-          );
-          if (evalRes.phase === "monitoring") {
-            setLocationStatus((prev) =>
-              prev === "calibrating" ? "locked" : prev
-            );
-          }
-          if (evalRes.triggered) {
-            resetSceneMismatchWindow(sceneLockRef.current);
-            const shiftPct = Math.round(evalRes.diffScore * 100);
-            void recordLocationViolationStrike({
-              source: "scene",
-              detail: `Background room scene shifted continuously for 3s+ (${shiftPct}% border change)`,
-            });
-          }
-        }
-      }
-
-      // Task D: Web Audio RMS/speech check (120ms, deferred off heavy WASM frames)
+      // Task C: Web Audio RMS/speech check (120ms, deferred off heavy WASM frames)
       if (
         !didHeavyVideoInference &&
         nowPerf - lastAudioPerf >= AUDIO_SAMPLE_INTERVAL_MS
@@ -1887,7 +1873,6 @@ export function useProctoring(options: UseProctoringOptions) {
     recordDeviceViolationStrike,
     recordFaceViolationStrike,
     recordIdentityViolationStrike,
-    recordLocationViolationStrike,
     videoRef,
   ]);
 
@@ -2003,198 +1988,243 @@ export function useProctoring(options: UseProctoringOptions) {
     };
   }, [enabled, recordIdentityViolationStrike, videoRef]);
 
-  // 4. Step 3 Feature B Layer 1: GPS Geofence Watch + 15s Fallback Poll
+  // 4. Step 3 Feature B: Webcam-Only Masked ZNCC Location Guard (No GPS / No Motion API)
+  // - Single reusable 64x48 offscreen canvas via ref
+  // - Baseline captured 2s after webcam stabilizes; kept anchored for the session
+  // - Primary trigger (3000ms): Masked ZNCC < 0.45 for 3 consecutive checks (~9s)
+  // - Secondary trigger (1000ms): Frame-to-frame Masked ZNCC < 0.45 for 5 consecutive seconds
+  // - Pauses silently when document.hidden === true or video.readyState < 2
   React.useEffect(() => {
     if (!enabled) return;
+
     let cancelled = false;
-    let watchId: number | null = null;
-    let gpsPollId: number | null = null;
-    let permStatusObj: PermissionStatus | null = null;
+    let videoReadySinceMs: number | null = null;
+    locationBaselineRef.current = null;
+    locationPrevFrameRef.current = null;
+    backgroundMismatchStreakRef.current = 0;
+    relocationMovementStreakRef.current = 0;
 
-    gpsTrackerRef.current = createGpsTrackerState();
+    if (!locationCanvasRef.current && typeof document !== "undefined") {
+      const canvas = document.createElement("canvas");
+      canvas.width = LOCATION_GRID_WIDTH;
+      canvas.height = LOCATION_GRID_HEIGHT;
+      locationCanvasRef.current = canvas;
+    }
 
-    const persistBaselineToAttempt = (loc: BaselineLocation) => {
-      void saveAttemptBaselineLocation(attemptId, loc).catch(() => {});
-    };
+    let calibrationTimerId: number | null = null;
 
-    const handleGeoSuccess = (pos: GeolocationPosition) => {
-      if (cancelled || maxStrikeTriggeredRef.current) return;
+    const tryCaptureBaseline = () => {
+      try {
+        if (
+          cancelled ||
+          maxStrikeTriggeredRef.current ||
+          locationBaselineRef.current ||
+          (typeof document !== "undefined" && document.hidden)
+        ) {
+          return;
+        }
 
-      const reading: GeoCoordsReading = {
-        lat: pos.coords.latitude,
-        lng: pos.coords.longitude,
-        accuracy: pos.coords.accuracy ?? 0,
-        capturedAt: pos.timestamp || Date.now(),
-      };
+        const video = videoRef.current;
+        if (
+          !video ||
+          video.readyState < 2 ||
+          video.videoWidth <= 0 ||
+          video.videoHeight <= 0
+        ) {
+          videoReadySinceMs = null;
+          return;
+        }
 
-      if (!baselineLocationRef.current) {
-        const locked: BaselineLocation = {
-          lat: reading.lat,
-          lng: reading.lng,
-          accuracy: reading.accuracy,
-          capturedAt: reading.capturedAt,
-        };
-        baselineLocationRef.current = locked;
+        const nowMs = Date.now();
+        if (videoReadySinceMs === null) {
+          videoReadySinceMs = nowMs;
+          return;
+        }
+
+        if (nowMs - videoReadySinceMs < LOCATION_BASELINE_STABILIZE_MS) {
+          return;
+        }
+
+        const baselineFrame = captureGrayscaleLocationFrame(
+          video,
+          locationCanvasRef.current,
+          LOCATION_GRID_WIDTH,
+          LOCATION_GRID_HEIGHT
+        );
+        if (!baselineFrame) return;
+
+        locationBaselineRef.current = baselineFrame;
+        locationPrevFrameRef.current = baselineFrame;
         setLocationStatus("locked");
-        setLocationWarning(null);
-        persistBaselineToAttempt(locked);
-        return;
-      }
 
-      setLocationStatus("locked");
-      setLocationWarning(null);
-
-      if (hasAnyOverlayOpen() || Date.now() < continueCooldownUntilRef.current) {
-        gpsTrackerRef.current.consecutiveOutOfBounds = 0;
-        return;
-      }
-
-      const gpsStep = stepGpsConsecutiveCheck(
-        gpsTrackerRef.current,
-        baselineLocationRef.current,
-        reading
-      );
-      gpsTrackerRef.current = gpsStep.nextState;
-
-      if (gpsStep.triggered) {
-        gpsTrackerRef.current.consecutiveOutOfBounds = 0;
-        void recordLocationViolationStrike({
-          source: "gps",
-          detail: `GPS moved ${Math.round(gpsStep.distanceMeters)}m from baseline (allowed ${Math.round(gpsStep.allowedMeters)}m radius)`,
-        });
+        if (calibrationTimerId !== null) {
+          window.clearInterval(calibrationTimerId);
+          calibrationTimerId = null;
+        }
+      } catch {
+        // Silently skip frame errors so exam flow is never interrupted
       }
     };
 
-    const handleGeoError = (err: GeolocationPositionError) => {
-      if (cancelled) return;
-      if (err.code === 1) {
-        setLocationStatus("denied");
-        setLocationWarning(
-          "Location permission was revoked or denied. Please allow Location access in your browser settings."
+    calibrationTimerId = window.setInterval(tryCaptureBaseline, 500);
+
+    // Primary trigger: compare masked background against original baseline every 3000ms
+    const backgroundIntervalId = window.setInterval(() => {
+      try {
+        if (
+          cancelled ||
+          maxStrikeTriggeredRef.current ||
+          (typeof document !== "undefined" && document.hidden)
+        ) {
+          return;
+        }
+
+        const baseline = locationBaselineRef.current;
+        const video = videoRef.current;
+        if (
+          !baseline ||
+          !video ||
+          video.readyState < 2 ||
+          video.videoWidth <= 0 ||
+          video.videoHeight <= 0
+        ) {
+          return;
+        }
+
+        if (hasAnyOverlayOpen() || Date.now() < continueCooldownUntilRef.current) {
+          backgroundMismatchStreakRef.current = 0;
+          return;
+        }
+
+        const currentFrame = captureGrayscaleLocationFrame(
+          video,
+          locationCanvasRef.current,
+          LOCATION_GRID_WIDTH,
+          LOCATION_GRID_HEIGHT
         );
-      } else if (!baselineLocationRef.current) {
-        setLocationStatus((prev) =>
-          prev === "denied" ? "denied" : "gps_unavailable"
+        if (!currentFrame) return;
+
+        const zncc = computeMaskedZncc(
+          baseline,
+          currentFrame,
+          activeFaceBoxRef.current,
+          LOCATION_GRID_WIDTH,
+          LOCATION_GRID_HEIGHT
         );
+
+        if (zncc < LOCATION_ZNCC_THRESHOLD) {
+          backgroundMismatchStreakRef.current += 1;
+          if (
+            backgroundMismatchStreakRef.current >=
+            LOCATION_BG_CONSECUTIVE_REQUIRED
+          ) {
+            backgroundMismatchStreakRef.current = 0;
+            void recordLocationViolationRef.current?.({
+              reason: "background_shift",
+              detail:
+                "Exam background/location changed significantly from initial setup",
+            });
+          }
+        } else {
+          backgroundMismatchStreakRef.current = 0;
+        }
+      } catch {
+        // Never crash exam on canvas/frame processing errors
       }
-    };
+    }, LOCATION_BG_CHECK_INTERVAL_MS);
+
+    // Secondary trigger: compare frame-to-frame every 1000ms (ignores jitter >= 0.45 / 0.55)
+    const relocationIntervalId = window.setInterval(() => {
+      try {
+        if (
+          cancelled ||
+          maxStrikeTriggeredRef.current ||
+          (typeof document !== "undefined" && document.hidden)
+        ) {
+          return;
+        }
+
+        const video = videoRef.current;
+        if (
+          !locationBaselineRef.current ||
+          !video ||
+          video.readyState < 2 ||
+          video.videoWidth <= 0 ||
+          video.videoHeight <= 0
+        ) {
+          return;
+        }
+
+        const currentFrame = captureGrayscaleLocationFrame(
+          video,
+          locationCanvasRef.current,
+          LOCATION_GRID_WIDTH,
+          LOCATION_GRID_HEIGHT
+        );
+        if (!currentFrame) return;
+
+        if (hasAnyOverlayOpen() || Date.now() < continueCooldownUntilRef.current) {
+          relocationMovementStreakRef.current = 0;
+          locationPrevFrameRef.current = currentFrame;
+          return;
+        }
+
+        const prevFrame = locationPrevFrameRef.current;
+        locationPrevFrameRef.current = currentFrame;
+        if (!prevFrame) return;
+
+        const frameZncc = computeMaskedZncc(
+          prevFrame,
+          currentFrame,
+          activeFaceBoxRef.current,
+          LOCATION_GRID_WIDTH,
+          LOCATION_GRID_HEIGHT
+        );
+
+        if (frameZncc < LOCATION_ZNCC_THRESHOLD) {
+          relocationMovementStreakRef.current += 1;
+          if (
+            relocationMovementStreakRef.current >=
+            LOCATION_RELOCATION_CONSECUTIVE_REQUIRED
+          ) {
+            relocationMovementStreakRef.current = 0;
+            void recordLocationViolationRef.current?.({
+              reason: "heavy_movement",
+              detail:
+                "Excessive sustained movement detected — student appears to be relocating",
+            });
+          }
+        } else {
+          relocationMovementStreakRef.current = 0;
+        }
+      } catch {
+        // Never crash exam on canvas/frame processing errors
+      }
+    }, LOCATION_RELOCATION_INTERVAL_MS);
 
     const stopWatchers = () => {
-      if (
-        watchId !== null &&
-        typeof navigator !== "undefined" &&
-        "geolocation" in navigator
-      ) {
-        navigator.geolocation.clearWatch(watchId);
-        watchId = null;
+      if (calibrationTimerId !== null) {
+        window.clearInterval(calibrationTimerId);
+        calibrationTimerId = null;
       }
-      if (gpsPollId !== null) {
-        window.clearInterval(gpsPollId);
-        gpsPollId = null;
+      window.clearInterval(backgroundIntervalId);
+      window.clearInterval(relocationIntervalId);
+      if (locationCanvasRef.current) {
+        locationCanvasRef.current.width = 0;
+        locationCanvasRef.current.height = 0;
+        locationCanvasRef.current = null;
       }
-      if (permStatusObj) {
-        permStatusObj.onchange = null;
-      }
+      locationBaselineRef.current = null;
+      locationPrevFrameRef.current = null;
     };
     stopLocationWatchersRef.current = stopWatchers;
-
-    if (typeof navigator !== "undefined" && "geolocation" in navigator) {
-      if (!baselineLocationRef.current) {
-        void requestCurrentBaselineLocation(6000).then((res) => {
-          if (cancelled) return;
-          if (res.location) {
-            baselineLocationRef.current = res.location;
-            setLocationStatus("locked");
-            setLocationWarning(null);
-            persistBaselineToAttempt(res.location);
-          } else if (res.permissionDenied) {
-            setLocationStatus("denied");
-            setLocationWarning(
-              "Location permission is denied. Please allow Location access (Room visual lock remains active)."
-            );
-          }
-        });
-      } else {
-        queueMicrotask(() => {
-          if (cancelled) return;
-          setLocationStatus("locked");
-          setLocationWarning(null);
-        });
-      }
-
-      watchId = navigator.geolocation.watchPosition(
-        handleGeoSuccess,
-        handleGeoError,
-        {
-          enableHighAccuracy: true,
-          maximumAge: 5000,
-          timeout: 10000,
-        }
-      );
-
-      gpsPollId = window.setInterval(() => {
-        if (cancelled || maxStrikeTriggeredRef.current) return;
-        navigator.geolocation.getCurrentPosition(
-          handleGeoSuccess,
-          handleGeoError,
-          {
-            enableHighAccuracy: true,
-            maximumAge: 10000,
-            timeout: 8000,
-          }
-        );
-      }, GPS_POLL_INTERVAL_MS);
-
-      try {
-        navigator.permissions
-          ?.query({ name: "geolocation" as PermissionName })
-          .then((status) => {
-            if (cancelled) return;
-            permStatusObj = status;
-            if (status.state === "denied") {
-              setLocationStatus("denied");
-              setLocationWarning(
-                "Location permission is denied. Please re-enable Location access in your browser."
-              );
-            }
-            status.onchange = () => {
-              if (cancelled) return;
-              if (status.state === "denied") {
-                setLocationStatus("denied");
-                setLocationWarning(
-                  "Location permission was revoked mid-exam! Re-enable Location access in browser permissions."
-                );
-              } else if (status.state === "granted") {
-                setLocationWarning(null);
-                setLocationStatus(
-                  baselineLocationRef.current ? "locked" : "calibrating"
-                );
-              }
-            };
-          })
-          .catch(() => {});
-      } catch {
-        // Safari does not support querying 'geolocation' via Permissions API
-      }
-    } else {
-      queueMicrotask(() => {
-        if (cancelled) return;
-        setLocationStatus("gps_unavailable");
-      });
-    }
 
     return () => {
       cancelled = true;
       stopWatchers();
       stopLocationWatchersRef.current = null;
     };
-  }, [
-    attemptId,
-    enabled,
-    hasAnyOverlayOpen,
-    locationEpoch,
-    recordLocationViolationStrike,
-  ]);
+  }, [enabled, hasAnyOverlayOpen, videoRef]);
 
   // 5. Fullscreen & Browser Lockdown with 2.5s Startup Grace Period
   React.useEffect(() => {
@@ -2319,8 +2349,8 @@ export function useProctoring(options: UseProctoringOptions) {
     violationStartTimeRef.current = null;
     consecutiveOkFramesRef.current = 0;
     deviceTrackerRef.current = createDeviceConsecutiveTracker();
-    gpsTrackerRef.current.consecutiveOutOfBounds = 0;
-    resetSceneMismatchWindow(sceneLockRef.current);
+    backgroundMismatchStreakRef.current = 0;
+    relocationMovementStreakRef.current = 0;
     multiPersonStartTimeRef.current = null;
     multiPersonSingleFrameStreakRef.current = 0;
     identityMismatchCountRef.current = 0;
@@ -2353,12 +2383,6 @@ export function useProctoring(options: UseProctoringOptions) {
     setDeviceOverlay(null);
   }, [applySharedContinueReset]);
 
-  const continueFromLocationViolation = React.useCallback(() => {
-    locationOverlayRef.current = null;
-    applySharedContinueReset();
-    setLocationOverlay(null);
-  }, [applySharedContinueReset]);
-
   const continueFromIdentityViolation = React.useCallback(() => {
     identityOverlayRef.current = null;
     applySharedContinueReset();
@@ -2377,23 +2401,6 @@ export function useProctoring(options: UseProctoringOptions) {
     applySharedContinueReset();
     setBrowserOverlay(null);
   }, [applySharedContinueReset, fullscreenSupported]);
-
-  const retryLocationPermission = React.useCallback(async () => {
-    const res = await requestCurrentBaselineLocation(6000);
-    if (res.location) {
-      if (!baselineLocationRef.current) {
-        baselineLocationRef.current = res.location;
-      }
-      setLocationStatus("locked");
-      setLocationWarning(null);
-      setLocationEpoch((e) => e + 1);
-    } else if (res.permissionDenied) {
-      setLocationStatus("denied");
-      setLocationWarning(
-        "Location access is still blocked. Allow Location in your browser address bar settings."
-      );
-    }
-  }, []);
 
   const reEnableMicrophone = React.useCallback(async () => {
     if (!stream) return;
@@ -2438,13 +2445,22 @@ export function useProctoring(options: UseProctoringOptions) {
     setSpokenAlert(null);
   }, []);
 
+  const dismissLocationAlert = React.useCallback(() => {
+    if (locationAlertTimerRef.current !== null) {
+      window.clearTimeout(locationAlertTimerRef.current);
+      locationAlertTimerRef.current = null;
+    }
+    setLocationAlert(null);
+  }, []);
+
   return {
     visionStatus,
     visionError,
     deviceDetectorStatus,
     deviceDetectorError,
     locationStatus,
-    locationWarning,
+    locationAlert,
+    dismissLocationAlert,
     modelsLoading,
     modelStatus,
     fallbackNotices,
@@ -2468,14 +2484,12 @@ export function useProctoring(options: UseProctoringOptions) {
     faceOverlay,
     audioOverlay,
     deviceOverlay,
-    locationOverlay,
     identityOverlay,
     browserOverlay,
     isBlurred: Boolean(
       faceOverlay ||
         audioOverlay ||
         deviceOverlay ||
-        locationOverlay ||
         identityOverlay ||
         browserOverlay
     ),
@@ -2484,10 +2498,8 @@ export function useProctoring(options: UseProctoringOptions) {
     continueFromFaceViolation,
     continueFromAudioViolation,
     continueFromDeviceViolation,
-    continueFromLocationViolation,
     continueFromIdentityViolation,
     dismissBrowserOverlay,
-    retryLocationPermission,
     reEnableMicrophone,
     shutdownAllResources,
   };

@@ -469,8 +469,6 @@ export function SecureExamRoom({
   initialAttempt,
   stream,
   audioContext = null,
-  initialBaselineLocation = null,
-  initialLocationDenied = false,
   fullscreenSupported,
   onRetake,
 }: SecureExamRoomProps) {
@@ -1194,8 +1192,6 @@ export function SecureExamRoom({
     fullscreenSupported,
     stream,
     audioContext,
-    initialBaselineLocation: attempt.baselineLocation ?? initialBaselineLocation,
-    initialLocationDenied,
     videoRef,
     initialFaceStrikes: Math.max(
       attempt.faceStrikes ?? 0,
@@ -1778,56 +1774,10 @@ export function SecureExamRoom({
           </div>
         )}
 
-      {/* Step 3 Feature B: Dual Location / Environment Lock Overlay */}
-      {!proctoring.faceOverlay &&
-        !proctoring.audioOverlay &&
-        !proctoring.deviceOverlay &&
-        proctoring.locationOverlay && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm transition-all duration-200 ease-out">
-            <Card className="w-full max-w-md border-amber-500/70 bg-slate-900/95 text-white shadow-2xl transition-all duration-200 ease-out">
-              <CardHeader className="text-center space-y-3">
-                <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-red-500/20 text-red-400 ring-1 ring-red-500/40">
-                  <MapPin className="h-8 w-8" />
-                </div>
-                <Badge variant="destructive" className="mx-auto px-3 py-1">
-                  Location Violation {proctoring.locationOverlay.strikeNumber}{" "}
-                  of {proctoring.locationOverlay.maxStrikes}
-                </Badge>
-                <CardTitle className="text-xl text-white">
-                  {proctoring.locationOverlay.title}
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-4 text-center">
-                <p className="text-sm leading-relaxed text-slate-200">
-                  {proctoring.locationOverlay.message}
-                </p>
-
-                <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3 text-xs text-slate-300">
-                  Detail:{" "}
-                  <span className="font-semibold text-amber-300">
-                    {proctoring.locationOverlay.detail}
-                  </span>
-                </div>
-
-                <Button
-                  type="button"
-                  size="lg"
-                  onClick={proctoring.continueFromLocationViolation}
-                  className="min-h-[44px] w-full bg-indigo-600 text-white hover:bg-indigo-500 transition-all duration-200"
-                >
-                  <MapPin className="h-4 w-4" />
-                  Continue Exam
-                </Button>
-              </CardContent>
-            </Card>
-          </div>
-        )}
-
       {/* Step 4 Identity & Crowd Violation Overlay */}
       {!proctoring.faceOverlay &&
         !proctoring.audioOverlay &&
         !proctoring.deviceOverlay &&
-        !proctoring.locationOverlay &&
         proctoring.identityOverlay && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm transition-all duration-200 ease-out">
             <Card className="w-full max-w-md border-amber-500/70 bg-slate-900/95 text-white shadow-2xl transition-all duration-200 ease-out">
@@ -1877,7 +1827,6 @@ export function SecureExamRoom({
       {!proctoring.faceOverlay &&
         !proctoring.audioOverlay &&
         !proctoring.deviceOverlay &&
-        !proctoring.locationOverlay &&
         !proctoring.identityOverlay &&
         proctoring.browserOverlay && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm transition-all duration-200 ease-out">
@@ -2160,8 +2109,8 @@ export function SecureExamRoom({
 
             <Badge
               variant={
-                proctoring.locationStatus === "denied"
-                  ? "warning"
+                proctoring.locationAlert
+                  ? "destructive"
                   : activeLocationStrikes >= effectiveMaxStrikes - 1
                     ? "destructive"
                     : activeLocationStrikes > 0
@@ -2176,6 +2125,11 @@ export function SecureExamRoom({
                 <MapPin className="h-3 w-3" />
               )}
               <span>
+                <span className="hidden sm:inline">
+                  {proctoring.locationStatus === "calibrating"
+                    ? "Location Guard: Calibrating... | "
+                    : "Location Guard: Active | "}
+                </span>
                 Location: {activeLocationStrikes}/{effectiveMaxStrikes}
               </span>
             </Badge>
@@ -2268,6 +2222,35 @@ export function SecureExamRoom({
         </div>
       )}
 
+      {/* Immediate Red Warning Alert Banner on Place Change / Relocation */}
+      {proctoring.locationAlert && (
+        <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500 bg-red-600 px-4 py-3 text-xs sm:text-sm font-bold text-white shadow-lg">
+            <span className="flex items-center gap-2.5">
+              <MapPin className="h-5 w-5 shrink-0 animate-pulse" />
+              <span>
+                {proctoring.locationAlert.message} —{" "}
+                <span className="font-normal text-red-100">
+                  {proctoring.locationAlert.detail}
+                </span>
+              </span>
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="rounded-lg bg-red-800/80 px-2.5 py-1 font-mono text-xs">
+                Location Strike {activeLocationStrikes}/{effectiveMaxStrikes}
+              </span>
+              <button
+                type="button"
+                onClick={proctoring.dismissLocationAlert}
+                className="rounded-lg bg-white/15 px-2 py-1 text-xs font-semibold hover:bg-white/25"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Non-blocking Live Alert Toasts */}
       {(networkUnstable || isOffline) && (
         <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
@@ -2329,25 +2312,7 @@ export function SecureExamRoom({
           </div>
         </div>
       )}
-      {proctoring.locationWarning && (
-        <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300">
-            <span className="flex items-center gap-2">
-              <MapPin className="h-4 w-4 shrink-0" />
-              {proctoring.locationWarning}
-            </span>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={proctoring.retryLocationPermission}
-              className="min-h-[36px] px-2.5 text-xs"
-            >
-              Retry Location Lock
-            </Button>
-          </div>
-        </div>
-      )}
+
       {proctoring.micWarning && (
         <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">

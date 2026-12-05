@@ -26,7 +26,6 @@ import {
   loadFaceApiModels,
   verifyFaceAgainstStoredDescriptor,
 } from "@/lib/proctoring/face-recognition";
-import { requestCurrentBaselineLocation } from "@/lib/proctoring/location-monitor";
 import {
   requestCameraStream,
   requestMicrophoneStream,
@@ -65,11 +64,8 @@ export function PreFlightCheck({
   >(null);
   const [fullscreenReady, setFullscreenReady] = React.useState(false);
   const [fullscreenSupported, setFullscreenSupported] = React.useState(true);
-  const baselineLocationRef = React.useRef<BaselineLocation | null>(null);
-  const [locationDenied, setLocationDenied] = React.useState(false);
-  const [locationStatusText, setLocationStatusText] = React.useState(
-    "Will lock GPS & room baseline at exam start"
-  );
+  const locationStatusText =
+    "Webcam Location Guard activates automatically at exam start (no GPS needed)";
 
   const [faceModelsReady, setFaceModelsReady] = React.useState(false);
   const [faceModelStatus, setFaceModelStatus] = React.useState(
@@ -255,27 +251,6 @@ export function PreFlightCheck({
     } finally {
       setBusyStep(null);
     }
-
-    // Request baseline GPS lock right inside the Step 4 setup gesture
-    setLocationStatusText("Acquiring baseline GPS coordinates...");
-    void requestCurrentBaselineLocation(4500).then((res) => {
-      if (res.location) {
-        baselineLocationRef.current = res.location;
-        setLocationDenied(false);
-        setLocationStatusText(
-          `GPS Locked (±${Math.round(res.location.accuracy)}m)`
-        );
-      } else if (res.permissionDenied) {
-        setLocationDenied(true);
-        setLocationStatusText(
-          "GPS permission denied — please allow Location access (Scene Lock still active)"
-        );
-      } else {
-        setLocationStatusText(
-          "GPS unavailable — Camera Scene Lock will verify room position"
-        );
-      }
-    });
   };
 
   const launchExam = async () => {
@@ -319,18 +294,6 @@ export function PreFlightCheck({
         await document.documentElement.requestFullscreen().catch(() => {});
       }
 
-      let resolvedLocation = baselineLocationRef.current;
-      let resolvedDenied = locationDenied;
-      if (!resolvedLocation && !locationDenied) {
-        const gpsRes = await requestCurrentBaselineLocation(1800);
-        if (gpsRes.location) {
-          resolvedLocation = gpsRes.location;
-          baselineLocationRef.current = gpsRes.location;
-        } else if (gpsRes.permissionDenied) {
-          resolvedDenied = true;
-        }
-      }
-
       const combined = new MediaStream([
         ...videoStreamRef.current.getVideoTracks(),
         ...audioStreamRef.current.getAudioTracks(),
@@ -340,8 +303,8 @@ export function PreFlightCheck({
         stream: combined,
         fullscreenSupported,
         audioContext: unlockedAudioCtx,
-        baselineLocation: resolvedLocation,
-        locationPermissionDenied: resolvedDenied,
+        baselineLocation: null,
+        locationPermissionDenied: false,
       });
     } catch (err) {
       unlockedRef.current = false;
@@ -440,13 +403,7 @@ export function PreFlightCheck({
             )}
 
             <div className="flex items-center gap-2 rounded-xl bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:bg-slate-950 dark:text-slate-300">
-              <MapPin
-                className={`h-3.5 w-3.5 shrink-0 ${
-                  locationDenied
-                    ? "text-amber-500"
-                    : "text-indigo-500"
-                }`}
-              />
+              <MapPin className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
               <span>{locationStatusText}</span>
             </div>
           </CardContent>

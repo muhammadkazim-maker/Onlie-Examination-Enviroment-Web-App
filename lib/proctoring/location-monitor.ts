@@ -1,377 +1,214 @@
-import type { BaselineLocation } from "@/types/exam";
+export const LOCATION_GRID_WIDTH = 64;
+export const LOCATION_GRID_HEIGHT = 48;
+export const LOCATION_BASELINE_STABILIZE_MS = 2000;
+export const LOCATION_BG_CHECK_INTERVAL_MS = 3000;
+export const LOCATION_RELOCATION_INTERVAL_MS = 1000;
+export const LOCATION_ZNCC_THRESHOLD = 0.45;
+export const LOCATION_JITTER_SAFE_ZNCC = 0.55;
+export const LOCATION_BG_CONSECUTIVE_REQUIRED = 3;
+export const LOCATION_RELOCATION_CONSECUTIVE_REQUIRED = 5;
+export const LOCATION_STRIKE_COOLDOWN_MS = 30_000;
 
-export const SCENE_GRID_WIDTH = 32;
-export const SCENE_GRID_HEIGHT = 24;
-export const SCENE_CALIBRATION_MS = 2500;
-export const SCENE_POLL_INTERVAL_MS = 1500;
-export const SCENE_VIOLATION_CONTINUOUS_MS = 3000;
-export const SCENE_DIFF_THRESHOLD = 0.24;
-
-export const GPS_MIN_RADIUS_METERS = 80;
-export const GPS_ACCURACY_BUFFER_METERS = 40;
-export const GPS_CONSECUTIVE_REQUIRED = 3;
-export const GPS_POLL_INTERVAL_MS = 15000;
-
-export interface GeoCoordsReading {
-  lat: number;
-  lng: number;
-  accuracy: number;
-  capturedAt: number;
+export interface FaceBoundingBox {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
 }
 
-export interface GpsTrackerState {
-  consecutiveOutOfBounds: number;
-  lastDistanceMeters: number;
-  lastAllowedMeters: number;
-}
-
-export interface SceneLockState {
-  calibrationStartedAtMs: number;
-  calibratedBaseline: Float32Array | null;
-  accumulator: Float32Array;
-  calibrationSampleCount: number;
-  mismatchStartedAtMs: number | null;
-  consecutiveMismatchCount: number;
-  lastDiffScore: number;
-}
-
-export interface SceneEvaluationResult {
-  phase: "calibrating" | "monitoring";
-  diffScore: number;
-  mismatchActive: boolean;
-  triggered: boolean;
-}
-
-function toRadians(deg: number): number {
-  return (deg * Math.PI) / 180;
-}
-
-export function haversineMeters(
-  lat1: number,
-  lng1: number,
-  lat2: number,
-  lng2: number
-): number {
-  const earthRadiusMeters = 6_371_000;
-  const dLat = toRadians(lat2 - lat1);
-  const dLng = toRadians(lng2 - lng1);
-  const a =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos(toRadians(lat1)) *
-      Math.cos(toRadians(lat2)) *
-      Math.sin(dLng / 2) *
-      Math.sin(dLng / 2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return earthRadiusMeters * c;
-}
-
-export function computeGeofenceLimitMeters(accuracyMeters: number): number {
-  const validAcc =
-    Number.isFinite(accuracyMeters) && accuracyMeters > 0 ? accuracyMeters : 0;
-  return Math.max(GPS_MIN_RADIUS_METERS, validAcc + GPS_ACCURACY_BUFFER_METERS);
-}
-
-export function createGpsTrackerState(): GpsTrackerState {
-  return {
-    consecutiveOutOfBounds: 0,
-    lastDistanceMeters: 0,
-    lastAllowedMeters: GPS_MIN_RADIUS_METERS,
-  };
-}
-
-export function evaluateGpsSample(
-  baseline: Pick<BaselineLocation, "lat" | "lng">,
-  current: GeoCoordsReading
-): {
-  distanceMeters: number;
-  allowedMeters: number;
-  outOfBounds: boolean;
-} {
-  const distanceMeters = haversineMeters(
-    baseline.lat,
-    baseline.lng,
-    current.lat,
-    current.lng
-  );
-  const allowedMeters = computeGeofenceLimitMeters(current.accuracy);
-  return {
-    distanceMeters,
-    allowedMeters,
-    outOfBounds: distanceMeters > allowedMeters,
-  };
-}
-
-export function stepGpsConsecutiveCheck(
-  state: GpsTrackerState,
-  baseline: Pick<BaselineLocation, "lat" | "lng">,
-  current: GeoCoordsReading,
-  requiredConsecutive: number = GPS_CONSECUTIVE_REQUIRED
-): {
-  triggered: boolean;
-  distanceMeters: number;
-  allowedMeters: number;
-  nextState: GpsTrackerState;
-} {
-  const evalResult = evaluateGpsSample(baseline, current);
-  if (!evalResult.outOfBounds) {
-    return {
-      triggered: false,
-      distanceMeters: evalResult.distanceMeters,
-      allowedMeters: evalResult.allowedMeters,
-      nextState: {
-        consecutiveOutOfBounds: 0,
-        lastDistanceMeters: evalResult.distanceMeters,
-        lastAllowedMeters: evalResult.allowedMeters,
-      },
-    };
-  }
-
-  const nextConsecutive = state.consecutiveOutOfBounds + 1;
-  return {
-    triggered: nextConsecutive >= requiredConsecutive,
-    distanceMeters: evalResult.distanceMeters,
-    allowedMeters: evalResult.allowedMeters,
-    nextState: {
-      consecutiveOutOfBounds: nextConsecutive,
-      lastDistanceMeters: evalResult.distanceMeters,
-      lastAllowedMeters: evalResult.allowedMeters,
-    },
-  };
-}
-
-export async function requestCurrentBaselineLocation(
-  timeoutMs: number = 8000
-): Promise<{
-  location: BaselineLocation | null;
-  permissionDenied: boolean;
-  error: string | null;
-}> {
-  if (typeof navigator === "undefined" || !("geolocation" in navigator)) {
-    return {
-      location: null,
-      permissionDenied: false,
-      error: "Geolocation API is not supported on this browser.",
-    };
-  }
-
-  return new Promise((resolve) => {
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        resolve({
-          location: {
-            lat: pos.coords.latitude,
-            lng: pos.coords.longitude,
-            accuracy: pos.coords.accuracy ?? 0,
-            capturedAt: pos.timestamp || Date.now(),
-          },
-          permissionDenied: false,
-          error: null,
-        });
-      },
-      (err) => {
-        resolve({
-          location: null,
-          permissionDenied: err.code === 1,
-          error: err.message || "Unable to read GPS location.",
-        });
-      },
-      {
-        enableHighAccuracy: true,
-        maximumAge: 10_000,
-        timeout: timeoutMs,
-      }
-    );
-  });
+function clamp01(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  if (value < 0) return 0;
+  if (value > 1) return 1;
+  return value;
 }
 
 /**
- * Masks out the center ~50% student head/torso seating zone so minor leaning,
- * breathing, or nodding inside the chair does not distort background comparison.
+ * Extracts a normalized [0..1] face bounding box from MediaPipe landmarks.
+ * Returns null if no valid landmarks are available.
  */
-export function isStudentCenterMasked(
-  x: number,
-  y: number,
-  width: number = SCENE_GRID_WIDTH,
-  height: number = SCENE_GRID_HEIGHT
-): boolean {
-  const nx = (x + 0.5) / width;
-  const ny = (y + 0.5) / height;
-  return nx >= 0.175 && nx <= 0.825 && ny >= 0.12 && ny <= 0.94;
-}
-
-export function captureGrayscaleSceneFrame(
-  video: HTMLVideoElement,
-  canvas?: HTMLCanvasElement | null,
-  width: number = SCENE_GRID_WIDTH,
-  height: number = SCENE_GRID_HEIGHT
-): Float32Array | null {
-  if (
-    !video ||
-    video.readyState < 2 ||
-    video.videoWidth === 0 ||
-    video.videoHeight === 0 ||
-    typeof document === "undefined"
-  ) {
+export function computeFaceBoxFromLandmarks(
+  landmarks?: Array<{ x: number; y: number }> | null
+): FaceBoundingBox | null {
+  if (!landmarks || landmarks.length === 0) {
     return null;
   }
 
-  const targetCanvas = canvas ?? document.createElement("canvas");
-  if (targetCanvas.width !== width) targetCanvas.width = width;
-  if (targetCanvas.height !== height) targetCanvas.height = height;
+  let minX = 1;
+  let minY = 1;
+  let maxX = 0;
+  let maxY = 0;
+  let validCount = 0;
 
-  const ctx = targetCanvas.getContext("2d", { willReadFrequently: true });
-  if (!ctx) return null;
-
-  ctx.drawImage(video, 0, 0, width, height);
-  const imgData = ctx.getImageData(0, 0, width, height).data;
-  const out = new Float32Array(width * height);
-
-  for (let i = 0; i < out.length; i += 1) {
-    const p = i * 4;
-    out[i] = 0.299 * imgData[p] + 0.587 * imgData[p + 1] + 0.114 * imgData[p + 2];
+  for (let i = 0; i < landmarks.length; i += 1) {
+    const pt = landmarks[i];
+    if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
+    const x = clamp01(pt.x);
+    const y = clamp01(pt.y);
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+    validCount += 1;
   }
 
-  return out;
+  if (validCount < 10 || maxX <= minX || maxY <= minY) {
+    return null;
+  }
+
+  return { minX, minY, maxX, maxY };
 }
 
 /**
- * Computes brightness-normalized Mean Absolute Difference over ONLY the outer-border
- * background pixels (skipping the center student region). Clamped brightness compensation
- * absorbs room lamp/auto-exposure fluctuations (+/-45 luma) while catching camera
- * blocking, room moves, or turning toward another wall.
+ * Dynamically masks out the student's head, shoulders, and torso so posture shifts,
+ * leaning, or breathing do not pollute background ZNCC comparison.
+ *
+ * - When a MediaPipe face bounding box is active: expands horizontally by 40%
+ *   and extends downward to the bottom of the frame (y = 1.0).
+ * - When no face box is available: excludes center-bottom (x: 20%-80%, y: 20%-100%).
  */
-export function computeNormalizedBackgroundDiff(
-  baseline: ArrayLike<number>,
-  current: ArrayLike<number>,
-  width: number = SCENE_GRID_WIDTH,
-  height: number = SCENE_GRID_HEIGHT
-): number {
-  const total = width * height;
-  if (baseline.length < total || current.length < total) {
-    return 0;
+export function isPixelInStudentMask(
+  x: number,
+  y: number,
+  width: number = LOCATION_GRID_WIDTH,
+  height: number = LOCATION_GRID_HEIGHT,
+  faceBox: FaceBoundingBox | null = null
+): boolean {
+  const nx = (x + 0.5) / width;
+  const ny = (y + 0.5) / height;
+
+  if (faceBox) {
+    const boxW = faceBox.maxX - faceBox.minX;
+    const boxH = faceBox.maxY - faceBox.minY;
+    const horizPad = boxW * 0.4;
+    const topPad = boxH * 0.12;
+
+    const maskMinX = Math.max(0.06, faceBox.minX - horizPad);
+    const maskMaxX = Math.min(0.94, faceBox.maxX + horizPad);
+    const maskMinY = Math.max(0.05, faceBox.minY - topPad);
+
+    if (maskMaxX > maskMinX) {
+      return nx >= maskMinX && nx <= maskMaxX && ny >= maskMinY && ny <= 1.0;
+    }
   }
 
-  let borderCount = 0;
+  return nx >= 0.2 && nx <= 0.8 && ny >= 0.2 && ny <= 1.0;
+}
+
+/**
+ * Captures a 64x48 grayscale frame using a single reused offscreen canvas.
+ * Wrapped defensively so video/canvas transients never throw or crash the exam.
+ */
+export function captureGrayscaleLocationFrame(
+  video: HTMLVideoElement | null | undefined,
+  canvas: HTMLCanvasElement | null | undefined,
+  width: number = LOCATION_GRID_WIDTH,
+  height: number = LOCATION_GRID_HEIGHT
+): Float32Array | null {
+  try {
+    if (
+      !video ||
+      !canvas ||
+      video.readyState < 2 ||
+      video.videoWidth <= 0 ||
+      video.videoHeight <= 0
+    ) {
+      return null;
+    }
+
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return null;
+
+    ctx.drawImage(video, 0, 0, width, height);
+    const imgData = ctx.getImageData(0, 0, width, height).data;
+    const out = new Float32Array(width * height);
+
+    for (let i = 0; i < out.length; i += 1) {
+      const p = i * 4;
+      out[i] =
+        0.299 * imgData[p] + 0.587 * imgData[p + 1] + 0.114 * imgData[p + 2];
+    }
+
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Computes Zero-mean Normalized Cross-Correlation (ZNCC, range -1.0 to 1.0)
+ * over ONLY unmasked background pixels. Subtracting per-frame mean and normalizing
+ * by per-frame standard deviation makes ZNCC invariant to global brightness/lighting
+ * changes (lamps, clouds, camera auto-exposure) while detecting structural scene shifts.
+ */
+export function computeMaskedZncc(
+  vecA: ArrayLike<number>,
+  vecB: ArrayLike<number>,
+  faceBox: FaceBoundingBox | null = null,
+  width: number = LOCATION_GRID_WIDTH,
+  height: number = LOCATION_GRID_HEIGHT
+): number {
+  const total = width * height;
+  if (vecA.length < total || vecB.length < total) {
+    return 1;
+  }
+
+  let count = 0;
   let sumA = 0;
   let sumB = 0;
 
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
-      if (isStudentCenterMasked(x, y, width, height)) continue;
+      if (isPixelInStudentMask(x, y, width, height, faceBox)) continue;
       const idx = y * width + x;
-      sumA += baseline[idx];
-      sumB += current[idx];
-      borderCount += 1;
+      sumA += vecA[idx];
+      sumB += vecB[idx];
+      count += 1;
     }
   }
 
-  if (borderCount === 0) return 0;
+  if (count < 16) {
+    return 1;
+  }
 
-  const meanA = sumA / borderCount;
-  const meanB = sumB / borderCount;
-  const rawShift = meanB - meanA;
-  const clampedExposureShift = Math.max(-45, Math.min(45, rawShift));
+  const meanA = sumA / count;
+  const meanB = sumB / count;
 
-  let absDiffSum = 0;
+  let numerator = 0;
+  let varA = 0;
+  let varB = 0;
+
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
-      if (isStudentCenterMasked(x, y, width, height)) continue;
+      if (isPixelInStudentMask(x, y, width, height, faceBox)) continue;
       const idx = y * width + x;
-      const compensatedCurrent = current[idx] - clampedExposureShift;
-      absDiffSum += Math.abs(baseline[idx] - compensatedCurrent);
+      const da = vecA[idx] - meanA;
+      const db = vecB[idx] - meanB;
+      numerator += da * db;
+      varA += da * da;
+      varB += db * db;
     }
   }
 
-  return absDiffSum / (borderCount * 255);
-}
-
-export function createSceneLockState(
-  nowMs: number,
-  width: number = SCENE_GRID_WIDTH,
-  height: number = SCENE_GRID_HEIGHT
-): SceneLockState {
-  return {
-    calibrationStartedAtMs: nowMs,
-    calibratedBaseline: null,
-    accumulator: new Float32Array(width * height),
-    calibrationSampleCount: 0,
-    mismatchStartedAtMs: null,
-    consecutiveMismatchCount: 0,
-    lastDiffScore: 0,
-  };
-}
-
-export function resetSceneMismatchWindow(state: SceneLockState): void {
-  state.mismatchStartedAtMs = null;
-  state.consecutiveMismatchCount = 0;
-  state.lastDiffScore = 0;
-}
-
-export function evaluateSceneSample(
-  state: SceneLockState,
-  frame: Float32Array,
-  nowMs: number,
-  threshold: number = SCENE_DIFF_THRESHOLD,
-  calibrationMs: number = SCENE_CALIBRATION_MS,
-  continuousViolationMs: number = SCENE_VIOLATION_CONTINUOUS_MS
-): SceneEvaluationResult {
-  const elapsedCal = nowMs - state.calibrationStartedAtMs;
-
-  if (!state.calibratedBaseline) {
-    for (let i = 0; i < frame.length; i += 1) {
-      state.accumulator[i] += frame[i];
-    }
-    state.calibrationSampleCount += 1;
-
-    if (elapsedCal >= calibrationMs && state.calibrationSampleCount > 0) {
-      const avg = new Float32Array(frame.length);
-      for (let i = 0; i < frame.length; i += 1) {
-        avg[i] = state.accumulator[i] / state.calibrationSampleCount;
-      }
-      state.calibratedBaseline = avg;
-    }
-
-    return {
-      phase: "calibrating",
-      diffScore: 0,
-      mismatchActive: false,
-      triggered: false,
-    };
+  const eps = 1e-2;
+  if (varA < eps && varB < eps) {
+    // Both backgrounds are nearly uniform (e.g., blank wall); only flag dark lens cover vs bright room
+    return Math.abs(meanA - meanB) > 85 ? 0 : 1;
+  }
+  if (varA < eps || varB < eps) {
+    // One frame has room structure and the other is flat/occluded
+    return 0;
   }
 
-  const diffScore = computeNormalizedBackgroundDiff(
-    state.calibratedBaseline,
-    frame
-  );
-  state.lastDiffScore = diffScore;
-
-  if (diffScore >= threshold) {
-    if (state.mismatchStartedAtMs === null) {
-      state.mismatchStartedAtMs = nowMs;
-      state.consecutiveMismatchCount = 1;
-    } else {
-      state.consecutiveMismatchCount += 1;
-    }
-
-    const mismatchDuration = nowMs - state.mismatchStartedAtMs;
-    const triggered =
-      state.consecutiveMismatchCount >= 2 &&
-      mismatchDuration >= continuousViolationMs;
-
-    return {
-      phase: "monitoring",
-      diffScore,
-      mismatchActive: true,
-      triggered,
-    };
+  const denom = Math.sqrt(varA * varB);
+  if (denom <= 0 || !Number.isFinite(denom)) {
+    return 1;
   }
 
-  state.mismatchStartedAtMs = null;
-  state.consecutiveMismatchCount = 0;
-  return {
-    phase: "monitoring",
-    diffScore,
-    mismatchActive: false,
-    triggered: false,
-  };
+  const zncc = numerator / denom;
+  if (!Number.isFinite(zncc)) return 1;
+  return Math.max(-1, Math.min(1, zncc));
 }
