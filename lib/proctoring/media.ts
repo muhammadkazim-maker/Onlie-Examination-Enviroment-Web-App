@@ -85,30 +85,115 @@ export async function requestCameraStream(): Promise<MediaStream> {
   );
 }
 
+export function isMobileBrowser(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent || "";
+  if (/Android|iPhone|iPad|iPod|Mobile|IEMobile|Opera Mini/i.test(ua)) {
+    return true;
+  }
+  // iPadOS 13+ requests desktop site with MacIntel + multi-touch
+  if (
+    navigator.platform === "MacIntel" &&
+    (navigator.maxTouchPoints ?? 0) > 1
+  ) {
+    return true;
+  }
+  // Coarse pointer + no hover (excludes Windows touchscreen laptops which have fine trackpad/mouse hover)
+  if (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(pointer: coarse) and (hover: none)").matches
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /**
- * Requests microphone access with whisper-grade capture settings:
- * - autoGainControl: true (boosts soft whispers & low voices)
- * - noiseSuppression: false (prevents browser DSP from clipping quiet whispers)
- * - echoCancellation: false
- * Falls back gracefully to `{ audio: true }` if unsupported by the device/browser.
+ * Creates or resumes a Web Audio `AudioContext` directly inside a user tap/click
+ * gesture handler so Android Chrome and iOS Safari never leave the AudioContext
+ * suspended at 0% volume.
  */
-export async function requestMicrophoneStream(): Promise<MediaStream> {
+export async function createOrResumeGestureAudioContext(
+  existing?: AudioContext | null
+): Promise<AudioContext | null> {
+  if (typeof window === "undefined") return null;
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (!AudioCtx) return null;
+
+    const ctx =
+      existing && existing.state !== "closed" ? existing : new AudioCtx();
+    if (ctx.state === "suspended") {
+      await ctx.resume().catch(() => {});
+    }
+    return ctx;
+  } catch {
+    return existing && existing.state !== "closed" ? existing : null;
+  }
+}
+
+/**
+ * Requests microphone access with mobile-safe and whisper-grade capture settings:
+ * - On mobile: `{ echoCancellation: true, autoGainControl: true, noiseSuppression: false }`
+ *   with automatic fallback to `{ audio: true }` if OverconstrainedError occurs.
+ * - On desktop: `{ autoGainControl: true, noiseSuppression: false, echoCancellation: false }`
+ *   with automatic fallback to `{ audio: true }`.
+ */
+export async function requestMicrophoneStream(
+  existingStream?: MediaStream | null
+): Promise<MediaStream> {
+  if (existingStream) {
+    const liveTracks = existingStream
+      .getAudioTracks()
+      .filter((t) => t.readyState === "live");
+    if (liveTracks.length > 0) {
+      liveTracks.forEach((t) => {
+        t.enabled = true;
+      });
+      return existingStream;
+    }
+  }
+
   const supportError = getMediaSupportError();
   if (supportError) {
     throw new Error(supportError);
   }
 
-  const attempts: MediaStreamConstraints[] = [
-    {
-      audio: {
-        autoGainControl: true,
-        noiseSuppression: false,
-        echoCancellation: false,
-      },
-      video: false,
-    },
-    { audio: true, video: false },
-  ];
+  const mobile = isMobileBrowser();
+  const attempts: MediaStreamConstraints[] = mobile
+    ? [
+        {
+          audio: {
+            echoCancellation: true,
+            autoGainControl: true,
+            noiseSuppression: false,
+          },
+          video: false,
+        },
+        {
+          audio: {
+            autoGainControl: true,
+            noiseSuppression: false,
+          },
+          video: false,
+        },
+        { audio: true, video: false },
+      ]
+    : [
+        {
+          audio: {
+            autoGainControl: true,
+            noiseSuppression: false,
+            echoCancellation: false,
+          },
+          video: false,
+        },
+        { audio: true, video: false },
+      ];
 
   let lastError: unknown;
   for (const constraints of attempts) {

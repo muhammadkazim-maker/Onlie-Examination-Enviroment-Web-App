@@ -490,6 +490,8 @@ const ForensicWatermarkAndBlackoutShield = React.memo(
   function ForensicWatermarkAndBlackoutShield({
     hostContainerRef,
     blackoutRef,
+    isInternalOverlayUpdateRef,
+    isBlackoutActiveRef,
     studentName,
     studentIdentifier,
     shortExamId,
@@ -497,6 +499,8 @@ const ForensicWatermarkAndBlackoutShield = React.memo(
   }: {
     hostContainerRef: React.RefObject<HTMLDivElement | null>;
     blackoutRef: React.RefObject<HTMLDivElement | null>;
+    isInternalOverlayUpdateRef: React.MutableRefObject<boolean>;
+    isBlackoutActiveRef: React.MutableRefObject<boolean>;
     studentName: string;
     studentIdentifier: string;
     shortExamId: string;
@@ -513,6 +517,21 @@ const ForensicWatermarkAndBlackoutShield = React.memo(
 
     const [initialHHMM] = React.useState(() => formatLiveHHMM());
 
+    const markInternalUpdate = React.useCallback(() => {
+      isInternalOverlayUpdateRef.current = true;
+      const clearFlag = () => {
+        isInternalOverlayUpdateRef.current = false;
+      };
+      if (
+        typeof window !== "undefined" &&
+        typeof window.requestAnimationFrame === "function"
+      ) {
+        window.requestAnimationFrame(clearFlag);
+      } else {
+        setTimeout(clearFlag, 0);
+      }
+    }, [isInternalOverlayUpdateRef]);
+
     // Shift watermark position via DOM ref every 30 seconds & update live HH:MM stamp (zero React re-renders)
     React.useEffect(() => {
       let stepIdx = 0;
@@ -527,6 +546,7 @@ const ForensicWatermarkAndBlackoutShield = React.memo(
 
       const updateWatermarkDom = () => {
         try {
+          markInternalUpdate();
           stepIdx = (stepIdx + 1) % offsets.length;
           const [dx, dy] = offsets[stepIdx];
           if (watermarkShiftRef.current) {
@@ -551,33 +571,39 @@ const ForensicWatermarkAndBlackoutShield = React.memo(
 
       const intervalId = window.setInterval(updateWatermarkDom, 30_000);
       return () => window.clearInterval(intervalId);
-    }, []);
+    }, [markInternalUpdate]);
 
-    // Anti-Tampering MutationObserver Watchdog
+    // Anti-Tampering MutationObserver Watchdog (strictly scoped to watermark & blackout nodes only; ignores internal updates & browser extensions)
     React.useEffect(() => {
       if (typeof MutationObserver === "undefined") return;
       const host = hostContainerRef.current;
       if (!host) return;
 
       const enforceSecurityOverlayIntegrity = () => {
-        if (isRestoringRef.current) return;
+        if (isRestoringRef.current || isInternalOverlayUpdateRef.current) {
+          return;
+        }
         try {
           const wm = watermarkRootRef.current;
           const bo = blackoutRef.current;
           let tamperedReason: string | null = null;
+          const bodyContainsHost =
+            typeof document !== "undefined" &&
+            document.body &&
+            document.body.contains(host);
 
-          if (wm) {
-            if (!wm.isConnected && host.isConnected) {
+          if (wm && bodyContainsHost) {
+            if (!document.body.contains(wm)) {
               tamperedReason =
                 "Security overlay tampering detected (forensic watermark node removed from DOM)";
             } else {
-              const s = wm.style;
-              const opacityVal = Number.parseFloat(s.opacity || "0.08");
+              const cs = window.getComputedStyle(wm);
+              const opacityVal = Number.parseFloat(cs.opacity || "0.08");
               if (
                 wm.hidden ||
-                s.display === "none" ||
-                s.visibility === "hidden" ||
-                (Number.isFinite(opacityVal) && opacityVal < 0.04)
+                cs.display === "none" ||
+                cs.visibility === "hidden" ||
+                (Number.isFinite(opacityVal) && opacityVal < 0.02)
               ) {
                 tamperedReason =
                   "Security overlay tampering detected (forensic watermark hidden or opacity zeroed)";
@@ -585,29 +611,30 @@ const ForensicWatermarkAndBlackoutShield = React.memo(
             }
           }
 
-          if (bo) {
-            if (!bo.isConnected && host.isConnected) {
+          if (bo && bodyContainsHost) {
+            if (!document.body.contains(bo)) {
               tamperedReason =
                 "Security overlay tampering detected (screen blackout shield removed from DOM)";
             } else {
-              const s = bo.style;
-              const zVal = Number.parseInt(s.zIndex || "99999", 10);
+              const cs = window.getComputedStyle(bo);
+              const opacityVal = Number.parseFloat(cs.opacity || "1");
               if (
                 bo.hidden ||
-                s.visibility === "hidden" ||
-                s.opacity === "0" ||
-                (Number.isFinite(zVal) && zVal < 90000)
+                cs.visibility === "hidden" ||
+                (Number.isFinite(opacityVal) && opacityVal < 0.02) ||
+                (isBlackoutActiveRef.current && cs.display === "none")
               ) {
                 tamperedReason =
-                  "Security overlay tampering detected (screen blackout shield style modified)";
+                  "Security overlay tampering detected (screen blackout shield hidden or disabled)";
               }
             }
           }
 
           if (tamperedReason) {
             isRestoringRef.current = true;
+            markInternalUpdate();
             if (wm) {
-              if (!wm.isConnected && host.isConnected) {
+              if (!document.body.contains(wm) && bodyContainsHost) {
                 host.appendChild(wm);
               }
               wm.hidden = false;
@@ -620,7 +647,7 @@ const ForensicWatermarkAndBlackoutShield = React.memo(
               wm.style.opacity = "0.08";
             }
             if (bo) {
-              if (!bo.isConnected && host.isConnected) {
+              if (!document.body.contains(bo) && bodyContainsHost) {
                 host.appendChild(bo);
               }
               bo.hidden = false;
@@ -631,6 +658,7 @@ const ForensicWatermarkAndBlackoutShield = React.memo(
               bo.style.visibility = "visible";
               bo.style.opacity = "1";
               bo.style.display = "flex";
+              isBlackoutActiveRef.current = true;
             }
 
             onTamperingRef.current(tamperedReason);
@@ -643,8 +671,49 @@ const ForensicWatermarkAndBlackoutShield = React.memo(
         }
       };
 
-      const observer = new MutationObserver(() => {
-        enforceSecurityOverlayIntegrity();
+      const observer = new MutationObserver((mutations) => {
+        if (isInternalOverlayUpdateRef.current || isRestoringRef.current) {
+          return;
+        }
+        const wm = watermarkRootRef.current;
+        const wmShift = watermarkShiftRef.current;
+        const bo = blackoutRef.current;
+
+        // Ignore all unrelated DOM mutations from React re-renders or browser extensions (Grammarly, Dark Reader, translators, password managers)
+        let touchesProtectedNode = false;
+        for (let i = 0; i < mutations.length; i += 1) {
+          const m = mutations[i];
+          if (m.type === "attributes") {
+            if (
+              m.target === wm ||
+              m.target === wmShift ||
+              m.target === bo
+            ) {
+              touchesProtectedNode = true;
+              break;
+            }
+          } else if (m.type === "childList" && m.removedNodes.length > 0) {
+            for (let j = 0; j < m.removedNodes.length; j += 1) {
+              const removed = m.removedNodes[j];
+              if (
+                removed === wm ||
+                removed === wmShift ||
+                removed === bo ||
+                (removed instanceof Element &&
+                  ((wm && removed.contains(wm)) ||
+                    (bo && removed.contains(bo))))
+              ) {
+                touchesProtectedNode = true;
+                break;
+              }
+            }
+            if (touchesProtectedNode) break;
+          }
+        }
+
+        if (touchesProtectedNode) {
+          enforceSecurityOverlayIntegrity();
+        }
       });
 
       try {
@@ -665,7 +734,13 @@ const ForensicWatermarkAndBlackoutShield = React.memo(
           // Ignore disconnect errors
         }
       };
-    }, [blackoutRef, hostContainerRef]);
+    }, [
+      blackoutRef,
+      hostContainerRef,
+      isBlackoutActiveRef,
+      isInternalOverlayUpdateRef,
+      markInternalUpdate,
+    ]);
 
     const stampPrefix = `${studentName} • ${studentIdentifier} • EXAM-${shortExamId} • `;
 
@@ -775,6 +850,7 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
   onTickRemainingSec,
   onFiveSecondPersist,
   onTimerExpire,
+  onReArmAudioGuard,
 }: {
   visionStatus: "loading" | "active" | "error";
   activeFaceStrikes: number;
@@ -803,6 +879,7 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
   onTickRemainingSec: (left: number) => void;
   onFiveSecondPersist: (left: number) => void;
   onTimerExpire: () => void;
+  onReArmAudioGuard?: () => void;
 }) {
   return (
     <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 md:flex-wrap md:justify-end md:overflow-visible md:pb-0">
@@ -850,7 +927,9 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
                 ? "warning"
                 : "success"
         }
-        className="shrink-0 gap-1.5 whitespace-nowrap"
+        onClick={onReArmAudioGuard}
+        className="shrink-0 cursor-pointer gap-1.5 whitespace-nowrap"
+        title="Tap to ensure microphone & speech guard remain active"
       >
         <HeaderMicStatusDot
           subscribeMicLevel={subscribeMicLevel}
@@ -861,10 +940,12 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
         ) : (
           <span className="inline-flex items-center gap-1.5">
             <span className="hidden sm:inline">
-              {!speechSupported || speechGuardStatus === "unsupported"
-                ? "Audio Guard: Unsupported |"
+              {!speechSupported ||
+              speechGuardStatus === "unsupported" ||
+              speechGuardStatus === "mic_active_fallback"
+                ? "Audio Guard: Mic Active (Tap to Re-Arm) |"
                 : speechGuardStatus === "error"
-                  ? "Audio Guard: Mic Blocked |"
+                  ? "Audio Guard: Mic Blocked (Tap to Retry) |"
                   : contextKeywordCount > 0
                     ? `Audio Guard: Ultra-Sensitive Context Lock (${contextKeywordCount} words) |`
                     : "Audio Guard: Ultra-Sensitive Context Lock |"}
@@ -2568,6 +2649,7 @@ export function SecureExamRoom({
   return (
     <div
       ref={containerRef}
+      onPointerDown={proctoring.reArmAudioGuardFromGesture}
       onContextMenu={(e) => e.preventDefault()}
       onCopy={(e) => e.preventDefault()}
       onCut={(e) => e.preventDefault()}
@@ -2578,6 +2660,8 @@ export function SecureExamRoom({
       <ForensicWatermarkAndBlackoutShield
         hostContainerRef={containerRef}
         blackoutRef={proctoring.blackoutRef}
+        isInternalOverlayUpdateRef={proctoring.isInternalOverlayUpdateRef}
+        isBlackoutActiveRef={proctoring.isBlackoutActiveRef}
         studentName={student.name || "Student"}
         studentIdentifier={studentWatermarkIdentifier}
         shortExamId={shortExamWatermarkCode}
@@ -2963,6 +3047,7 @@ export function SecureExamRoom({
             onTickRemainingSec={handleTimerTickRemainingSec}
             onFiveSecondPersist={handleTimerFiveSecondPersist}
             onTimerExpire={handleTimerExpire}
+            onReArmAudioGuard={proctoring.reArmAudioGuardFromGesture}
           />
         </div>
       </header>

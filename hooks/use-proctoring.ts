@@ -63,15 +63,15 @@ import {
 import {
   closeObjectDetector,
   createDeviceConsecutiveTracker,
-  detectMobilePhoneInVideo,
-  detectProhibitedObjects,
+  createPhoneGuardTracker,
+  disposePhoneGuardTracker,
+  evaluateDualPassMobilePhoneFrame,
+  getActiveObjectDetector,
   loadObjectDetector,
-  PHONE_CONSECUTIVE_REQUIRED,
   PHONE_SCAN_INTERVAL_MS,
   PHONE_STAGGER_OFFSET_MS,
   PHONE_STRIKE_COOLDOWN_MS,
-  stepDeviceConsecutiveTracker,
-  type DetectedProhibitedDevice,
+  type PhoneGuardTracker,
 } from "@/lib/proctoring/object-detector";
 import type {
   BaselineLocation,
@@ -327,9 +327,13 @@ export function useProctoring(options: UseProctoringOptions) {
   const blackoutRef = React.useRef<HTMLDivElement | null>(null);
   const blackoutClearTimerRef = React.useRef<number | null>(null);
   const blackoutHoldWhileBlurredRef = React.useRef(false);
-  const winShiftArmedUntilRef = React.useRef<number>(0);
-  const mobileInterruptionStartedAtRef = React.useRef<number>(0);
-  const phoneConsecutiveHitsRef = React.useRef<number>(0);
+  const isInternalOverlayUpdateRef = React.useRef(false);
+  const isBlackoutActiveRef = React.useRef(false);
+  const isMetaDownRef = React.useRef(false);
+  const isShiftDownRef = React.useRef(false);
+  const metaShiftSimultaneousAtRef = React.useRef<number>(0);
+  const isDefensiveMetaShiftBlackoutRef = React.useRef(false);
+  const phoneTrackerRef = React.useRef<PhoneGuardTracker | null>(null);
   const isPhoneCheckBusyRef = React.useRef(false);
   const [screenShieldAlert, setScreenShieldAlert] =
     React.useState<ScreenShieldAlertState | null>(null);
@@ -681,41 +685,66 @@ export function useProctoring(options: UseProctoringOptions) {
     [syncPreWarningState]
   );
 
+  const markInternalOverlayMutation = React.useCallback(() => {
+    isInternalOverlayUpdateRef.current = true;
+    const clearFlag = () => {
+      isInternalOverlayUpdateRef.current = false;
+    };
+    if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(clearFlag);
+    } else {
+      setTimeout(clearFlag, 0);
+    }
+  }, []);
+
   /**
    * LAYER 1 & 2: Imperative < 1ms DOM-Ref Blackout Shield.
    * Synchronously mutates `blackoutRef.current.style.display = "flex"` without waiting
    * for any React state re-render so OS snipping tools capture a solid black screen.
    */
-  const triggerBlackout = React.useCallback((durationMs = 2500) => {
-    try {
-      const el = blackoutRef.current;
-      if (el) {
-        el.style.display = "flex";
-        el.style.visibility = "visible";
-        el.style.opacity = "1";
-      }
-      if (blackoutClearTimerRef.current !== null) {
-        window.clearTimeout(blackoutClearTimerRef.current);
-        blackoutClearTimerRef.current = null;
-      }
-      if (durationMs > 0 && typeof window !== "undefined") {
-        blackoutClearTimerRef.current = window.setTimeout(() => {
+  const triggerBlackout = React.useCallback(
+    (durationMs = 2500, reason = "screen_shield_blackout") => {
+      try {
+        markInternalOverlayMutation();
+        isBlackoutActiveRef.current = true;
+        const el = blackoutRef.current;
+        if (el) {
+          el.style.display = "flex";
+          el.style.visibility = "visible";
+          el.style.opacity = "1";
+        }
+        try {
+          console.debug("[ScreenShield]", { event: "blackout", reason });
+        } catch {
+          // Ignore console debug error
+        }
+        if (blackoutClearTimerRef.current !== null) {
+          window.clearTimeout(blackoutClearTimerRef.current);
           blackoutClearTimerRef.current = null;
-          if (
-            blackoutHoldWhileBlurredRef.current ||
-            (typeof document !== "undefined" && document.hidden)
-          ) {
-            return;
-          }
-          if (blackoutRef.current) {
-            blackoutRef.current.style.display = "none";
-          }
-        }, durationMs);
+        }
+        if (durationMs > 0 && typeof window !== "undefined") {
+          blackoutClearTimerRef.current = window.setTimeout(() => {
+            blackoutClearTimerRef.current = null;
+            if (
+              blackoutHoldWhileBlurredRef.current ||
+              isDefensiveMetaShiftBlackoutRef.current ||
+              (typeof document !== "undefined" && document.hidden)
+            ) {
+              return;
+            }
+            markInternalOverlayMutation();
+            isBlackoutActiveRef.current = false;
+            if (blackoutRef.current) {
+              blackoutRef.current.style.display = "none";
+            }
+          }, durationMs);
+        }
+      } catch {
+        // Never crash exam on DOM style mutation
       }
-    } catch {
-      // Never crash exam on DOM style mutation
-    }
-  }, []);
+    },
+    [markInternalOverlayMutation]
+  );
 
   // Complete teardown of rAF, timers, watchers, MediaPipe models, AudioContext & tracks
   const shutdownAllResources = React.useCallback(() => {
@@ -780,6 +809,8 @@ export function useProctoring(options: UseProctoringOptions) {
       appearanceCanvasRef.current.height = 0;
       appearanceCanvasRef.current = null;
     }
+    disposePhoneGuardTracker(phoneTrackerRef.current);
+    phoneTrackerRef.current = null;
     locationBaselineRef.current = null;
     activeFaceBoxRef.current = null;
     locationCheckInFlightRef.current = false;
@@ -1224,6 +1255,16 @@ export function useProctoring(options: UseProctoringOptions) {
       }
       strikeCooldownByTypeRef.current[params.type] = now;
 
+      try {
+        console.debug("[ScreenShield]", {
+          event: "strike",
+          reason: params.description,
+          type: params.type,
+        });
+      } catch {
+        // Ignore console debug error
+      }
+
       if (
         params.type === "mobile_phone_detected" ||
         params.type === "phone_detected"
@@ -1358,31 +1399,6 @@ export function useProctoring(options: UseProctoringOptions) {
       });
     },
     [triggerBlackout]
-  );
-
-  const recordDeviceViolationStrike = React.useCallback(
-    async (device: DetectedProhibitedDevice) => {
-      const confidencePct = Math.round(device.score * 100);
-      const isPhone =
-        device.violationType === "mobile_phone_detected" ||
-        device.violationType === "phone_detected";
-      const bannerMessage = isPhone
-        ? "Mobile phone detected in camera frame — photographing or using phones is prohibited"
-        : `${device.label} detected in camera view — unauthorized study materials are prohibited`;
-      const description = isPhone
-        ? `Mobile phone detected in camera frame — photographing or using phones is prohibited (${confidencePct}% confidence)`
-        : `${device.label} detected in camera view (${confidencePct}% confidence)`;
-
-      await recordScreenShieldViolation({
-        type: device.violationType,
-        bannerMessage,
-        description,
-        cooldownMs: isPhone
-          ? PHONE_STRIKE_COOLDOWN_MS
-          : PER_VIOLATION_STRIKE_COOLDOWN_MS,
-      });
-    },
-    [recordScreenShieldViolation]
   );
 
   // Step 3 Feature B: Record Location / Scene Change violation strike (0..3)
@@ -2097,20 +2113,24 @@ export function useProctoring(options: UseProctoringOptions) {
     videoRef,
   ]);
 
-  // 3A-Phone. LAYER 3: Dedicated Staggered AI Mobile-Phone Detection Loop (2500ms interval, +1100ms offset)
+  // 3A-Phone. LAYER 3: Dedicated Staggered Dual-Pass AI Mobile-Phone Detection Loop (1200ms interval, +1100ms offset)
   // - Uses existing webcam <video> stream with an `isPhoneCheckBusyRef` lock, paused when `document.hidden === true`.
-  // - Inspects strictly for category "cell phone" with score >= 0.48:
-  //   * Stage 1 (Yellow Warning on 1st Detection): "Mobile phone detected in camera view — remove it immediately" (0 strikes)
-  //   * Stage 2 (Red Strike on 2nd Consecutive Detection ~5s OR Instant High-Confidence >= 0.78):
-  //     Logs `mobile_phone_detected` ("Mobile phone detected in camera frame — photographing or using phones is prohibited")
-  //     with 320px JPEG (0.5) snapshot and 20s cooldown.
-  //   * Resets consecutive counter to 0 immediately if the phone disappears on the next check.
+  // - Alternates between Even Ticks (Full Frame 448x448) and Odd Ticks (Contrast-Boosted Foreground Hand-Zone Crop)
+  //   with Plausible Geometry, Static Room-Object Exclusion (IoU >= 0.80), and Front+Back Consensus Scoring:
+  //   * Stage 1 (Yellow Warning): "Mobile phone detected — remove it from view immediately" (0 strikes)
+  //   * Stage 2 (Red Strike): Logs `mobile_phone_detected` ("Mobile phone detected in camera view (confidence: XX%)")
+  //     with 320px JPEG (0.5) snapshot and 18s cooldown.
+  //   * Resets counters cleanly once 2 consecutive ticks show no phone.
   React.useEffect(() => {
     if (!enabled) return;
 
     let cancelled = false;
     let phoneIntervalId: number | null = null;
     let lastMonoTimestampMs = 0;
+
+    if (!phoneTrackerRef.current) {
+      phoneTrackerRef.current = createPhoneGuardTracker();
+    }
 
     const runPhoneDetectionTick = () => {
       if (isPhoneCheckBusyRef.current) return;
@@ -2134,9 +2154,11 @@ export function useProctoring(options: UseProctoringOptions) {
         }
 
         const video = videoRef.current;
-        const detector = objectDetectorRef.current;
+        const detector = getActiveObjectDetector() ?? objectDetectorRef.current;
+        const tracker = phoneTrackerRef.current;
         if (
           !detector ||
+          !tracker ||
           deviceDetectorStatusRef.current !== "active" ||
           !video ||
           video.readyState < 2 ||
@@ -2146,66 +2168,39 @@ export function useProctoring(options: UseProctoringOptions) {
           return;
         }
 
+        objectDetectorRef.current = detector;
+
         const monoMs = Math.max(
           lastMonoTimestampMs + 1,
           Math.round(performance.now())
         );
         lastMonoTimestampMs = monoMs;
 
-        const phoneResult = detectMobilePhoneInVideo(detector, video, monoMs);
-        if (phoneResult.detected) {
-          phoneConsecutiveHitsRef.current += 1;
-          const hits = phoneConsecutiveHitsRef.current;
-          const confidencePct = Math.round(phoneResult.score * 100);
+        const phoneResult = evaluateDualPassMobilePhoneFrame(
+          detector,
+          video,
+          tracker,
+          monoMs,
+          nowMs
+        );
 
-          if (
-            phoneResult.isInstantHighConfidence ||
-            hits >= PHONE_CONSECUTIVE_REQUIRED
-          ) {
-            phoneConsecutiveHitsRef.current = 0;
-            setPreWarningCategory("mobile_phone", null);
-            void recordScreenShieldViolationRef.current({
-              type: "mobile_phone_detected",
-              bannerMessage:
-                "Mobile phone detected in camera frame — photographing or using phones is prohibited",
-              description: `Mobile phone detected in camera frame — photographing or using phones is prohibited (${confidencePct}% confidence)`,
-              cooldownMs: PHONE_STRIKE_COOLDOWN_MS,
-            });
-          } else {
-            // Stage 1: Yellow Pre-Warning on 1st detection (0 strikes)
-            setPreWarningCategory(
-              "mobile_phone",
-              "Mobile phone detected in camera view — remove it immediately"
-            );
-          }
+        if (phoneResult.shouldStrike) {
+          setPreWarningCategory("mobile_phone", null);
+          void recordScreenShieldViolationRef.current({
+            type: "mobile_phone_detected",
+            bannerMessage: phoneResult.strikeBannerMessage,
+            description: phoneResult.strikeDescription,
+            cooldownMs: PHONE_STRIKE_COOLDOWN_MS,
+          });
           return;
         }
 
-        // Phone disappeared -> immediately reset consecutive counter to 0 & clear pre-warning
-        if (phoneConsecutiveHitsRef.current > 0) {
-          phoneConsecutiveHitsRef.current = 0;
-          setPreWarningCategory("mobile_phone", null);
+        if (phoneResult.shouldWarn) {
+          setPreWarningCategory("mobile_phone", phoneResult.warningMessage);
+          return;
         }
 
-        // Also check other prohibited objects (books / tablets / secondary laptops) with consecutive tracker
-        const otherMonoMs = Math.max(
-          lastMonoTimestampMs + 1,
-          Math.round(performance.now())
-        );
-        lastMonoTimestampMs = otherMonoMs;
-        const scanResult = detectProhibitedObjects(
-          detector,
-          video,
-          otherMonoMs
-        );
-        const objStep = stepDeviceConsecutiveTracker(
-          deviceTrackerRef.current,
-          scanResult
-        );
-        if (objStep.triggered && objStep.device) {
-          deviceTrackerRef.current = createDeviceConsecutiveTracker();
-          void recordDeviceViolationStrike(objStep.device);
-        }
+        setPreWarningCategory("mobile_phone", null);
       } catch (err) {
         console.warn("Staggered AI Mobile-Phone scan error:", err);
       } finally {
@@ -2229,12 +2224,12 @@ export function useProctoring(options: UseProctoringOptions) {
         phoneIntervalId = null;
       }
       isPhoneCheckBusyRef.current = false;
-      phoneConsecutiveHitsRef.current = 0;
+      disposePhoneGuardTracker(phoneTrackerRef.current);
+      phoneTrackerRef.current = null;
     };
   }, [
     enabled,
     hasAnyOverlayOpen,
-    recordDeviceViolationStrike,
     setPreWarningCategory,
     videoRef,
   ]);
@@ -2742,27 +2737,13 @@ export function useProctoring(options: UseProctoringOptions) {
     };
   }, [enabled, hasAnyOverlayOpen, setPreWarningCategory, videoRef]);
 
-  // 5. LAYER 1 & LAYER 2: Instant DOM-Ref Blackout Shield, PC/Mac Screenshot & Print Blocker,
-  //    Mobile Anti-Screenshot/Overlay Guard, Tab-Switch (2s Grace), and Window-Blur (3.5s Grace)
+  // 5. LAYER 1 & LAYER 2: Instant DOM-Ref Blackout Shield, Confirmed PC/Mac Screenshot & Print Blocker,
+  //    Silent Mobile Overlay Blackout (0 false-positive blur-flicker strikes), Tab-Switch (2s Grace), and Window-Blur (3.5s Grace)
   React.useEffect(() => {
     if (!enabled) return;
 
     const isWithinStartupGrace = () =>
       Date.now() - examStartedAtRef.current < STARTUP_GRACE_MS;
-
-    const isMobileOrTouchDevice = () => {
-      if (typeof navigator === "undefined") return false;
-      return (
-        /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "") ||
-        (navigator.maxTouchPoints ?? 0) > 1
-      );
-    };
-
-    const isFormInputElementFocused = () => {
-      if (typeof document === "undefined") return false;
-      const tag = document.activeElement?.tagName?.toUpperCase() ?? "";
-      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
-    };
 
     const wipeClipboardOnCaptureAttempt = () => {
       try {
@@ -2796,6 +2777,39 @@ export function useProctoring(options: UseProctoringOptions) {
       e.preventDefault();
     };
 
+    const clearBlackoutNow = (reason = "focus_restored") => {
+      blackoutHoldWhileBlurredRef.current = false;
+      isDefensiveMetaShiftBlackoutRef.current = false;
+      if (blackoutClearTimerRef.current !== null) {
+        window.clearTimeout(blackoutClearTimerRef.current);
+        blackoutClearTimerRef.current = null;
+      }
+      markInternalOverlayMutation();
+      isBlackoutActiveRef.current = false;
+      if (blackoutRef.current) {
+        blackoutRef.current.style.display = "none";
+      }
+      try {
+        console.debug("[ScreenShield]", {
+          event: "blackout_cleared",
+          reason,
+        });
+      } catch {
+        // Ignore console debug error
+      }
+    };
+
+    const resetMetaShiftTracking = (clearDefensiveBlackout = false) => {
+      isMetaDownRef.current = false;
+      isShiftDownRef.current = false;
+      metaShiftSimultaneousAtRef.current = 0;
+      if (clearDefensiveBlackout && isDefensiveMetaShiftBlackoutRef.current) {
+        clearBlackoutNow("meta_shift_released");
+      } else {
+        isDefensiveMetaShiftBlackoutRef.current = false;
+      }
+    };
+
     // Windows PrintScreen & macOS/Win capture shortcuts on BOTH keydown and keyup (capture phase)
     const handleCaptureKeyEvent = (
       e: KeyboardEvent,
@@ -2807,6 +2821,29 @@ export function useProctoring(options: UseProctoringOptions) {
         const code = e.code || "";
         const mod = e.ctrlKey || e.metaKey;
 
+        // Track exact Meta & Shift held state on keydown and keyup
+        if (phase === "keydown") {
+          if (rawKey === "Meta" || code.startsWith("Meta") || e.metaKey) {
+            isMetaDownRef.current = true;
+          }
+          if (rawKey === "Shift" || code.startsWith("Shift") || e.shiftKey) {
+            isShiftDownRef.current = true;
+          }
+          if (!e.metaKey && rawKey !== "Meta" && !code.startsWith("Meta")) {
+            isMetaDownRef.current = false;
+          }
+          if (!e.shiftKey && rawKey !== "Shift" && !code.startsWith("Shift")) {
+            isShiftDownRef.current = false;
+          }
+        } else {
+          if (rawKey === "Meta" || code.startsWith("Meta") || !e.metaKey) {
+            isMetaDownRef.current = false;
+          }
+          if (rawKey === "Shift" || code.startsWith("Shift") || !e.shiftKey) {
+            isShiftDownRef.current = false;
+          }
+        }
+
         // 1. Windows PrintScreen (frequently fires only on keyup)
         if (
           rawKey === "PrintScreen" ||
@@ -2815,7 +2852,8 @@ export function useProctoring(options: UseProctoringOptions) {
         ) {
           e.preventDefault();
           e.stopPropagation();
-          triggerBlackout(2500);
+          resetMetaShiftTracking(false);
+          triggerBlackout(2500, `PrintScreen_${phase}`);
           wipeClipboardOnCaptureAttempt();
           void recordScreenShieldViolationRef.current({
             type: "screenshot_attempt",
@@ -2827,39 +2865,17 @@ export function useProctoring(options: UseProctoringOptions) {
           return;
         }
 
-        // 2. Windows Snipping Tool (Win+Shift+S):
-        // The instant Meta+Shift is held on keydown (before 'S' even arrives), immediately blackout!
-        if (phase === "keydown" && e.metaKey && e.shiftKey) {
-          triggerBlackout(2500);
-          winShiftArmedUntilRef.current = Date.now() + 1500;
-
-          if (key === "s") {
-            e.preventDefault();
-            e.stopPropagation();
-            winShiftArmedUntilRef.current = 0;
-            wipeClipboardOnCaptureAttempt();
-            void recordScreenShieldViolationRef.current({
-              type: "screenshot_attempt",
-              bannerMessage:
-                "Screen snipping tool blocked — capturing exam content is strictly prohibited",
-              description:
-                "Screen snipping tool attempt blocked (Win/Meta+Shift+S)",
-              cooldownMs: SCREEN_SHIELD_COOLDOWN_MS,
-            });
-            return;
-          }
-        }
-
+        // 2. Strict Windows Snipping Tool (Win + Shift + S):
+        // Confirmed direct Win+Shift+S key chord
         if (
-          phase === "keyup" &&
-          key === "s" &&
-          ( (e.metaKey && e.shiftKey) ||
-            Date.now() <= winShiftArmedUntilRef.current )
+          e.metaKey &&
+          e.shiftKey &&
+          (code === "KeyS" || key === "s")
         ) {
           e.preventDefault();
           e.stopPropagation();
-          winShiftArmedUntilRef.current = 0;
-          triggerBlackout(2500);
+          resetMetaShiftTracking(false);
+          triggerBlackout(2500, "Win+Shift+S_direct");
           wipeClipboardOnCaptureAttempt();
           void recordScreenShieldViolationRef.current({
             type: "screenshot_attempt",
@@ -2872,6 +2888,30 @@ export function useProctoring(options: UseProctoringOptions) {
           return;
         }
 
+        // Instant Defensive Blackout (< 1ms, 0 strikes) while both Meta and Shift are held down simultaneously
+        if (
+          phase === "keydown" &&
+          isMetaDownRef.current &&
+          isShiftDownRef.current
+        ) {
+          metaShiftSimultaneousAtRef.current = Date.now();
+          if (!isDefensiveMetaShiftBlackoutRef.current) {
+            isDefensiveMetaShiftBlackoutRef.current = true;
+            triggerBlackout(0, "defensive_meta_shift_hold");
+          }
+        }
+
+        // If student releases Meta or Shift normally without pressing S, clear defensive blackout immediately with 0 strikes
+        if (
+          phase === "keyup" &&
+          (!isMetaDownRef.current || !isShiftDownRef.current)
+        ) {
+          metaShiftSimultaneousAtRef.current = 0;
+          if (isDefensiveMetaShiftBlackoutRef.current) {
+            clearBlackoutNow("meta_shift_released");
+          }
+        }
+
         // 3. macOS Screenshots (Cmd+Shift+3 / 4 / 5 / 6)
         if (
           e.metaKey &&
@@ -2881,8 +2921,8 @@ export function useProctoring(options: UseProctoringOptions) {
         ) {
           e.preventDefault();
           e.stopPropagation();
-          winShiftArmedUntilRef.current = 0;
-          triggerBlackout(2500);
+          resetMetaShiftTracking(false);
+          triggerBlackout(2500, `Cmd+Shift+${rawKey || code}`);
           wipeClipboardOnCaptureAttempt();
           void recordScreenShieldViolationRef.current({
             type: "screenshot_attempt",
@@ -2897,10 +2937,10 @@ export function useProctoring(options: UseProctoringOptions) {
         if (phase !== "keydown") return;
 
         // 4. Print / Save as PDF (Ctrl/Cmd + P)
-        if (mod && key === "p") {
+        if (mod && (code === "KeyP" || key === "p")) {
           e.preventDefault();
           e.stopPropagation();
-          triggerBlackout(2500);
+          triggerBlackout(2500, "Ctrl/Cmd+P");
           void recordScreenShieldViolationRef.current({
             type: "screenshot_attempt",
             bannerMessage:
@@ -2911,11 +2951,11 @@ export function useProctoring(options: UseProctoringOptions) {
           return;
         }
 
-        // 5. Save Page / View Source (Ctrl/Cmd + S / U)
-        if (mod && (key === "s" || key === "u")) {
+        // 5. Save Page / View Source (Ctrl/Cmd + S / U, when Shift is NOT held)
+        if (mod && !e.shiftKey && (key === "s" || key === "u")) {
           e.preventDefault();
           e.stopPropagation();
-          triggerBlackout(2000);
+          triggerBlackout(2000, `Ctrl/Cmd+${key.toUpperCase()}`);
           void recordScreenShieldViolationRef.current({
             type: "screenshot_attempt",
             bannerMessage:
@@ -2926,18 +2966,19 @@ export function useProctoring(options: UseProctoringOptions) {
           return;
         }
 
-        // 6. Developer Tools (F12, Ctrl+Shift+I/J/C, Cmd+Option+I/J/C)
+        // 6. Developer Tools (F12, Ctrl+Shift+I/J/C, Cmd+Option+I/J/C) -> log as screenshot_attempt under Screen Shield strikes
         if (
           rawKey === "F12" ||
+          code === "F12" ||
           (mod && (e.shiftKey || e.altKey) && ["i", "j", "c"].includes(key))
         ) {
           e.preventDefault();
           e.stopPropagation();
-          triggerBlackout(2000);
+          triggerBlackout(2000, `DevTools_${rawKey || code}`);
           void recordScreenShieldViolationRef.current({
-            type: "tampering_detected",
+            type: "screenshot_attempt",
             bannerMessage:
-              "Developer Tools blocked — inspecting or modifying the exam page is prohibited",
+              "Developer Tools blocked — inspecting or capturing the exam page is prohibited",
             description: `Developer Tools shortcut blocked (${rawKey.toUpperCase()})`,
             cooldownMs: SCREEN_SHIELD_COOLDOWN_MS,
           });
@@ -2945,7 +2986,7 @@ export function useProctoring(options: UseProctoringOptions) {
         }
 
         // 7. Copy / Cut / Paste / Select-All shortcuts
-        if (mod && ["c", "v", "x", "a"].includes(key)) {
+        if (mod && !e.shiftKey && !e.altKey && ["c", "v", "x", "a"].includes(key)) {
           e.preventDefault();
           e.stopPropagation();
           void logBrowserEvent({
@@ -2966,7 +3007,7 @@ export function useProctoring(options: UseProctoringOptions) {
       handleCaptureKeyEvent(e, "keyup");
 
     const handleBeforePrint = () => {
-      triggerBlackout(3000);
+      triggerBlackout(3000, "beforeprint");
       void recordScreenShieldViolationRef.current({
         type: "screenshot_attempt",
         bannerMessage:
@@ -2976,35 +3017,12 @@ export function useProctoring(options: UseProctoringOptions) {
       });
     };
 
-    const evaluateMobileCaptureFlickerOnResume = () => {
-      const startedAt = mobileInterruptionStartedAtRef.current;
-      mobileInterruptionStartedAtRef.current = 0;
-      if (!startedAt || isWithinStartupGrace()) return;
-      if (!isMobileOrTouchDevice()) return;
-      if (isFormInputElementFocused()) return;
-
-      const durationMs = Date.now() - startedAt;
-      // Mobile OS screenshot overlays / hardware button combos or quick control-center pulls
-      // often cause a rapid < 1200ms blur/visibility flicker.
-      if (durationMs >= 40 && durationMs < 1200) {
-        void recordScreenShieldViolationRef.current({
-          type: "screenshot_attempt",
-          bannerMessage:
-            "Screen capture or OS overlay detected — taking screenshots is prohibited",
-          description: `Mobile screen capture or OS overlay flicker detected (${durationMs}ms interruption)`,
-          cooldownMs: SCREEN_SHIELD_COOLDOWN_MS,
-        });
-      }
-    };
-
     const handleVisibilityChange = () => {
       if (document.hidden) {
-        // Immediately activate DOM-ref Blackout Curtain while hidden
+        // Immediately activate < 1ms DOM-ref Blackout Curtain while hidden (0 screenshot strikes)
+        resetMetaShiftTracking(false);
         blackoutHoldWhileBlurredRef.current = true;
-        triggerBlackout(2000);
-        if (mobileInterruptionStartedAtRef.current === 0) {
-          mobileInterruptionStartedAtRef.current = Date.now();
-        }
+        triggerBlackout(2000, "document_hidden");
 
         if (isWithinStartupGrace()) return;
         clearWindowBlurTimer();
@@ -3035,35 +3053,40 @@ export function useProctoring(options: UseProctoringOptions) {
           }, TAB_SWITCH_GRACE_MS);
         }
       } else {
-        // Student returned visibility -> release blackout hold after brief 300ms guard
-        blackoutHoldWhileBlurredRef.current = false;
-        triggerBlackout(300);
+        // Focus returned -> immediately clear Blackout Curtain with 0 false screenshot strikes
+        resetMetaShiftTracking(false);
+        clearBlackoutNow("visibility_visible");
         clearTabSwitchTimer();
-        evaluateMobileCaptureFlickerOnResume();
       }
     };
 
     const handleWindowBlur = () => {
-      // Immediately activate DOM-ref Blackout Curtain on any window blur / OS overlay
-      blackoutHoldWhileBlurredRef.current = true;
-      triggerBlackout(2000);
+      const now = Date.now();
+      const confirmedWinShiftSBlur =
+        isMetaDownRef.current &&
+        isShiftDownRef.current &&
+        metaShiftSimultaneousAtRef.current > 0 &&
+        now - metaShiftSimultaneousAtRef.current <= 400 &&
+        !document.hidden;
 
-      // If Win+Shift was pressed within the last 1.5s and window blurred, Snipping Tool overlay opened!
-      if (Date.now() <= winShiftArmedUntilRef.current) {
-        winShiftArmedUntilRef.current = 0;
+      // Clear held-key flags so they never stick across blur
+      resetMetaShiftTracking(false);
+
+      // Immediately activate < 1ms DOM-ref Blackout Curtain on any window blur / OS overlay (0 strikes for generic blur)
+      blackoutHoldWhileBlurredRef.current = true;
+      triggerBlackout(2000, confirmedWinShiftSBlur ? "Win+Shift+S_blur" : "window_blur");
+
+      // Confirmed PC Win+Shift+S Snipping Tool ONLY when both Meta and Shift were held simultaneously right at blur (<= 400ms)
+      if (confirmedWinShiftSBlur) {
         wipeClipboardOnCaptureAttempt();
         void recordScreenShieldViolationRef.current({
           type: "screenshot_attempt",
           bannerMessage:
             "Screen snipping tool overlay detected — capturing exam content is strictly prohibited",
           description:
-            "OS screen snipping overlay triggered (Win+Shift+S + window blur)",
+            "OS screen snipping overlay triggered (Win+Shift+S + simultaneous window blur)",
           cooldownMs: SCREEN_SHIELD_COOLDOWN_MS,
         });
-      }
-
-      if (mobileInterruptionStartedAtRef.current === 0) {
-        mobileInterruptionStartedAtRef.current = Date.now();
       }
 
       if (isWithinStartupGrace()) return;
@@ -3104,13 +3127,12 @@ export function useProctoring(options: UseProctoringOptions) {
     };
 
     const handleWindowFocus = () => {
-      blackoutHoldWhileBlurredRef.current = false;
-      triggerBlackout(300);
+      resetMetaShiftTracking(false);
+      clearBlackoutNow("window_focus");
       clearWindowBlurTimer();
       if (!document.hidden) {
         clearTabSwitchTimer();
       }
-      evaluateMobileCaptureFlickerOnResume();
     };
 
     const handleFullscreenChange = () => {
@@ -3165,6 +3187,7 @@ export function useProctoring(options: UseProctoringOptions) {
     enabled,
     fullscreenSupported,
     logBrowserEvent,
+    markInternalOverlayMutation,
     setPreWarningCategory,
     triggerBlackout,
   ]);
@@ -3299,6 +3322,15 @@ export function useProctoring(options: UseProctoringOptions) {
     }
   }, [fullscreenSupported]);
 
+  const reArmAudioGuardFromGesture = React.useCallback(() => {
+    try {
+      audioControllerRef.current?.resumeContext();
+      speechControllerRef.current?.reArmFromUserGesture();
+    } catch {
+      // Ignore gesture re-arm errors
+    }
+  }, []);
+
   return {
     visionStatus,
     visionError,
@@ -3308,12 +3340,15 @@ export function useProctoring(options: UseProctoringOptions) {
     locationAlert,
     dismissLocationAlert,
     blackoutRef,
+    isInternalOverlayUpdateRef,
+    isBlackoutActiveRef,
     triggerBlackout,
     screenShieldAlert,
     dismissScreenShieldAlert,
     reportTamperingViolation,
     isFullscreenExited,
     returnToFullscreen,
+    reArmAudioGuardFromGesture,
     modelsLoading,
     modelStatus,
     fallbackNotices,

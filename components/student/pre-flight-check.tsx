@@ -23,10 +23,15 @@ import {
 } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import {
+  computeTimeDomainRms,
+} from "@/lib/proctoring/audio-monitor";
+import {
   loadFaceApiModels,
   verifyFaceAgainstStoredDescriptor,
 } from "@/lib/proctoring/face-recognition";
 import {
+  createOrResumeGestureAudioContext,
+  isMobileBrowser,
   requestCameraStream,
   requestMicrophoneStream,
 } from "@/lib/proctoring/media";
@@ -44,6 +49,10 @@ interface PreFlightCheckProps {
   }) => Promise<void> | void;
 }
 
+const MIC_VOICE_PEAK_THRESHOLD_PERCENT = 12; // Forgiving >= 12% RMS threshold on mobile & desktop
+const MIC_VOICE_SUSTAINED_REQUIRED_MS = 300; // Sustained voice peak >= 12% for 300ms auto-passes Step 2
+const MIC_SAMPLE_TICK_MS = 75;
+
 export function PreFlightCheck({
   exam,
   student,
@@ -52,10 +61,15 @@ export function PreFlightCheck({
   const videoRef = React.useRef<HTMLVideoElement | null>(null);
   const videoStreamRef = React.useRef<MediaStream | null>(null);
   const audioStreamRef = React.useRef<MediaStream | null>(null);
+  const audioContextRef = React.useRef<AudioContext | null>(null);
+  const micBarFillRef = React.useRef<HTMLDivElement | null>(null);
+  const micPercentTextRef = React.useRef<HTMLSpanElement | null>(null);
+  const voicePeakAccumMsRef = React.useRef<number>(0);
   const unlockedRef = React.useRef(false);
   const mountedRef = React.useRef(true);
 
   const [cameraGranted, setCameraGranted] = React.useState(false);
+  const [micPermissionGranted, setMicPermissionGranted] = React.useState(false);
   const [micGranted, setMicGranted] = React.useState(false);
   const [micLevel, setMicLevel] = React.useState(0);
   const [faceVerified, setFaceVerified] = React.useState(false);
@@ -102,6 +116,12 @@ export function PreFlightCheck({
       if (!unlockedRef.current) {
         videoStreamRef.current?.getTracks().forEach((t) => t.stop());
         audioStreamRef.current?.getTracks().forEach((t) => t.stop());
+        if (
+          audioContextRef.current &&
+          audioContextRef.current.state !== "closed"
+        ) {
+          void audioContextRef.current.close().catch(() => {});
+        }
       }
     };
   }, []);
@@ -114,34 +134,116 @@ export function PreFlightCheck({
     }
   }, [cameraGranted]);
 
-  // Live microphone audio bar visualizer in Step 2+
+  // Live microphone time-domain RMS audio bar visualizer & 300ms >= 12% voice peak detector in Step 2+
+  // Uses the user-gesture resumed audioContextRef and single shared audioStreamRef (zero duplicate streams).
   React.useEffect(() => {
-    if (!micGranted || !audioStreamRef.current) return;
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext })
-        .webkitAudioContext;
-    const ctx = new AudioCtx();
-    const src = ctx.createMediaStreamSource(audioStreamRef.current);
-    const analyser = ctx.createAnalyser();
-    analyser.fftSize = 256;
-    src.connect(analyser);
-    const data = new Uint8Array(analyser.frequencyBinCount);
+    if (!micPermissionGranted || !audioStreamRef.current) return;
 
-    const timer = window.setInterval(() => {
-      analyser.getByteFrequencyData(data);
-      const avg =
-        data.reduce((acc, val) => acc + val, 0) / Math.max(1, data.length);
-      setMicLevel(Math.min(100, Math.round((avg / 90) * 100)));
-    }, 120);
+    let stopped = false;
+    let source: MediaStreamAudioSourceNode | null = null;
+    let analyser: AnalyserNode | null = null;
+    let timer: number | null = null;
+
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext })
+          .webkitAudioContext;
+      if (!AudioCtx) return;
+
+      const ctx =
+        audioContextRef.current && audioContextRef.current.state !== "closed"
+          ? audioContextRef.current
+          : new AudioCtx();
+      audioContextRef.current = ctx;
+
+      if (ctx.state === "suspended") {
+        void ctx.resume().catch(() => {});
+      }
+
+      source = ctx.createMediaStreamSource(audioStreamRef.current);
+      analyser = ctx.createAnalyser();
+      analyser.fftSize = 1024;
+      analyser.smoothingTimeConstant = 0.45;
+      source.connect(analyser);
+
+      const timeData = new Uint8Array(analyser.fftSize);
+      const floatTimeData =
+        typeof analyser.getFloatTimeDomainData === "function"
+          ? new Float32Array(analyser.fftSize)
+          : null;
+      const mobile = isMobileBrowser();
+      let lastReactLevelUpdateAt = 0;
+
+      timer = window.setInterval(() => {
+        if (stopped || !analyser) return;
+        try {
+          if (ctx.state === "suspended") {
+            void ctx.resume().catch(() => {});
+          }
+
+          analyser.getByteTimeDomainData(timeData);
+          if (floatTimeData) {
+            analyser.getFloatTimeDomainData(floatTimeData);
+          }
+
+          const rms = computeTimeDomainRms(timeData, floatTimeData);
+          const gainMultiplier = mobile ? 320 : 340;
+          const level = Math.min(100, Math.round(rms * gainMultiplier));
+
+          // Update DOM ref meter immediately for 60fps smoothness
+          if (micBarFillRef.current) {
+            micBarFillRef.current.style.width = `${level}%`;
+          }
+          if (micPercentTextRef.current) {
+            micPercentTextRef.current.textContent = `${level}%`;
+          }
+
+          const now = Date.now();
+          if (now - lastReactLevelUpdateAt >= 180) {
+            lastReactLevelUpdateAt = now;
+            setMicLevel(level);
+          }
+
+          // Auto-pass Step 2 once sustained voice peak >= 12% reaches 300ms
+          if (level >= MIC_VOICE_PEAK_THRESHOLD_PERCENT) {
+            voicePeakAccumMsRef.current += MIC_SAMPLE_TICK_MS;
+            if (voicePeakAccumMsRef.current >= MIC_VOICE_SUSTAINED_REQUIRED_MS) {
+              setMicGranted((prev) => (prev ? prev : true));
+            }
+          } else {
+            // Decay gently rather than hard-zeroing on brief syllable gaps
+            voicePeakAccumMsRef.current = Math.max(
+              0,
+              voicePeakAccumMsRef.current - MIC_SAMPLE_TICK_MS * 0.5
+            );
+          }
+        } catch {
+          // Ignore transient mobile buffer read errors
+        }
+      }, MIC_SAMPLE_TICK_MS);
+    } catch {
+      // If Web Audio graph fails on an exotic browser, allow proceeding once mic stream is live
+      timer = window.setTimeout(() => {
+        if (!stopped) {
+          setMicGranted(true);
+        }
+      }, 0);
+    }
 
     return () => {
-      window.clearInterval(timer);
-      src.disconnect();
-      analyser.disconnect();
-      ctx.close().catch(() => {});
+      stopped = true;
+      if (timer !== null) {
+        window.clearInterval(timer);
+      }
+      try {
+        source?.disconnect();
+        analyser?.disconnect();
+      } catch {
+        // Keep shared audioContextRef open so SecureExamRoom reuses the gesture-unlocked AudioContext
+      }
     };
-  }, [micGranted]);
+  }, [micPermissionGranted]);
 
   const requestCamera = async () => {
     setError(null);
@@ -171,14 +273,36 @@ export function PreFlightCheck({
     setError(null);
     setBusyStep(2);
     try {
-      const stream = await requestMicrophoneStream();
+      // CRITICAL MOBILE FIX: Create & resume AudioContext synchronously inside user tap gesture
+      audioContextRef.current = await createOrResumeGestureAudioContext(
+        audioContextRef.current
+      );
+
+      // Prevent Android mic hardware conflict: reuse existing live mic stream or open a single stream
+      const stream = await requestMicrophoneStream(audioStreamRef.current);
       if (!mountedRef.current) {
         stream.getTracks().forEach((t) => t.stop());
         return;
       }
-      audioStreamRef.current?.getTracks().forEach((t) => t.stop());
+
+      if (
+        audioStreamRef.current &&
+        audioStreamRef.current !== stream
+      ) {
+        audioStreamRef.current.getTracks().forEach((t) => t.stop());
+      }
       audioStreamRef.current = stream;
-      setMicGranted(true);
+      voicePeakAccumMsRef.current = 0;
+
+      // Re-resume AudioContext right after getUserMedia prompt resolves on iOS Safari / Android Chrome
+      if (
+        audioContextRef.current &&
+        audioContextRef.current.state === "suspended"
+      ) {
+        await audioContextRef.current.resume().catch(() => {});
+      }
+
+      setMicPermissionGranted(true);
     } catch (err) {
       if (!mountedRef.current) return;
       setError(
@@ -188,6 +312,19 @@ export function PreFlightCheck({
       );
     } finally {
       if (mountedRef.current) setBusyStep(null);
+    }
+  };
+
+  const handleTestOrResumeMicGesture = async () => {
+    try {
+      audioContextRef.current = await createOrResumeGestureAudioContext(
+        audioContextRef.current
+      );
+      if (!audioStreamRef.current) {
+        await requestMicrophone();
+      }
+    } catch {
+      // Ignore gesture resume errors
     }
   };
 
@@ -269,22 +406,11 @@ export function PreFlightCheck({
     setError(null);
     setBusyStep(5);
     try {
-      // Create & resume AudioContext directly inside the Start Exam click gesture
-      let unlockedAudioCtx: AudioContext | null = null;
-      if (typeof window !== "undefined") {
-        const AudioCtx =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext?: typeof AudioContext })
-            .webkitAudioContext;
-        if (AudioCtx) {
-          try {
-            unlockedAudioCtx = new AudioCtx();
-            void unlockedAudioCtx.resume().catch(() => {});
-          } catch {
-            unlockedAudioCtx = null;
-          }
-        }
-      }
+      // Reuse & resume the gesture-unlocked AudioContext inside the Start Exam tap gesture
+      const unlockedAudioCtx = await createOrResumeGestureAudioContext(
+        audioContextRef.current
+      );
+      audioContextRef.current = unlockedAudioCtx;
 
       if (
         fullscreenSupported &&
@@ -294,6 +420,7 @@ export function PreFlightCheck({
         await document.documentElement.requestFullscreen().catch(() => {});
       }
 
+      // Share the active video & audio tracks directly without opening a second getUserMedia stream
       const combined = new MediaStream([
         ...videoStreamRef.current.getVideoTracks(),
         ...audioStreamRef.current.getAudioTracks(),
@@ -386,19 +513,29 @@ export function PreFlightCheck({
               )}
             </div>
 
-            {micGranted && (
-              <div className="space-y-1.5 rounded-xl bg-slate-50 p-3 dark:bg-slate-950">
+            {(micPermissionGranted || micGranted) && (
+              <div className="space-y-2 rounded-xl bg-slate-50 p-3 dark:bg-slate-950">
                 <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300">
                   <span className="flex items-center gap-1.5">
                     <Mic className="h-3.5 w-3.5 text-emerald-500" />
-                    Live Microphone Input
+                    Live Microphone RMS Input
                   </span>
-                  <span>{micLevel}%</span>
+                  <span ref={micPercentTextRef} className="font-mono tabular-nums">
+                    {micLevel}%
+                  </span>
                 </div>
-                <Progress
-                  value={micLevel}
-                  indicatorClassName="bg-emerald-500 dark:bg-emerald-400"
-                />
+                <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                  <div
+                    ref={micBarFillRef}
+                    className="h-full rounded-full bg-emerald-500 transition-[width] duration-75 dark:bg-emerald-400"
+                    style={{ width: `${micLevel}%` }}
+                  />
+                </div>
+                <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  {micGranted
+                    ? "Microphone voice check passed (300ms peak ≥ 12% verified)."
+                    : "Speak normally for a moment — auto-verifies once voice reaches 12% for 300ms."}
+                </p>
               </div>
             )}
 
@@ -466,7 +603,9 @@ export function PreFlightCheck({
             className={
               micGranted
                 ? "border-emerald-300 dark:border-emerald-800"
-                : undefined
+                : micPermissionGranted
+                  ? "border-amber-300 dark:border-amber-800"
+                  : undefined
             }
           >
             <CardContent className="flex items-center justify-between gap-4 p-4">
@@ -475,7 +614,9 @@ export function PreFlightCheck({
                   className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
                     micGranted
                       ? "bg-emerald-100 text-emerald-600 dark:bg-emerald-950 dark:text-emerald-400"
-                      : "bg-indigo-50 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-400"
+                      : micPermissionGranted
+                        ? "bg-amber-100 text-amber-600 dark:bg-amber-950 dark:text-amber-400"
+                        : "bg-indigo-50 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-400"
                   }`}
                 >
                   {micGranted ? (
@@ -486,10 +627,14 @@ export function PreFlightCheck({
                 </div>
                 <div>
                   <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                    2. Grant Microphone Permission
+                    2. Grant &amp; Test Microphone
                   </p>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Always-on voice activity detection & War Room listen.
+                    {micGranted
+                      ? "Voice verified (RMS ≥ 12%) • Context-Word Audio Guard ready."
+                      : micPermissionGranted
+                        ? "Mic connected — say a word aloud to complete the 300ms voice test."
+                        : "Always-on context-word voice guard & War Room audio."}
                   </p>
                 </div>
               </div>
@@ -497,13 +642,22 @@ export function PreFlightCheck({
                 type="button"
                 size="sm"
                 variant={micGranted ? "outline" : "default"}
-                disabled={!cameraGranted || busyStep === 2 || micGranted}
-                onClick={requestMicrophone}
+                disabled={!cameraGranted || busyStep === 2}
+                onPointerDown={() => {
+                  void handleTestOrResumeMicGesture();
+                }}
+                onClick={
+                  micPermissionGranted
+                    ? handleTestOrResumeMicGesture
+                    : requestMicrophone
+                }
               >
                 {busyStep === 2 ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
                 ) : micGranted ? (
-                  "Active"
+                  "Voice Verified"
+                ) : micPermissionGranted ? (
+                  "Speak / Test Mic"
                 ) : (
                   "Allow Mic"
                 )}

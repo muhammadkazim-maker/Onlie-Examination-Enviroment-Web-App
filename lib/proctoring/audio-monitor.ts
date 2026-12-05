@@ -1,21 +1,54 @@
+import { isMobileBrowser } from "@/lib/proctoring/media";
+
 export type MicStreamStatus = "active" | "muted" | "ended" | "missing";
 
 export const AUDIO_SAMPLE_INTERVAL_MS = 100; // 100ms visual mic-level sampling (DOM-ref only, zero strikes)
 
 export interface AudioSampleMetrics {
   voiceEnergy: number; // 0..1 RMS energy in 300Hz-3400Hz human vocal band
+  timeRms: number; // 0..1 time-domain RMS energy
   levelPercent: number; // 0..100 UI visualizer percentage
 }
 
 /**
- * Computes normalized microphone level for the DOM-ref visual indicator bar only.
+ * Computes time-domain RMS from Float32 or Uint8 time-domain samples and applies
+ * a responsive mobile gain curve (`Math.min(100, rms * 320)`) so mobile
+ * voice-optimized microphones register normal speech immediately.
+ */
+export function computeTimeDomainRms(
+  timeData: Uint8Array,
+  floatTimeData?: Float32Array | null
+): number {
+  if (floatTimeData && floatTimeData.length > 0) {
+    let sumSq = 0;
+    for (let i = 0; i < floatTimeData.length; i += 1) {
+      const sample = floatTimeData[i] ?? 0;
+      sumSq += sample * sample;
+    }
+    return Math.sqrt(sumSq / floatTimeData.length);
+  }
+
+  let timeSqSum = 0;
+  const len = Math.max(1, timeData.length);
+  for (let i = 0; i < timeData.length; i += 1) {
+    const centered = ((timeData[i] ?? 128) - 128) / 128;
+    timeSqSum += centered * centered;
+  }
+  return Math.sqrt(timeSqSum / len);
+}
+
+/**
+ * Computes normalized microphone level for the DOM-ref visual indicator bar
+ * and Pre-Flight Mic Test using time-domain RMS.
  * Never triggers volume or VAD strikes.
  */
 export function computeAudioMetrics(
   freqData: Uint8Array,
   timeData: Uint8Array,
   speechLowBin: number,
-  speechHighBin: number
+  speechHighBin: number,
+  floatTimeData?: Float32Array | null,
+  mobile: boolean = isMobileBrowser()
 ): AudioSampleMetrics {
   let voiceSqSum = 0;
   const voiceCount = Math.max(1, speechHighBin - speechLowBin + 1);
@@ -24,22 +57,18 @@ export function computeAudioMetrics(
     voiceSqSum += norm * norm;
   }
   const voiceEnergy = Math.sqrt(voiceSqSum / voiceCount);
+  const timeRms = computeTimeDomainRms(timeData, floatTimeData);
 
-  let timeSqSum = 0;
-  const len = Math.max(1, timeData.length);
-  for (let i = 0; i < timeData.length; i += 1) {
-    const centered = ((timeData[i] ?? 128) - 128) / 128;
-    timeSqSum += centered * centered;
-  }
-  const timeRms = Math.sqrt(timeSqSum / len);
-
+  const rmsGainPercent = mobile ? timeRms * 320 : timeRms * 340;
+  const fftGainPercent = voiceEnergy * 220;
   const levelPercent = Math.min(
     100,
-    Math.round(Math.max(voiceEnergy * 2.2, timeRms * 3.4) * 100)
+    Math.round(Math.max(rmsGainPercent, fftGainPercent))
   );
 
   return {
     voiceEnergy,
+    timeRms,
     levelPercent,
   };
 }
@@ -48,6 +77,7 @@ export interface AudioMonitorController {
   stop: (closeAudioContext?: boolean) => void;
   tick: (nowMs?: number) => void;
   getLevel: () => number;
+  resumeContext: () => void;
   setPaused: (paused: boolean) => void;
 }
 
@@ -74,6 +104,7 @@ export function startVoiceActivityMonitor(params: {
       stop: () => {},
       tick: () => {},
       getLevel: () => 0,
+      resumeContext: () => {},
       setPaused: () => {},
     };
   }
@@ -98,13 +129,18 @@ export function startVoiceActivityMonitor(params: {
   const source = audioCtx.createMediaStreamSource(params.stream);
   const analyser = audioCtx.createAnalyser();
   analyser.fftSize = 1024;
-  analyser.smoothingTimeConstant = 0.55;
+  analyser.smoothingTimeConstant = 0.5;
   source.connect(analyser);
 
   const freqData = new Uint8Array(analyser.frequencyBinCount);
   const timeData = new Uint8Array(analyser.fftSize);
+  const floatTimeData =
+    typeof analyser.getFloatTimeDomainData === "function"
+      ? new Float32Array(analyser.fftSize)
+      : null;
   const sampleRate = audioCtx.sampleRate || 48000;
   const binHz = sampleRate / analyser.fftSize;
+  const mobile = isMobileBrowser();
 
   const speechLowBin = Math.max(1, Math.floor(300 / binHz));
   const speechHighBin = Math.min(
@@ -192,12 +228,17 @@ export function startVoiceActivityMonitor(params: {
 
       analyser.getByteFrequencyData(freqData);
       analyser.getByteTimeDomainData(timeData);
+      if (floatTimeData) {
+        analyser.getFloatTimeDomainData(floatTimeData);
+      }
 
       const metrics = computeAudioMetrics(
         freqData,
         timeData,
         speechLowBin,
-        speechHighBin
+        speechHighBin,
+        floatTimeData,
+        mobile
       );
       currentPercent = metrics.levelPercent;
       params.onVolumeChange?.(currentPercent);
@@ -231,6 +272,15 @@ export function startVoiceActivityMonitor(params: {
     },
     tick,
     getLevel: () => currentPercent,
+    resumeContext: () => {
+      try {
+        if (audioCtx.state === "suspended") {
+          void audioCtx.resume().catch(() => {});
+        }
+      } catch {
+        // Ignore resume errors
+      }
+    },
     setPaused: (nextPaused: boolean) => {
       paused = nextPaused;
       if (paused) {
