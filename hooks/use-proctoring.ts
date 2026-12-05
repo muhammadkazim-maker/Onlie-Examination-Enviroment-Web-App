@@ -32,17 +32,19 @@ import {
   type Step1ViolationCode,
 } from "@/lib/proctoring/head-gaze-tracker";
 import {
+  averageGrayscaleLocationFrames,
   captureGrayscaleLocationFrame,
   computeFaceBoxFromLandmarks,
-  computeMaskedZncc,
+  evaluateThreeZoneBackground,
+  LOCATION_BASELINE_SAMPLE_COUNT,
   LOCATION_BASELINE_STABILIZE_MS,
   LOCATION_BG_CHECK_INTERVAL_MS,
   LOCATION_BG_CONSECUTIVE_REQUIRED,
+  LOCATION_BG_WARNING_CONSECUTIVE_REQUIRED,
   LOCATION_GRID_HEIGHT,
   LOCATION_GRID_WIDTH,
   LOCATION_STAGGER_OFFSET_MS,
   LOCATION_STRIKE_COOLDOWN_MS,
-  LOCATION_ZNCC_THRESHOLD,
   type FaceBoundingBox,
 } from "@/lib/proctoring/location-monitor";
 import { requestMicrophoneStream } from "@/lib/proctoring/media";
@@ -183,6 +185,7 @@ export interface PreWarningAlertState {
     | "no_face"
     | "multiple_faces"
     | "face_mismatch"
+    | "location_shift"
     | "window_blur"
     | "tab_switch";
   message: string;
@@ -399,9 +402,10 @@ export function useProctoring(options: UseProctoringOptions) {
   const snapshotCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
   const appearanceCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
 
-  // Step 3 refs (Device Detector & ZNCC Location Guard)
+  // Step 3 refs (Device Detector & 3-Zone Background Location Guard)
   const deviceTrackerRef = React.useRef(createDeviceConsecutiveTracker());
   const locationBaselineRef = React.useRef<Float32Array | null>(null);
+  const locationBaselineSamplesRef = React.useRef<Float32Array[]>([]);
   const activeFaceBoxRef = React.useRef<FaceBoundingBox | null>(null);
   const backgroundMismatchStreakRef = React.useRef<number>(0);
   const lastLocationStrikeAtRef = React.useRef<number>(0);
@@ -606,6 +610,7 @@ export function useProctoring(options: UseProctoringOptions) {
       "gaze_away",
       "multiple_faces",
       "face_mismatch",
+      "location_shift",
     ];
     for (const cat of priorityOrder) {
       const msg = map[cat];
@@ -1350,6 +1355,7 @@ export function useProctoring(options: UseProctoringOptions) {
         return;
       }
       lastLocationStrikeAtRef.current = now;
+      setPreWarningCategory("location_shift", null);
 
       const nextLocationStrikes = locationStrikeCountRef.current + 1;
       locationStrikeCountRef.current = nextLocationStrikes;
@@ -1438,6 +1444,7 @@ export function useProctoring(options: UseProctoringOptions) {
       enabled,
       examId,
       persistViolationResilient,
+      setPreWarningCategory,
       shutdownAllResources,
       studentId,
       studentName,
@@ -2176,18 +2183,21 @@ export function useProctoring(options: UseProctoringOptions) {
     videoRef,
   ]);
 
-  // 4. Step 3 Feature B: Strict Background-Change ZNCC Location Guard (No GPS / No Camera-Shake Trigger)
+  // 4. Step 3 Feature B: Intelligent 3-Zone Background Verification (Zero Stationary False Positives)
   // - Single reusable 64x48 offscreen canvas via ref (`willReadFrequently: true`)
-  // - Baseline captured 2s after webcam stabilizes; kept permanently locked for session
-  // - Background check runs every 2000ms staggered at +700ms
-  // - Strict trigger: Masked ZNCC < 0.62 for 2 consecutive checks (~4 continuous seconds)
-  // - 20s anti-spam cooldown; pauses cleanly when document.hidden === true or video.readyState < 2
+  // - Multi-frame averaged baseline (4 consecutive 3x3-smoothed frames over ~2s after webcam stabilizes)
+  // - Evaluates 3 independent outer perimeter zones (Top 22%, Left 20%, Right 20%) every 2000ms staggered at +700ms
+  // - Flat-wall / low-texture guard (std < 8) + global auto-exposure delta normalization
+  // - Multi-Zone Consensus: Requires >= 2 out of 3 perimeter zones to fail simultaneously
+  // - Stage 1 (Yellow Pre-Warning at 4s / 2 checks): "Background shift detected — please keep your camera in its original position"
+  // - Stage 2 (Official Red Strike at 8s / 4 checks): Logs `location_changed` with 30s cooldown
   React.useEffect(() => {
     if (!enabled) return;
 
     let cancelled = false;
     let videoReadySinceMs: number | null = null;
     locationBaselineRef.current = null;
+    locationBaselineSamplesRef.current = [];
     backgroundMismatchStreakRef.current = 0;
     locationCheckInFlightRef.current = false;
 
@@ -2221,28 +2231,48 @@ export function useProctoring(options: UseProctoringOptions) {
           video.videoHeight <= 0
         ) {
           videoReadySinceMs = null;
+          locationBaselineSamplesRef.current = [];
           return;
         }
 
         const nowMs = Date.now();
         if (videoReadySinceMs === null) {
           videoReadySinceMs = nowMs;
+        }
+
+        if (nowMs - videoReadySinceMs < 500) {
           return;
         }
 
-        if (nowMs - videoReadySinceMs < LOCATION_BASELINE_STABILIZE_MS) {
-          return;
-        }
-
-        const baselineFrame = captureGrayscaleLocationFrame(
+        const sampleFrame = captureGrayscaleLocationFrame(
           video,
           locationCanvasRef.current,
           LOCATION_GRID_WIDTH,
           LOCATION_GRID_HEIGHT
         );
-        if (!baselineFrame) return;
+        if (!sampleFrame) return;
 
-        locationBaselineRef.current = baselineFrame;
+        locationBaselineSamplesRef.current.push(sampleFrame);
+
+        if (
+          locationBaselineSamplesRef.current.length <
+            LOCATION_BASELINE_SAMPLE_COUNT ||
+          nowMs - videoReadySinceMs < LOCATION_BASELINE_STABILIZE_MS
+        ) {
+          return;
+        }
+
+        const averagedBaseline = averageGrayscaleLocationFrames(
+          locationBaselineSamplesRef.current.slice(
+            -LOCATION_BASELINE_SAMPLE_COUNT
+          ),
+          LOCATION_GRID_WIDTH,
+          LOCATION_GRID_HEIGHT
+        );
+        if (!averagedBaseline) return;
+
+        locationBaselineRef.current = averagedBaseline;
+        locationBaselineSamplesRef.current = [];
         setLocationStatus("locked");
 
         if (calibrationTimerId !== null) {
@@ -2282,6 +2312,7 @@ export function useProctoring(options: UseProctoringOptions) {
 
         if (hasAnyOverlayOpen() || Date.now() < continueCooldownUntilRef.current) {
           backgroundMismatchStreakRef.current = 0;
+          setPreWarningCategory("location_shift", null);
           return;
         }
 
@@ -2293,7 +2324,7 @@ export function useProctoring(options: UseProctoringOptions) {
         );
         if (!currentFrame) return;
 
-        const zncc = computeMaskedZncc(
+        const zoneEval = evaluateThreeZoneBackground(
           baseline,
           currentFrame,
           activeFaceBoxRef.current,
@@ -2301,19 +2332,28 @@ export function useProctoring(options: UseProctoringOptions) {
           LOCATION_GRID_HEIGHT
         );
 
-        if (zncc < LOCATION_ZNCC_THRESHOLD) {
+        if (zoneEval.isMismatch) {
           backgroundMismatchStreakRef.current += 1;
-          if (
-            backgroundMismatchStreakRef.current >=
-            LOCATION_BG_CONSECUTIVE_REQUIRED
-          ) {
+          const streak = backgroundMismatchStreakRef.current;
+
+          if (streak >= LOCATION_BG_CONSECUTIVE_REQUIRED) {
             backgroundMismatchStreakRef.current = 0;
+            setPreWarningCategory("location_shift", null);
+            const changedZonesLabel = zoneEval.failedZones
+              .map((z) => z.toUpperCase())
+              .join(" & ");
             void recordLocationViolationRef.current?.({
-              detail: "Exam background changed significantly from initial setup",
+              detail: `Exam background changed significantly across ${changedZonesLabel || "multiple"} perimeter zones`,
             });
+          } else if (streak >= LOCATION_BG_WARNING_CONSECUTIVE_REQUIRED) {
+            setPreWarningCategory(
+              "location_shift",
+              "Background shift detected — please keep your camera in its original position"
+            );
           }
         } else {
           backgroundMismatchStreakRef.current = 0;
+          setPreWarningCategory("location_shift", null);
         }
       } catch {
         // Never crash exam on canvas/frame processing errors
@@ -2346,6 +2386,7 @@ export function useProctoring(options: UseProctoringOptions) {
         locationCanvasRef.current = null;
       }
       locationBaselineRef.current = null;
+      locationBaselineSamplesRef.current = [];
       locationCheckInFlightRef.current = false;
     };
     stopLocationWatchersRef.current = stopWatchers;
@@ -2355,7 +2396,7 @@ export function useProctoring(options: UseProctoringOptions) {
       stopWatchers();
       stopLocationWatchersRef.current = null;
     };
-  }, [enabled, hasAnyOverlayOpen, videoRef]);
+  }, [enabled, hasAnyOverlayOpen, setPreWarningCategory, videoRef]);
 
   // 5. Smart Fullscreen, Tab-Switch (2s Grace), and Window-Blur (3.5s Grace) Lockdown
   React.useEffect(() => {
