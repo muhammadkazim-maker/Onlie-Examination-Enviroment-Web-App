@@ -285,6 +285,606 @@ const SidebarMicMeter = React.memo(function SidebarMicMeter({
   );
 });
 
+const IdentityMatchPercentText = React.memo(function IdentityMatchPercentText({
+  subscribeIdentityMatch,
+}: {
+  subscribeIdentityMatch: (cb: (pct: number) => void) => () => void;
+}) {
+  const spanRef = React.useRef<HTMLSpanElement | null>(null);
+
+  React.useEffect(() => {
+    return subscribeIdentityMatch((pct) => {
+      if (spanRef.current) {
+        spanRef.current.textContent = `${pct}%`;
+      }
+    });
+  }, [subscribeIdentityMatch]);
+
+  return <span ref={spanRef}>100%</span>;
+});
+
+function computeRemainingSecFromStart(
+  startedAtMs: number,
+  durationMinutes: number,
+  backupRemainingSec: number | null
+): number {
+  const endMs = startedAtMs + durationMinutes * 60_000;
+  const serverLeft = Math.max(0, Math.floor((endMs - Date.now()) / 1000));
+  if (
+    typeof backupRemainingSec === "number" &&
+    backupRemainingSec > 0 &&
+    backupRemainingSec < serverLeft
+  ) {
+    return backupRemainingSec;
+  }
+  return serverLeft;
+}
+
+interface ExamTimerProps {
+  startedAtMs: number;
+  durationMinutes: number;
+  initialBackupRemainingSec: number | null;
+  paused: boolean;
+  variant: "mobile" | "desktop";
+  isPrimary?: boolean;
+  onTickRemainingSec?: (left: number) => void;
+  onFiveSecondPersist?: (left: number) => void;
+  onExpire?: () => void;
+}
+
+/**
+ * Fully isolated countdown timer (`React.memo`).
+ * Owns its own 1-second state so ticking never re-renders the exam page,
+ * question card, option buttons, or webcam elements.
+ */
+const ExamTimer = React.memo(function ExamTimer({
+  startedAtMs,
+  durationMinutes,
+  initialBackupRemainingSec,
+  paused,
+  variant,
+  isPrimary = false,
+  onTickRemainingSec,
+  onFiveSecondPersist,
+  onExpire,
+}: ExamTimerProps) {
+  const [remainingSeconds, setRemainingSeconds] = React.useState<number>(() =>
+    computeRemainingSecFromStart(
+      startedAtMs,
+      durationMinutes,
+      initialBackupRemainingSec
+    )
+  );
+
+  const onTickRef = React.useRef(onTickRemainingSec);
+  const onPersistRef = React.useRef(onFiveSecondPersist);
+  const onExpireRef = React.useRef(onExpire);
+
+  React.useEffect(() => {
+    onTickRef.current = onTickRemainingSec;
+  }, [onTickRemainingSec]);
+  React.useEffect(() => {
+    onPersistRef.current = onFiveSecondPersist;
+  }, [onFiveSecondPersist]);
+  React.useEffect(() => {
+    onExpireRef.current = onExpire;
+  }, [onExpire]);
+
+  React.useEffect(() => {
+    if (paused) return;
+    const initialLeft = computeRemainingSecFromStart(
+      startedAtMs,
+      durationMinutes,
+      initialBackupRemainingSec
+    );
+    const targetEndMs = Date.now() + initialLeft * 1000;
+    let tickCount = 0;
+
+    if (isPrimary) {
+      onTickRef.current?.(initialLeft);
+    }
+
+    const interval = window.setInterval(() => {
+      const left = Math.max(0, Math.floor((targetEndMs - Date.now()) / 1000));
+      setRemainingSeconds(left);
+      tickCount += 1;
+
+      if (isPrimary) {
+        onTickRef.current?.(left);
+        if (tickCount % 5 === 0 || left === 0) {
+          onPersistRef.current?.(left);
+        }
+        if (left === 0) {
+          window.clearInterval(interval);
+          onExpireRef.current?.();
+        }
+      } else if (left === 0) {
+        window.clearInterval(interval);
+      }
+    }, 1000);
+
+    return () => window.clearInterval(interval);
+  }, [
+    durationMinutes,
+    initialBackupRemainingSec,
+    isPrimary,
+    paused,
+    startedAtMs,
+  ]);
+
+  const urgent = remainingSeconds <= 120;
+  if (variant === "mobile") {
+    return (
+      <div
+        className={`flex items-center gap-1 rounded-xl px-2.5 py-1.5 font-mono text-xs font-bold ${
+          urgent
+            ? "bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300"
+            : "bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100"
+        }`}
+      >
+        <Clock className="h-3.5 w-3.5" />
+        {formatDuration(remainingSeconds)}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`hidden md:flex items-center gap-1.5 rounded-xl px-3 py-1.5 font-mono text-sm font-bold ${
+        urgent
+          ? "bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300"
+          : "bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100"
+      }`}
+    >
+      <Clock className="h-3.5 w-3.5" />
+      {formatDuration(remainingSeconds)}
+    </div>
+  );
+});
+
+const ExamVideoPreview = React.memo(function ExamVideoPreview({
+  videoRef,
+  gazeOk,
+}: {
+  videoRef: React.RefObject<HTMLVideoElement | null>;
+  gazeOk: boolean;
+}) {
+  return (
+    <div className="relative h-10 w-13 shrink-0 overflow-hidden rounded-lg border border-slate-300 bg-slate-950 sm:h-11 sm:w-14 dark:border-slate-700">
+      <video
+        ref={videoRef}
+        autoPlay
+        playsInline
+        muted
+        className="h-full w-full -scale-x-100 object-cover"
+      />
+      <span
+        className={`absolute right-1 top-1 h-2 w-2 rounded-full ${
+          gazeOk ? "bg-emerald-400" : "bg-red-500 animate-ping"
+        }`}
+      />
+    </div>
+  );
+});
+
+const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
+  visionStatus,
+  activeFaceStrikes,
+  micStatus,
+  speechSupported,
+  speechGuardStatus,
+  hasSpokenAlert,
+  activeAudioStrikes,
+  deviceDetectorStatus,
+  activeDeviceStrikes,
+  locationStatus,
+  hasLocationAlert,
+  activeLocationStrikes,
+  identityGuardStatus,
+  liveFaceCount,
+  activeIdentityStrikes,
+  effectiveMaxStrikes,
+  subscribeMicLevel,
+  subscribeIdentityMatch,
+  startedAtMs,
+  durationMinutes,
+  initialBackupRemainingSec,
+  timerPaused,
+  onTickRemainingSec,
+  onFiveSecondPersist,
+  onTimerExpire,
+}: {
+  visionStatus: "loading" | "active" | "error";
+  activeFaceStrikes: number;
+  micStatus: string;
+  speechSupported: boolean;
+  speechGuardStatus: string;
+  hasSpokenAlert: boolean;
+  activeAudioStrikes: number;
+  deviceDetectorStatus: "loading" | "active" | "error";
+  activeDeviceStrikes: number;
+  locationStatus: "calibrating" | "locked";
+  hasLocationAlert: boolean;
+  activeLocationStrikes: number;
+  identityGuardStatus: "verified" | "multiple_people" | "mismatch" | "unverified";
+  liveFaceCount: number;
+  activeIdentityStrikes: number;
+  effectiveMaxStrikes: number;
+  subscribeMicLevel: (cb: (level: number) => void) => () => void;
+  subscribeIdentityMatch: (cb: (pct: number) => void) => () => void;
+  startedAtMs: number;
+  durationMinutes: number;
+  initialBackupRemainingSec: number | null;
+  timerPaused: boolean;
+  onTickRemainingSec: (left: number) => void;
+  onFiveSecondPersist: (left: number) => void;
+  onTimerExpire: () => void;
+}) {
+  return (
+    <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 md:flex-wrap md:justify-end md:overflow-visible md:pb-0">
+      <Badge
+        variant={
+          visionStatus === "error"
+            ? "destructive"
+            : visionStatus === "loading"
+              ? "secondary"
+              : activeFaceStrikes >= effectiveMaxStrikes - 1
+                ? "destructive"
+                : activeFaceStrikes > 0
+                  ? "warning"
+                  : "success"
+        }
+        className="shrink-0 gap-1.5 whitespace-nowrap"
+      >
+        {visionStatus === "active" && (
+          <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+        )}
+        {visionStatus === "loading" && (
+          <Loader2 className="h-3 w-3 animate-spin" />
+        )}
+        {visionStatus === "error" ? (
+          <span>AI Proctoring Error</span>
+        ) : visionStatus === "loading" ? (
+          <span>
+            AI Loading... | Face: {activeFaceStrikes}/{effectiveMaxStrikes}
+          </span>
+        ) : (
+          <span>
+            <span className="hidden lg:inline">AI Proctoring Active | </span>
+            Face: {activeFaceStrikes}/{effectiveMaxStrikes}
+          </span>
+        )}
+      </Badge>
+
+      <Badge
+        variant={
+          micStatus !== "active" || hasSpokenAlert
+            ? "destructive"
+            : activeAudioStrikes >= effectiveMaxStrikes - 1
+              ? "destructive"
+              : activeAudioStrikes > 0 || speechGuardStatus === "error"
+                ? "warning"
+                : "success"
+        }
+        className="shrink-0 gap-1.5 whitespace-nowrap"
+      >
+        <HeaderMicStatusDot
+          subscribeMicLevel={subscribeMicLevel}
+          active={micStatus === "active"}
+        />
+        {micStatus !== "active" ? (
+          <span>Mic {micStatus}</span>
+        ) : (
+          <span className="inline-flex items-center gap-1.5">
+            <span className="hidden sm:inline">
+              {!speechSupported || speechGuardStatus === "unsupported"
+                ? "Audio Guard: Unsupported |"
+                : speechGuardStatus === "error"
+                  ? "Audio Guard: Mic Blocked |"
+                  : speechGuardStatus === "starting"
+                    ? "Audio Guard: Starting... |"
+                    : speechGuardStatus === "paused"
+                      ? "Audio Guard: Active |"
+                      : "Audio Guard: Listening |"}
+            </span>
+            Audio: {activeAudioStrikes}/{effectiveMaxStrikes}
+            <HeaderMicLevelBar subscribeMicLevel={subscribeMicLevel} />
+          </span>
+        )}
+      </Badge>
+
+      <Badge
+        variant={
+          deviceDetectorStatus === "error"
+            ? "destructive"
+            : deviceDetectorStatus === "loading"
+              ? "secondary"
+              : activeDeviceStrikes >= effectiveMaxStrikes - 1
+                ? "destructive"
+                : activeDeviceStrikes > 0
+                  ? "warning"
+                  : "success"
+        }
+        className="shrink-0 gap-1.5 whitespace-nowrap"
+      >
+        {deviceDetectorStatus === "loading" ? (
+          <Loader2 className="h-3 w-3 animate-spin" />
+        ) : (
+          <Smartphone className="h-3 w-3" />
+        )}
+        <span>
+          Device: {activeDeviceStrikes}/{effectiveMaxStrikes}
+        </span>
+      </Badge>
+
+      <Badge
+        variant={
+          hasLocationAlert
+            ? "destructive"
+            : activeLocationStrikes >= effectiveMaxStrikes - 1
+              ? "destructive"
+              : activeLocationStrikes > 0
+                ? "warning"
+                : "success"
+        }
+        className="shrink-0 gap-1.5 whitespace-nowrap"
+      >
+        {locationStatus === "calibrating" ? (
+          <Loader2 className="h-3 w-3 animate-spin" />
+        ) : (
+          <MapPin className="h-3 w-3" />
+        )}
+        <span>
+          <span className="hidden sm:inline">
+            {locationStatus === "calibrating"
+              ? "Location Guard: Calibrating... | "
+              : "Location Guard: Active | "}
+          </span>
+          Location: {activeLocationStrikes}/{effectiveMaxStrikes}
+        </span>
+      </Badge>
+
+      <Badge
+        variant={
+          identityGuardStatus === "multiple_people" ||
+          identityGuardStatus === "mismatch" ||
+          activeIdentityStrikes >= effectiveMaxStrikes - 1
+            ? "destructive"
+            : activeIdentityStrikes > 0
+              ? "warning"
+              : "success"
+        }
+        className="shrink-0 gap-1.5 whitespace-nowrap"
+      >
+        {identityGuardStatus === "multiple_people" ? (
+          <Users className="h-3 w-3" />
+        ) : (
+          <UserCheck className="h-3 w-3" />
+        )}
+        <span>
+          Faces: {liveFaceCount} |{" "}
+          {identityGuardStatus === "multiple_people" ? (
+            "MULTIPLE PEOPLE!"
+          ) : identityGuardStatus === "mismatch" ? (
+            <>
+              Identity: Mismatch (
+              <IdentityMatchPercentText
+                subscribeIdentityMatch={subscribeIdentityMatch}
+              />
+              )
+            </>
+          ) : (
+            <>
+              Identity: Verified (
+              <IdentityMatchPercentText
+                subscribeIdentityMatch={subscribeIdentityMatch}
+              />
+              )
+            </>
+          )}{" "}
+          | Strikes: {activeIdentityStrikes}/{effectiveMaxStrikes}
+        </span>
+      </Badge>
+
+      <ExamTimer
+        startedAtMs={startedAtMs}
+        durationMinutes={durationMinutes}
+        initialBackupRemainingSec={initialBackupRemainingSec}
+        paused={timerPaused}
+        variant="desktop"
+        isPrimary
+        onTickRemainingSec={onTickRemainingSec}
+        onFiveSecondPersist={onFiveSecondPersist}
+        onExpire={onTimerExpire}
+      />
+    </div>
+  );
+});
+
+const ProctoringTelemetrySidebar = React.memo(
+  function ProctoringTelemetrySidebar({
+    livekitStatus,
+    gazeStatus,
+    gazeReason,
+    identityGuardStatus,
+    liveFaceCount,
+    activeIdentityStrikes,
+    effectiveMaxStrikes,
+    subscribeMicLevel,
+    subscribeIdentityMatch,
+    fallbackNotices,
+  }: {
+    livekitStatus: string;
+    gazeStatus: string;
+    gazeReason: string;
+    identityGuardStatus: "verified" | "multiple_people" | "mismatch" | "unverified";
+    liveFaceCount: number;
+    activeIdentityStrikes: number;
+    effectiveMaxStrikes: number;
+    subscribeMicLevel: (cb: (level: number) => void) => () => void;
+    subscribeIdentityMatch: (cb: (pct: number) => void) => () => void;
+    fallbackNotices: string[];
+  }) {
+    return (
+      <Card>
+        <CardHeader className="pb-3">
+          <CardTitle className="flex items-center justify-between text-sm">
+            <span className="flex items-center gap-2">
+              <ShieldCheck className="h-4 w-4 text-emerald-500" />
+              Live AI Proctoring Telemetry
+            </span>
+            <Badge
+              variant={livekitStatus === "connected" ? "success" : "secondary"}
+              className="text-[10px]"
+            >
+              <Radio className="h-3 w-3" />
+              {livekitStatus === "connected" ? "LiveKit" : "Local AI"}
+            </Badge>
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3 text-xs">
+          <div className="flex items-center justify-between rounded-xl bg-slate-50 p-2.5 dark:bg-slate-950">
+            <span className="flex items-center gap-1.5 text-slate-500">
+              <Eye className="h-3.5 w-3.5 text-indigo-500" />
+              Head &amp; Gaze
+            </span>
+            <span
+              className={`font-semibold ${
+                gazeStatus === "ok"
+                  ? "text-emerald-600 dark:text-emerald-400"
+                  : "text-amber-600 dark:text-amber-400"
+              }`}
+            >
+              {gazeReason}
+            </span>
+          </div>
+
+          <div
+            className={`space-y-1.5 rounded-xl border p-2.5 ${
+              identityGuardStatus === "multiple_people" ||
+              identityGuardStatus === "mismatch"
+                ? "border-red-300 bg-red-50/90 text-red-900 dark:border-red-900/70 dark:bg-red-950/50 dark:text-red-200"
+                : "border-emerald-200 bg-emerald-50/70 text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200"
+            }`}
+          >
+            <div className="flex items-center justify-between text-[11px] font-semibold">
+              <span className="flex items-center gap-1.5">
+                {identityGuardStatus === "multiple_people" ? (
+                  <Users className="h-3.5 w-3.5 text-red-500" />
+                ) : (
+                  <UserCheck className="h-3.5 w-3.5 text-emerald-500" />
+                )}
+                Identity &amp; Crowd Guard
+              </span>
+            </div>
+            <p className="font-mono text-[11px] font-bold">
+              Faces: {liveFaceCount} |{" "}
+              {identityGuardStatus === "multiple_people" ? (
+                "MULTIPLE PEOPLE!"
+              ) : identityGuardStatus === "mismatch" ? (
+                <>
+                  ID: MISMATCH (
+                  <IdentityMatchPercentText
+                    subscribeIdentityMatch={subscribeIdentityMatch}
+                  />
+                  )
+                </>
+              ) : (
+                <>
+                  ID: Verified (
+                  <IdentityMatchPercentText
+                    subscribeIdentityMatch={subscribeIdentityMatch}
+                  />
+                  )
+                </>
+              )}{" "}
+              | Strikes: {activeIdentityStrikes}/{effectiveMaxStrikes}
+            </p>
+          </div>
+
+          <SidebarMicMeter subscribeMicLevel={subscribeMicLevel} />
+
+          {(livekitStatus === "error" || livekitStatus === "unavailable") && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-[11px] text-slate-600 dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-300">
+              WebRTC video stream unavailable — local AI proctoring &amp;
+              violation snapshots remain fully active.
+            </div>
+          )}
+
+          {fallbackNotices.length > 0 && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-300">
+              {fallbackNotices.join(" • ")}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    );
+  }
+);
+
+const QuestionNavControls = React.memo(function QuestionNavControls({
+  currentIndex,
+  totalQuestions,
+  answeredCount,
+  submitting,
+  onPrev,
+  onNext,
+  onRequestSubmit,
+}: {
+  currentIndex: number;
+  totalQuestions: number;
+  answeredCount: number;
+  submitting: boolean;
+  onPrev: () => void;
+  onNext: () => void;
+  onRequestSubmit: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-3 sm:p-4 dark:border-slate-800 dark:bg-slate-900">
+      <Button
+        type="button"
+        variant="outline"
+        className="min-h-[44px] transition-colors duration-150"
+        disabled={currentIndex === 0}
+        onClick={onPrev}
+      >
+        <ChevronLeft className="h-4 w-4" />
+        Previous
+      </Button>
+
+      <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+        {answeredCount} / {totalQuestions} answered
+      </div>
+
+      {currentIndex < totalQuestions - 1 ? (
+        <Button
+          type="button"
+          className="min-h-[44px] transition-colors duration-150"
+          onClick={onNext}
+        >
+          Next
+          <ChevronRight className="h-4 w-4" />
+        </Button>
+      ) : (
+        <Button
+          type="button"
+          variant="success"
+          className="min-h-[44px] transition-colors duration-150"
+          disabled={submitting}
+          onClick={onRequestSubmit}
+        >
+          {submitting ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : (
+            <Send className="h-4 w-4" />
+          )}
+          Submit Exam
+        </Button>
+      )}
+    </div>
+  );
+});
+
 interface QuestionCardPanelProps {
   question: ExamQuestion;
   questionIndex: number;
@@ -587,14 +1187,40 @@ export function SecureExamRoom({
     markedForReviewRef.current = markedForReview;
   }, [markedForReview]);
 
-  const persistLocalSnapshot = React.useCallback(
+  const pendingBackupPayloadRef = React.useRef<LocalExamBackup | null>(null);
+  const pendingBackupHandleRef = React.useRef<{
+    type: "idle" | "timeout";
+    id: number;
+  } | null>(null);
+
+  const flushLocalSnapshotNow = React.useCallback(() => {
+    if (pendingBackupHandleRef.current !== null && typeof window !== "undefined") {
+      const handle = pendingBackupHandleRef.current;
+      pendingBackupHandleRef.current = null;
+      if (
+        handle.type === "idle" &&
+        typeof window.cancelIdleCallback === "function"
+      ) {
+        window.cancelIdleCallback(handle.id);
+      } else {
+        window.clearTimeout(handle.id);
+      }
+    }
+    if (pendingBackupPayloadRef.current) {
+      const payload = pendingBackupPayloadRef.current;
+      pendingBackupPayloadRef.current = null;
+      writeLocalBackup(backupKey, payload);
+    }
+  }, [backupKey]);
+
+  const scheduleLocalSnapshot = React.useCallback(
     (
       nextAnswers: Record<string, number>,
       nextIdx: number,
       nextMarked: string[],
       secLeft: number
     ) => {
-      writeLocalBackup(backupKey, {
+      pendingBackupPayloadRef.current = {
         answers: nextAnswers,
         currentIndex: nextIdx,
         markedForReview: nextMarked,
@@ -606,7 +1232,31 @@ export function SecureExamRoom({
         locationStrikes: strikesRef.current.locationStrikes,
         identityStrikes: strikesRef.current.identityStrikes,
         updatedAt: Date.now(),
-      });
+      };
+
+      if (
+        typeof window === "undefined" ||
+        pendingBackupHandleRef.current !== null
+      ) {
+        return;
+      }
+
+      const runWrite = () => {
+        pendingBackupHandleRef.current = null;
+        if (pendingBackupPayloadRef.current) {
+          const toSave = pendingBackupPayloadRef.current;
+          pendingBackupPayloadRef.current = null;
+          writeLocalBackup(backupKey, toSave);
+        }
+      };
+
+      if (typeof window.requestIdleCallback === "function") {
+        const id = window.requestIdleCallback(runWrite, { timeout: 250 });
+        pendingBackupHandleRef.current = { type: "idle", id };
+      } else {
+        const id = window.setTimeout(runWrite, 0);
+        pendingBackupHandleRef.current = { type: "timeout", id };
+      }
     },
     [backupKey]
   );
@@ -687,6 +1337,7 @@ export function SecureExamRoom({
 
   // Stop media tracks, AudioContext, proctoring loops, and exit fullscreen
   const cleanupHardware = React.useCallback(() => {
+    flushLocalSnapshotNow();
     if (debouncedSyncTimerRef.current !== null) {
       window.clearTimeout(debouncedSyncTimerRef.current);
       debouncedSyncTimerRef.current = null;
@@ -705,9 +1356,9 @@ export function SecureExamRoom({
     if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
     }
-  }, [audioContext, stream]);
+  }, [audioContext, flushLocalSnapshotNow, stream]);
 
-  // Ensure hardware turns off immediately on real page unload / StrictMode-safe unmount
+  // Ensure hardware turns off & pending answers flush on real page unload / StrictMode-safe unmount
   const hardwareUnmountTimerRef = React.useRef<number | null>(null);
   React.useEffect(() => {
     if (hardwareUnmountTimerRef.current !== null) {
@@ -715,17 +1366,20 @@ export function SecureExamRoom({
       hardwareUnmountTimerRef.current = null;
     }
 
+    const onBeforeUnload = () => flushLocalSnapshotNow();
     const onPageHide = () => cleanupHardware();
+    window.addEventListener("beforeunload", onBeforeUnload);
     window.addEventListener("pagehide", onPageHide);
 
     return () => {
+      window.removeEventListener("beforeunload", onBeforeUnload);
       window.removeEventListener("pagehide", onPageHide);
       hardwareUnmountTimerRef.current = window.setTimeout(() => {
         hardwareUnmountTimerRef.current = null;
         cleanupHardware();
       }, 80);
     };
-  }, [cleanupHardware]);
+  }, [cleanupHardware, flushLocalSnapshotNow]);
 
   const flushPendingOfflineOperations = React.useCallback(async () => {
     if (retryingQueue) return;
@@ -1040,72 +1694,41 @@ export function SecureExamRoom({
     student.uid,
   ]);
 
-  // Countdown Timer + continuous localStorage time backup
+  // Isolated Timer Configuration (remainingSeconds is NEVER stored in SecureExamRoom state)
   const [fallbackStartMs] = React.useState(() => Date.now());
   const startedAtMs = React.useMemo(() => {
     const parsed = toEpochMs(attempt.startedAt);
     return parsed > 0 ? parsed : fallbackStartMs;
   }, [attempt.startedAt, fallbackStartMs]);
 
-  const [remainingSec, setRemainingSec] = React.useState<number>(() => {
-    const endMs = startedAtMs + exam.durationMinutes * 60_000;
-    const serverLeft = Math.max(0, Math.floor((endMs - Date.now()) / 1000));
-    if (
-      initialLocalBackup &&
-      initialLocalBackup.remainingSec > 0 &&
-      initialLocalBackup.remainingSec < serverLeft
-    ) {
-      return initialLocalBackup.remainingSec;
-    }
-    return serverLeft;
-  });
+  const initialBackupRemainingSec =
+    initialLocalBackup && initialLocalBackup.remainingSec > 0
+      ? initialLocalBackup.remainingSec
+      : null;
 
-  React.useEffect(() => {
-    if (finalResult || pendingSync) return;
-    const endMs = startedAtMs + exam.durationMinutes * 60_000;
-    const initialLeft = Math.max(0, Math.floor((endMs - Date.now()) / 1000));
-    remainingSecRef.current =
-      initialLocalBackup &&
-      initialLocalBackup.remainingSec > 0 &&
-      initialLocalBackup.remainingSec < initialLeft
-        ? initialLocalBackup.remainingSec
-        : initialLeft;
+  const handleTimerTickRemainingSec = React.useCallback((left: number) => {
+    remainingSecRef.current = left;
+  }, []);
 
-    const interval = window.setInterval(() => {
-      const left = Math.max(0, Math.floor((endMs - Date.now()) / 1000));
+  const handleTimerFiveSecondPersist = React.useCallback(
+    (left: number) => {
       remainingSecRef.current = left;
-      setRemainingSec(left);
-      writeLocalBackup(backupKey, {
-        answers: answersRef.current,
-        currentIndex: currentIndexRef.current,
-        markedForReview: markedForReviewRef.current,
-        remainingSec: left,
-        strikes: strikesRef.current.strikes,
-        faceStrikes: strikesRef.current.faceStrikes,
-        audioStrikes: strikesRef.current.audioStrikes,
-        deviceStrikes: strikesRef.current.deviceStrikes,
-        locationStrikes: strikesRef.current.locationStrikes,
-        identityStrikes: strikesRef.current.identityStrikes,
-        updatedAt: Date.now(),
-      });
-      if (left === 0) {
-        window.clearInterval(interval);
-        void handleFinishExam(
-          "submitted",
-          "Exam duration expired (auto-submitted)."
-        );
-      }
-    }, 1000);
-    return () => window.clearInterval(interval);
-  }, [
-    backupKey,
-    exam.durationMinutes,
-    finalResult,
-    handleFinishExam,
-    initialLocalBackup,
-    pendingSync,
-    startedAtMs,
-  ]);
+      scheduleLocalSnapshot(
+        answersRef.current,
+        currentIndexRef.current,
+        markedForReviewRef.current,
+        left
+      );
+    },
+    [scheduleLocalSnapshot]
+  );
+
+  const handleTimerExpire = React.useCallback(() => {
+    void handleFinishExam(
+      "submitted",
+      "Exam duration expired (auto-submitted)."
+    );
+  }, [handleFinishExam]);
 
   // Debounced / Batched Progress Sync (every 12s after edits)
   const flushProgressToDb = React.useCallback(async () => {
@@ -1268,7 +1891,7 @@ export function SecureExamRoom({
       identityStrikes: identity,
     };
     if (!finalResult && !pendingSync) {
-      persistLocalSnapshot(
+      scheduleLocalSnapshot(
         answersRef.current,
         currentIndexRef.current,
         markedForReviewRef.current,
@@ -1285,12 +1908,12 @@ export function SecureExamRoom({
     attempt.strikes,
     finalResult,
     pendingSync,
-    persistLocalSnapshot,
     proctoring.audioStrikes,
     proctoring.deviceStrikes,
     proctoring.faceStrikes,
     proctoring.identityStrikes,
     proctoring.locationStrikes,
+    scheduleLocalSnapshot,
   ]);
 
   React.useEffect(() => {
@@ -1312,7 +1935,7 @@ export function SecureExamRoom({
       setAnswers((prev) => {
         const nextAnswers = { ...prev, [questionId]: originalOptionIndex };
         answersRef.current = nextAnswers;
-        persistLocalSnapshot(
+        scheduleLocalSnapshot(
           nextAnswers,
           currentIndexRef.current,
           markedForReviewRef.current,
@@ -1322,7 +1945,7 @@ export function SecureExamRoom({
         return nextAnswers;
       });
     },
-    [persistLocalSnapshot, scheduleDebouncedSync]
+    [scheduleDebouncedSync, scheduleLocalSnapshot]
   );
 
   const handleToggleMarkReview = React.useCallback(
@@ -1332,7 +1955,7 @@ export function SecureExamRoom({
           ? prev.filter((id) => id !== questionId)
           : [...prev, questionId];
         markedForReviewRef.current = nextMarked;
-        persistLocalSnapshot(
+        scheduleLocalSnapshot(
           answersRef.current,
           currentIndexRef.current,
           nextMarked,
@@ -1342,7 +1965,7 @@ export function SecureExamRoom({
         return nextMarked;
       });
     },
-    [persistLocalSnapshot, scheduleDebouncedSync]
+    [scheduleDebouncedSync, scheduleLocalSnapshot]
   );
 
   const goToQuestion = React.useCallback(
@@ -1351,7 +1974,7 @@ export function SecureExamRoom({
       setCurrentIndex(clamped);
       currentIndexRef.current = clamped;
       setMobilePaletteOpen(false);
-      persistLocalSnapshot(
+      scheduleLocalSnapshot(
         answersRef.current,
         clamped,
         markedForReviewRef.current,
@@ -1359,13 +1982,30 @@ export function SecureExamRoom({
       );
       scheduleDebouncedSync();
     },
-    [orderedQuestions.length, persistLocalSnapshot, scheduleDebouncedSync]
+    [orderedQuestions.length, scheduleDebouncedSync, scheduleLocalSnapshot]
   );
+
+  const handlePrevQuestion = React.useCallback(() => {
+    goToQuestion(currentIndexRef.current - 1);
+  }, [goToQuestion]);
+
+  const handleNextQuestion = React.useCallback(() => {
+    goToQuestion(currentIndexRef.current + 1);
+  }, [goToQuestion]);
 
   const handleRequestSubmit = React.useCallback(() => {
     setMobilePaletteOpen(false);
     setConfirmSubmitOpen(true);
   }, []);
+
+  const optionOrdersByQuestionId = React.useMemo(() => {
+    const map: Record<string, number[]> = {};
+    for (const q of orderedQuestions) {
+      map[q.id] =
+        attempt.optionOrders?.[q.id] ?? q.options.map((_, i) => i);
+    }
+    return map;
+  }, [attempt.optionOrders, orderedQuestions]);
 
   if (pendingSync && !finalResult) {
     return (
@@ -1633,9 +2273,7 @@ export function SecureExamRoom({
     proctoring.identityStrikes
   );
   const optionOrderForCurrent =
-    (currentQuestion && attempt.optionOrders?.[currentQuestion.id]) ||
-    currentQuestion?.options.map((_, i) => i) ||
-    [];
+    (currentQuestion && optionOrdersByQuestionId[currentQuestion.id]) || [];
 
   return (
     <div className="exam-lockdown-surface min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950">
@@ -1943,22 +2581,10 @@ export function SecureExamRoom({
         <div className="mx-auto flex max-w-7xl flex-col gap-2 px-3 py-2 sm:px-6 sm:py-2.5 md:flex-row md:items-center md:justify-between">
           <div className="flex items-center justify-between gap-2 min-w-0">
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="relative h-10 w-13 shrink-0 overflow-hidden rounded-lg border border-slate-300 bg-slate-950 sm:h-11 sm:w-14 dark:border-slate-700">
-                <video
-                  ref={videoRef}
-                  autoPlay
-                  playsInline
-                  muted
-                  className="h-full w-full -scale-x-100 object-cover"
-                />
-                <span
-                  className={`absolute right-1 top-1 h-2 w-2 rounded-full ${
-                    proctoring.gazeTelemetry.status === "ok"
-                      ? "bg-emerald-400"
-                      : "bg-red-500 animate-ping"
-                  }`}
-                />
-              </div>
+              <ExamVideoPreview
+                videoRef={videoRef}
+                gazeOk={proctoring.gazeTelemetry.status === "ok"}
+              />
               <div className="min-w-0">
                 <p className="truncate text-xs font-bold text-slate-900 dark:text-white sm:text-sm">
                   {exam.title}
@@ -1982,16 +2608,13 @@ export function SecureExamRoom({
 
             {/* Timer + Palette toggle stay pinned & accessible right on mobile top row */}
             <div className="flex items-center gap-1.5 md:hidden">
-              <div
-                className={`flex items-center gap-1 rounded-xl px-2.5 py-1.5 font-mono text-xs font-bold ${
-                  remainingSec <= 120
-                    ? "bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300"
-                    : "bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100"
-                }`}
-              >
-                <Clock className="h-3.5 w-3.5" />
-                {formatDuration(remainingSec)}
-              </div>
+              <ExamTimer
+                startedAtMs={startedAtMs}
+                durationMinutes={exam.durationMinutes}
+                initialBackupRemainingSec={initialBackupRemainingSec}
+                paused={Boolean(finalResult || pendingSync)}
+                variant="mobile"
+              />
               <Button
                 type="button"
                 size="icon"
@@ -2005,174 +2628,33 @@ export function SecureExamRoom({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 md:flex-wrap md:justify-end md:overflow-visible md:pb-0">
-            <Badge
-              variant={
-                proctoring.visionStatus === "error"
-                  ? "destructive"
-                  : proctoring.visionStatus === "loading"
-                    ? "secondary"
-                    : activeFaceStrikes >= effectiveMaxStrikes - 1
-                      ? "destructive"
-                      : activeFaceStrikes > 0
-                        ? "warning"
-                        : "success"
-              }
-              className="shrink-0 gap-1.5 whitespace-nowrap"
-            >
-              {proctoring.visionStatus === "active" && (
-                <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-              )}
-              {proctoring.visionStatus === "loading" && (
-                <Loader2 className="h-3 w-3 animate-spin" />
-              )}
-              {proctoring.visionStatus === "error" ? (
-                <span>AI Proctoring Error</span>
-              ) : proctoring.visionStatus === "loading" ? (
-                <span>
-                  AI Loading... | Face: {activeFaceStrikes}/{effectiveMaxStrikes}
-                </span>
-              ) : (
-                <span>
-                  <span className="hidden lg:inline">
-                    AI Proctoring Active |{" "}
-                  </span>
-                  Face: {activeFaceStrikes}/{effectiveMaxStrikes}
-                </span>
-              )}
-            </Badge>
-
-            <Badge
-              variant={
-                proctoring.micStatus !== "active" || proctoring.spokenAlert
-                  ? "destructive"
-                  : activeAudioStrikes >= effectiveMaxStrikes - 1
-                    ? "destructive"
-                    : activeAudioStrikes > 0 ||
-                        proctoring.speechGuardStatus === "error"
-                      ? "warning"
-                      : "success"
-              }
-              className="shrink-0 gap-1.5 whitespace-nowrap"
-            >
-              <HeaderMicStatusDot
-                subscribeMicLevel={proctoring.subscribeMicLevel}
-                active={proctoring.micStatus === "active"}
-              />
-              {proctoring.micStatus !== "active" ? (
-                <span>Mic {proctoring.micStatus}</span>
-              ) : (
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="hidden sm:inline">
-                    {!proctoring.speechSupported ||
-                    proctoring.speechGuardStatus === "unsupported"
-                      ? "Audio Guard: Unsupported |"
-                      : proctoring.speechGuardStatus === "error"
-                        ? "Audio Guard: Mic Blocked |"
-                        : proctoring.speechGuardStatus === "starting"
-                          ? "Audio Guard: Starting... |"
-                          : proctoring.speechGuardStatus === "paused"
-                            ? "Audio Guard: Active |"
-                            : "Audio Guard: Listening |"}
-                  </span>
-                  Audio: {activeAudioStrikes}/{effectiveMaxStrikes}
-                  <HeaderMicLevelBar
-                    subscribeMicLevel={proctoring.subscribeMicLevel}
-                  />
-                </span>
-              )}
-            </Badge>
-
-            <Badge
-              variant={
-                proctoring.deviceDetectorStatus === "error"
-                  ? "destructive"
-                  : proctoring.deviceDetectorStatus === "loading"
-                    ? "secondary"
-                    : activeDeviceStrikes >= effectiveMaxStrikes - 1
-                      ? "destructive"
-                      : activeDeviceStrikes > 0
-                        ? "warning"
-                        : "success"
-              }
-              className="shrink-0 gap-1.5 whitespace-nowrap"
-            >
-              {proctoring.deviceDetectorStatus === "loading" ? (
-                <Loader2 className="h-3 w-3 animate-spin" />
-              ) : (
-                <Smartphone className="h-3 w-3" />
-              )}
-              <span>
-                Device: {activeDeviceStrikes}/{effectiveMaxStrikes}
-              </span>
-            </Badge>
-
-            <Badge
-              variant={
-                proctoring.locationAlert
-                  ? "destructive"
-                  : activeLocationStrikes >= effectiveMaxStrikes - 1
-                    ? "destructive"
-                    : activeLocationStrikes > 0
-                      ? "warning"
-                      : "success"
-              }
-              className="shrink-0 gap-1.5 whitespace-nowrap"
-            >
-              {proctoring.locationStatus === "calibrating" ? (
-                <Loader2 className="h-3 w-3 animate-spin" />
-              ) : (
-                <MapPin className="h-3 w-3" />
-              )}
-              <span>
-                <span className="hidden sm:inline">
-                  {proctoring.locationStatus === "calibrating"
-                    ? "Location Guard: Calibrating... | "
-                    : "Location Guard: Active | "}
-                </span>
-                Location: {activeLocationStrikes}/{effectiveMaxStrikes}
-              </span>
-            </Badge>
-
-            <Badge
-              variant={
-                proctoring.identityGuardStatus === "multiple_people" ||
-                proctoring.identityGuardStatus === "mismatch" ||
-                activeIdentityStrikes >= effectiveMaxStrikes - 1
-                  ? "destructive"
-                  : activeIdentityStrikes > 0
-                    ? "warning"
-                    : "success"
-              }
-              className="shrink-0 gap-1.5 whitespace-nowrap"
-            >
-              {proctoring.identityGuardStatus === "multiple_people" ? (
-                <Users className="h-3 w-3" />
-              ) : (
-                <UserCheck className="h-3 w-3" />
-              )}
-              <span>
-                Faces: {proctoring.liveFaceCount} |{" "}
-                {proctoring.identityGuardStatus === "multiple_people"
-                  ? "MULTIPLE PEOPLE!"
-                  : proctoring.identityGuardStatus === "mismatch"
-                    ? `Identity: Mismatch (${proctoring.liveIdentityMatchPercent}%)`
-                    : `Identity: Verified (${proctoring.liveIdentityMatchPercent}%)`}{" "}
-                | Strikes: {activeIdentityStrikes}/{effectiveMaxStrikes}
-              </span>
-            </Badge>
-
-            <div
-              className={`hidden md:flex items-center gap-1.5 rounded-xl px-3 py-1.5 font-mono text-sm font-bold ${
-                remainingSec <= 120
-                  ? "bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300"
-                  : "bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100"
-              }`}
-            >
-              <Clock className="h-3.5 w-3.5" />
-              {formatDuration(remainingSec)}
-            </div>
-          </div>
+          <ProctoringStatusBar
+            visionStatus={proctoring.visionStatus}
+            activeFaceStrikes={activeFaceStrikes}
+            micStatus={proctoring.micStatus}
+            speechSupported={proctoring.speechSupported}
+            speechGuardStatus={proctoring.speechGuardStatus}
+            hasSpokenAlert={Boolean(proctoring.spokenAlert)}
+            activeAudioStrikes={activeAudioStrikes}
+            deviceDetectorStatus={proctoring.deviceDetectorStatus}
+            activeDeviceStrikes={activeDeviceStrikes}
+            locationStatus={proctoring.locationStatus}
+            hasLocationAlert={Boolean(proctoring.locationAlert)}
+            activeLocationStrikes={activeLocationStrikes}
+            identityGuardStatus={proctoring.identityGuardStatus}
+            liveFaceCount={proctoring.liveFaceCount}
+            activeIdentityStrikes={activeIdentityStrikes}
+            effectiveMaxStrikes={effectiveMaxStrikes}
+            subscribeMicLevel={proctoring.subscribeMicLevel}
+            subscribeIdentityMatch={proctoring.subscribeIdentityMatch}
+            startedAtMs={startedAtMs}
+            durationMinutes={exam.durationMinutes}
+            initialBackupRemainingSec={initialBackupRemainingSec}
+            timerPaused={Boolean(finalResult || pendingSync)}
+            onTickRemainingSec={handleTimerTickRemainingSec}
+            onFiveSecondPersist={handleTimerFiveSecondPersist}
+            onTimerExpire={handleTimerExpire}
+          />
         </div>
       </header>
 
@@ -2183,7 +2665,11 @@ export function SecureExamRoom({
             <span className="flex items-center gap-2.5">
               <AlertTriangle className="h-5 w-5 shrink-0 animate-bounce" />
               <span>
-                IDENTITY MISMATCH DETECTED: Different person detected — live face does not match logged-in student ({proctoring.liveIdentityMatchPercent}% match). Violation recorded &amp; sent to Proctor War Room!
+                IDENTITY MISMATCH DETECTED: Different person detected — live face does not match logged-in student (
+                <IdentityMatchPercentText
+                  subscribeIdentityMatch={proctoring.subscribeIdentityMatch}
+                />{" "}
+                match). Violation recorded &amp; sent to Proctor War Room!
               </span>
             </span>
             <span className="shrink-0 rounded-lg bg-red-800/80 px-2.5 py-1 font-mono text-xs">
@@ -2362,132 +2848,31 @@ export function SecureExamRoom({
           )}
 
           {/* Thumb-Friendly Bottom Controls */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-3 sm:p-4 dark:border-slate-800 dark:bg-slate-900">
-            <Button
-              type="button"
-              variant="outline"
-              className="min-h-[44px] transition-all duration-200 ease-out"
-              disabled={currentIndex === 0}
-              onClick={() => goToQuestion(currentIndex - 1)}
-            >
-              <ChevronLeft className="h-4 w-4" />
-              Previous
-            </Button>
-
-            <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              {answeredCount} / {orderedQuestions.length} answered
-            </div>
-
-            {currentIndex < orderedQuestions.length - 1 ? (
-              <Button
-                type="button"
-                className="min-h-[44px] transition-all duration-200 ease-out"
-                onClick={() => goToQuestion(currentIndex + 1)}
-              >
-                Next
-                <ChevronRight className="h-4 w-4" />
-              </Button>
-            ) : (
-              <Button
-                type="button"
-                variant="success"
-                className="min-h-[44px] transition-all duration-200 ease-out"
-                disabled={submitting}
-                onClick={handleRequestSubmit}
-              >
-                {submitting ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Send className="h-4 w-4" />
-                )}
-                Submit Exam
-              </Button>
-            )}
-          </div>
+          <QuestionNavControls
+            currentIndex={currentIndex}
+            totalQuestions={orderedQuestions.length}
+            answeredCount={answeredCount}
+            submitting={submitting}
+            onPrev={handlePrevQuestion}
+            onNext={handleNextQuestion}
+            onRequestSubmit={handleRequestSubmit}
+          />
         </section>
 
         {/* Desktop Sidebar */}
         <aside className="hidden space-y-4 lg:col-span-4 lg:block">
-          <Card>
-            <CardHeader className="pb-3">
-              <CardTitle className="flex items-center justify-between text-sm">
-                <span className="flex items-center gap-2">
-                  <ShieldCheck className="h-4 w-4 text-emerald-500" />
-                  Live AI Proctoring Telemetry
-                </span>
-                <Badge
-                  variant={
-                    livekit.status === "connected" ? "success" : "secondary"
-                  }
-                  className="text-[10px]"
-                >
-                  <Radio className="h-3 w-3" />
-                  {livekit.status === "connected" ? "LiveKit" : "Local AI"}
-                </Badge>
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3 text-xs">
-              <div className="flex items-center justify-between rounded-xl bg-slate-50 p-2.5 dark:bg-slate-950">
-                <span className="flex items-center gap-1.5 text-slate-500">
-                  <Eye className="h-3.5 w-3.5 text-indigo-500" />
-                  Head &amp; Gaze
-                </span>
-                <span
-                  className={`font-semibold ${
-                    proctoring.gazeTelemetry.status === "ok"
-                      ? "text-emerald-600 dark:text-emerald-400"
-                      : "text-amber-600 dark:text-amber-400"
-                  }`}
-                >
-                  {proctoring.gazeTelemetry.reason}
-                </span>
-              </div>
-
-              <div
-                className={`space-y-1.5 rounded-xl border p-2.5 ${
-                  proctoring.identityGuardStatus === "multiple_people" ||
-                  proctoring.identityGuardStatus === "mismatch"
-                    ? "border-red-300 bg-red-50/90 text-red-900 dark:border-red-900/70 dark:bg-red-950/50 dark:text-red-200"
-                    : "border-emerald-200 bg-emerald-50/70 text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200"
-                }`}
-              >
-                <div className="flex items-center justify-between text-[11px] font-semibold">
-                  <span className="flex items-center gap-1.5">
-                    {proctoring.identityGuardStatus === "multiple_people" ? (
-                      <Users className="h-3.5 w-3.5 text-red-500" />
-                    ) : (
-                      <UserCheck className="h-3.5 w-3.5 text-emerald-500" />
-                    )}
-                    Identity &amp; Crowd Guard
-                  </span>
-                </div>
-                <p className="font-mono text-[11px] font-bold">
-                  Faces: {proctoring.liveFaceCount} |{" "}
-                  {proctoring.identityGuardStatus === "multiple_people"
-                    ? "MULTIPLE PEOPLE!"
-                    : proctoring.identityGuardStatus === "mismatch"
-                      ? `ID: MISMATCH (${proctoring.liveIdentityMatchPercent}%)`
-                      : `ID: Verified (${proctoring.liveIdentityMatchPercent}%)`}{" "}
-                  | Strikes: {activeIdentityStrikes}/{effectiveMaxStrikes}
-                </p>
-              </div>
-
-              <SidebarMicMeter subscribeMicLevel={proctoring.subscribeMicLevel} />
-
-              {(livekit.status === "error" || livekit.status === "unavailable") && (
-                <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-[11px] text-slate-600 dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-300">
-                  WebRTC video stream unavailable — local AI proctoring &amp;
-                  violation snapshots remain fully active.
-                </div>
-              )}
-
-              {proctoring.fallbackNotices.length > 0 && (
-                <div className="rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-300">
-                  {proctoring.fallbackNotices.join(" • ")}
-                </div>
-              )}
-            </CardContent>
-          </Card>
+          <ProctoringTelemetrySidebar
+            livekitStatus={livekit.status}
+            gazeStatus={proctoring.gazeTelemetry.status}
+            gazeReason={proctoring.gazeTelemetry.reason}
+            identityGuardStatus={proctoring.identityGuardStatus}
+            liveFaceCount={proctoring.liveFaceCount}
+            activeIdentityStrikes={activeIdentityStrikes}
+            effectiveMaxStrikes={effectiveMaxStrikes}
+            subscribeMicLevel={proctoring.subscribeMicLevel}
+            subscribeIdentityMatch={proctoring.subscribeIdentityMatch}
+            fallbackNotices={proctoring.fallbackNotices}
+          />
 
           <QuestionPaletteCard
             questions={orderedQuestions}

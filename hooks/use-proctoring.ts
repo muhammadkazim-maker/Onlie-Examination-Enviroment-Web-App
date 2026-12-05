@@ -42,8 +42,7 @@ import {
   LOCATION_BG_CONSECUTIVE_REQUIRED,
   LOCATION_GRID_HEIGHT,
   LOCATION_GRID_WIDTH,
-  LOCATION_RELOCATION_CONSECUTIVE_REQUIRED,
-  LOCATION_RELOCATION_INTERVAL_MS,
+  LOCATION_STAGGER_OFFSET_MS,
   LOCATION_STRIKE_COOLDOWN_MS,
   LOCATION_ZNCC_THRESHOLD,
   type FaceBoundingBox,
@@ -112,7 +111,6 @@ export interface DeviceViolationOverlayState {
 export interface LocationAlertState {
   message: string;
   detail: string;
-  reason: "background_shift" | "heavy_movement";
   strikeNumber: number;
   timestamp: number;
 }
@@ -187,6 +185,7 @@ const VIOLATION_CONTINUOUS_MS = 1000; // 1.0s sustained face violation
 const MULTI_PERSON_CONTINUOUS_MS = 900; // 900ms sustained 2+ faces violation
 const MULTI_PERSON_RESET_FRAMES = 3; // 3 consecutive frames <= 1 face required to reset timer
 const IDENTITY_CHECK_INTERVAL_MS = 1000; // 1000ms (1 second) continuous identity verification interval
+const IDENTITY_STAGGER_OFFSET_MS = 350; // Staggered +350ms off FaceLandmarker/Location Guard ticks
 const IDENTITY_MISMATCH_DISTANCE_THRESHOLD = 0.55; // Euclidean distance > 0.55 = Different Person / Identity Mismatch
 const IDENTITY_COSINE_MIN_THRESHOLD = 0.72; // Cosine similarity < 0.72 = Mismatch
 const IDENTITY_STRIKE_COOLDOWN_MS = 4000; // 4.0s anti-spam cooldown between recorded identity mismatch strikes
@@ -289,10 +288,12 @@ export function useProctoring(options: UseProctoringOptions) {
     initialIdentityStrikes
   );
   const [liveFaceCount, setLiveFaceCount] = React.useState(1);
-  const [liveIdentityMatchPercent, setLiveIdentityMatchPercent] =
-    React.useState<number>(100);
   const [identityGuardStatus, setIdentityGuardStatus] =
     React.useState<IdentityGuardStatus>("verified");
+  const identityMatchPercentRef = React.useRef<number>(100);
+  const identityMatchListenersRef = React.useRef<Set<(pct: number) => void>>(
+    new Set()
+  );
 
   const [faceOverlay, setFaceOverlay] =
     React.useState<FaceViolationOverlayState | null>(null);
@@ -371,17 +372,13 @@ export function useProctoring(options: UseProctoringOptions) {
   // Step 3 refs (Device Detector & ZNCC Location Guard)
   const deviceTrackerRef = React.useRef(createDeviceConsecutiveTracker());
   const locationBaselineRef = React.useRef<Float32Array | null>(null);
-  const locationPrevFrameRef = React.useRef<Float32Array | null>(null);
   const activeFaceBoxRef = React.useRef<FaceBoundingBox | null>(null);
   const backgroundMismatchStreakRef = React.useRef<number>(0);
-  const relocationMovementStreakRef = React.useRef<number>(0);
   const lastLocationStrikeAtRef = React.useRef<number>(0);
+  const locationCheckInFlightRef = React.useRef<boolean>(false);
+  const faceAnalysisInFlightRef = React.useRef<boolean>(false);
   const recordLocationViolationRef = React.useRef<
-    | ((params: {
-        reason: "background_shift" | "heavy_movement";
-        detail: string;
-      }) => Promise<void>)
-    | null
+    ((params: { detail: string }) => Promise<void>) | null
   >(null);
 
   // Hardware / model refs
@@ -517,6 +514,24 @@ export function useProctoring(options: UseProctoringOptions) {
     []
   );
 
+  const publishIdentityMatchPercent = React.useCallback((pct: number) => {
+    if (identityMatchPercentRef.current !== pct) {
+      identityMatchPercentRef.current = pct;
+      identityMatchListenersRef.current.forEach((cb) => cb(pct));
+    }
+  }, []);
+
+  const subscribeIdentityMatch = React.useCallback(
+    (listener: (pct: number) => void) => {
+      identityMatchListenersRef.current.add(listener);
+      listener(identityMatchPercentRef.current);
+      return () => {
+        identityMatchListenersRef.current.delete(listener);
+      };
+    },
+    []
+  );
+
   const hasAnyOverlayOpen = React.useCallback(() => {
     return Boolean(
       faceOverlayRef.current ||
@@ -586,9 +601,20 @@ export function useProctoring(options: UseProctoringOptions) {
       locationCanvasRef.current.height = 0;
       locationCanvasRef.current = null;
     }
+    if (snapshotCanvasRef.current) {
+      snapshotCanvasRef.current.width = 0;
+      snapshotCanvasRef.current.height = 0;
+      snapshotCanvasRef.current = null;
+    }
+    if (appearanceCanvasRef.current) {
+      appearanceCanvasRef.current.width = 0;
+      appearanceCanvasRef.current.height = 0;
+      appearanceCanvasRef.current = null;
+    }
     locationBaselineRef.current = null;
-    locationPrevFrameRef.current = null;
     activeFaceBoxRef.current = null;
+    locationCheckInFlightRef.current = false;
+    faceAnalysisInFlightRef.current = false;
 
     landmarkerRef.current = null;
     objectDetectorRef.current = null;
@@ -1203,10 +1229,7 @@ export function useProctoring(options: UseProctoringOptions) {
   );
 
   const recordLocationViolationStrike = React.useCallback(
-    async (params: {
-      reason: "background_shift" | "heavy_movement";
-      detail: string;
-    }) => {
+    async (params: { detail: string }) => {
       if (!enabled || maxStrikeTriggeredRef.current) {
         return;
       }
@@ -1254,11 +1277,11 @@ export function useProctoring(options: UseProctoringOptions) {
           violationLog: finalLog,
         });
       } else {
-        // Non-blocking red warning banner only (never blocks exam with a blur modal)
+        // Non-blocking red warning banner only (keeps original baseline locked)
         setLocationAlert({
-          message: "Changing your exam location is prohibited",
+          message:
+            "Background change detected — changing your exam location is prohibited",
           detail: params.detail,
-          reason: params.reason,
           strikeNumber: nextLocationStrikes,
           timestamp: now,
         });
@@ -1492,6 +1515,11 @@ export function useProctoring(options: UseProctoringOptions) {
     const step = (nowPerf: number) => {
       if (cancelled || maxStrikeTriggeredRef.current) return;
 
+      if (typeof document !== "undefined" && document.hidden) {
+        unifiedRafIdRef.current = window.requestAnimationFrame(step);
+        return;
+      }
+
       const nowMs = Date.now();
       const overlayOpen = hasAnyOverlayOpen();
       const inContinueCooldown = nowMs < continueCooldownUntilRef.current;
@@ -1514,10 +1542,10 @@ export function useProctoring(options: UseProctoringOptions) {
 
       let didHeavyVideoInference = false;
 
-      // Task A: FaceLandmarker (120ms) — runs even during post-Continue cooldown so
-      // seat swaps or multiple people are caught immediately upon dismissing any overlay.
+      // Task A: FaceLandmarker (120ms, +0ms offset) — guarded so overlapping ticks skip
       if (
         !didHeavyVideoInference &&
+        !faceAnalysisInFlightRef.current &&
         videoReady &&
         video &&
         visionStatusRef.current === "active" &&
@@ -1526,6 +1554,7 @@ export function useProctoring(options: UseProctoringOptions) {
       ) {
         lastFacePerf = nowPerf;
         didHeavyVideoInference = true;
+        faceAnalysisInFlightRef.current = true;
 
         const monotonicMs = Math.max(lastFaceMonoMs + 1, Math.round(nowPerf));
         lastFaceMonoMs = monotonicMs;
@@ -1695,7 +1724,7 @@ export function useProctoring(options: UseProctoringOptions) {
                         cmp.distance > IDENTITY_MISMATCH_DISTANCE_THRESHOLD ||
                         cmp.cosineSimilarity < IDENTITY_COSINE_MIN_THRESHOLD;
 
-                      setLiveIdentityMatchPercent(cmp.similarityPercent);
+                      publishIdentityMatchPercent(cmp.similarityPercent);
                       console.info(
                         `[Identity 1s Check] Identity: ${
                           isMismatch ? "Mismatch" : "Verified"
@@ -1741,7 +1770,7 @@ export function useProctoring(options: UseProctoringOptions) {
                       const fallbackPct = Math.round(visualSim * 100);
                       const isFallbackMismatch =
                         visualSim < IDENTITY_COSINE_MIN_THRESHOLD;
-                      setLiveIdentityMatchPercent(fallbackPct);
+                      publishIdentityMatchPercent(fallbackPct);
                       console.info(
                         `[Identity 1s Check] Identity: ${
                           isFallbackMismatch ? "Mismatch" : "Verified"
@@ -1804,6 +1833,8 @@ export function useProctoring(options: UseProctoringOptions) {
           }
         } catch (err) {
           console.warn("FaceLandmarker frame analysis error:", err);
+        } finally {
+          faceAnalysisInFlightRef.current = false;
         }
       }
 
@@ -1870,20 +1901,23 @@ export function useProctoring(options: UseProctoringOptions) {
   }, [
     enabled,
     hasAnyOverlayOpen,
+    publishIdentityMatchPercent,
     recordDeviceViolationStrike,
     recordFaceViolationStrike,
     recordIdentityViolationStrike,
     videoRef,
   ]);
 
-  // 3B. Dedicated 1-Second (1000ms) Continuous Face Identity Verification Loop
-  // Guarantees anti-impersonation checks run every 1000ms against the live webcam feed
-  // even when an overlay is open or between MediaPipe frames.
+  // 3B. Dedicated 1-Second (1000ms) Continuous Face Identity Verification Loop (+350ms staggered offset)
+  // Pauses silently when document.hidden === true or previous pass is still running.
+  // Streams match % via DOM-ref subscription so question/timer components never re-render.
   React.useEffect(() => {
     if (!enabled) return;
 
-    const timerId = window.setInterval(() => {
+    let timerId: number | null = null;
+    const runIdentityTick = () => {
       if (maxStrikeTriggeredRef.current) return;
+      if (typeof document !== "undefined" && document.hidden) return;
 
       const nowMs = Date.now();
       if (
@@ -1940,7 +1974,7 @@ export function useProctoring(options: UseProctoringOptions) {
             cmp.distance > IDENTITY_MISMATCH_DISTANCE_THRESHOLD ||
             cmp.cosineSimilarity < IDENTITY_COSINE_MIN_THRESHOLD;
 
-          setLiveIdentityMatchPercent(cmp.similarityPercent);
+          publishIdentityMatchPercent(cmp.similarityPercent);
           console.info(
             `[Identity 1s Check] Identity: ${
               isMismatch ? "Mismatch" : "Verified"
@@ -1981,37 +2015,51 @@ export function useProctoring(options: UseProctoringOptions) {
         .finally(() => {
           faceApiCheckInFlightRef.current = false;
         });
-    }, IDENTITY_CHECK_INTERVAL_MS);
+    };
+
+    const staggerTimeoutId = window.setTimeout(() => {
+      runIdentityTick();
+      timerId = window.setInterval(runIdentityTick, IDENTITY_CHECK_INTERVAL_MS);
+    }, IDENTITY_STAGGER_OFFSET_MS);
 
     return () => {
-      window.clearInterval(timerId);
+      window.clearTimeout(staggerTimeoutId);
+      if (timerId !== null) {
+        window.clearInterval(timerId);
+      }
     };
-  }, [enabled, recordIdentityViolationStrike, videoRef]);
+  }, [
+    enabled,
+    publishIdentityMatchPercent,
+    recordIdentityViolationStrike,
+    videoRef,
+  ]);
 
-  // 4. Step 3 Feature B: Webcam-Only Masked ZNCC Location Guard (No GPS / No Motion API)
-  // - Single reusable 64x48 offscreen canvas via ref
-  // - Baseline captured 2s after webcam stabilizes; kept anchored for the session
-  // - Primary trigger (3000ms): Masked ZNCC < 0.45 for 3 consecutive checks (~9s)
-  // - Secondary trigger (1000ms): Frame-to-frame Masked ZNCC < 0.45 for 5 consecutive seconds
-  // - Pauses silently when document.hidden === true or video.readyState < 2
+  // 4. Step 3 Feature B: Strict Background-Change ZNCC Location Guard (No GPS / No Camera-Shake Trigger)
+  // - Single reusable 64x48 offscreen canvas via ref (`willReadFrequently: true`)
+  // - Baseline captured 2s after webcam stabilizes; kept permanently locked for session
+  // - Background check runs every 2000ms staggered at +700ms
+  // - Strict trigger: Masked ZNCC < 0.62 for 2 consecutive checks (~4 continuous seconds)
+  // - 20s anti-spam cooldown; pauses cleanly when document.hidden === true or video.readyState < 2
   React.useEffect(() => {
     if (!enabled) return;
 
     let cancelled = false;
     let videoReadySinceMs: number | null = null;
     locationBaselineRef.current = null;
-    locationPrevFrameRef.current = null;
     backgroundMismatchStreakRef.current = 0;
-    relocationMovementStreakRef.current = 0;
+    locationCheckInFlightRef.current = false;
 
     if (!locationCanvasRef.current && typeof document !== "undefined") {
       const canvas = document.createElement("canvas");
       canvas.width = LOCATION_GRID_WIDTH;
       canvas.height = LOCATION_GRID_HEIGHT;
+      canvas.getContext("2d", { willReadFrequently: true });
       locationCanvasRef.current = canvas;
     }
 
     let calibrationTimerId: number | null = null;
+    let backgroundIntervalId: number | null = null;
 
     const tryCaptureBaseline = () => {
       try {
@@ -2054,7 +2102,6 @@ export function useProctoring(options: UseProctoringOptions) {
         if (!baselineFrame) return;
 
         locationBaselineRef.current = baselineFrame;
-        locationPrevFrameRef.current = baselineFrame;
         setLocationStatus("locked");
 
         if (calibrationTimerId !== null) {
@@ -2068,8 +2115,9 @@ export function useProctoring(options: UseProctoringOptions) {
 
     calibrationTimerId = window.setInterval(tryCaptureBaseline, 500);
 
-    // Primary trigger: compare masked background against original baseline every 3000ms
-    const backgroundIntervalId = window.setInterval(() => {
+    const runBackgroundCheck = () => {
+      if (locationCheckInFlightRef.current) return;
+      locationCheckInFlightRef.current = true;
       try {
         if (
           cancelled ||
@@ -2120,9 +2168,7 @@ export function useProctoring(options: UseProctoringOptions) {
           ) {
             backgroundMismatchStreakRef.current = 0;
             void recordLocationViolationRef.current?.({
-              reason: "background_shift",
-              detail:
-                "Exam background/location changed significantly from initial setup",
+              detail: "Exam background changed significantly from initial setup",
             });
           }
         } else {
@@ -2130,92 +2176,36 @@ export function useProctoring(options: UseProctoringOptions) {
         }
       } catch {
         // Never crash exam on canvas/frame processing errors
+      } finally {
+        locationCheckInFlightRef.current = false;
       }
-    }, LOCATION_BG_CHECK_INTERVAL_MS);
+    };
 
-    // Secondary trigger: compare frame-to-frame every 1000ms (ignores jitter >= 0.45 / 0.55)
-    const relocationIntervalId = window.setInterval(() => {
-      try {
-        if (
-          cancelled ||
-          maxStrikeTriggeredRef.current ||
-          (typeof document !== "undefined" && document.hidden)
-        ) {
-          return;
-        }
-
-        const video = videoRef.current;
-        if (
-          !locationBaselineRef.current ||
-          !video ||
-          video.readyState < 2 ||
-          video.videoWidth <= 0 ||
-          video.videoHeight <= 0
-        ) {
-          return;
-        }
-
-        const currentFrame = captureGrayscaleLocationFrame(
-          video,
-          locationCanvasRef.current,
-          LOCATION_GRID_WIDTH,
-          LOCATION_GRID_HEIGHT
-        );
-        if (!currentFrame) return;
-
-        if (hasAnyOverlayOpen() || Date.now() < continueCooldownUntilRef.current) {
-          relocationMovementStreakRef.current = 0;
-          locationPrevFrameRef.current = currentFrame;
-          return;
-        }
-
-        const prevFrame = locationPrevFrameRef.current;
-        locationPrevFrameRef.current = currentFrame;
-        if (!prevFrame) return;
-
-        const frameZncc = computeMaskedZncc(
-          prevFrame,
-          currentFrame,
-          activeFaceBoxRef.current,
-          LOCATION_GRID_WIDTH,
-          LOCATION_GRID_HEIGHT
-        );
-
-        if (frameZncc < LOCATION_ZNCC_THRESHOLD) {
-          relocationMovementStreakRef.current += 1;
-          if (
-            relocationMovementStreakRef.current >=
-            LOCATION_RELOCATION_CONSECUTIVE_REQUIRED
-          ) {
-            relocationMovementStreakRef.current = 0;
-            void recordLocationViolationRef.current?.({
-              reason: "heavy_movement",
-              detail:
-                "Excessive sustained movement detected — student appears to be relocating",
-            });
-          }
-        } else {
-          relocationMovementStreakRef.current = 0;
-        }
-      } catch {
-        // Never crash exam on canvas/frame processing errors
-      }
-    }, LOCATION_RELOCATION_INTERVAL_MS);
+    const staggerTimeoutId = window.setTimeout(() => {
+      if (cancelled) return;
+      backgroundIntervalId = window.setInterval(
+        runBackgroundCheck,
+        LOCATION_BG_CHECK_INTERVAL_MS
+      );
+    }, LOCATION_STAGGER_OFFSET_MS);
 
     const stopWatchers = () => {
+      window.clearTimeout(staggerTimeoutId);
       if (calibrationTimerId !== null) {
         window.clearInterval(calibrationTimerId);
         calibrationTimerId = null;
       }
-      window.clearInterval(backgroundIntervalId);
-      window.clearInterval(relocationIntervalId);
+      if (backgroundIntervalId !== null) {
+        window.clearInterval(backgroundIntervalId);
+        backgroundIntervalId = null;
+      }
       if (locationCanvasRef.current) {
         locationCanvasRef.current.width = 0;
         locationCanvasRef.current.height = 0;
         locationCanvasRef.current = null;
       }
       locationBaselineRef.current = null;
-      locationPrevFrameRef.current = null;
+      locationCheckInFlightRef.current = false;
     };
     stopLocationWatchersRef.current = stopWatchers;
 
@@ -2350,7 +2340,6 @@ export function useProctoring(options: UseProctoringOptions) {
     consecutiveOkFramesRef.current = 0;
     deviceTrackerRef.current = createDeviceConsecutiveTracker();
     backgroundMismatchStreakRef.current = 0;
-    relocationMovementStreakRef.current = 0;
     multiPersonStartTimeRef.current = null;
     multiPersonSingleFrameStreakRef.current = 0;
     identityMismatchCountRef.current = 0;
@@ -2480,7 +2469,7 @@ export function useProctoring(options: UseProctoringOptions) {
     identityStrikes: Math.max(initialIdentityStrikes, identityStrikes),
     identityGuardStatus,
     liveFaceCount,
-    liveIdentityMatchPercent,
+    subscribeIdentityMatch,
     faceOverlay,
     audioOverlay,
     deviceOverlay,

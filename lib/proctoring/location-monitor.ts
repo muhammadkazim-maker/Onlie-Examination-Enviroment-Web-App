@@ -1,13 +1,11 @@
 export const LOCATION_GRID_WIDTH = 64;
 export const LOCATION_GRID_HEIGHT = 48;
 export const LOCATION_BASELINE_STABILIZE_MS = 2000;
-export const LOCATION_BG_CHECK_INTERVAL_MS = 3000;
-export const LOCATION_RELOCATION_INTERVAL_MS = 1000;
-export const LOCATION_ZNCC_THRESHOLD = 0.45;
-export const LOCATION_JITTER_SAFE_ZNCC = 0.55;
-export const LOCATION_BG_CONSECUTIVE_REQUIRED = 3;
-export const LOCATION_RELOCATION_CONSECUTIVE_REQUIRED = 5;
-export const LOCATION_STRIKE_COOLDOWN_MS = 30_000;
+export const LOCATION_BG_CHECK_INTERVAL_MS = 2000;
+export const LOCATION_STAGGER_OFFSET_MS = 700;
+export const LOCATION_ZNCC_THRESHOLD = 0.62;
+export const LOCATION_BG_CONSECUTIVE_REQUIRED = 2;
+export const LOCATION_STRIKE_COOLDOWN_MS = 20_000;
 
 export interface FaceBoundingBox {
   minX: number;
@@ -60,10 +58,10 @@ export function computeFaceBoxFromLandmarks(
 }
 
 /**
- * Dynamically masks out the student's head, shoulders, and torso so posture shifts,
- * leaning, or breathing do not pollute background ZNCC comparison.
+ * Dynamically masks out the student's face, shoulders, and upper body so natural
+ * posture shifts or breathing do not pollute background ZNCC evaluation.
  *
- * - When a MediaPipe face bounding box is active: expands horizontally by 40%
+ * - When a MediaPipe face bounding box is active: expands horizontally by 35%
  *   and extends downward to the bottom of the frame (y = 1.0).
  * - When no face box is available: excludes center-bottom (x: 20%-80%, y: 20%-100%).
  */
@@ -80,8 +78,8 @@ export function isPixelInStudentMask(
   if (faceBox) {
     const boxW = faceBox.maxX - faceBox.minX;
     const boxH = faceBox.maxY - faceBox.minY;
-    const horizPad = boxW * 0.4;
-    const topPad = boxH * 0.12;
+    const horizPad = boxW * 0.35;
+    const topPad = boxH * 0.1;
 
     const maskMinX = Math.max(0.06, faceBox.minX - horizPad);
     const maskMaxX = Math.min(0.94, faceBox.maxX + horizPad);
@@ -96,8 +94,9 @@ export function isPixelInStudentMask(
 }
 
 /**
- * Captures a 64x48 grayscale frame using a single reused offscreen canvas.
- * Wrapped defensively so video/canvas transients never throw or crash the exam.
+ * Captures a 64x48 grayscale frame using a single reused offscreen canvas
+ * configured with `{ willReadFrequently: true }`.
+ * Wrapped in try/catch so transient video/canvas states never crash the exam.
  */
 export function captureGrayscaleLocationFrame(
   video: HTMLVideoElement | null | undefined,
@@ -140,9 +139,9 @@ export function captureGrayscaleLocationFrame(
 
 /**
  * Computes Zero-mean Normalized Cross-Correlation (ZNCC, range -1.0 to 1.0)
- * over ONLY unmasked background pixels. Subtracting per-frame mean and normalizing
- * by per-frame standard deviation makes ZNCC invariant to global brightness/lighting
- * changes (lamps, clouds, camera auto-exposure) while detecting structural scene shifts.
+ * strictly over unmasked background pixels. Subtracting per-frame mean and
+ * normalizing by per-frame standard deviation makes ZNCC brightness-invariant
+ * (ignoring lamp/lighting changes) while strictly detecting room/wall/desk changes.
  */
 export function computeMaskedZncc(
   vecA: ArrayLike<number>,
@@ -195,11 +194,9 @@ export function computeMaskedZncc(
 
   const eps = 1e-2;
   if (varA < eps && varB < eps) {
-    // Both backgrounds are nearly uniform (e.g., blank wall); only flag dark lens cover vs bright room
     return Math.abs(meanA - meanB) > 85 ? 0 : 1;
   }
   if (varA < eps || varB < eps) {
-    // One frame has room structure and the other is flat/occluded
     return 0;
   }
 
