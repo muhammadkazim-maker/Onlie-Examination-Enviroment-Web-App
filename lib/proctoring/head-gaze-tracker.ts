@@ -33,6 +33,8 @@ export interface FacePoseQualityGate {
 
 export interface GazeTelemetry {
   faceCount: number;
+  rawFaceCount?: number;
+  significantFaceCount?: number;
   status: GazeStatus;
   violationCode: Step1ViolationCode | null;
   reason: string;
@@ -271,9 +273,9 @@ export function evaluateLandmarksForFrame(
   const poseGate = evaluateFacePoseQualityGate(landmarks, aspectRatio);
 
   // Out-of-frame check based on face center (nose tip) and eye visibility,
-  // ignoring forehead/chin proximity so natural tall framing never misfires.
-  const noseOutHorizontally = noseTip.x < 0.12 || noseTip.x > 0.88;
-  const noseOutVertically = noseTip.y < 0.10 || noseTip.y > 0.90;
+  // ignoring forehead/chin proximity so natural tall or low framing never misfires.
+  const noseOutHorizontally = noseTip.x < 0.08 || noseTip.x > 0.92;
+  const noseOutVertically = noseTip.y < 0.06 || noseTip.y > 0.94;
   const bothEyesCutOff =
     isNearFrameBorder(leftEye) && isNearFrameBorder(rightEye);
 
@@ -292,14 +294,15 @@ export function evaluateLandmarksForFrame(
     };
   }
 
-  // 2D cheek/head-turn calculation (centered ~ 0.50; sideways cheek turn < 0.24 or > 0.76)
+  // Wide safe viewing cone for natural screen reading, thinking, and glancing at timer:
+  // Only flag head_turn when head/gaze is turned sharply off-screen (e.g., far left/right at another device or steeply down into lap)
   const faceWidth = Math.abs(rightCheek.x - leftCheek.x);
-  if (faceWidth < 0.02) {
+  if (faceWidth < 0.018) {
     return {
       faceCount: 1,
       status: "head_turn",
       violationCode: "HEAD_TURNED",
-      reason: "Head turned sharply sideways (cheek facing camera)",
+      reason: "Head turned sharply off-screen (cheek facing camera)",
       noseRatio: 0.5,
       yawOffset: 0.5,
       yawDeg: poseGate.yawDeg,
@@ -314,12 +317,18 @@ export function evaluateLandmarksForFrame(
   const roundedRatio = Number(noseRatio.toFixed(3));
   const yawOffset = Number((noseRatio - 0.5).toFixed(3));
 
-  if (noseRatio < 0.24 || noseRatio > 0.76) {
+  const sharpHorizontalTurn =
+    noseRatio < 0.16 || noseRatio > 0.84 || Math.abs(poseGate.yawDeg) > 36;
+  const sharpLapLookDown = poseGate.pitchDeg > 34;
+
+  if (sharpHorizontalTurn || sharpLapLookDown) {
     return {
       faceCount: 1,
       status: "head_turn",
       violationCode: "HEAD_TURNED",
-      reason: "Head turned sideways (cheek facing camera)",
+      reason: sharpLapLookDown
+        ? "Looking sharply down off-screen"
+        : "Head turned sharply away from screen",
       noseRatio: roundedRatio,
       yawOffset,
       yawDeg: poseGate.yawDeg,
@@ -653,6 +662,26 @@ export function compareAppearanceSignatures(a: number[], b: number[]): number {
   return Math.max(0, Math.min(1, Number(score.toFixed(4))));
 }
 
+function computeLandmarkBoundingArea(landmarks: NormalizedLandmark[]): number {
+  if (!landmarks || landmarks.length === 0) return 0;
+  let minX = 1;
+  let maxX = 0;
+  let minY = 1;
+  let maxY = 0;
+  let valid = 0;
+  for (let i = 0; i < landmarks.length; i += 1) {
+    const pt = landmarks[i];
+    if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
+    if (pt.x < minX) minX = pt.x;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.y > maxY) maxY = pt.y;
+    valid += 1;
+  }
+  if (valid < 10 || maxX <= minX || maxY <= minY) return 0;
+  return (maxX - minX) * (maxY - minY);
+}
+
 export function analyzeHeadAndGaze(
   landmarker: FaceLandmarker,
   video: HTMLVideoElement,
@@ -665,6 +694,8 @@ export function analyzeHeadAndGaze(
   ) {
     return {
       faceCount: 0,
+      rawFaceCount: 0,
+      significantFaceCount: 0,
       status: "ok",
       violationCode: null,
       reason: "Waiting for camera frame",
@@ -674,11 +705,14 @@ export function analyzeHeadAndGaze(
   }
 
   const result = landmarker.detectForVideo(video, timestampMs);
-  const faceCount = result.faceLandmarks?.length ?? 0;
+  const allLandmarks = result.faceLandmarks ?? [];
+  const rawFaceCount = allLandmarks.length;
 
-  if (faceCount === 0) {
+  if (rawFaceCount === 0) {
     return {
       faceCount: 0,
+      rawFaceCount: 0,
+      significantFaceCount: 0,
       status: "no_face",
       violationCode: "FACE_MISSING",
       reason: "No face visible in camera frame",
@@ -687,12 +721,32 @@ export function analyzeHeadAndGaze(
     };
   }
 
+  // Sort detected faces by bounding box area descending so the primary student is always index 0,
+  // and filter out tiny/distant background faces whose bounding box area is < 20% of the primary face area.
+  const facesWithArea = allLandmarks
+    .map((lm) => ({
+      landmarks: lm,
+      area: computeLandmarkBoundingArea(lm),
+    }))
+    .sort((a, b) => b.area - a.area);
+
+  const primary = facesWithArea[0];
+  const primaryArea = Math.max(1e-5, primary?.area ?? 0);
+  const significantFaces = facesWithArea.filter(
+    (item, idx) => idx === 0 || item.area >= primaryArea * 0.2
+  );
+  const significantFaceCount = significantFaces.length;
+
   const aspect =
     video.videoHeight > 0 ? video.videoWidth / video.videoHeight : 1.333;
 
+  const primaryLandmarks = primary?.landmarks ?? allLandmarks[0];
+
   return {
-    ...evaluateLandmarksForFrame(result.faceLandmarks[0], aspect),
-    faceCount,
-    primaryLandmarks: result.faceLandmarks[0],
+    ...evaluateLandmarksForFrame(primaryLandmarks, aspect),
+    faceCount: significantFaceCount,
+    rawFaceCount,
+    significantFaceCount,
+    primaryLandmarks,
   };
 }

@@ -2658,6 +2658,21 @@ export function SecureExamRoom({
         </div>
       </header>
 
+      {/* Stage 1 (Non-Strike) Yellow Pre-Warning Toast Banner */}
+      {proctoring.yellowPreWarning && !proctoring.isBlurred && (
+        <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-amber-400 bg-amber-100/95 px-4 py-2.5 text-xs font-semibold text-amber-950 shadow-sm sm:text-sm dark:border-amber-600/80 dark:bg-amber-950/85 dark:text-amber-100">
+            <span className="flex items-center gap-2.5">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span>{proctoring.yellowPreWarning.message}</span>
+            </span>
+            <span className="rounded-md bg-amber-200/80 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-900 dark:bg-amber-900/70 dark:text-amber-200">
+              Pre-Warning • 0 Strikes Logged
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* Immediate Red Warning Alert Banner on Identity Mismatch */}
       {proctoring.identityGuardStatus === "mismatch" && (
         <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
