@@ -13,6 +13,7 @@ const eslintConfig = defineConfig([
     "build/**",
     "next-env.d.ts",
     "public/models/**",
+    "public/pdf.worker.min.mjs",
     ".open-next/**",
     ".wrangler/**",
   ]),

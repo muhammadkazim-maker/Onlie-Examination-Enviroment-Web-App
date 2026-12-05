@@ -1,6 +1,14 @@
-import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import * as z from "zod";
 import type { ParsedPdfQuestion } from "@/types/exam";
+
+export interface ExtractedChunkMcqItem {
+  number?: number;
+  question: string;
+  options: string[];
+  correctIndex: number;
+  explanation?: string;
+}
 
 const ExtractedQuestionSchema = z.object({
   text: z.string().min(1),
@@ -14,233 +22,417 @@ const ExtractedMcqResponseSchema = z.object({
   questions: z.array(ExtractedQuestionSchema),
 });
 
-const MCQ_JSON_SCHEMA = {
-  type: "object",
+const CHUNK_RESPONSE_SCHEMA = {
+  type: Type.OBJECT,
   properties: {
     examTitle: {
-      type: "string",
-      description: "Suggested exam title detected from the PDF header or topic.",
+      type: Type.STRING,
+      description: "Optional exam title if present at the top of this chunk.",
     },
     questions: {
-      type: "array",
-      description: "All multiple-choice questions extracted from the PDF.",
+      type: Type.ARRAY,
+      description: "All multiple-choice questions extracted from this chunk.",
       items: {
-        type: "object",
+        type: Type.OBJECT,
         properties: {
-          text: {
-            type: "string",
-            description: "The full question stem without numbering prefix.",
+          number: {
+            type: Type.INTEGER,
+            description: "Original question number if printed (e.g. 1, 2, 45).",
+          },
+          question: {
+            type: Type.STRING,
+            description: "Full question stem stripped of leading numbering.",
           },
           options: {
-            type: "array",
-            items: { type: "string" },
-            minItems: 2,
-            maxItems: 6,
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
             description:
-              "Ordered answer options (e.g. A, B, C, D) stripped of leading 'A.', 'B)', etc.",
+              "Ordered answer options (A, B, C, D) stripped of leading 'A.', '(b)', etc.",
           },
-          correctOptionIndex: {
-            type: "integer",
+          correctIndex: {
+            type: Type.INTEGER,
             description:
-              "Zero-based index into options for the correct answer (0=A, 1=B, 2=C, 3=D). Infer the correct answer accurately if no answer key is printed.",
-          },
-          explanation: {
-            type: "string",
-            description:
-              "Optional brief explanation of why the correct option is right.",
+              "Zero-based index of the correct option (0=A, 1=B, 2=C, 3=D). Solve accurately if not explicitly marked.",
           },
         },
-        required: ["text", "options", "correctOptionIndex"],
+        required: ["question", "options", "correctIndex"],
       },
     },
   },
   required: ["questions"],
-} as const;
+};
 
-const SYSTEM_PROMPT = `You are an expert academic assessment parser.
-Extract every multiple-choice question (MCQ) from the provided PDF document accurately.
+const CHUNK_SYSTEM_PROMPT = `You are a high-speed academic MCQ extraction engine.
+Extract every multiple-choice question from the provided exam chunk into the strict JSON schema.
 Rules:
-1. Preserve mathematical formulas, code snippets, and exact wording cleanly.
-2. Strip leading prefixes like "1.", "Q1)", "A.", "(b)" from question stems and option texts.
-3. Map the correct answer to zero-based correctOptionIndex (0 for A, 1 for B, 2 for C, 3 for D).
-4. If the PDF contains an answer key section at the end or inline markers (*, bold, "Ans:"), use it; otherwise solve the question carefully to determine the accurate correctOptionIndex.
-5. Provide a concise 1-2 sentence explanation when helpful or present.`;
+1. Preserve formulas, symbols, and wording accurately.
+2. Strip leading prefixes ("1.", "Q2)", "A.", "(b)") from question stems and options.
+3. Include the printed question number in "number" when visible.
+4. Set "correctIndex" to 0 for A, 1 for B, 2 for C, 3 for D (infer the accurate answer if no key is marked).
+5. Output raw JSON only with zero markdown fences or commentary.`;
 
-const INLINE_PDF_MAX_BYTES = 14 * 1024 * 1024;
 const MODEL_CANDIDATES = [
   "gemini-4-hydrogen",
-  "gemini-3.5-flash-lite",
   "gemini-3.1-flash-lite",
 ] as const;
 
-function isTransientDemandError(err: unknown): boolean {
+export function isRateLimitError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
-  const status = (err as { status?: number; statusCode?: number }).status ??
+  const status =
+    (err as { status?: number; statusCode?: number }).status ??
     (err as { statusCode?: number }).statusCode;
-  if (status === 429 || status === 503 || status === 500) return true;
+  if (status === 429) return true;
+  const msg = err instanceof Error ? err.message.toLowerCase() : "";
+  return (
+    msg.includes("429") ||
+    msg.includes("resource_exhausted") ||
+    msg.includes("rate limit") ||
+    msg.includes("quota")
+  );
+}
+
+function isTransientDemandError(err: unknown): boolean {
+  if (isRateLimitError(err)) return true;
+  if (!err || typeof err !== "object") return false;
+  const status =
+    (err as { status?: number; statusCode?: number }).status ??
+    (err as { statusCode?: number }).statusCode;
+  if (status === 503 || status === 500) return true;
   const msg = err instanceof Error ? err.message.toLowerCase() : "";
   return (
     msg.includes("503") ||
     msg.includes("high demand") ||
     msg.includes("service unavailable") ||
-    msg.includes("rate limit") ||
     msg.includes("overloaded")
   );
 }
 
-export async function extractMcqsFromPdf(params: {
-  pdfBuffer: Buffer;
-  fileName: string;
-  apiKey?: string;
-}): Promise<{ examTitle?: string; questions: ParsedPdfQuestion[]; model: string }> {
-  const apiKey = params.apiKey || process.env.GEMINI_API_KEY;
-  if (!apiKey || apiKey.startsWith("your_")) {
-    throw new Error(
-      "AI PDF extraction is unavailable because GEMINI_API_KEY is not configured on the server. Add GEMINI_API_KEY in Cloudflare Workers Secrets / .env.local, or create questions manually."
-    );
-  }
-
-  const ai = new GoogleGenAI({ apiKey, apiVersion: "v1beta" });
-  const userInstruction = `Parse the attached PDF (${params.fileName}) and return every multiple-choice question matching the JSON schema.`;
-
-  let rawJsonText = "";
-  let usedModel: string = MODEL_CANDIDATES[0];
-
-  const runWithModelFallback = async (
-    invoke: (model: string) => Promise<string>
-  ): Promise<{ text: string; model: string }> => {
-    let lastErr: unknown;
-    for (const model of MODEL_CANDIDATES) {
-      try {
-        const text = await invoke(model);
-        return { text, model };
-      } catch (err) {
-        lastErr = err;
-        const msg = err instanceof Error ? err.message.toLowerCase() : "";
-        if (msg.includes("timeout") || msg.includes("timed out") || msg.includes("abort")) {
-          throw new Error(
-            "The AI parser timed out while reading this PDF. Please retry or upload a smaller PDF."
-          );
-        }
-        if (!isTransientDemandError(err)) {
-          throw err;
-        }
-        console.warn(`Gemini model ${model} busy/unavailable, trying fallback...`);
-      }
-    }
-    throw lastErr;
-  };
-
-  if (params.pdfBuffer.byteLength <= INLINE_PDF_MAX_BYTES) {
-    const base64Pdf = params.pdfBuffer.toString("base64");
-    const res = await runWithModelFallback(async (model) => {
-      const interaction = await ai.interactions.create(
-        {
-          model,
-          system_instruction: SYSTEM_PROMPT,
-          input: [
-            { type: "text", text: userInstruction },
-            {
-              type: "document",
-              data: base64Pdf,
-              mime_type: "application/pdf",
-            },
-          ],
-          response_format: {
-            type: "text",
-            mime_type: "application/json",
-            schema: MCQ_JSON_SCHEMA as unknown as Record<string, unknown>,
-          },
-          store: false,
-        },
-        { maxRetries: 0, timeout_ms: 25_000 }
-      );
-      return interaction.output_text ?? "";
-    });
-    rawJsonText = res.text;
-    usedModel = res.model;
-  } else {
-    const pdfBlob = new Blob([new Uint8Array(params.pdfBuffer)], {
-      type: "application/pdf",
-    });
-    const uploadedFile = await ai.files.upload({
-      file: pdfBlob,
-      config: { mimeType: "application/pdf" },
-    });
-
-    try {
-      const res = await runWithModelFallback(async (model) => {
-        const interaction = await ai.interactions.create(
-          {
-            model,
-            system_instruction: SYSTEM_PROMPT,
-            input: [
-              { type: "text", text: userInstruction },
-              {
-                type: "document",
-                uri: uploadedFile.uri,
-                mime_type: uploadedFile.mimeType ?? "application/pdf",
-              },
-            ],
-            response_format: {
-              type: "text",
-              mime_type: "application/json",
-              schema: MCQ_JSON_SCHEMA as unknown as Record<string, unknown>,
-            },
-            store: false,
-          },
-          { maxRetries: 0, timeout_ms: 25_000 }
-        );
-        return interaction.output_text ?? "";
-      });
-      rawJsonText = res.text;
-      usedModel = res.model;
-    } finally {
-      if (uploadedFile.name) {
-        await ai.files.delete({ name: uploadedFile.name }).catch(() => {});
-      }
-    }
-  }
-
-  if (!rawJsonText) {
-    throw new Error("Gemini returned an empty response while parsing the PDF.");
-  }
-
-  const cleanedJson = rawJsonText
+/**
+ * Strips accidental markdown fences and salvages valid completed question objects
+ * if a large JSON array was truncated near the end.
+ */
+export function parseAndSalvageChunkJson(rawText: string): {
+  examTitle?: string;
+  questions: ExtractedChunkMcqItem[];
+  truncated: boolean;
+} {
+  const cleaned = rawText
     .trim()
     .replace(/^```(?:json)?\s*/i, "")
     .replace(/\s*```$/i, "")
     .trim();
 
-  let decodedJson: unknown;
+  const normalizeRawQuestionObject = (
+    raw: Record<string, unknown>
+  ): ExtractedChunkMcqItem | null => {
+    const questionText = String(
+      raw.question ?? raw.text ?? ""
+    ).trim();
+    if (!questionText) return null;
+
+    const rawOpts = Array.isArray(raw.options)
+      ? raw.options.map((o) => String(o ?? "").trim()).filter(Boolean)
+      : [];
+    if (rawOpts.length < 2) return null;
+
+    const rawIdx =
+      typeof raw.correctIndex === "number"
+        ? raw.correctIndex
+        : typeof raw.correctOptionIndex === "number"
+          ? raw.correctOptionIndex
+          : 0;
+    const correctIndex = Math.min(
+      Math.max(0, Math.trunc(rawIdx)),
+      rawOpts.length - 1
+    );
+    const num =
+      typeof raw.number === "number" && Number.isFinite(raw.number)
+        ? Math.trunc(raw.number)
+        : undefined;
+
+    return {
+      number: num,
+      question: questionText,
+      options: rawOpts.slice(0, 6),
+      correctIndex,
+      explanation:
+        typeof raw.explanation === "string"
+          ? raw.explanation.trim()
+          : undefined,
+    };
+  };
+
   try {
-    decodedJson = JSON.parse(cleanedJson);
+    const parsed = JSON.parse(cleaned) as {
+      examTitle?: unknown;
+      questions?: unknown[];
+    };
+    const list = Array.isArray(parsed)
+      ? parsed
+      : Array.isArray(parsed?.questions)
+        ? parsed.questions
+        : [];
+    const questions: ExtractedChunkMcqItem[] = [];
+    for (const item of list) {
+      if (item && typeof item === "object") {
+        const norm = normalizeRawQuestionObject(
+          item as Record<string, unknown>
+        );
+        if (norm) questions.push(norm);
+      }
+    }
+    return {
+      examTitle:
+        typeof parsed?.examTitle === "string"
+          ? parsed.examTitle.trim()
+          : undefined,
+      questions,
+      truncated: false,
+    };
   } catch {
+    // Attempt to salvage completed question objects from a truncated JSON response
+    const salvaged: ExtractedChunkMcqItem[] = [];
+    const qArrayIdx = cleaned.indexOf('"questions"');
+    const searchRegion = qArrayIdx >= 0 ? cleaned.slice(qArrayIdx) : cleaned;
+
+    // Close the JSON at the last complete `}` inside the questions array
+    let cutPos = searchRegion.lastIndexOf("}");
+    while (cutPos > 0) {
+      const candidate =
+        qArrayIdx >= 0
+          ? `${cleaned.slice(0, qArrayIdx)}${searchRegion.slice(0, cutPos + 1)} ] }`
+          : `${searchRegion.slice(0, cutPos + 1)}]`;
+      try {
+        const parsed = JSON.parse(candidate) as {
+          examTitle?: unknown;
+          questions?: unknown[];
+        };
+        const list = Array.isArray(parsed)
+          ? parsed
+          : Array.isArray(parsed?.questions)
+            ? parsed.questions
+            : [];
+        for (const item of list) {
+          if (item && typeof item === "object") {
+            const norm = normalizeRawQuestionObject(
+              item as Record<string, unknown>
+            );
+            if (norm) salvaged.push(norm);
+          }
+        }
+        if (salvaged.length > 0) {
+          return {
+            examTitle:
+              typeof parsed?.examTitle === "string"
+                ? parsed.examTitle.trim()
+                : undefined,
+            questions: salvaged,
+            truncated: true,
+          };
+        }
+      } catch {
+        cutPos = searchRegion.lastIndexOf("}", cutPos - 1);
+      }
+    }
+
     throw new Error(
-      "Gemini returned malformed JSON while parsing the PDF. Please retry extraction."
+      "Gemini returned malformed JSON for this chunk. Retrying automatically."
+    );
+  }
+}
+
+/**
+ * Fast server-side chunk extraction using @google/genai Structured JSON Output
+ * (`responseMimeType: "application/json"` + `responseSchema`) with low thinking latency.
+ */
+export async function extractMcqsFromChunk(params: {
+  mode: "text" | "vision";
+  chunkText?: string;
+  chunkImages?: string[];
+  chunkIndex: number;
+  totalChunks: number;
+  fileName?: string;
+  apiKey?: string;
+}): Promise<{
+  examTitle?: string;
+  questions: ExtractedChunkMcqItem[];
+  model: string;
+  truncated: boolean;
+}> {
+  const apiKey = params.apiKey || process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey.startsWith("your_")) {
+    throw new Error(
+      "AI PDF extraction is unavailable because GEMINI_API_KEY is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets or .env.local."
     );
   }
 
-  const parsed = ExtractedMcqResponseSchema.parse(decodedJson);
-
-  const questions: ParsedPdfQuestion[] = parsed.questions.map((q, idx) => {
-    const safeOptions = q.options.length >= 2 ? q.options : [...q.options, "N/A"];
-    const clampedIndex = Math.min(
-      Math.max(0, q.correctOptionIndex),
-      safeOptions.length - 1
-    );
-    return {
-      id: `q_${Date.now()}_${idx + 1}`,
-      text: q.text.trim(),
-      options: safeOptions.map((o) => o.trim()),
-      correctOptionIndex: clampedIndex,
-      explanation: q.explanation?.trim() || undefined,
-    };
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        "User-Agent": "aistudio-build",
+      },
+    },
   });
 
+  const parts: Array<
+    | { text: string }
+    | { inlineData: { mimeType: string; data: string } }
+  > = [];
+
+  if (params.mode === "vision" && Array.isArray(params.chunkImages)) {
+    for (const imgUrl of params.chunkImages) {
+      const base64Data = imgUrl.includes(",")
+        ? imgUrl.split(",")[1]
+        : imgUrl;
+      if (base64Data) {
+        parts.push({
+          inlineData: {
+            mimeType: "image/jpeg",
+            data: base64Data,
+          },
+        });
+      }
+    }
+    parts.push({
+      text: `Extract all multiple-choice questions from these scanned exam page(s) (Chunk ${params.chunkIndex + 1} of ${params.totalChunks}).`,
+    });
+  } else {
+    const text = (params.chunkText ?? "").trim();
+    if (!text) {
+      return {
+        questions: [],
+        model: MODEL_CANDIDATES[0],
+        truncated: false,
+      };
+    }
+    parts.push({
+      text: `Extract all multiple-choice questions from the following exam text chunk (${params.chunkIndex + 1}/${params.totalChunks}):\n\n${text}`,
+    });
+  }
+
+  let lastErr: unknown = null;
+  for (const model of MODEL_CANDIDATES) {
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: { parts },
+        config: {
+          systemInstruction: CHUNK_SYSTEM_PROMPT,
+          responseMimeType: "application/json",
+          responseSchema: CHUNK_RESPONSE_SCHEMA,
+          thinkingConfig: {
+            thinkingLevel:
+              model === "gemini-3.1-flash-lite"
+                ? ThinkingLevel.MINIMAL
+                : ThinkingLevel.LOW,
+          },
+        },
+      });
+
+      const rawText = (response.text ?? "").trim();
+      if (!rawText) {
+        throw new Error("Empty response from Gemini model.");
+      }
+
+      const decoded = parseAndSalvageChunkJson(rawText);
+      return {
+        examTitle: decoded.examTitle,
+        questions: decoded.questions,
+        model,
+        truncated: decoded.truncated,
+      };
+    } catch (err) {
+      lastErr = err;
+      if (!isTransientDemandError(err)) {
+        throw err;
+      }
+    }
+  }
+
+  throw lastErr instanceof Error
+    ? lastErr
+    : new Error("Failed to extract MCQs from chunk.");
+}
+
+/**
+ * Backwards-compatible single-file PDF extractor for small raw file uploads.
+ */
+export async function extractMcqsFromPdf(params: {
+  pdfBuffer: Buffer;
+  fileName: string;
+  apiKey?: string;
+}): Promise<{
+  examTitle?: string;
+  questions: ParsedPdfQuestion[];
+  model: string;
+}> {
+  const apiKey = params.apiKey || process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey.startsWith("your_")) {
+    throw new Error(
+      "AI PDF extraction is unavailable because GEMINI_API_KEY is not configured on the server."
+    );
+  }
+
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        "User-Agent": "aistudio-build",
+      },
+    },
+  });
+
+  const base64Pdf = params.pdfBuffer.toString("base64");
+  const response = await ai.models.generateContent({
+    model: "gemini-4-hydrogen",
+    contents: {
+      parts: [
+        {
+          inlineData: {
+            mimeType: "application/pdf",
+            data: base64Pdf,
+          },
+        },
+        {
+          text: `Parse the attached PDF (${params.fileName}) and return every multiple-choice question matching the JSON schema.`,
+        },
+      ],
+    },
+    config: {
+      systemInstruction: CHUNK_SYSTEM_PROMPT,
+      responseMimeType: "application/json",
+      responseSchema: CHUNK_RESPONSE_SCHEMA,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+    },
+  });
+
+  const rawText = (response.text ?? "").trim();
+  const salvaged = parseAndSalvageChunkJson(rawText);
+  const validated = ExtractedMcqResponseSchema.parse({
+    examTitle: salvaged.examTitle,
+    questions: salvaged.questions.map((q) => ({
+      text: q.question,
+      options: q.options,
+      correctOptionIndex: q.correctIndex,
+      explanation: q.explanation,
+    })),
+  });
+
+  const questions: ParsedPdfQuestion[] = validated.questions.map((q, idx) => ({
+    id: `q_${Date.now()}_${idx + 1}`,
+    text: q.text.trim(),
+    options: q.options.map((o) => o.trim()),
+    correctOptionIndex: Math.min(
+      Math.max(0, q.correctOptionIndex),
+      q.options.length - 1
+    ),
+    explanation: q.explanation?.trim() || undefined,
+  }));
+
   return {
-    examTitle: parsed.examTitle?.trim() || undefined,
+    examTitle: validated.examTitle,
     questions,
-    model: usedModel,
+    model: "gemini-4-hydrogen",
   };
 }

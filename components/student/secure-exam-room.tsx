@@ -577,13 +577,11 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
         ) : (
           <span className="inline-flex items-center gap-1.5">
             <span className="hidden sm:inline">
-              {speechGuardStatus === "error"
-                ? "Audio Guard: Mic Blocked |"
-                : speechGuardStatus === "paused"
-                  ? "Audio Guard: Active |"
-                  : speechGuardStatus === "starting" && speechSupported
-                    ? "Audio Guard: Listening (High Sensitivity) |"
-                    : "Audio Guard: Listening (High Sensitivity) |"}
+              {!speechSupported || speechGuardStatus === "unsupported"
+                ? "Audio Guard: Unsupported |"
+                : speechGuardStatus === "error"
+                  ? "Audio Guard: Mic Blocked |"
+                  : "Audio Guard: Question-Word Mode (Ultra-Sensitive) |"}
             </span>
             Audio: {activeAudioStrikes}/{effectiveMaxStrikes}
             <HeaderMicLevelBar subscribeMicLevel={subscribeMicLevel} />
@@ -2698,17 +2696,7 @@ export function SecureExamRoom({
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500 bg-red-600 px-4 py-3 text-xs sm:text-sm font-bold text-white shadow-lg">
             <span className="flex items-center gap-2.5">
               <Mic className="h-5 w-5 shrink-0 animate-pulse" />
-              <span>
-                {proctoring.spokenAlert.message}
-                {proctoring.spokenAlert.matchedPhrase ? (
-                  <>
-                    {" — "}
-                    <span className="rounded bg-red-900/70 px-1.5 py-0.5 font-mono text-amber-200">
-                      &ldquo;{proctoring.spokenAlert.matchedPhrase}&rdquo;
-                    </span>
-                  </>
-                ) : null}
-              </span>
+              <span>{proctoring.spokenAlert.message}</span>
             </span>
             <div className="flex items-center gap-2 shrink-0">
               <span className="rounded-lg bg-red-800/80 px-2.5 py-1 font-mono text-xs">

@@ -91,14 +91,14 @@ export interface AudioViolationOverlayState {
   detail: string;
   matchedPhrase?: string;
   matchedWords?: string[];
-  reason?: SpeechMatchReason | "vad_voice";
+  reason?: SpeechMatchReason;
 }
 
 export interface SpokenViolationAlertState {
   message: string;
   matchedPhrase: string;
   matchedWords: string[];
-  reason: SpeechMatchReason | "vad_voice";
+  reason: SpeechMatchReason;
   strikeNumber: number;
   timestamp: number;
 }
@@ -213,7 +213,7 @@ const IDENTITY_COSINE_MIN_THRESHOLD = 0.69; // Adaptive cosine threshold for war
 const IDENTITY_ROLLING_WINDOW_SIZE = 5; // Rolling window of last 5 valid frontal checks (~5s)
 const IDENTITY_ROLLING_MISMATCH_REQUIRED = 4; // Require >= 4 out of 5 valid frontal checks below threshold
 const PER_VIOLATION_STRIKE_COOLDOWN_MS = 25_000; // 25s per-violation-type cooldown (20-30s range)
-const AUDIO_STRIKE_COOLDOWN_MS = 12_000; // Tight 12s unified cooldown between Engine A / Engine B voice strikes
+const AUDIO_STRIKE_COOLDOWN_MS = 10_000; // 10-second cooldown between spoken question/option word strikes
 const SPOKEN_STARTUP_GRACE_MS = 1500; // Brief 1.5s startup settle for speech recognition
 const CONSECUTIVE_OK_RESET_FRAMES = 1; // Immediate reset when student returns to normal posture
 const CONTINUE_COOLDOWN_MS = 2500; // 2.5s cooldown after clicking Continue Exam
@@ -973,24 +973,12 @@ export function useProctoring(options: UseProctoringOptions) {
     ]
   );
 
-  // Step 2: Unified Dual-Engine Audio Violation Handler (Engine A Human-Voice VAD + Engine B SpeechRecognition)
-  // - Tight 12-second cooldown across both engines
+  // Step 2: Question-Word-Only Voice Guard Violation Handler (Zero General/VAD Noise Strikes)
+  // - Triggers ONLY when spoken words/phrases match the currently active question or its MCQ options
+  // - 10-second cooldown per strike
   // - Non-blocking red warning banner only (never interrupts exam question solving unless max strikes reached)
-  // - Logs `spoken_question_detected` on question/option/cheat matches or `voice_detected` on general speech/VAD
   const recordAudioViolationStrike = React.useCallback(
-    async (
-      payload:
-        | {
-            source: "speech";
-            match: SpeechMatchResult & { transcript: string };
-          }
-        | {
-            source: "vad";
-            peakPercent: number;
-            durationMs: number;
-            activeFramesInWindow: number;
-          }
-    ) => {
+    async (match: SpeechMatchResult & { transcript: string }) => {
       if (!enabled || maxStrikeTriggeredRef.current || hasAnyOverlayOpen()) {
         return;
       }
@@ -1000,58 +988,26 @@ export function useProctoring(options: UseProctoringOptions) {
         return;
       }
       lastSpokenStrikeAtRef.current = now;
-      audioControllerRef.current?.applyCooldown(AUDIO_STRIKE_COOLDOWN_MS);
 
       const nextAudioStrikes = audioStrikeCountRef.current + 1;
       audioStrikeCountRef.current = nextAudioStrikes;
       setAudioStrikes(nextAudioStrikes);
 
-      let reason: SpeechMatchReason | "vad_voice" = "vad_voice";
-      let snippet = "";
-      let matchedWords: string[] = [];
-      let violationType: ViolationType = "voice_detected";
-      let description = "Human voice activity detected during exam";
+      const reason: SpeechMatchReason = match.reason ?? "question";
+      const matchedTerm = (
+        match.matchedWord ||
+        match.matchedSnippet ||
+        match.matchedWords.join(" ") ||
+        match.transcript
+      ).trim();
 
-      if (payload.source === "speech") {
-        const match = payload.match;
-        reason = match.reason ?? "general_speech";
-        snippet = (
-          match.matchedSnippet ||
-          match.matchedWords.join(" ") ||
-          match.transcript
-        ).trim();
-        matchedWords = match.matchedWords;
-
-        if (
-          reason === "question" ||
-          reason === "option" ||
-          reason === "assistant"
-        ) {
-          violationType = "spoken_question_detected";
-          description =
-            reason === "assistant"
-              ? `Cheating / voice assistant phrase detected: "${snippet}"`
-              : `Spoken exam content detected: "${snippet}"`;
-        } else {
-          violationType = "voice_detected";
-          description = snippet
-            ? `Human speech detected: "${snippet}"`
-            : "Sustained human speech detected during exam";
-        }
-      } else {
-        reason = "vad_voice";
-        violationType = "voice_detected";
-        const secs = Math.max(0.8, payload.durationMs / 1000).toFixed(1);
-        description = `Human voice detected via vocal-band monitor (${secs}s speech, ${payload.activeFramesInWindow} active frames)`;
-      }
-
-      const bannerMessage =
-        "Voice detected — speaking during the exam is prohibited";
+      const bannerMessage = `Spoken question/option word detected: "${matchedTerm}" — reading exam content aloud is prohibited`;
+      const description = bannerMessage;
 
       setSpokenAlert({
         message: bannerMessage,
-        matchedPhrase: snippet,
-        matchedWords,
+        matchedPhrase: matchedTerm,
+        matchedWords: match.matchedWords,
         reason,
         strikeNumber: nextAudioStrikes,
         timestamp: now,
@@ -1074,10 +1030,7 @@ export function useProctoring(options: UseProctoringOptions) {
       }, 6000);
 
       const entry: ViolationLogEntry = {
-        type:
-          violationType === "spoken_question_detected"
-            ? "SPOKEN_QUESTION_DETECTED"
-            : "VOICE_DETECTED",
+        type: "SPOKEN_QUESTION_DETECTED",
         reason: description,
         timestamp: now,
         strikeNumber: nextAudioStrikes,
@@ -1100,7 +1053,7 @@ export function useProctoring(options: UseProctoringOptions) {
         const total = totalStrikesUsed;
         shutdownAllResources();
         onMaxStrikesReachedRef.current?.({
-          reason: `Exceeded ${effectiveMaxStrikes} audio violations (${description})`,
+          reason: `Exceeded ${effectiveMaxStrikes} spoken exam content violations (${description})`,
           strikes: total,
           faceStrikes: faceStrikeCountRef.current,
           audioStrikes: audioStrikeCountRef.current,
@@ -1116,7 +1069,7 @@ export function useProctoring(options: UseProctoringOptions) {
         examId,
         studentId,
         studentName,
-        type: violationType,
+        type: "spoken_question_detected",
         severity:
           nextAudioStrikes >= effectiveMaxStrikes ? "critical" : "high",
         description,
@@ -1565,8 +1518,8 @@ export function useProctoring(options: UseProctoringOptions) {
     : "";
   React.useEffect(() => {
     activeQuestionRef.current = activeQuestion;
-    speechControllerRef.current?.clearBuffer();
-    // Only reset the sliding speech buffer when the displayed question/options actually change
+    speechControllerRef.current?.updateActiveQuestion(activeQuestion);
+    // Precompute dictionary & reset processed speech segments whenever displayed question/options change
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeQuestionSignature]);
 
@@ -1580,9 +1533,7 @@ export function useProctoring(options: UseProctoringOptions) {
     typeof window !== "undefined" ? isSpeechRecognitionSupported() : true
   );
 
-  // 2A. Audio Guard Engine A: Real-Time Human-Voice Frequency VAD (300-3400Hz, fftSize=2048, 100ms)
-  // - Works for all languages & whispers; rejects < 300ms keystrokes/clicks and steady < 220Hz fan/AC hum
-  // - Live mic level streams exclusively via DOM-ref listeners (zero React re-renders)
+  // 2A. Web Audio AnalyserNode Mic Level Bar Only (visual health indicator via DOM refs; 0 strikes)
   React.useEffect(() => {
     if (!enabled || !stream) return;
     const controller = startVoiceActivityMonitor({
@@ -1602,17 +1553,6 @@ export function useProctoring(options: UseProctoringOptions) {
           status === "active" ? null : (reason ?? "Microphone unavailable.")
         );
       },
-      onSustainedSpeech: (details) => {
-        const now = Date.now();
-        if (now < continueCooldownUntilRef.current) return;
-        if (hasAnyOverlayOpen() || maxStrikeTriggeredRef.current) return;
-        void recordAudioViolationStrikeRef.current({
-          source: "vad",
-          peakPercent: details.peakPercent,
-          durationMs: details.durationMs,
-          activeFramesInWindow: details.activeFramesInWindow,
-        });
-      },
     });
     audioControllerRef.current = controller;
     controller.setPaused(hasAnyOverlayOpen());
@@ -1623,8 +1563,9 @@ export function useProctoring(options: UseProctoringOptions) {
     };
   }, [audioContext, enabled, hasAnyOverlayOpen, micEpoch, stream]);
 
-  // 2B. Audio Guard Engine B: Unbreakable Continuous SpeechRecognition (en-IN for English + Urdu cues)
-  // - Guarded 300ms restart + 5000ms watchdog interval; instant interim & final transcript matching
+  // 2B. Ultra-Sensitive Question-Word-Only Voice Guard (Web Speech API, maxAlternatives=5, en-IN)
+  // - Guarded 200ms auto-restart + 3000ms watchdog interval
+  // - Inspects all 5 interim & final alternatives against the precomputed question/option dictionary
   React.useEffect(() => {
     if (!enabled) return;
 
@@ -1639,10 +1580,7 @@ export function useProctoring(options: UseProctoringOptions) {
         if (now - examStartedAtRef.current < SPOKEN_STARTUP_GRACE_MS) return;
         if (now < continueCooldownUntilRef.current) return;
         if (hasAnyOverlayOpen() || maxStrikeTriggeredRef.current) return;
-        void recordAudioViolationStrikeRef.current({
-          source: "speech",
-          match,
-        });
+        void recordAudioViolationStrikeRef.current(match);
       },
     });
     speechControllerRef.current = speechCtrl;
@@ -2683,7 +2621,6 @@ export function useProctoring(options: UseProctoringOptions) {
     postContinueFastVerifyUntilRef.current = now + 8000;
     lastIdentityCheckAtRef.current = 0;
     continueCooldownUntilRef.current = now + CONTINUE_COOLDOWN_MS;
-    audioControllerRef.current?.applyCooldown(CONTINUE_COOLDOWN_MS);
     speechControllerRef.current?.clearBuffer();
     speechControllerRef.current?.resume();
   }, []);

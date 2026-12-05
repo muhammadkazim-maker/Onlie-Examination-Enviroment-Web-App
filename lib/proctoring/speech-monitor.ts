@@ -5,18 +5,39 @@ export type SpeechGuardStatus =
   | "unsupported"
   | "error";
 
-export type SpeechMatchReason =
-  | "question"
-  | "option"
-  | "assistant"
-  | "general_speech";
+export type SpeechMatchReason = "question" | "option";
 
 export interface SpeechMatchResult {
   matched: boolean;
   reason: SpeechMatchReason | null;
+  matchedWord: string;
   matchedWords: string[];
   matchedSnippet: string;
-  matchRatio: number;
+  matchType: "exact_word" | "exact_option" | "phrase" | "fuzzy_whisper" | null;
+}
+
+export interface ActiveQuestionDictionary {
+  signature: string;
+  distinctiveWords: Map<
+    string,
+    { raw: string; normalized: string; source: SpeechMatchReason }
+  >;
+  exactOptions: Array<{
+    raw: string;
+    normalized: string;
+    regex: RegExp;
+  }>;
+  phrases: Array<{
+    raw: string;
+    normalized: string;
+    source: SpeechMatchReason;
+    regex: RegExp;
+  }>;
+  fuzzyCandidates: Array<{
+    raw: string;
+    normalized: string;
+    source: SpeechMatchReason;
+  }>;
 }
 
 export interface SpeechMonitorController {
@@ -24,6 +45,9 @@ export interface SpeechMonitorController {
   pause: () => void;
   resume: () => void;
   clearBuffer: () => void;
+  updateActiveQuestion: (
+    question: { text: string; options: string[] } | null
+  ) => void;
   stop: () => void;
 }
 
@@ -31,120 +55,127 @@ const STOP_WORDS = new Set([
   "a",
   "an",
   "the",
-  "is",
-  "are",
-  "am",
-  "was",
-  "were",
-  "be",
-  "been",
-  "being",
-  "of",
   "and",
-  "or",
-  "in",
-  "to",
-  "what",
-  "which",
-  "that",
   "for",
+  "are",
+  "but",
+  "not",
+  "you",
+  "all",
+  "can",
+  "had",
+  "her",
+  "was",
+  "one",
+  "our",
+  "out",
+  "has",
+  "his",
+  "how",
+  "its",
+  "may",
+  "new",
+  "now",
+  "old",
+  "see",
+  "two",
+  "way",
+  "who",
+  "did",
+  "get",
+  "let",
+  "put",
+  "say",
+  "she",
+  "too",
+  "use",
+  "what",
+  "when",
+  "where",
+  "which",
+  "while",
   "with",
-  "by",
-  "on",
-  "at",
   "from",
+  "that",
   "this",
   "these",
   "those",
-  "does",
-  "do",
-  "did",
   "have",
-  "has",
-  "had",
-  "not",
-  "can",
-  "could",
+  "been",
+  "were",
   "will",
-  "would",
-  "should",
-  "as",
-  "it",
-  "its",
-  "but",
-  "if",
-  "so",
+  "into",
+  "your",
   "than",
   "then",
-  "how",
-  "why",
-  "when",
-  "where",
-  "who",
-  "whom",
-  "whose",
-  "you",
-  "your",
-  "we",
-  "our",
+  "them",
   "they",
   "their",
-  "he",
-  "she",
-  "his",
-  "her",
-  "all",
-  "any",
-  "each",
-  "some",
-  "no",
-  "yes",
-  "into",
-  "over",
-  "under",
+  "there",
   "about",
-  "up",
-  "down",
-  "out",
-  "just",
+  "would",
+  "could",
+  "should",
+  "does",
+  "only",
+  "some",
   "very",
   "also",
-  "only",
-  "such",
-  "more",
   "most",
+  "such",
+  "each",
+  "more",
+  "here",
+  "much",
+  "both",
+  "other",
+  "between",
+  "under",
+  "after",
+  "before",
+  "during",
+  "above",
+  "below",
+  "through",
+  "following",
+  "correct",
+  "choose",
+  "select",
+  "statement",
+  "option",
+  "answer",
+  "question",
+  "is",
+  "am",
+  "be",
+  "being",
+  "of",
+  "or",
+  "in",
+  "to",
+  "by",
+  "on",
+  "at",
+  "do",
+  "as",
+  "it",
+  "if",
+  "so",
+  "why",
+  "whom",
+  "whose",
+  "we",
+  "he",
+  "any",
+  "no",
+  "yes",
+  "over",
+  "up",
+  "down",
+  "just",
   "same",
   "like",
-  "here",
-  "there",
-  "them",
-  "been",
 ]);
-
-/**
- * Common cheating / help / voice-assistant phrases (English + Romanized Urdu).
- */
-const CHEAT_AND_ASSISTANT_PHRASES = [
-  "hey siri",
-  "ok google",
-  "okay google",
-  "hey google",
-  "alexa",
-  "hey chatgpt",
-  "chatgpt",
-  "chat gpt",
-  "hey gemini",
-  "google",
-  "tell me",
-  "what is",
-  "answer",
-  "option",
-  "help",
-  "batao",
-  "bata do",
-  "kya hai",
-  "kya h",
-];
 
 const NUMBER_WORD_MAP: Record<string, string> = {
   zero: "0",
@@ -160,81 +191,61 @@ const NUMBER_WORD_MAP: Record<string, string> = {
   ten: "10",
 };
 
-const ROLLING_WINDOW_MS = 10_000; // Last 10 seconds of recognized speech
-const DISTINCTIVE_WORD_MIN_LENGTH = 4; // Even 1 distinctive >= 4-char question/option keyword triggers
-const GENERAL_SPEECH_MIN_WORDS = 3; // Any sustained spoken phrase of 3+ words triggers voice_detected
-const SPEECH_RESTART_DELAY_MS = 300; // Guarded 300ms restart on onend
-const SPEECH_WATCHDOG_INTERVAL_MS = 5000; // 5000ms watchdog interval to auto-heal silent Chrome stalls
-const SPEECH_SILENT_STALL_RESET_MS = 45_000; // Soft refresh if no recognition lifecycle event for 45s
+const DISTINCTIVE_WORD_MIN_LENGTH = 3; // Words >= 3 chars (excluding stop words)
+const FUZZY_WHISPER_MIN_LENGTH = 6; // Words >= 6 chars allow Levenshtein distance <= 1
+const SPEECH_RESTART_DELAY_MS = 200; // Guarded 200ms auto-restart on onend
+const SPEECH_WATCHDOG_INTERVAL_MS = 3000; // 3000ms watchdog interval so Chrome never silently dies
+const SPEECH_SILENT_STALL_RESET_MS = 35_000; // Refresh recognition if completely idle for 35s
 
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function buildWholeWordRegex(normalizedPhrase: string): RegExp {
+  const escaped = escapeRegExp(normalizedPhrase);
+  return new RegExp(`(?:^|\\s)${escaped}(?:$|\\s)`, "i");
+}
+
+/**
+ * Normalizes text while preserving decimal points inside numbers (e.g. "9.8")
+ * and alphanumeric symbols (e.g. "co2", "na", "ph").
+ */
 export function normalizePlainText(text: string): string {
   if (!text) return "";
   return text
     .toLowerCase()
+    .replace(/(\d)\.(\d)/g, "$1dot$2")
     .replace(/[^a-z0-9\s]/g, " ")
     .split(/\s+/)
-    .map((w) => NUMBER_WORD_MAP[w] ?? w)
+    .map((w) => {
+      const restored = w.replace(/(\d)dot(\d)/g, "$1.$2");
+      return NUMBER_WORD_MAP[restored] ?? restored;
+    })
     .filter(Boolean)
     .join(" ");
 }
 
-function stripPunctuationWords(text: string): string[] {
-  if (!text) return [];
-  return text
-    .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, " ")
-    .split(/\s+/)
-    .map((w) => w.trim())
-    .filter(Boolean);
+function tokenizeWords(text: string): string[] {
+  const plain = normalizePlainText(text);
+  if (!plain) return [];
+  return plain.split(/\s+/).filter(Boolean);
 }
 
-function normalizeToken(word: string): string {
+function normalizeWordStem(word: string): string {
   const mapped = NUMBER_WORD_MAP[word] ?? word;
-  if (mapped.length >= 4 && mapped.endsWith("s") && !mapped.endsWith("ss")) {
+  if (
+    mapped.length >= 5 &&
+    mapped.endsWith("s") &&
+    !mapped.endsWith("ss") &&
+    !mapped.endsWith("us") &&
+    !mapped.endsWith("is")
+  ) {
     return mapped.slice(0, -1);
   }
   return mapped;
 }
 
-export function normalizeExamSpeechTokens(text: string): string[] {
-  const rawWords = stripPunctuationWords(text);
-  const result: string[] = [];
-  for (const w of rawWords) {
-    if (STOP_WORDS.has(w)) continue;
-    const norm = normalizeToken(w);
-    if (norm.length >= 2 && !STOP_WORDS.has(norm)) {
-      result.push(norm);
-    }
-  }
-  return result;
-}
-
-interface KeywordEntry {
-  raw: string;
-  normalized: string;
-  source: "question" | "option";
-}
-
-function extractDistinctKeywords(
-  text: string,
-  source: "question" | "option"
-): KeywordEntry[] {
-  const rawWords = stripPunctuationWords(text);
-  const seen = new Set<string>();
-  const entries: KeywordEntry[] = [];
-
-  for (const raw of rawWords) {
-    if (STOP_WORDS.has(raw)) continue;
-    const normalized = normalizeToken(raw);
-    if (normalized.length < 2 || STOP_WORDS.has(normalized)) continue;
-    if (seen.has(normalized)) continue;
-    seen.add(normalized);
-    entries.push({ raw, normalized, source });
-  }
-  return entries;
-}
-
-function levenshteinDistance(a: string, b: string): number {
+export function levenshteinDistance(a: string, b: string): number {
   const m = a.length;
   const n = b.length;
   if (Math.abs(m - n) > 1) return 2;
@@ -255,56 +266,234 @@ function levenshteinDistance(a: string, b: string): number {
   return dp[n];
 }
 
-function tokensMatch(target: string, spoken: string): boolean {
-  if (target === spoken) return true;
+/**
+ * Precomputes an instant lookup dictionary for the currently active question stem
+ * and all MCQ options (A, B, C, D):
+ * 1. Distinctive words (length >= 3, excluding stop words)
+ * 2. Exact full option answers (including short words/symbols/numbers like "Na", "CO2", "pH", "9.8", "100")
+ * 3. Multi-word 2-3 word phrases from stem and options
+ * 4. Fuzzy whisper candidates (length >= 6 for Levenshtein distance <= 1)
+ */
+export function precomputeActiveQuestionDictionary(
+  questionText: string,
+  options: string[]
+): ActiveQuestionDictionary {
+  const signature = `${questionText}\u0000${options.join("\u0001")}`;
+  const distinctiveWords = new Map<
+    string,
+    { raw: string; normalized: string; source: SpeechMatchReason }
+  >();
+  const exactOptions: ActiveQuestionDictionary["exactOptions"] = [];
+  const phrases: ActiveQuestionDictionary["phrases"] = [];
+  const seenPhrases = new Set<string>();
 
-  if (target.length >= 5 && spoken.length >= 5) {
-    if (target.slice(0, 5) === spoken.slice(0, 5)) return true;
-    if (target.startsWith(spoken) || spoken.startsWith(target)) return true;
-  }
+  const indexSourceWordsAndPhrases = (
+    rawText: string,
+    source: SpeechMatchReason
+  ) => {
+    const tokens = tokenizeWords(rawText);
+    for (const token of tokens) {
+      if (STOP_WORDS.has(token)) continue;
+      const stem = normalizeWordStem(token);
+      if (
+        token.length >= DISTINCTIVE_WORD_MIN_LENGTH &&
+        !STOP_WORDS.has(stem)
+      ) {
+        if (!distinctiveWords.has(token)) {
+          distinctiveWords.set(token, {
+            raw: token,
+            normalized: stem,
+            source,
+          });
+        }
+        if (stem !== token && !distinctiveWords.has(stem)) {
+          distinctiveWords.set(stem, {
+            raw: token,
+            normalized: stem,
+            source,
+          });
+        }
+      }
+    }
 
-  if (
-    (target.length >= 4 && spoken.length >= 6 && spoken.startsWith(target)) ||
-    (spoken.length >= 4 && target.length >= 6 && target.startsWith(spoken))
-  ) {
-    return true;
-  }
+    // Index 2-word and 3-word phrases where at least one word is non-stop
+    for (let windowSize = 2; windowSize <= 3; windowSize += 1) {
+      for (let i = 0; i + windowSize <= tokens.length; i += 1) {
+        const slice = tokens.slice(i, i + windowSize);
+        const hasMeaningful = slice.some(
+          (w) => !STOP_WORDS.has(w) && w.length >= 3
+        );
+        if (!hasMeaningful) continue;
+        const phraseNorm = slice.join(" ");
+        if (phraseNorm.length < 5 || seenPhrases.has(phraseNorm)) continue;
+        seenPhrases.add(phraseNorm);
+        phrases.push({
+          raw: phraseNorm,
+          normalized: phraseNorm,
+          source,
+          regex: buildWholeWordRegex(phraseNorm),
+        });
+      }
+    }
+  };
 
-  if (
-    (target === "ion" && spoken.startsWith("ion")) ||
-    (spoken === "ion" && target.startsWith("ion"))
-  ) {
-    return true;
-  }
+  indexSourceWordsAndPhrases(questionText, "question");
 
-  if (target.length >= 6 && spoken.length >= 6) {
-    if (levenshteinDistance(target, spoken) <= 1) return true;
-  }
+  for (const opt of options) {
+    const rawTrimmed = (opt ?? "").trim();
+    if (!rawTrimmed) continue;
+    indexSourceWordsAndPhrases(rawTrimmed, "option");
 
-  return false;
-}
+    const normalizedOpt = normalizePlainText(rawTrimmed);
+    if (normalizedOpt.length >= 1) {
+      exactOptions.push({
+        raw: rawTrimmed,
+        normalized: normalizedOpt,
+        regex: buildWholeWordRegex(normalizedOpt),
+      });
 
-function extractCompactSnippet(
-  transcript: string,
-  matchedWords: string[]
-): string {
-  const cleaned = transcript.replace(/\s+/g, " ").trim();
-  if (!cleaned) return matchedWords.join(" ");
-  if (cleaned.length <= 72) return cleaned;
-
-  const lower = cleaned.toLowerCase();
-  for (const word of matchedWords) {
-    const idx = lower.indexOf(word.toLowerCase());
-    if (idx >= 0) {
-      const start = Math.max(0, idx - 22);
-      const end = Math.min(cleaned.length, idx + 50);
-      const prefix = start > 0 ? "..." : "";
-      const suffix = end < cleaned.length ? "..." : "";
-      return `${prefix}${cleaned.slice(start, end).trim()}${suffix}`;
+      // Also index decimal spoken form e.g. "9.8" -> "9 point 8"
+      if (/\d+\.\d+/.test(normalizedOpt)) {
+        const spokenDecimal = normalizedOpt.replace(
+          /(\d+)\.(\d+)/g,
+          "$1 point $2"
+        );
+        exactOptions.push({
+          raw: rawTrimmed,
+          normalized: spokenDecimal,
+          regex: buildWholeWordRegex(spokenDecimal),
+        });
+      }
     }
   }
 
-  return `...${cleaned.slice(-68).trim()}`;
+  const fuzzyCandidates: ActiveQuestionDictionary["fuzzyCandidates"] = [];
+  const seenFuzzy = new Set<string>();
+  for (const entry of distinctiveWords.values()) {
+    if (
+      entry.raw.length >= FUZZY_WHISPER_MIN_LENGTH &&
+      !seenFuzzy.has(entry.raw)
+    ) {
+      seenFuzzy.add(entry.raw);
+      fuzzyCandidates.push(entry);
+    }
+  }
+
+  return {
+    signature,
+    distinctiveWords,
+    exactOptions,
+    phrases,
+    fuzzyCandidates,
+  };
+}
+
+/**
+ * Matches a single normalized or raw transcript alternative against a precomputed
+ * ActiveQuestionDictionary. Never matches general unrelated speech.
+ */
+export function matchAlternativeAgainstDictionary(
+  transcript: string,
+  dict: ActiveQuestionDictionary
+): SpeechMatchResult {
+  const plain = normalizePlainText(transcript);
+  if (!plain) {
+    return {
+      matched: false,
+      reason: null,
+      matchedWord: "",
+      matchedWords: [],
+      matchedSnippet: "",
+      matchType: null,
+    };
+  }
+
+  // 1. Check exact full MCQ option values (including short answers like "Na", "CO2", "pH", "9.8", "100")
+  for (const opt of dict.exactOptions) {
+    if (opt.regex.test(plain)) {
+      return {
+        matched: true,
+        reason: "option",
+        matchedWord: opt.raw,
+        matchedWords: [opt.raw],
+        matchedSnippet: opt.raw,
+        matchType: "exact_option",
+      };
+    }
+  }
+
+  // 2. Check 2-3 word phrases from active question stem or options
+  for (const phrase of dict.phrases) {
+    if (phrase.regex.test(plain)) {
+      return {
+        matched: true,
+        reason: phrase.source,
+        matchedWord: phrase.raw,
+        matchedWords: [phrase.raw],
+        matchedSnippet: phrase.raw,
+        matchType: "phrase",
+      };
+    }
+  }
+
+  const spokenTokens = plain.split(/\s+/).filter(Boolean);
+
+  // 3. Exact word-boundary match on ANY single distinctive word (>= 3 chars) from question or options
+  for (const token of spokenTokens) {
+    const direct = dict.distinctiveWords.get(token);
+    if (direct) {
+      return {
+        matched: true,
+        reason: direct.source,
+        matchedWord: direct.raw,
+        matchedWords: [direct.raw],
+        matchedSnippet: direct.raw,
+        matchType: "exact_word",
+      };
+    }
+    const stem = normalizeWordStem(token);
+    const stemmed = dict.distinctiveWords.get(stem);
+    if (stemmed) {
+      return {
+        matched: true,
+        reason: stemmed.source,
+        matchedWord: stemmed.raw,
+        matchedWords: [stemmed.raw],
+        matchedSnippet: stemmed.raw,
+        matchType: "exact_word",
+      };
+    }
+  }
+
+  // 4. Fuzzy Whisper Match: For distinctive words of length >= 6, allow Levenshtein distance <= 1
+  for (const token of spokenTokens) {
+    if (token.length < FUZZY_WHISPER_MIN_LENGTH - 1) continue;
+    if (STOP_WORDS.has(token)) continue;
+    for (const candidate of dict.fuzzyCandidates) {
+      if (
+        levenshteinDistance(token, candidate.raw) <= 1 ||
+        levenshteinDistance(token, candidate.normalized) <= 1
+      ) {
+        return {
+          matched: true,
+          reason: candidate.source,
+          matchedWord: candidate.raw,
+          matchedWords: [candidate.raw],
+          matchedSnippet: candidate.raw,
+          matchType: "fuzzy_whisper",
+        };
+      }
+    }
+  }
+
+  return {
+    matched: false,
+    reason: null,
+    matchedWord: "",
+    matchedWords: [],
+    matchedSnippet: "",
+    matchType: null,
+  };
 }
 
 export function doesSpeechMatchActiveQuestion(
@@ -312,113 +501,8 @@ export function doesSpeechMatchActiveQuestion(
   questionText: string,
   options: string[]
 ): SpeechMatchResult {
-  const plainTranscript = normalizePlainText(transcript);
-  if (!plainTranscript) {
-    return {
-      matched: false,
-      reason: null,
-      matchedWords: [],
-      matchedSnippet: "",
-      matchRatio: 0,
-    };
-  }
-
-  // Condition 1: Common cheating / help / voice-assistant phrases (English + Urdu)
-  for (const phrase of CHEAT_AND_ASSISTANT_PHRASES) {
-    const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const regex = new RegExp(`(?:^|\\s)${escaped}(?:$|\\s)`, "i");
-    if (regex.test(plainTranscript)) {
-      return {
-        matched: true,
-        reason: "assistant",
-        matchedWords: [phrase],
-        matchedSnippet: extractCompactSnippet(transcript, [phrase]),
-        matchRatio: 1,
-      };
-    }
-  }
-
-  const spokenTokens = Array.from(
-    new Set(normalizeExamSpeechTokens(transcript))
-  );
-
-  // Condition 2: Active exam question / options keyword matching
-  if (spokenTokens.length > 0) {
-    const combinedMap = new Map<string, KeywordEntry>();
-    for (const entry of extractDistinctKeywords(questionText, "question")) {
-      combinedMap.set(entry.normalized, entry);
-    }
-    for (const opt of options) {
-      for (const entry of extractDistinctKeywords(opt, "option")) {
-        if (!combinedMap.has(entry.normalized)) {
-          combinedMap.set(entry.normalized, entry);
-        }
-      }
-    }
-
-    const allKeywords = Array.from(combinedMap.values());
-    if (allKeywords.length > 0) {
-      const matchedEntries: KeywordEntry[] = [];
-      for (const kw of allKeywords) {
-        if (spokenTokens.some((sw) => tokensMatch(kw.normalized, sw))) {
-          matchedEntries.push(kw);
-        }
-      }
-
-      if (matchedEntries.length >= 2) {
-        const allMatchedWords = matchedEntries.map((e) => e.raw);
-        const hasQuestionWord = matchedEntries.some(
-          (e) => e.source === "question"
-        );
-        return {
-          matched: true,
-          reason: hasQuestionWord ? "question" : "option",
-          matchedWords: allMatchedWords,
-          matchedSnippet: extractCompactSnippet(transcript, allMatchedWords),
-          matchRatio: matchedEntries.length / allKeywords.length,
-        };
-      }
-
-      // Match even 1 distinctive keyword (length >= 4, excluding stop words)
-      const distinctiveEntry = matchedEntries.find(
-        (e) =>
-          e.raw.length >= DISTINCTIVE_WORD_MIN_LENGTH &&
-          !STOP_WORDS.has(e.raw) &&
-          !STOP_WORDS.has(e.normalized)
-      );
-      if (distinctiveEntry) {
-        const matchedWords = [distinctiveEntry.raw];
-        return {
-          matched: true,
-          reason: distinctiveEntry.source,
-          matchedWords,
-          matchedSnippet: extractCompactSnippet(transcript, matchedWords),
-          matchRatio: 1 / allKeywords.length,
-        };
-      }
-    }
-  }
-
-  // Condition 3: Any sustained spoken phrase of 3+ words triggers voice_detected
-  const rawSpokenWords = stripPunctuationWords(transcript);
-  if (rawSpokenWords.length >= GENERAL_SPEECH_MIN_WORDS) {
-    const snippet = extractCompactSnippet(transcript, rawSpokenWords.slice(0, 4));
-    return {
-      matched: true,
-      reason: "general_speech",
-      matchedWords: rawSpokenWords.slice(0, 6),
-      matchedSnippet: snippet,
-      matchRatio: 0,
-    };
-  }
-
-  return {
-    matched: false,
-    reason: null,
-    matchedWords: [],
-    matchedSnippet: "",
-    matchRatio: 0,
-  };
+  const dict = precomputeActiveQuestionDictionary(questionText, options);
+  return matchAlternativeAgainstDictionary(transcript, dict);
 }
 
 interface SpeechRecognitionAlternativeLike {
@@ -484,6 +568,7 @@ export function startQuestionAwareSpeechMonitor(params: {
       pause: () => {},
       resume: () => {},
       clearBuffer: () => {},
+      updateActiveQuestion: () => {},
       stop: () => {},
     };
   }
@@ -493,27 +578,41 @@ export function startQuestionAwareSpeechMonitor(params: {
   let isRunning = false;
   let lastErrorCode: string | null = null;
   let lastActivityAt = Date.now();
-  let finalChunks: Array<{ text: string; ts: number }> = [];
-  let latestInterim = "";
-  let latestInterimTs = 0;
   let restartTimer: number | null = null;
   let watchdogTimer: number | null = null;
   let recognition: BrowserSpeechRecognition | null = null;
+
+  // Track the result index baseline when the active question changes so old
+  // speech segments from a previous question never re-trigger on navigation.
+  let minValidResultIndex = 0;
+  let latestResultCount = 0;
+  const processedSegmentsForQuestion = new Set<string>();
+
+  const initialQ = params.getActiveQuestion();
+  let cachedDict: ActiveQuestionDictionary | null = initialQ
+    ? precomputeActiveQuestionDictionary(initialQ.text, initialQ.options)
+    : null;
+
+  const ensureLatestDictionary = (): ActiveQuestionDictionary | null => {
+    const q = params.getActiveQuestion();
+    if (!q || (!q.text && (!q.options || q.options.length === 0))) {
+      cachedDict = null;
+      return null;
+    }
+    const sig = `${q.text}\u0000${(q.options ?? []).join("\u0001")}`;
+    if (!cachedDict || cachedDict.signature !== sig) {
+      cachedDict = precomputeActiveQuestionDictionary(q.text, q.options ?? []);
+      minValidResultIndex = latestResultCount;
+      processedSegmentsForQuestion.clear();
+    }
+    return cachedDict;
+  };
 
   const clearRestartTimer = () => {
     if (restartTimer !== null) {
       window.clearTimeout(restartTimer);
       restartTimer = null;
     }
-  };
-
-  const buildSlidingTranscript = (now: number): string => {
-    finalChunks = finalChunks.filter((c) => now - c.ts <= ROLLING_WINDOW_MS);
-    const parts = finalChunks.map((c) => c.text);
-    if (latestInterim && now - latestInterimTs <= ROLLING_WINDOW_MS) {
-      parts.push(latestInterim);
-    }
-    return parts.join(" ").replace(/\s+/g, " ").trim();
   };
 
   const scheduleRestart = (delayMs: number) => {
@@ -534,12 +633,14 @@ export function startQuestionAwareSpeechMonitor(params: {
       const rec = new Ctor();
       rec.continuous = true;
       rec.interimResults = true;
-      rec.maxAlternatives = 1;
+      rec.maxAlternatives = 5; // Inspect all top 5 alternatives 0..4 for whisper sensitivity
       rec.lang = params.lang ?? "en-IN";
       recognition = rec;
       isRunning = true;
       lastErrorCode = null;
       lastActivityAt = Date.now();
+      minValidResultIndex = 0;
+      latestResultCount = 0;
       params.onStatusChange?.("starting");
 
       rec.onstart = () => {
@@ -562,51 +663,47 @@ export function startQuestionAwareSpeechMonitor(params: {
         try {
           if (recognition !== rec || !isMounted || paused) return;
 
-          const now = Date.now();
-          lastActivityAt = now;
-          let nextInterim = "";
-          let sawAnyTranscript = false;
-          const startIdx = Math.max(0, event.resultIndex ?? 0);
+          lastActivityAt = Date.now();
+          latestResultCount = event.results.length;
+
+          const dict = ensureLatestDictionary();
+          if (!dict) return;
+
+          // Strictly start from event.resultIndex (and never re-inspect results from an older question)
+          const startIdx = Math.max(
+            0,
+            event.resultIndex ?? 0,
+            minValidResultIndex
+          );
 
           for (let i = startIdx; i < event.results.length; i += 1) {
             const result = event.results[i];
-            const alt = result?.[0];
-            const transcript = alt?.transcript?.trim() ?? "";
-            if (!transcript) continue;
+            if (!result) continue;
 
-            if (result?.isFinal) {
-              finalChunks.push({ text: transcript, ts: now });
-              sawAnyTranscript = true;
-            } else {
-              nextInterim = nextInterim
-                ? `${nextInterim} ${transcript}`
-                : transcript;
-              sawAnyTranscript = true;
+            const altCount = Math.min(5, result.length || 0);
+            for (let altIdx = 0; altIdx < altCount; altIdx += 1) {
+              const alt = result[altIdx];
+              const transcript = alt?.transcript?.trim() ?? "";
+              if (!transcript) continue;
+
+              const segKey = `${i}:${altIdx}:${transcript.toLowerCase()}`;
+              if (processedSegmentsForQuestion.has(segKey)) {
+                continue;
+              }
+              processedSegmentsForQuestion.add(segKey);
+
+              const match = matchAlternativeAgainstDictionary(transcript, dict);
+              if (match.matched) {
+                // Advance minValidResultIndex past this matched segment so we don't double-fire on the same utterance
+                minValidResultIndex = i + 1;
+                processedSegmentsForQuestion.clear();
+                params.onQuestionReadAloud({
+                  ...match,
+                  transcript,
+                });
+                return;
+              }
             }
-          }
-
-          if (!sawAnyTranscript) return;
-          latestInterim = nextInterim;
-          latestInterimTs = nextInterim ? now : 0;
-
-          const slidingTranscript = buildSlidingTranscript(now);
-          if (!slidingTranscript) return;
-
-          const activeQ = params.getActiveQuestion();
-          const match = doesSpeechMatchActiveQuestion(
-            slidingTranscript,
-            activeQ?.text ?? "",
-            activeQ?.options ?? []
-          );
-
-          if (match.matched) {
-            finalChunks = [];
-            latestInterim = "";
-            latestInterimTs = 0;
-            params.onQuestionReadAloud({
-              ...match,
-              transcript: slidingTranscript,
-            });
           }
         } catch {
           // Never crash exam on transient recognition event parsing
@@ -617,7 +714,6 @@ export function startQuestionAwareSpeechMonitor(params: {
         if (recognition !== rec) return;
         const code = event?.error ?? "unknown";
         lastErrorCode = code;
-        // Silently ignore harmless no-speech and aborted events
         if (code === "no-speech" || code === "aborted") {
           lastActivityAt = Date.now();
           return;
@@ -638,7 +734,7 @@ export function startQuestionAwareSpeechMonitor(params: {
           lastErrorCode === "service-not-allowed"
             ? 3000
             : lastErrorCode === "audio-capture" || lastErrorCode === "network"
-              ? 1200
+              ? 1000
               : SPEECH_RESTART_DELAY_MS;
         scheduleRestart(backoffMs);
       };
@@ -647,13 +743,13 @@ export function startQuestionAwareSpeechMonitor(params: {
     } catch {
       isRunning = false;
       recognition = null;
-      scheduleRestart(800);
+      scheduleRestart(600);
     }
   };
 
   startInstance();
 
-  // 5000ms unbreakable watchdog: restarts Chrome SpeechRecognition if silently killed or stalled
+  // 3000ms unbreakable watchdog: restarts Chrome SpeechRecognition if silently killed or stalled
   watchdogTimer = window.setInterval(() => {
     try {
       if (!isMounted || paused) return;
@@ -690,9 +786,7 @@ export function startQuestionAwareSpeechMonitor(params: {
     pause: () => {
       if (paused) return;
       paused = true;
-      finalChunks = [];
-      latestInterim = "";
-      latestInterimTs = 0;
+      processedSegmentsForQuestion.clear();
       clearRestartTimer();
       params.onStatusChange?.("paused");
       const activeRec = recognition;
@@ -708,23 +802,32 @@ export function startQuestionAwareSpeechMonitor(params: {
       if (!isMounted) return;
       if (!paused && isRunning) return;
       paused = false;
-      finalChunks = [];
-      latestInterim = "";
-      latestInterimTs = 0;
+      processedSegmentsForQuestion.clear();
       startInstance();
     },
     clearBuffer: () => {
-      finalChunks = [];
-      latestInterim = "";
-      latestInterimTs = 0;
+      minValidResultIndex = latestResultCount;
+      processedSegmentsForQuestion.clear();
+    },
+    updateActiveQuestion: (
+      question: { text: string; options: string[] } | null
+    ) => {
+      if (!question) {
+        cachedDict = null;
+      } else {
+        cachedDict = precomputeActiveQuestionDictionary(
+          question.text,
+          question.options ?? []
+        );
+      }
+      minValidResultIndex = latestResultCount;
+      processedSegmentsForQuestion.clear();
     },
     stop: () => {
       isMounted = false;
       paused = true;
       isRunning = false;
-      finalChunks = [];
-      latestInterim = "";
-      latestInterimTs = 0;
+      processedSegmentsForQuestion.clear();
       clearRestartTimer();
       if (watchdogTimer !== null) {
         window.clearInterval(watchdogTimer);

@@ -85,6 +85,13 @@ export async function requestCameraStream(): Promise<MediaStream> {
   );
 }
 
+/**
+ * Requests microphone access with whisper-grade capture settings:
+ * - autoGainControl: true (boosts soft whispers & low voices)
+ * - noiseSuppression: false (prevents browser DSP from clipping quiet whispers)
+ * - echoCancellation: false
+ * Falls back gracefully to `{ audio: true }` if unsupported by the device/browser.
+ */
 export async function requestMicrophoneStream(): Promise<MediaStream> {
   const supportError = getMediaSupportError();
   if (supportError) {
@@ -94,9 +101,9 @@ export async function requestMicrophoneStream(): Promise<MediaStream> {
   const attempts: MediaStreamConstraints[] = [
     {
       audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
         autoGainControl: true,
+        noiseSuppression: false,
+        echoCancellation: false,
       },
       video: false,
     },

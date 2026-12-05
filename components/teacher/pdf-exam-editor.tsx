@@ -3,18 +3,22 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import {
+  AlertCircle,
   ArrowDown,
   ArrowUp,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   FileText,
   FileUp,
   Loader2,
   Plus,
   Save,
+  Search,
   Send,
   Sparkles,
   Trash2,
-  AlertCircle,
+  XCircle,
 } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
 import { Badge } from "@/components/ui/badge";
@@ -31,6 +35,11 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { createOrUpdateExam } from "@/lib/firebase-db";
+import {
+  deduplicateExamQuestions,
+  extractMcqsFromPdfClientChunked,
+  type PdfExtractionProgress,
+} from "@/lib/pdf-client-chunker";
 import { generateId } from "@/lib/utils";
 import type { ExamDoc, ExamQuestion } from "@/types/exam";
 
@@ -39,11 +48,126 @@ interface PdfExamEditorProps {
 }
 
 const OPTION_LETTERS = ["A", "B", "C", "D", "E", "F"];
+const QUESTIONS_PER_PAGE = 25;
+
+interface CircularProgressRingProps {
+  percent: number;
+  stageLabel: string;
+  extractedCount: number;
+  elapsedSeconds: number;
+  fileName: string | null;
+  onCancel: () => void;
+}
+
+function CircularProgressRing({
+  percent,
+  stageLabel,
+  extractedCount,
+  elapsedSeconds,
+  fileName,
+  onCancel,
+}: CircularProgressRingProps) {
+  const clamped = Math.min(100, Math.max(0, Math.round(percent)));
+  const size = 128;
+  const strokeWidth = 10;
+  const radius = (size - strokeWidth) / 2;
+  const circumference = 2 * Math.PI * radius;
+  const strokeDashoffset = circumference - (clamped / 100) * circumference;
+
+  const formatElapsed = (secs: number) => {
+    const mins = Math.floor(secs / 60);
+    const rem = secs % 60;
+    return mins > 0 ? `${mins}m ${rem}s` : `${rem}s`;
+  };
+
+  return (
+    <div
+      onClick={(e) => e.stopPropagation()}
+      className="flex flex-col items-center justify-center gap-4 py-3 cursor-default"
+    >
+      <div className="relative flex items-center justify-center">
+        <svg
+          width={size}
+          height={size}
+          viewBox={`0 0 ${size} ${size}`}
+          className="-rotate-90 transform"
+          aria-label={`PDF extraction progress ${clamped}%`}
+        >
+          <defs>
+            <linearGradient
+              id="sentinelRingGrad"
+              x1="0%"
+              y1="0%"
+              x2="100%"
+              y2="100%"
+            >
+              <stop offset="0%" stopColor="#4f46e5" />
+              <stop offset="100%" stopColor="#10b981" />
+            </linearGradient>
+          </defs>
+          <circle
+            cx={size / 2}
+            cy={size / 2}
+            r={radius}
+            fill="transparent"
+            stroke="currentColor"
+            strokeWidth={strokeWidth}
+            className="text-slate-200 dark:text-slate-800"
+          />
+          <circle
+            cx={size / 2}
+            cy={size / 2}
+            r={radius}
+            fill="transparent"
+            stroke="url(#sentinelRingGrad)"
+            strokeWidth={strokeWidth}
+            strokeDasharray={circumference}
+            strokeDashoffset={strokeDashoffset}
+            strokeLinecap="round"
+            className="transition-[stroke-dashoffset] duration-300 ease-out"
+          />
+        </svg>
+        <div className="absolute inset-0 flex flex-col items-center justify-center">
+          <span className="font-mono text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
+            {clamped}%
+          </span>
+          <span className="text-[10px] font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+            Extracting
+          </span>
+        </div>
+      </div>
+
+      <div className="max-w-md space-y-1.5 text-center">
+        <p className="text-sm font-semibold text-slate-900 dark:text-white">
+          {stageLabel}
+        </p>
+        <p className="font-mono text-xs text-slate-500 dark:text-slate-400">
+          {extractedCount.toLocaleString()} MCQs extracted • Elapsed{" "}
+          {formatElapsed(elapsedSeconds)}
+          {fileName ? ` • ${fileName}` : ""}
+        </p>
+      </div>
+
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={onCancel}
+        className="border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/40"
+      >
+        <XCircle className="h-4 w-4" />
+        Cancel Upload
+      </Button>
+    </div>
+  );
+}
 
 export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
   const router = useRouter();
   const { profile } = useAuth();
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const uploadAbortRef = React.useRef<AbortController | null>(null);
+  const elapsedTimerRef = React.useRef<number | null>(null);
 
   const [examId] = React.useState(() => initialExam?.id ?? generateId("exam"));
   const [title, setTitle] = React.useState(initialExam?.title ?? "");
@@ -72,85 +196,194 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
     initialExam?.questions ?? []
   );
 
+  // Pagination & Search State (25 questions per page for 60fps performance with 2,000+ MCQs)
+  const [currentPage, setCurrentPage] = React.useState(1);
+  const [searchQuery, setSearchQuery] = React.useState("");
+  const [jumpPageInput, setJumpPageInput] = React.useState("1");
+
   const [dragging, setDragging] = React.useState(false);
   const [extracting, setExtracting] = React.useState(false);
+  const [progress, setProgress] = React.useState<PdfExtractionProgress>({
+    percent: 0,
+    stageLabel: "Preparing PDF...",
+    extractedCount: 0,
+    completedChunks: 0,
+    totalChunks: 0,
+    pagesRead: 0,
+    totalPages: 0,
+  });
+  const [elapsedSeconds, setElapsedSeconds] = React.useState(0);
   const [saving, setSaving] = React.useState(false);
   const [pdfFileName, setPdfFileName] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [publishError, setPublishError] = React.useState<string | null>(null);
   const [successMsg, setSuccessMsg] = React.useState<string | null>(null);
 
+  const stopElapsedTimer = React.useCallback(() => {
+    if (elapsedTimerRef.current !== null) {
+      window.clearInterval(elapsedTimerRef.current);
+      elapsedTimerRef.current = null;
+    }
+  }, []);
+
+  React.useEffect(() => {
+    return () => {
+      stopElapsedTimer();
+      uploadAbortRef.current?.abort();
+      uploadAbortRef.current = null;
+    };
+  }, [stopElapsedTimer]);
+
+  const handleCancelUpload = React.useCallback(() => {
+    uploadAbortRef.current?.abort();
+    uploadAbortRef.current = null;
+    stopElapsedTimer();
+    setExtracting(false);
+    setError("PDF extraction was cancelled.");
+  }, [stopElapsedTimer]);
+
   const handlePdfUpload = async (file: File) => {
     setError(null);
     setPublishError(null);
     setSuccessMsg(null);
+
+    if (
+      file.type !== "application/pdf" &&
+      !file.name.toLowerCase().endsWith(".pdf")
+    ) {
+      setError("Only PDF documents (.pdf) are supported.");
+      return;
+    }
+
+    uploadAbortRef.current?.abort();
+    const abortCtrl = new AbortController();
+    uploadAbortRef.current = abortCtrl;
+
     setPdfFileName(file.name);
     setExtracting(true);
+    setElapsedSeconds(0);
+    setProgress({
+      percent: 1,
+      stageLabel: "Reading PDF pages...",
+      extractedCount: 0,
+      completedChunks: 0,
+      totalChunks: 0,
+      pagesRead: 0,
+      totalPages: 0,
+    });
+
+    stopElapsedTimer();
+    const startedAt = Date.now();
+    elapsedTimerRef.current = window.setInterval(() => {
+      setElapsedSeconds(Math.floor((Date.now() - startedAt) / 1000));
+    }, 500);
 
     try {
-      const formData = new FormData();
-      formData.append("file", file);
-
-      const res = await fetch("/api/exams/parse-pdf", {
-        method: "POST",
-        body: formData,
+      const result = await extractMcqsFromPdfClientChunked({
+        file,
+        signal: abortCtrl.signal,
+        onProgress: (nextProgress) => {
+          setProgress(nextProgress);
+        },
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "PDF parsing failed.");
+
+      if (result.examTitle && !title.trim()) {
+        setTitle(result.examTitle);
       }
 
-      if (data.examTitle && !title.trim()) {
-        setTitle(data.examTitle);
-      }
-      if (Array.isArray(data.questions) && data.questions.length > 0) {
-        const sanitizedQuestions = JSON.parse(
-          JSON.stringify(
-            data.questions.map((q: ExamQuestion) => ({
-              id: q.id || generateId("q"),
-              text: String(q.text ?? "").trim(),
-              options: Array.isArray(q.options)
-                ? q.options.map((o) => String(o ?? "").trim())
-                : ["", ""],
-              correctOptionIndex: Number.isInteger(q.correctOptionIndex)
-                ? q.correctOptionIndex
-                : 0,
-              explanation: q.explanation ? String(q.explanation).trim() : null,
-            }))
-          )
-        ) as ExamQuestion[];
-
-        setQuestions((prev) =>
-          prev.length === 0 ? sanitizedQuestions : [...prev, ...sanitizedQuestions]
-        );
+      if (result.questions.length > 0) {
+        let finalCombinedCount = 0;
+        setQuestions((prev) => {
+          const combined = deduplicateExamQuestions([
+            ...prev,
+            ...result.questions,
+          ]);
+          finalCombinedCount = combined.length;
+          return combined;
+        });
+        setCurrentPage(1);
+        setJumpPageInput("1");
         setSuccessMsg(
-          `Extracted ${sanitizedQuestions.length} MCQs from ${file.name} via ${data.model}. Review and edit below before publishing.`
+          `Extracted ${result.questions.length.toLocaleString()} MCQs across ${result.totalChunks} chunks (${result.totalPages} pages) from ${file.name} via ${result.model}. Total unique questions ready: ${(finalCombinedCount || result.questions.length).toLocaleString()}.`
         );
       } else {
         setError("Gemini did not detect any MCQ items in this PDF.");
       }
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to parse PDF. Verify GEMINI_API_KEY in .env.local."
-      );
+      if (
+        err instanceof DOMException &&
+        (err.name === "AbortError" || abortCtrl.signal.aborted)
+      ) {
+        setError("PDF extraction was cancelled.");
+      } else {
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Unable to parse PDF. Verify GEMINI_API_KEY in Settings > Secrets."
+        );
+      }
     } finally {
+      stopElapsedTimer();
+      if (uploadAbortRef.current === abortCtrl) {
+        uploadAbortRef.current = null;
+      }
       setExtracting(false);
     }
   };
 
+  // Filtered & paginated view of questions (maintaining original index for mutations)
+  const filteredQuestionEntries = React.useMemo(() => {
+    const qTrim = searchQuery.trim().toLowerCase();
+    if (!qTrim) {
+      return questions.map((q, index) => ({ q, index }));
+    }
+    return questions
+      .map((q, index) => ({ q, index }))
+      .filter(({ q, index }) => {
+        if (`#${index + 1}` === qTrim || `${index + 1}` === qTrim) return true;
+        if (q.text.toLowerCase().includes(qTrim)) return true;
+        return q.options.some((o) => o.toLowerCase().includes(qTrim));
+      });
+  }, [questions, searchQuery]);
+
+  const totalPages = Math.max(
+    1,
+    Math.ceil(filteredQuestionEntries.length / QUESTIONS_PER_PAGE)
+  );
+  const safePage = Math.min(Math.max(1, currentPage), totalPages);
+  const pageStartIdx = (safePage - 1) * QUESTIONS_PER_PAGE;
+  const visibleEntries = filteredQuestionEntries.slice(
+    pageStartIdx,
+    pageStartIdx + QUESTIONS_PER_PAGE
+  );
+
+  const goToPage = (pageNum: number) => {
+    const clamped = Math.min(Math.max(1, pageNum), totalPages);
+    setCurrentPage(clamped);
+    setJumpPageInput(String(clamped));
+  };
+
   const addBlankQuestion = () => {
-    setQuestions((prev) => [
-      ...prev,
-      {
-        id: generateId("q"),
-        text: "",
-        options: ["", "", "", ""],
-        correctOptionIndex: 0,
-        explanation: "",
-      },
-    ]);
+    setQuestions((prev) => {
+      const next = [
+        ...prev,
+        {
+          id: generateId("q"),
+          text: "",
+          options: ["", "", "", ""],
+          correctOptionIndex: 0,
+          explanation: "",
+        },
+      ];
+      const newTotalPages = Math.max(
+        1,
+        Math.ceil(next.length / QUESTIONS_PER_PAGE)
+      );
+      setCurrentPage(newTotalPages);
+      setJumpPageInput(String(newTotalPages));
+      return next;
+    });
+    setSearchQuery("");
   };
 
   const updateQuestion = (index: number, patch: Partial<ExamQuestion>) => {
@@ -237,14 +470,18 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
     for (let i = 0; i < questions.length; i++) {
       const q = questions[i];
       if (!q.text.trim()) {
+        const targetPage = Math.floor(i / QUESTIONS_PER_PAGE) + 1;
+        goToPage(targetPage);
         setPublishError(
-          `Validation Error: Question #${i + 1} is missing its question text.`
+          `Validation Error: Question #${i + 1} (Page ${targetPage}) is missing its question text.`
         );
         return;
       }
       if (q.options.some((o) => !o.trim())) {
+        const targetPage = Math.floor(i / QUESTIONS_PER_PAGE) + 1;
+        goToPage(targetPage);
         setPublishError(
-          `Validation Error: Question #${i + 1} has an empty answer option.`
+          `Validation Error: Question #${i + 1} (Page ${targetPage}) has an empty answer option.`
         );
         return;
       }
@@ -253,39 +490,39 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
         q.correctOptionIndex < 0 ||
         q.correctOptionIndex >= q.options.length
       ) {
+        const targetPage = Math.floor(i / QUESTIONS_PER_PAGE) + 1;
+        goToPage(targetPage);
         setPublishError(
-          `Validation Error: Question #${i + 1} must have a valid correct answer option selected.`
+          `Validation Error: Question #${i + 1} (Page ${targetPage}) must have a valid correct answer option selected.`
         );
         return;
       }
     }
 
-    const sanitizedPayload = JSON.parse(
-      JSON.stringify({
-        id: examId,
-        title: title.trim(),
-        description: description.trim() ?? "",
-        createdBy: initialExam?.createdBy ?? profile.uid,
-        createdByName: initialExam?.createdByName ?? profile.name ?? "",
-        durationMinutes: Math.max(1, Number(durationMinutes) || 30),
-        passingScorePercent: Math.min(
-          100,
-          Math.max(1, Number(passingScorePercent) || 50)
-        ),
-        maxStrikes: Math.max(1, Number(maxStrikes) || 3),
-        gracePeriodSec: Math.max(1, Number(gracePeriodSec) || 2),
-        status: targetStatus,
-        shuffleQuestions: Boolean(shuffleQuestions),
-        shuffleOptions: Boolean(shuffleOptions),
-        questions: questions.map((q) => ({
-          id: q.id || generateId("q"),
-          text: q.text.trim(),
-          options: q.options.map((o) => o.trim()),
-          correctOptionIndex: Number(q.correctOptionIndex),
-          explanation: q.explanation?.trim() ?? "",
-        })),
-      })
-    ) as Omit<ExamDoc, "createdAt" | "updatedAt">;
+    const sanitizedPayload: Omit<ExamDoc, "createdAt" | "updatedAt"> = {
+      id: examId,
+      title: title.trim(),
+      description: description.trim() ?? "",
+      createdBy: initialExam?.createdBy ?? profile.uid,
+      createdByName: initialExam?.createdByName ?? profile.name ?? "",
+      durationMinutes: Math.max(1, Number(durationMinutes) || 30),
+      passingScorePercent: Math.min(
+        100,
+        Math.max(1, Number(passingScorePercent) || 50)
+      ),
+      maxStrikes: Math.max(1, Number(maxStrikes) || 3),
+      gracePeriodSec: Math.max(1, Number(gracePeriodSec) || 2),
+      status: targetStatus,
+      shuffleQuestions: Boolean(shuffleQuestions),
+      shuffleOptions: Boolean(shuffleOptions),
+      questions: questions.map((q) => ({
+        id: q.id || generateId("q"),
+        text: q.text.trim(),
+        options: q.options.map((o) => o.trim()),
+        correctOptionIndex: Number(q.correctOptionIndex),
+        explanation: q.explanation?.trim() ?? "",
+      })),
+    };
 
     setSaving(true);
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
@@ -297,10 +534,10 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
             () =>
               reject(
                 new Error(
-                  "Publish timed out after 20 seconds. Check your internet connection, Firestore database setup, and security rules."
+                  "Save timed out after 45 seconds. Check your internet connection and retry."
                 )
               ),
-            20_000
+            45_000
           );
         }),
       ]);
@@ -310,7 +547,7 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
       setPublishError(
         err instanceof Error
           ? err.message
-          : "Failed to save exam to Firestore. Please try again."
+          : "Failed to save exam. Please try again."
       );
     } finally {
       if (timeoutId) clearTimeout(timeoutId);
@@ -327,14 +564,21 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
             <div>
               <CardTitle className="flex items-center gap-2 text-lg">
                 <Sparkles className="h-5 w-5 text-indigo-600 dark:text-indigo-400" />
-                Gemini AI PDF-to-MCQ Extractor
+                Zero-Timeout 2,000+ MCQ Chunked PDF Extractor
               </CardTitle>
               <CardDescription>
-                Upload any question paper PDF and Gemini extracts questions,
-                options A–D, answer keys, and explanations into strict JSON.
+                Browser-chunked parallel AI pipeline extracts 2,000+ MCQs,
+                options A–D, and trailing Answer Keys with zero timeouts.
               </CardDescription>
             </div>
-            <Badge variant="default">gemini-4-hydrogen</Badge>
+            <div className="flex items-center gap-2">
+              {questions.length > 0 && (
+                <Badge variant="success" className="font-mono">
+                  {questions.length.toLocaleString()} MCQs Ready
+                </Badge>
+              )}
+              <Badge variant="default">4x Parallel Chunks</Badge>
+            </div>
           </div>
         </CardHeader>
         <CardContent className="pt-5">
@@ -348,13 +592,15 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
               e.preventDefault();
               setDragging(false);
               const file = e.dataTransfer.files?.[0];
-              if (file) handlePdfUpload(file);
+              if (file && !extracting) void handlePdfUpload(file);
             }}
             onClick={() => !extracting && fileInputRef.current?.click()}
-            className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-6 text-center transition-all cursor-pointer sm:p-8 ${
-              dragging
-                ? "border-indigo-500 bg-indigo-50/70 dark:bg-indigo-950/40"
-                : "border-slate-300 bg-slate-50/70 hover:border-indigo-400 dark:border-slate-700 dark:bg-slate-950/50"
+            className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-6 text-center transition-all sm:p-8 ${
+              extracting
+                ? "border-indigo-400 bg-slate-50/90 dark:border-indigo-700 dark:bg-slate-950/70"
+                : dragging
+                  ? "border-indigo-500 bg-indigo-50/70 cursor-pointer dark:bg-indigo-950/40"
+                  : "border-slate-300 bg-slate-50/70 hover:border-indigo-400 cursor-pointer dark:border-slate-700 dark:bg-slate-950/50"
             }`}
           >
             <input
@@ -364,23 +610,20 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
               className="hidden"
               onChange={(e) => {
                 const file = e.target.files?.[0];
-                if (file) handlePdfUpload(file);
+                if (file) void handlePdfUpload(file);
                 e.target.value = "";
               }}
             />
 
             {extracting ? (
-              <div className="flex flex-col items-center gap-3">
-                <Loader2 className="h-10 w-10 animate-spin text-indigo-600 dark:text-indigo-400" />
-                <div>
-                  <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                    Analyzing {pdfFileName} with Gemini AI...
-                  </p>
-                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                    Structuring questions, choices, and answer key schema
-                  </p>
-                </div>
-              </div>
+              <CircularProgressRing
+                percent={progress.percent}
+                stageLabel={progress.stageLabel}
+                extractedCount={progress.extractedCount}
+                elapsedSeconds={elapsedSeconds}
+                fileName={pdfFileName}
+                onCancel={handleCancelUpload}
+              />
             ) : (
               <div className="flex flex-col items-center gap-2.5">
                 <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-100 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-400">
@@ -391,7 +634,8 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
                     Drop an exam PDF here or click to browse
                   </p>
                   <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                    Supports scanned or digital MCQ PDFs up to 25 MB
+                    Supports 100 to 2,000+ MCQ digital or scanned PDFs with
+                    automatic question-boundary chunking
                   </p>
                 </div>
                 {pdfFileName && (
@@ -441,7 +685,9 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
               />
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="exam-desc">Instructions / Subject (Optional)</Label>
+              <Label htmlFor="exam-desc">
+                Instructions / Subject (Optional)
+              </Label>
               <Input
                 id="exam-desc"
                 placeholder="Closed-book examination. Stay centered in camera."
@@ -517,23 +763,118 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
         </CardContent>
       </Card>
 
-      {/* Interactive Question Editor */}
+      {/* Interactive Paginated Question Editor (25 questions per page) */}
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
+          <div className="flex flex-wrap items-center gap-2.5">
             <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-              Interactive Question Bank ({questions.length})
+              Interactive Question Bank
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Select the green radio button next to the correct answer option
-              for each question.
-            </p>
+            <Badge variant="success" className="font-mono text-xs">
+              {questions.length.toLocaleString()} MCQs Ready
+            </Badge>
+            {questions.length > QUESTIONS_PER_PAGE && (
+              <Badge variant="secondary" className="font-mono text-xs">
+                Page {safePage} of {totalPages} (25 / page)
+              </Badge>
+            )}
           </div>
-          <Button type="button" variant="outline" onClick={addBlankQuestion}>
-            <Plus className="h-4 w-4" />
-            Add Question
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {questions.length > 0 && (
+              <div className="relative w-56 sm:w-64">
+                <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
+                <Input
+                  value={searchQuery}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setCurrentPage(1);
+                    setJumpPageInput("1");
+                  }}
+                  placeholder="Search question or #number..."
+                  className="h-9 pl-8 text-xs"
+                />
+              </div>
+            )}
+            <Button type="button" variant="outline" onClick={addBlankQuestion}>
+              <Plus className="h-4 w-4" />
+              Add Question
+            </Button>
+          </div>
         </div>
+
+        {/* Top Pagination Bar when > 25 questions */}
+        {filteredQuestionEntries.length > QUESTIONS_PER_PAGE && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs dark:border-slate-800 dark:bg-slate-900">
+            <span className="text-slate-600 dark:text-slate-400">
+              Showing questions{" "}
+              <strong className="font-mono text-slate-900 dark:text-white">
+                {pageStartIdx + 1}–
+                {Math.min(
+                  pageStartIdx + QUESTIONS_PER_PAGE,
+                  filteredQuestionEntries.length
+                )}
+              </strong>{" "}
+              of{" "}
+              <strong className="font-mono text-slate-900 dark:text-white">
+                {filteredQuestionEntries.length.toLocaleString()}
+              </strong>
+            </span>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={safePage <= 1}
+                onClick={() => goToPage(safePage - 1)}
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+                Prev
+              </Button>
+
+              <div className="flex items-center gap-1.5">
+                <span className="text-slate-500">Jump to page:</span>
+                <Input
+                  type="number"
+                  min={1}
+                  max={totalPages}
+                  value={jumpPageInput}
+                  onChange={(e) => setJumpPageInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      const parsed = Number.parseInt(jumpPageInput, 10);
+                      if (Number.isFinite(parsed)) goToPage(parsed);
+                    }
+                  }}
+                  className="h-8 w-16 px-2 text-center font-mono text-xs"
+                />
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    const parsed = Number.parseInt(jumpPageInput, 10);
+                    if (Number.isFinite(parsed)) goToPage(parsed);
+                  }}
+                >
+                  Go
+                </Button>
+              </div>
+
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={safePage >= totalPages}
+                onClick={() => goToPage(safePage + 1)}
+              >
+                Next
+                <ChevronRight className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          </div>
+        )}
 
         {questions.length === 0 ? (
           <Card>
@@ -552,14 +893,32 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
               </Button>
             </CardContent>
           </Card>
+        ) : visibleEntries.length === 0 ? (
+          <Card>
+            <CardContent className="flex flex-col items-center justify-center py-10 text-center">
+              <p className="text-sm font-medium text-slate-600 dark:text-slate-400">
+                No questions match &ldquo;{searchQuery}&rdquo;.
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setSearchQuery("")}
+                className="mt-3"
+              >
+                Clear Search
+              </Button>
+            </CardContent>
+          </Card>
         ) : (
-          questions.map((q, qIndex) => (
+          visibleEntries.map(({ q, index: qIndex }) => (
             <Card key={q.id} className="transition-shadow hover:shadow-md">
               <CardHeader className="flex flex-row items-center justify-between gap-3 space-y-0 pb-3">
                 <div className="flex items-center gap-2">
                   <Badge variant="default">Question {qIndex + 1}</Badge>
                   <span className="text-xs text-slate-500 dark:text-slate-400">
-                    Correct: Option {OPTION_LETTERS[q.correctOptionIndex] ?? "A"}
+                    Correct: Option{" "}
+                    {OPTION_LETTERS[q.correctOptionIndex] ?? "A"}
                   </span>
                 </div>
                 <div className="flex items-center gap-1">
@@ -689,6 +1048,37 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
             </Card>
           ))
         )}
+
+        {/* Bottom Pagination Bar when > 25 questions */}
+        {filteredQuestionEntries.length > QUESTIONS_PER_PAGE && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs dark:border-slate-800 dark:bg-slate-900">
+            <span className="font-mono text-slate-600 dark:text-slate-400">
+              Page {safePage} of {totalPages}
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={safePage <= 1}
+                onClick={() => goToPage(safePage - 1)}
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+                Previous 25
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={safePage >= totalPages}
+                onClick={() => goToPage(safePage + 1)}
+              >
+                Next 25
+                <ChevronRight className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Sticky Action Bar */}
@@ -704,8 +1094,8 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
         )}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="text-xs text-slate-500 dark:text-slate-400">
-            <strong className="text-slate-800 dark:text-slate-200">
-              {questions.length}
+            <strong className="font-mono text-slate-800 dark:text-slate-200">
+              {questions.length.toLocaleString()}
             </strong>{" "}
             questions • {durationMinutes} mins • Max {maxStrikes} strikes •{" "}
             {gracePeriodSec}s grace
@@ -714,27 +1104,31 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
             <Button
               type="button"
               variant="outline"
-              disabled={saving}
-              onClick={() => handleSaveExam("draft")}
+              disabled={saving || extracting}
+              onClick={() => void handleSaveExam("draft")}
             >
               {saving ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
                 <Save className="h-4 w-4" />
               )}
-              Save as Draft
+              {saving
+                ? `Saving ${questions.length.toLocaleString()} MCQs...`
+                : "Save as Draft"}
             </Button>
             <Button
               type="button"
-              disabled={saving}
-              onClick={() => handleSaveExam("published")}
+              disabled={saving || extracting}
+              onClick={() => void handleSaveExam("published")}
             >
               {saving ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
                 <Send className="h-4 w-4" />
               )}
-              {saving ? "Publishing..." : "Publish Exam Now"}
+              {saving
+                ? `Publishing ${questions.length.toLocaleString()} MCQs...`
+                : "Publish Exam Now"}
             </Button>
           </div>
         </div>

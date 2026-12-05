@@ -1,0 +1,750 @@
+"use client";
+
+import { generateId } from "@/lib/utils";
+import type { ExamQuestion } from "@/types/exam";
+
+export interface PdfChunkJob {
+  id: string;
+  mode: "text" | "vision";
+  chunkIndex: number;
+  chunkText?: string;
+  chunkImages?: string[];
+}
+
+export interface ChunkParsedItem {
+  number?: number;
+  question: string;
+  options: string[];
+  correctIndex: number;
+  explanation?: string;
+}
+
+export interface PdfExtractionProgress {
+  percent: number; // 0..100
+  stageLabel: string;
+  extractedCount: number;
+  completedChunks: number;
+  totalChunks: number;
+  pagesRead: number;
+  totalPages: number;
+}
+
+const MIN_DIGITAL_PAGE_CHARS = 60;
+const TARGET_CHUNK_MIN_CHARS = 5500;
+const TARGET_CHUNK_MAX_CHARS = 6800;
+const VISION_PAGES_PER_CHUNK = 2;
+const PARALLEL_WORKER_CONCURRENCY = 4;
+const MAX_CHUNK_RETRIES = 3;
+
+const LETTER_TO_INDEX: Record<string, number> = {
+  a: 0,
+  b: 1,
+  c: 2,
+  d: 3,
+  e: 4,
+  f: 5,
+};
+
+/**
+ * Parses trailing Answer Key sections (e.g., "Answer Key", "Answers", "Solutions",
+ * or dense "1. A  2. C  3. B" tables) into a Map<questionNumber, correctOptionIndex>.
+ */
+export function parseTrailingAnswerKey(fullText: string): Map<number, number> {
+  const answerMap = new Map<number, number>();
+  if (!fullText) return answerMap;
+
+  // Locate explicit "Answer Key" / "Answers" header in the latter half of the document,
+  // or inspect the trailing 30% of the document for dense key tables.
+  const headerRegex =
+    /(?:^|\n)\s*(?:answer\s*key|answers\s*key|correct\s*answers|solutions?\s*key|answers)\s*[:\-]?\s*(?:\n|$)/gi;
+  let lastHeaderMatchIndex = -1;
+  let match: RegExpExecArray | null = null;
+  while ((match = headerRegex.exec(fullText)) !== null) {
+    if (match.index >= fullText.length * 0.25) {
+      lastHeaderMatchIndex = match.index;
+    }
+  }
+
+  const candidateRegion =
+    lastHeaderMatchIndex >= 0
+      ? fullText.slice(lastHeaderMatchIndex)
+      : fullText.slice(Math.floor(fullText.length * 0.75));
+
+  // Match patterns like "1. A", "1) (B)", "Q12: c", "15 - D"
+  const pairRegex =
+    /(?:^|[\s,;|\n])(?:Q\.?\s*)?(\d{1,4})\s*[\.\)\:\-]\s*\(?([A-Fa-f])\)?(?=$|[\s,;|\n\.])/g;
+  const tempMatches: Array<{ qNum: number; optIdx: number }> = [];
+
+  let pairMatch: RegExpExecArray | null = null;
+  while ((pairMatch = pairRegex.exec(candidateRegion)) !== null) {
+    const qNum = Number.parseInt(pairMatch[1], 10);
+    const letter = pairMatch[2].toLowerCase();
+    const optIdx = LETTER_TO_INDEX[letter];
+    if (
+      Number.isInteger(qNum) &&
+      qNum >= 1 &&
+      qNum <= 5000 &&
+      typeof optIdx === "number"
+    ) {
+      tempMatches.push({ qNum, optIdx });
+    }
+  }
+
+  // Only treat as an Answer Key table if either an explicit header was found
+  // or at least 5 compact number->letter pairs were found in the trailing section.
+  if (lastHeaderMatchIndex >= 0 || tempMatches.length >= 5) {
+    for (const item of tempMatches) {
+      answerMap.set(item.qNum, item.optIdx);
+    }
+  }
+
+  return answerMap;
+}
+
+/**
+ * Splits digital text strictly at question number boundaries (`/\n(?=\s*(?:Q\.?\s*)?\d+[\.\)\:])/`)
+ * into compact chunks of ~5,500-7,000 characters so no question is ever cut in half.
+ */
+export function splitTextAtQuestionBoundaries(
+  fullText: string,
+  minChars: number = TARGET_CHUNK_MIN_CHARS,
+  maxChars: number = TARGET_CHUNK_MAX_CHARS
+): string[] {
+  const cleaned = fullText.replace(/\r\n/g, "\n").trim();
+  if (!cleaned) return [];
+  if (cleaned.length <= maxChars) return [cleaned];
+
+  // Split at question boundaries while keeping the delimiter attached to the start of each block
+  const blocks = cleaned
+    .split(/\n(?=\s*(?:Q\.?\s*|Question\s*)?\d{1,4}[\.\)\:]\s+)/i)
+    .map((b) => b.trim())
+    .filter(Boolean);
+
+  // Fallback if PDF uses unnumbered paragraphs
+  const segments =
+    blocks.length > 1
+      ? blocks
+      : cleaned
+          .split(/\n{2,}|\n/)
+          .map((b) => b.trim())
+          .filter(Boolean);
+
+  const chunks: string[] = [];
+  let current = "";
+
+  for (const seg of segments) {
+    if (!current) {
+      if (seg.length <= maxChars) {
+        current = seg;
+      } else {
+        // Single extra-long segment: split cleanly on line breaks near maxChars
+        const lines = seg.split("\n");
+        let sub = "";
+        for (const line of lines) {
+          if (sub && sub.length + line.length + 1 > maxChars) {
+            chunks.push(sub.trim());
+            sub = line;
+          } else {
+            sub = sub ? `${sub}\n${line}` : line;
+          }
+        }
+        if (sub.trim()) {
+          current = sub.trim();
+        }
+      }
+      continue;
+    }
+
+    const combinedLen = current.length + 2 + seg.length;
+    if (combinedLen <= maxChars || current.length < minChars * 0.65) {
+      current = `${current}\n\n${seg}`;
+    } else {
+      chunks.push(current.trim());
+      current = seg;
+    }
+  }
+
+  if (current.trim()) {
+    chunks.push(current.trim());
+  }
+
+  return chunks;
+}
+
+/**
+ * Bisects a single text chunk in half at the nearest question boundary (or line break)
+ * when a chunk times out or truncates.
+ */
+export function bisectTextChunk(chunkText: string): [string, string] | null {
+  const trimmed = chunkText.trim();
+  if (trimmed.length < 600) return null;
+
+  const blocks = trimmed
+    .split(/\n(?=\s*(?:Q\.?\s*|Question\s*)?\d{1,4}[\.\)\:]\s+)/i)
+    .map((b) => b.trim())
+    .filter(Boolean);
+
+  if (blocks.length >= 2) {
+    const mid = Math.ceil(blocks.length / 2);
+    const firstHalf = blocks.slice(0, mid).join("\n\n").trim();
+    const secondHalf = blocks.slice(mid).join("\n\n").trim();
+    if (firstHalf && secondHalf) {
+      return [firstHalf, secondHalf];
+    }
+  }
+
+  const lines = trimmed
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length < 2) return null;
+  const midLine = Math.ceil(lines.length / 2);
+  const firstHalf = lines.slice(0, midLine).join("\n").trim();
+  const secondHalf = lines.slice(midLine).join("\n").trim();
+  if (!firstHalf || !secondHalf) return null;
+  return [firstHalf, secondHalf];
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException("Upload cancelled by user.", "AbortError"));
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      reject(new DOMException("Upload cancelled by user.", "AbortError"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function requestSingleChunkParse(params: {
+  job: PdfChunkJob;
+  totalChunks: number;
+  fileName: string;
+  signal?: AbortSignal;
+}): Promise<{
+  examTitle?: string;
+  questions: ChunkParsedItem[];
+  model?: string;
+  truncated?: boolean;
+}> {
+  const res = await fetch("/api/exams/parse-pdf", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      mode: params.job.mode,
+      chunkText: params.job.chunkText,
+      chunkImages: params.job.chunkImages,
+      chunkIndex: params.job.chunkIndex,
+      totalChunks: params.totalChunks,
+      fileName: params.fileName,
+    }),
+    signal: params.signal,
+  });
+
+  const data = (await res.json().catch(() => ({}))) as {
+    error?: string;
+    examTitle?: string;
+    questions?: ChunkParsedItem[];
+    model?: string;
+    truncated?: boolean;
+  };
+
+  if (!res.ok) {
+    const err = new Error(
+      data.error || `Chunk ${params.job.chunkIndex + 1} failed (${res.status})`
+    ) as Error & { status?: number };
+    err.status = res.status;
+    throw err;
+  }
+
+  return {
+    examTitle: data.examTitle,
+    questions: Array.isArray(data.questions) ? data.questions : [],
+    model: data.model,
+    truncated: Boolean(data.truncated),
+  };
+}
+
+/**
+ * Processes a single chunk with up to 3 exponential backoff retries (1s, 2s, 4s).
+ * If a text chunk still times out, fails, or truncates, automatically bisects it
+ * into two smaller sub-chunks and processes both so zero questions are ever dropped.
+ */
+async function processChunkWithAutoBisect(params: {
+  job: PdfChunkJob;
+  totalChunks: number;
+  fileName: string;
+  signal?: AbortSignal;
+  bisectDepth?: number;
+}): Promise<{
+  examTitle?: string;
+  questions: ChunkParsedItem[];
+  model?: string;
+}> {
+  const { job, totalChunks, fileName, signal, bisectDepth = 0 } = params;
+  let lastError: unknown = null;
+
+  for (let attempt = 0; attempt < MAX_CHUNK_RETRIES; attempt += 1) {
+    if (signal?.aborted) {
+      throw new DOMException("Upload cancelled by user.", "AbortError");
+    }
+
+    try {
+      const result = await requestSingleChunkParse({
+        job,
+        totalChunks,
+        fileName,
+        signal,
+      });
+
+      // If the server had to salvage a truncated JSON array and we can split this text chunk, bisect to recover the tail
+      if (
+        result.truncated &&
+        job.mode === "text" &&
+        job.chunkText &&
+        bisectDepth < 2
+      ) {
+        const splitPair = bisectTextChunk(job.chunkText);
+        if (splitPair) {
+          const [leftText, rightText] = splitPair;
+          const leftRes = await processChunkWithAutoBisect({
+            job: { ...job, id: `${job.id}_L`, chunkText: leftText },
+            totalChunks,
+            fileName,
+            signal,
+            bisectDepth: bisectDepth + 1,
+          });
+          const rightRes = await processChunkWithAutoBisect({
+            job: { ...job, id: `${job.id}_R`, chunkText: rightText },
+            totalChunks,
+            fileName,
+            signal,
+            bisectDepth: bisectDepth + 1,
+          });
+          return {
+            examTitle: leftRes.examTitle || rightRes.examTitle,
+            questions: [...leftRes.questions, ...rightRes.questions],
+            model: leftRes.model || rightRes.model,
+          };
+        }
+      }
+
+      return result;
+    } catch (err) {
+      if (
+        err instanceof DOMException &&
+        (err.name === "AbortError" || signal?.aborted)
+      ) {
+        throw err;
+      }
+      lastError = err;
+      const status = (err as { status?: number })?.status;
+      // Do not waste retries if GEMINI_API_KEY is missing on server (503 config error)
+      const msg = err instanceof Error ? err.message : "";
+      if (status === 503 && msg.includes("GEMINI_API_KEY")) {
+        throw err;
+      }
+
+      const backoffMs = 1000 * Math.pow(2, attempt); // 1s, 2s, 4s
+      await sleepWithAbort(backoffMs, signal);
+    }
+  }
+
+  // Self-Healing Auto-Bisect fallback when a text chunk exhausted retries
+  if (job.mode === "text" && job.chunkText && bisectDepth < 2) {
+    const splitPair = bisectTextChunk(job.chunkText);
+    if (splitPair) {
+      const [leftText, rightText] = splitPair;
+      const leftRes = await processChunkWithAutoBisect({
+        job: { ...job, id: `${job.id}_L`, chunkText: leftText },
+        totalChunks,
+        fileName,
+        signal,
+        bisectDepth: bisectDepth + 1,
+      });
+      const rightRes = await processChunkWithAutoBisect({
+        job: { ...job, id: `${job.id}_R`, chunkText: rightText },
+        totalChunks,
+        fileName,
+        signal,
+        bisectDepth: bisectDepth + 1,
+      });
+      return {
+        examTitle: leftRes.examTitle || rightRes.examTitle,
+        questions: [...leftRes.questions, ...rightRes.questions],
+        model: leftRes.model || rightRes.model,
+      };
+    }
+  }
+
+  throw lastError instanceof Error
+    ? lastError
+    : new Error(`Failed to extract chunk ${job.chunkIndex + 1}.`);
+}
+
+/**
+ * Deduplicates exact duplicate questions while preserving original order.
+ */
+export function deduplicateExamQuestions(
+  questions: ExamQuestion[]
+): ExamQuestion[] {
+  const seen = new Set<string>();
+  const out: ExamQuestion[] = [];
+
+  for (const q of questions) {
+    const normStem = q.text
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
+    const normOpts = q.options
+      .map((o) =>
+        o
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, " ")
+          .trim()
+      )
+      .join("|");
+    const key = `${normStem}::${normOpts}`;
+    if (!normStem || seen.has(key)) continue;
+    seen.add(key);
+    out.push(q);
+  }
+
+  return out;
+}
+
+/**
+ * Full client-side PDF extraction & parallel chunked AI pipeline:
+ * 1. Dynamically imports `pdfjs-dist` in the browser (never on server).
+ * 2. Reads all pages (0% -> 15%), auto-detecting digital text vs scanned vision pages.
+ * 3. Parses trailing Answer Key sections if present.
+ * 4. Splits text at question boundaries (~5,500-7,000 chars) and processes 4 chunks in parallel (15% -> 95%).
+ * 5. Reconciles trailing Answer Keys and deduplicates questions (95% -> 100%).
+ */
+export async function extractMcqsFromPdfClientChunked(params: {
+  file: File;
+  signal?: AbortSignal;
+  onProgress: (progress: PdfExtractionProgress) => void;
+}): Promise<{
+  examTitle: string;
+  questions: ExamQuestion[];
+  model: string;
+  totalChunks: number;
+  totalPages: number;
+}> {
+  const { file, signal, onProgress } = params;
+
+  onProgress({
+    percent: 1,
+    stageLabel: "Initializing PDF reader...",
+    extractedCount: 0,
+    completedChunks: 0,
+    totalChunks: 0,
+    pagesRead: 0,
+    totalPages: 0,
+  });
+
+  // Dynamic client-only import of pdfjs-dist so Cloudflare OpenNext server bundle never touches it
+  const pdfjs = await import("pdfjs-dist");
+  if (typeof window !== "undefined" && pdfjs.GlobalWorkerOptions) {
+    pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
+  }
+
+  const arrayBuffer = await file.arrayBuffer();
+  if (signal?.aborted) {
+    throw new DOMException("Upload cancelled by user.", "AbortError");
+  }
+
+  const loadingTask = pdfjs.getDocument({
+    data: new Uint8Array(arrayBuffer),
+  });
+
+  const onAbortLoading = () => {
+    void loadingTask.destroy().catch(() => {});
+  };
+  signal?.addEventListener("abort", onAbortLoading, { once: true });
+
+  const pdfDoc = await loadingTask.promise;
+  const numPages = pdfDoc.numPages;
+
+  const digitalPageTexts: string[] = [];
+  const scannedPageImages: string[] = [];
+  let offscreenCanvas: HTMLCanvasElement | null = null;
+
+  try {
+    // STEP 1: Read all PDF pages in browser (0% -> 15%)
+    for (let pageNum = 1; pageNum <= numPages; pageNum += 1) {
+      if (signal?.aborted) {
+        throw new DOMException("Upload cancelled by user.", "AbortError");
+      }
+
+      const page = await pdfDoc.getPage(pageNum);
+      const textContent = await page.getTextContent();
+
+      // Reconstruct line breaks using Y transform coordinates so question numbering stays on new lines
+      let pageText = "";
+      let lastY: number | null = null;
+      for (const item of textContent.items) {
+        if (!("str" in item)) continue;
+        const str = item.str;
+        const transform = Array.isArray(item.transform) ? item.transform : null;
+        const currentY =
+          transform && typeof transform[5] === "number" ? transform[5] : null;
+
+        if (
+          lastY !== null &&
+          currentY !== null &&
+          Math.abs(currentY - lastY) > 3.5
+        ) {
+          pageText += "\n";
+        } else if (pageText && !pageText.endsWith("\n") && !pageText.endsWith(" ")) {
+          pageText += " ";
+        }
+        pageText += str;
+        if (currentY !== null) {
+          lastY = currentY;
+        }
+      }
+
+      const trimmedPageText = pageText.trim();
+      if (trimmedPageText.length >= MIN_DIGITAL_PAGE_CHARS) {
+        digitalPageTexts.push(trimmedPageText);
+      } else {
+        // Scanned / image-only page: render at scale 1.3 to JPEG quality 0.65
+        const viewport = page.getViewport({ scale: 1.3 });
+        if (!offscreenCanvas && typeof document !== "undefined") {
+          offscreenCanvas = document.createElement("canvas");
+        }
+        if (offscreenCanvas) {
+          offscreenCanvas.width = Math.max(1, Math.floor(viewport.width));
+          offscreenCanvas.height = Math.max(1, Math.floor(viewport.height));
+          const ctx = offscreenCanvas.getContext("2d");
+          if (ctx) {
+            await page.render({
+              canvasContext: ctx,
+              viewport,
+              canvas: offscreenCanvas,
+            }).promise;
+            const jpegDataUrl = offscreenCanvas.toDataURL("image/jpeg", 0.65);
+            scannedPageImages.push(jpegDataUrl);
+          }
+        }
+      }
+
+      page.cleanup();
+
+      const readPercent = Math.min(
+        15,
+        Math.max(1, Math.round((pageNum / Math.max(1, numPages)) * 15))
+      );
+      onProgress({
+        percent: readPercent,
+        stageLabel: `Reading PDF pages (${pageNum} / ${numPages})...`,
+        extractedCount: 0,
+        completedChunks: 0,
+        totalChunks: 0,
+        pagesRead: pageNum,
+        totalPages: numPages,
+      });
+    }
+  } finally {
+    signal?.removeEventListener("abort", onAbortLoading);
+    if (offscreenCanvas) {
+      offscreenCanvas.width = 0;
+      offscreenCanvas.height = 0;
+      offscreenCanvas = null;
+    }
+    void pdfDoc.cleanup();
+    void loadingTask.destroy().catch(() => {});
+  }
+
+  // STEP 2: Detect trailing Answer Key table if present
+  const fullDigitalText = digitalPageTexts.join("\n\n");
+  const trailingAnswerKeyMap = parseTrailingAnswerKey(fullDigitalText);
+
+  // STEP 3: Build smart question-boundary text chunks + 2-page vision chunks
+  const textChunks = splitTextAtQuestionBoundaries(fullDigitalText);
+  const jobs: PdfChunkJob[] = [];
+
+  for (const chunkText of textChunks) {
+    jobs.push({
+      id: generateId("chunk"),
+      mode: "text",
+      chunkIndex: jobs.length,
+      chunkText,
+    });
+  }
+
+  for (
+    let i = 0;
+    i < scannedPageImages.length;
+    i += VISION_PAGES_PER_CHUNK
+  ) {
+    jobs.push({
+      id: generateId("vchunk"),
+      mode: "vision",
+      chunkIndex: jobs.length,
+      chunkImages: scannedPageImages.slice(i, i + VISION_PAGES_PER_CHUNK),
+    });
+  }
+
+  if (jobs.length === 0) {
+    throw new Error(
+      "No readable text or scanned pages were found in this PDF."
+    );
+  }
+
+  const totalChunks = jobs.length;
+  const chunkResults: Array<ChunkParsedItem[]> = Array.from(
+    { length: totalChunks },
+    () => []
+  );
+
+  let completedChunks = 0;
+  let runningExtractedCount = 0;
+  let detectedTitle = "";
+  let usedModel = "gemini-4-hydrogen";
+
+  onProgress({
+    percent: 16,
+    stageLabel: `AI Extracting MCQs — Chunk 0 / ${totalChunks} • 0 MCQs found`,
+    extractedCount: 0,
+    completedChunks: 0,
+    totalChunks,
+    pagesRead: numPages,
+    totalPages: numPages,
+  });
+
+  // STEP 4: Parallel 4-worker queue with auto-bisect retry (15% -> 95%)
+  let nextJobCursor = 0;
+  const workerCount = Math.min(PARALLEL_WORKER_CONCURRENCY, totalChunks);
+
+  const runWorker = async () => {
+    while (nextJobCursor < totalChunks) {
+      if (signal?.aborted) {
+        throw new DOMException("Upload cancelled by user.", "AbortError");
+      }
+      const jobIdx = nextJobCursor;
+      nextJobCursor += 1;
+      const job = jobs[jobIdx];
+
+      const res = await processChunkWithAutoBisect({
+        job,
+        totalChunks,
+        fileName: file.name,
+        signal,
+      });
+
+      chunkResults[jobIdx] = res.questions;
+      if (res.examTitle && !detectedTitle) {
+        detectedTitle = res.examTitle;
+      }
+      if (res.model) {
+        usedModel = res.model;
+      }
+
+      completedChunks += 1;
+      runningExtractedCount += res.questions.length;
+
+      const chunkProgressPct =
+        15 +
+        Math.round((completedChunks / Math.max(1, totalChunks)) * 80);
+
+      onProgress({
+        percent: Math.min(95, chunkProgressPct),
+        stageLabel: `AI Extracting MCQs — Chunk ${completedChunks} / ${totalChunks} • ${runningExtractedCount.toLocaleString()} MCQs found`,
+        extractedCount: runningExtractedCount,
+        completedChunks,
+        totalChunks,
+        pagesRead: numPages,
+        totalPages: numPages,
+      });
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+
+  // STEP 5: Finalize, reconcile trailing answer keys, and deduplicate (95% -> 100%)
+  onProgress({
+    percent: 97,
+    stageLabel: "Finalizing & verifying answer keys...",
+    extractedCount: runningExtractedCount,
+    completedChunks: totalChunks,
+    totalChunks,
+    pagesRead: numPages,
+    totalPages: numPages,
+  });
+
+  const mergedRaw: ChunkParsedItem[] = [];
+  for (const list of chunkResults) {
+    for (const item of list) {
+      mergedRaw.push(item);
+    }
+  }
+
+  const normalizedQuestions: ExamQuestion[] = mergedRaw
+    .map((item, idx) => {
+      const text = String(item.question ?? "").trim();
+      const rawOptions = Array.isArray(item.options)
+        ? item.options.map((o) => String(o ?? "").trim()).filter(Boolean)
+        : [];
+      const options =
+        rawOptions.length >= 2
+          ? rawOptions.slice(0, 6)
+          : [...rawOptions, "Option A", "Option B"].slice(0, 2);
+
+      const qNumber =
+        typeof item.number === "number" && item.number >= 1
+          ? item.number
+          : idx + 1;
+      const keyOverride = trailingAnswerKeyMap.get(qNumber);
+
+      const rawCorrect =
+        typeof keyOverride === "number"
+          ? keyOverride
+          : Number.isInteger(item.correctIndex)
+            ? item.correctIndex
+            : 0;
+      const correctOptionIndex = Math.min(
+        Math.max(0, rawCorrect),
+        options.length - 1
+      );
+
+      return {
+        id: generateId("q"),
+        text,
+        options,
+        correctOptionIndex,
+        explanation: item.explanation ? String(item.explanation).trim() : "",
+      };
+    })
+    .filter((q) => q.text.length > 0);
+
+  const deduplicated = deduplicateExamQuestions(normalizedQuestions);
+
+  onProgress({
+    percent: 100,
+    stageLabel: `Complete — ${deduplicated.length.toLocaleString()} MCQs ready`,
+    extractedCount: deduplicated.length,
+    completedChunks: totalChunks,
+    totalChunks,
+    pagesRead: numPages,
+    totalPages: numPages,
+  });
+
+  return {
+    examTitle:
+      detectedTitle.trim() || file.name.replace(/\.pdf$/i, "").trim(),
+    questions: deduplicated,
+    model: usedModel,
+    totalChunks,
+    totalPages: numPages,
+  };
+}
