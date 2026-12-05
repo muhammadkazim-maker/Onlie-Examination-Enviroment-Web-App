@@ -473,6 +473,7 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
   micStatus,
   speechSupported,
   speechGuardStatus,
+  contextKeywordCount,
   hasSpokenAlert,
   activeAudioStrikes,
   deviceDetectorStatus,
@@ -499,6 +500,7 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
   micStatus: string;
   speechSupported: boolean;
   speechGuardStatus: string;
+  contextKeywordCount: number;
   hasSpokenAlert: boolean;
   activeAudioStrikes: number;
   deviceDetectorStatus: "loading" | "active" | "error";
@@ -581,7 +583,9 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
                 ? "Audio Guard: Unsupported |"
                 : speechGuardStatus === "error"
                   ? "Audio Guard: Mic Blocked |"
-                  : "Audio Guard: Question-Word Mode (Ultra-Sensitive) |"}
+                  : contextKeywordCount > 0
+                    ? `Audio Guard: Ultra-Sensitive Context Lock (${contextKeywordCount} words) |`
+                    : "Audio Guard: Ultra-Sensitive Context Lock |"}
             </span>
             Audio: {activeAudioStrikes}/{effectiveMaxStrikes}
             <HeaderMicLevelBar subscribeMicLevel={subscribeMicLevel} />
@@ -2630,6 +2634,7 @@ export function SecureExamRoom({
             micStatus={proctoring.micStatus}
             speechSupported={proctoring.speechSupported}
             speechGuardStatus={proctoring.speechGuardStatus}
+            contextKeywordCount={proctoring.contextKeywordCount}
             hasSpokenAlert={Boolean(proctoring.spokenAlert)}
             activeAudioStrikes={activeAudioStrikes}
             deviceDetectorStatus={proctoring.deviceDetectorStatus}

@@ -53,6 +53,7 @@ import {
 import { requestMicrophoneStream } from "@/lib/proctoring/media";
 import {
   isSpeechRecognitionSupported,
+  precomputeActiveQuestionDictionary,
   startQuestionAwareSpeechMonitor,
   type SpeechGuardStatus,
   type SpeechMatchReason,
@@ -97,10 +98,13 @@ export interface AudioViolationOverlayState {
 export interface SpokenViolationAlertState {
   message: string;
   matchedPhrase: string;
+  spokenToken: string;
+  matchLayer: string | null;
   matchedWords: string[];
   reason: SpeechMatchReason;
   strikeNumber: number;
   timestamp: number;
+  questionSignature: string;
 }
 
 export interface DeviceViolationOverlayState {
@@ -213,7 +217,7 @@ const IDENTITY_COSINE_MIN_THRESHOLD = 0.69; // Adaptive cosine threshold for war
 const IDENTITY_ROLLING_WINDOW_SIZE = 5; // Rolling window of last 5 valid frontal checks (~5s)
 const IDENTITY_ROLLING_MISMATCH_REQUIRED = 4; // Require >= 4 out of 5 valid frontal checks below threshold
 const PER_VIOLATION_STRIKE_COOLDOWN_MS = 25_000; // 25s per-violation-type cooldown (20-30s range)
-const AUDIO_STRIKE_COOLDOWN_MS = 10_000; // 10-second cooldown between spoken question/option word strikes
+const AUDIO_STRIKE_COOLDOWN_MS = 6_000; // Responsive 6-second cooldown between spoken context-word strikes (resets on question change)
 const SPOKEN_STARTUP_GRACE_MS = 1500; // Brief 1.5s startup settle for speech recognition
 const CONSECUTIVE_OK_RESET_FRAMES = 1; // Immediate reset when student returns to normal posture
 const CONTINUE_COOLDOWN_MS = 2500; // 2.5s cooldown after clicking Continue Exam
@@ -281,6 +285,7 @@ export function useProctoring(options: UseProctoringOptions) {
     React.useState<SpokenViolationAlertState | null>(null);
   const spokenAlertTimerRef = React.useRef<number | null>(null);
   const lastSpokenStrikeAtRef = React.useRef<number>(0);
+  const activeQuestionRef = React.useRef(activeQuestion);
   const micLevelRef = React.useRef(0);
   const micLevelListenersRef = React.useRef<Set<(level: number) => void>>(
     new Set()
@@ -996,21 +1001,31 @@ export function useProctoring(options: UseProctoringOptions) {
       const reason: SpeechMatchReason = match.reason ?? "question";
       const matchedTerm = (
         match.matchedWord ||
-        match.matchedSnippet ||
         match.matchedWords.join(" ") ||
+        match.matchedSnippet ||
         match.transcript
       ).trim();
+      const heardToken = (match.spokenToken || match.transcript).trim();
+      const shortSnippet = (match.transcript || heardToken).slice(0, 120).trim();
 
-      const bannerMessage = `Spoken question/option word detected: "${matchedTerm}" — reading exam content aloud is prohibited`;
-      const description = bannerMessage;
+      const bannerMessage = `Context voice detected: "${matchedTerm}" (heard: "${heardToken}") — speaking exam words is prohibited`;
+      const description = `Spoken exam word detected: "${matchedTerm}" (transcript: "${shortSnippet}")`;
+
+      const currentQ = activeQuestionRef.current;
+      const currentQSignature = currentQ
+        ? `${currentQ.text}\u0000${currentQ.options.join("\u0001")}`
+        : "";
 
       setSpokenAlert({
         message: bannerMessage,
         matchedPhrase: matchedTerm,
+        spokenToken: heardToken,
+        matchLayer: match.matchLayer ?? null,
         matchedWords: match.matchedWords,
         reason,
         strikeNumber: nextAudioStrikes,
         timestamp: now,
+        questionSignature: currentQSignature,
       });
       if (spokenAlertTimerRef.current !== null) {
         window.clearTimeout(spokenAlertTimerRef.current);
@@ -1018,9 +1033,9 @@ export function useProctoring(options: UseProctoringOptions) {
       spokenAlertTimerRef.current = window.setTimeout(() => {
         spokenAlertTimerRef.current = null;
         setSpokenAlert(null);
-      }, 12000);
+      }, 10000);
 
-      setRecentAlert(description);
+      setRecentAlert(bannerMessage);
       if (recentAlertTimerRef.current !== null) {
         window.clearTimeout(recentAlertTimerRef.current);
       }
@@ -1512,16 +1527,36 @@ export function useProctoring(options: UseProctoringOptions) {
     };
   }, [enabled]);
 
-  const activeQuestionRef = React.useRef(activeQuestion);
   const activeQuestionSignature = activeQuestion
     ? `${activeQuestion.text}\u0000${activeQuestion.options.join("\u0001")}`
     : "";
+  const contextKeywordCount = React.useMemo(() => {
+    if (!activeQuestion) return 0;
+    return precomputeActiveQuestionDictionary(
+      activeQuestion.text,
+      activeQuestion.options ?? []
+    ).keywordCount;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeQuestionSignature]);
+
   React.useEffect(() => {
     activeQuestionRef.current = activeQuestion;
+    // Reset 6-second audio cooldown and clear any pending alert timer on question change
+    lastSpokenStrikeAtRef.current = 0;
+    if (spokenAlertTimerRef.current !== null) {
+      window.clearTimeout(spokenAlertTimerRef.current);
+      spokenAlertTimerRef.current = null;
+    }
     speechControllerRef.current?.updateActiveQuestion(activeQuestion);
     // Precompute dictionary & reset processed speech segments whenever displayed question/options change
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeQuestionSignature]);
+
+  // Auto-dismiss red context-voice alert banner when student navigates to a different question
+  const visibleSpokenAlert =
+    spokenAlert && spokenAlert.questionSignature === activeQuestionSignature
+      ? spokenAlert
+      : null;
 
   // Always keep latest spoken violation callback in a ref so SpeechRecognition.onresult never holds a stale closure
   const recordAudioViolationStrikeRef = React.useRef(recordAudioViolationStrike);
@@ -1563,9 +1598,9 @@ export function useProctoring(options: UseProctoringOptions) {
     };
   }, [audioContext, enabled, hasAnyOverlayOpen, micEpoch, stream]);
 
-  // 2B. Ultra-Sensitive Question-Word-Only Voice Guard (Web Speech API, maxAlternatives=5, en-IN)
-  // - Guarded 200ms auto-restart + 3000ms watchdog interval
-  // - Inspects all 5 interim & final alternatives against the precomputed question/option dictionary
+  // 2B. Ultra-Sensitive Context Lock Voice Guard (Web Speech API, maxAlternatives=10, en-IN)
+  // - Fast guarded 100ms auto-restart + 2000ms watchdog interval
+  // - Inspects all 10 interim & final alternatives (zero confidence drop) through the 5-Layer Whisper Engine
   React.useEffect(() => {
     if (!enabled) return;
 
@@ -2731,7 +2766,8 @@ export function useProctoring(options: UseProctoringOptions) {
     audioCalibrating,
     speechSupported,
     speechGuardStatus,
-    spokenAlert,
+    contextKeywordCount,
+    spokenAlert: visibleSpokenAlert,
     dismissSpokenAlert,
     faceStrikes: Math.max(initialFaceStrikes, faceStrikes),
     audioStrikes: Math.max(initialAudioStrikes, audioStrikes),
