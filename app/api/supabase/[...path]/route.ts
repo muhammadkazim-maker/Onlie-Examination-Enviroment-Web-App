@@ -208,8 +208,7 @@ async function proxyToSupabase(
       });
     }
 
-    const responseBody = await upstreamRes.arrayBuffer();
-    return new Response(responseBody, {
+    return new Response(upstreamRes.body, {
       status,
       statusText: upstreamRes.statusText,
       headers: responseHeaders,

@@ -20,6 +20,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Eye,
+  Loader2,
   MessageSquareWarning,
   OctagonX,
   Radio,
@@ -56,6 +57,7 @@ import {
 } from "@/components/ui/select";
 import {
   forceTerminateAttempt,
+  getViolationSnapshot,
   sendTeacherWarning,
   subscribeExamAttempts,
   subscribeExamViolations,
@@ -346,6 +348,15 @@ export function LiveWarRoomContent() {
   const [sendingWarn, setSendingWarn] = React.useState(false);
   const [snapshotPreview, setSnapshotPreview] =
     React.useState<ViolationDoc | null>(null);
+  const [snapshotCache, setSnapshotCache] = React.useState<
+    Record<string, string | null>
+  >({});
+  const [loadingSnapshotId, setLoadingSnapshotId] = React.useState<
+    string | null
+  >(null);
+  const [snapshotLoadError, setSnapshotLoadError] = React.useState<
+    string | null
+  >(null);
   const [actionError, setActionError] = React.useState<string | null>(null);
 
   // Load teacher's exams
@@ -373,12 +384,22 @@ export function LiveWarRoomContent() {
     }
     const unsubAttempts = subscribeExamAttempts(
       selectedExamId,
-      setAttempts,
+      (nextAttempts) => {
+        setAttempts(nextAttempts);
+        setActionError((prev) =>
+          prev?.includes("War Room attempts") ? null : prev
+        );
+      },
       (err) => setActionError(err.message)
     );
     const unsubViolations = subscribeExamViolations(
       selectedExamId,
-      setViolations,
+      (nextViolations) => {
+        setViolations(nextViolations);
+        setActionError((prev) =>
+          prev?.includes("War Room violations") ? null : prev
+        );
+      },
       (err) => setActionError(err.message)
     );
     return () => {
@@ -705,12 +726,50 @@ export function LiveWarRoomContent() {
   const latestSnapshotByAttempt = React.useMemo(() => {
     const map = new Map<string, string>();
     for (const v of displayedViolations) {
-      if (v.snapshotUrl && !map.has(v.attemptId)) {
-        map.set(v.attemptId, v.snapshotUrl);
+      const url = v.snapshotUrl ?? snapshotCache[v.id] ?? null;
+      if (url && !map.has(v.attemptId)) {
+        map.set(v.attemptId, url);
       }
     }
     return map;
-  }, [displayedViolations]);
+  }, [displayedViolations, snapshotCache]);
+
+  const handleViewSnapshot = React.useCallback(
+    async (violation: ViolationDoc) => {
+      setSnapshotLoadError(null);
+      const cachedUrl =
+        violation.snapshotUrl ??
+        (violation.id in snapshotCache ? snapshotCache[violation.id] : undefined);
+
+      if (cachedUrl !== undefined) {
+        setSnapshotPreview({ ...violation, snapshotUrl: cachedUrl });
+        return;
+      }
+
+      setSnapshotPreview(violation);
+      setLoadingSnapshotId(violation.id);
+      try {
+        const fetchedUrl = await getViolationSnapshot(violation.id);
+        setSnapshotCache((prev) => ({ ...prev, [violation.id]: fetchedUrl }));
+        setSnapshotPreview((prev) =>
+          prev && prev.id === violation.id
+            ? { ...prev, snapshotUrl: fetchedUrl }
+            : prev
+        );
+      } catch (err) {
+        setSnapshotLoadError(
+          err instanceof Error
+            ? err.message
+            : "Unable to load evidence snapshot right now."
+        );
+      } finally {
+        setLoadingSnapshotId((curr) =>
+          curr === violation.id ? null : curr
+        );
+      }
+    },
+    [snapshotCache]
+  );
 
   const handleSendWarning = async () => {
     if (!warnTarget || !warnMessage.trim()) return;
@@ -1072,59 +1131,75 @@ export function LiveWarRoomContent() {
                   </p>
                 </div>
               ) : (
-                displayedViolations.map((v) => (
-                  <div
-                    key={v.id}
-                    className="flex gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/60"
-                  >
-                    {v.snapshotUrl && (
-                      <button
-                        type="button"
-                        onClick={() => setSnapshotPreview(v)}
-                        className="relative h-16 w-20 shrink-0 overflow-hidden rounded-lg border border-slate-300 bg-slate-900 cursor-pointer dark:border-slate-700"
-                        title="View snapshot"
-                      >
-                        <Image
-                          src={v.snapshotUrl}
-                          alt={v.type}
-                          width={80}
-                          height={64}
-                          unoptimized
-                          className="h-full w-full object-cover"
-                        />
-                        <span className="absolute inset-0 flex items-center justify-center bg-slate-950/30 opacity-0 transition-opacity hover:opacity-100">
-                          <Eye className="h-4 w-4 text-white" />
-                        </span>
-                      </button>
-                    )}
+                displayedViolations.map((v) => {
+                  const cachedSnap =
+                    v.snapshotUrl ??
+                    (v.id in snapshotCache ? snapshotCache[v.id] : undefined);
 
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center justify-between gap-1">
-                        <Badge
-                          variant={
-                            v.severity === "critical" || v.severity === "high"
-                              ? "destructive"
-                              : "warning"
-                          }
-                          className="text-[10px]"
+                  return (
+                    <div
+                      key={v.id}
+                      className="flex gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/60"
+                    >
+                      {cachedSnap && (
+                        <button
+                          type="button"
+                          onClick={() => void handleViewSnapshot(v)}
+                          className="relative h-16 w-20 shrink-0 overflow-hidden rounded-lg border border-slate-300 bg-slate-900 cursor-pointer dark:border-slate-700"
+                          title="View snapshot"
                         >
-                          {VIOLATION_LABELS[v.type] ?? v.type}
-                        </Badge>
-                        <span className="text-[10px] text-slate-400">
-                          {formatDateTime(v.timestamp)}
-                        </span>
-                      </div>
-                      <p className="truncate text-xs font-semibold text-slate-900 dark:text-white">
-                        {v.studentName || v.studentId}
-                      </p>
-                      {v.description && (
-                        <p className="line-clamp-2 text-[11px] text-slate-500 dark:text-slate-400">
-                          {v.description}
-                        </p>
+                          <Image
+                            src={cachedSnap}
+                            alt={v.type}
+                            width={80}
+                            height={64}
+                            unoptimized
+                            className="h-full w-full object-cover"
+                          />
+                          <span className="absolute inset-0 flex items-center justify-center bg-slate-950/30 opacity-0 transition-opacity hover:opacity-100">
+                            <Eye className="h-4 w-4 text-white" />
+                          </span>
+                        </button>
                       )}
+
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-1">
+                          <Badge
+                            variant={
+                              v.severity === "critical" || v.severity === "high"
+                                ? "destructive"
+                                : "warning"
+                            }
+                            className="text-[10px]"
+                          >
+                            {VIOLATION_LABELS[v.type] ?? v.type}
+                          </Badge>
+                          <span className="text-[10px] text-slate-400">
+                            {formatDateTime(v.timestamp)}
+                          </span>
+                        </div>
+                        <p className="truncate text-xs font-semibold text-slate-900 dark:text-white">
+                          {v.studentName || v.studentId}
+                        </p>
+                        {v.description && (
+                          <p className="line-clamp-2 text-[11px] text-slate-500 dark:text-slate-400">
+                            {v.description}
+                          </p>
+                        )}
+                        <div className="pt-1">
+                          <button
+                            type="button"
+                            onClick={() => void handleViewSnapshot(v)}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[10px] font-medium text-slate-700 transition-colors hover:bg-slate-100 cursor-pointer dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                          >
+                            <Camera className="h-3 w-3 text-indigo-500" />
+                            View Snapshot
+                          </button>
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </CardContent>
           </Card>
@@ -1183,7 +1258,12 @@ export function LiveWarRoomContent() {
       {/* Evidence Snapshot Lightbox */}
       <Dialog
         open={Boolean(snapshotPreview)}
-        onOpenChange={(open) => !open && setSnapshotPreview(null)}
+        onOpenChange={(open) => {
+          if (!open) {
+            setSnapshotPreview(null);
+            setSnapshotLoadError(null);
+          }
+        }}
       >
         <DialogContent className="max-w-xl">
           <DialogHeader>
@@ -1197,7 +1277,16 @@ export function LiveWarRoomContent() {
               {formatDateTime(snapshotPreview?.timestamp)}
             </DialogDescription>
           </DialogHeader>
-          {snapshotPreview?.snapshotUrl && (
+          {snapshotPreview && loadingSnapshotId === snapshotPreview.id ? (
+            <div className="flex h-56 flex-col items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
+              <Loader2 className="h-6 w-6 animate-spin text-indigo-500" />
+              <span>Loading webcam evidence snapshot...</span>
+            </div>
+          ) : snapshotLoadError ? (
+            <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300">
+              {snapshotLoadError}
+            </div>
+          ) : snapshotPreview?.snapshotUrl ? (
             <Image
               src={snapshotPreview.snapshotUrl}
               alt="Violation evidence snapshot"
@@ -1206,6 +1295,11 @@ export function LiveWarRoomContent() {
               unoptimized
               className="w-full rounded-xl border border-slate-200 object-contain dark:border-slate-800"
             />
+          ) : (
+            <div className="flex h-40 flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-slate-200 bg-slate-50 text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-950/40 dark:text-slate-400">
+              <Camera className="h-6 w-6 text-slate-400" />
+              <span>No webcam snapshot was attached to this violation.</span>
+            </div>
           )}
           <p className="text-xs text-slate-600 dark:text-slate-300">
             {snapshotPreview?.description}

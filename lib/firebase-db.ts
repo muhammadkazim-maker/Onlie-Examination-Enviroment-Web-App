@@ -2,6 +2,7 @@ import { supabase } from "@/lib/supabase";
 import {
   getCachedExam,
   invalidateCachedExam,
+  isTransientNetworkError,
   readOfflineQueue,
   setCachedExam,
   withExponentialBackoff,
@@ -108,6 +109,9 @@ interface AttemptAnswersMeta {
   violationLog?: ViolationLogEntry[];
 }
 
+const VIOLATION_METADATA_COLUMNS =
+  "id, attempt_id, exam_id, student_uid, student_name, type, message, created_at";
+
 interface ViolationRow {
   id: string;
   attempt_id: string;
@@ -116,7 +120,7 @@ interface ViolationRow {
   student_name: string | null;
   type: string | null;
   message: string | null;
-  snapshot_url: string | null;
+  snapshot_url?: string | null;
   created_at: string | null;
 }
 
@@ -1691,20 +1695,58 @@ export async function saveAttemptBaselineLocation(
   }
 }
 
+export async function getViolationSnapshot(
+  violationId: string
+): Promise<string | null> {
+  if (!violationId) return null;
+  try {
+    const rawUrl = await withExponentialBackoff(async () => {
+      const { data, error } = await supabase
+        .from("violations")
+        .select("snapshot_url")
+        .eq("id", violationId)
+        .maybeSingle();
+
+      if (error) {
+        throw error;
+      }
+      return (data as { snapshot_url?: string | null } | null)?.snapshot_url ?? null;
+    });
+
+    if (!rawUrl || typeof rawUrl !== "string") return null;
+    const trimmed = rawUrl.trim();
+    if (
+      trimmed.startsWith("data:image/") ||
+      trimmed.startsWith("https://") ||
+      trimmed.startsWith("http://")
+    ) {
+      return trimmed;
+    }
+    return null;
+  } catch (err) {
+    throw formatSupabaseError(err, "loading violation evidence snapshot");
+  }
+}
+
 export async function getAttemptViolations(
   attemptId: string
 ): Promise<ViolationDoc[]> {
   try {
-    const { data, error } = await supabase
-      .from("violations")
-      .select("*")
-      .eq("attempt_id", attemptId)
-      .order("created_at", { ascending: false });
+    const rows = await withExponentialBackoff(async () => {
+      const { data, error } = await supabase
+        .from("violations")
+        .select("*")
+        .eq("attempt_id", attemptId)
+        .order("created_at", { ascending: false })
+        .limit(100);
 
-    if (error) {
-      throw error;
-    }
-    return ((data ?? []) as ViolationRow[])
+      if (error) {
+        throw error;
+      }
+      return (data ?? []) as ViolationRow[];
+    });
+
+    return rows
       .map(mapViolationRowToViolationDoc)
       .sort((a, b) => toEpochMs(b.timestamp) - toEpochMs(a.timestamp));
   } catch (err) {
@@ -1910,21 +1952,32 @@ export function subscribeExamAttempts(
     if (!active || inFlight) return;
     inFlight = true;
     try {
-      const { data, error } = await supabase
-        .from("attempts")
-        .select("*")
-        .eq("exam_id", examId)
-        .order("started_at", { ascending: false });
+      const rows = await withExponentialBackoff(
+        async () => {
+          const { data, error } = await supabase
+            .from("attempts")
+            .select("*")
+            .eq("exam_id", examId)
+            .order("started_at", { ascending: false });
+
+          if (error) {
+            throw error;
+          }
+          return (data ?? []) as AttemptRow[];
+        },
+        {
+          shouldRetry: (err) => active && isTransientNetworkError(err),
+        }
+      );
 
       if (!active) return;
-      if (error) {
-        onError?.(formatSupabaseError(error, "loading War Room attempts"));
-        return;
-      }
-      const items = ((data ?? []) as AttemptRow[])
+      const items = rows
         .map(mapAttemptRowToExamAttempt)
         .sort((a, b) => toEpochMs(b.startedAt) - toEpochMs(a.startedAt));
       onData(items);
+    } catch (err) {
+      if (!active) return;
+      onError?.(formatSupabaseError(err, "loading War Room attempts"));
     } finally {
       inFlight = false;
     }
@@ -1978,21 +2031,33 @@ export function subscribeExamViolations(
     if (!active || inFlight) return;
     inFlight = true;
     try {
-      const { data, error } = await supabase
-        .from("violations")
-        .select("*")
-        .eq("exam_id", examId)
-        .order("created_at", { ascending: false });
+      const rows = await withExponentialBackoff(
+        async () => {
+          const { data, error } = await supabase
+            .from("violations")
+            .select(VIOLATION_METADATA_COLUMNS)
+            .eq("exam_id", examId)
+            .order("created_at", { ascending: false })
+            .limit(25);
+
+          if (error) {
+            throw error;
+          }
+          return (data ?? []) as ViolationRow[];
+        },
+        {
+          shouldRetry: (err) => active && isTransientNetworkError(err),
+        }
+      );
 
       if (!active) return;
-      if (error) {
-        onError?.(formatSupabaseError(error, "loading War Room violations"));
-        return;
-      }
-      const items = ((data ?? []) as ViolationRow[])
+      const items = rows
         .map(mapViolationRowToViolationDoc)
         .sort((a, b) => toEpochMs(b.timestamp) - toEpochMs(a.timestamp));
       onData(items);
+    } catch (err) {
+      if (!active) return;
+      onError?.(formatSupabaseError(err, "loading War Room violations"));
     } finally {
       inFlight = false;
     }
