@@ -48,6 +48,8 @@ import { requestMicrophoneStream } from "@/lib/proctoring/media";
 import {
   isSpeechRecognitionSupported,
   startQuestionAwareSpeechMonitor,
+  type SpeechGuardStatus,
+  type SpeechMatchResult,
   type SpeechMonitorController,
 } from "@/lib/proctoring/speech-monitor";
 import {
@@ -80,6 +82,18 @@ export interface AudioViolationOverlayState {
   title: string;
   message: string;
   detail: string;
+  matchedPhrase?: string;
+  matchedWords?: string[];
+  reason?: "question" | "option" | "assistant";
+}
+
+export interface SpokenViolationAlertState {
+  message: string;
+  matchedPhrase: string;
+  matchedWords: string[];
+  reason: "question" | "option" | "assistant";
+  strikeNumber: number;
+  timestamp: number;
 }
 
 export interface DeviceViolationOverlayState {
@@ -176,6 +190,7 @@ const IDENTITY_CHECK_INTERVAL_MS = 1000; // 1000ms (1 second) continuous identit
 const IDENTITY_MISMATCH_DISTANCE_THRESHOLD = 0.55; // Euclidean distance > 0.55 = Different Person / Identity Mismatch
 const IDENTITY_COSINE_MIN_THRESHOLD = 0.72; // Cosine similarity < 0.72 = Mismatch
 const IDENTITY_STRIKE_COOLDOWN_MS = 4000; // 4.0s anti-spam cooldown between recorded identity mismatch strikes
+const SPOKEN_STRIKE_COOLDOWN_MS = 10000; // 10.0s anti-spam cooldown between spoken-content strikes
 const CONSECUTIVE_OK_RESET_FRAMES = 2; // 2 consecutive centered frames reset violation timer
 const CONTINUE_COOLDOWN_MS = 2000; // 2.0s cooldown after clicking Continue Exam
 const STARTUP_GRACE_MS = 4000; // 4.0s startup calibration & grace period
@@ -233,6 +248,16 @@ export function useProctoring(options: UseProctoringOptions) {
   const [micWarning, setMicWarning] = React.useState<string | null>(null);
   const [audioCalibrating, setAudioCalibrating] = React.useState(true);
   const [micEpoch, setMicEpoch] = React.useState(0);
+  const [speechGuardStatus, setSpeechGuardStatus] =
+    React.useState<SpeechGuardStatus>(() =>
+      typeof window !== "undefined" && !isSpeechRecognitionSupported()
+        ? "unsupported"
+        : "listening"
+    );
+  const [spokenAlert, setSpokenAlert] =
+    React.useState<SpokenViolationAlertState | null>(null);
+  const spokenAlertTimerRef = React.useRef<number | null>(null);
+  const lastSpokenStrikeAtRef = React.useRef<number>(0);
   const micLevelRef = React.useRef(0);
   const micLevelListenersRef = React.useRef<Set<(level: number) => void>>(
     new Set()
@@ -509,18 +534,22 @@ export function useProctoring(options: UseProctoringOptions) {
     );
   }, []);
 
-  // Sync audio pause state whenever any overlay opens/closes
+  // Sync audio & speech pause state whenever any overlay opens/closes
   React.useEffect(() => {
-    audioControllerRef.current?.setPaused(
-      Boolean(
-        faceOverlay ||
-          audioOverlay ||
-          deviceOverlay ||
-          locationOverlay ||
-          identityOverlay ||
-          browserOverlay
-      )
+    const anyOpen = Boolean(
+      faceOverlay ||
+        audioOverlay ||
+        deviceOverlay ||
+        locationOverlay ||
+        identityOverlay ||
+        browserOverlay
     );
+    audioControllerRef.current?.setPaused(anyOpen);
+    if (anyOpen) {
+      speechControllerRef.current?.pause();
+    } else {
+      speechControllerRef.current?.resume();
+    }
   }, [
     audioOverlay,
     browserOverlay,
@@ -540,6 +569,10 @@ export function useProctoring(options: UseProctoringOptions) {
     if (recentAlertTimerRef.current !== null) {
       window.clearTimeout(recentAlertTimerRef.current);
       recentAlertTimerRef.current = null;
+    }
+    if (spokenAlertTimerRef.current !== null) {
+      window.clearTimeout(spokenAlertTimerRef.current);
+      spokenAlertTimerRef.current = null;
     }
 
     audioControllerRef.current?.stop(true);
@@ -772,23 +805,73 @@ export function useProctoring(options: UseProctoringOptions) {
     ]
   );
 
-  // Step 2: Record Audio/Voice violation strike (0..3)
+  // Step 2: Record Intelligent Spoken-Question / Voice-Assistant violation strike
   const recordAudioViolationStrike = React.useCallback(
-    async (details: { peakPercent: number; durationMs: number }) => {
+    async (
+      match: SpeechMatchResult & { transcript: string }
+    ) => {
       if (!enabled || maxStrikeTriggeredRef.current || hasAnyOverlayOpen()) {
         return;
       }
+
+      const now = Date.now();
+      if (now - lastSpokenStrikeAtRef.current < SPOKEN_STRIKE_COOLDOWN_MS) {
+        return;
+      }
+      lastSpokenStrikeAtRef.current = now;
 
       const nextAudioStrikes = audioStrikeCountRef.current + 1;
       audioStrikeCountRef.current = nextAudioStrikes;
       setAudioStrikes(nextAudioStrikes);
 
-      const description = `Sustained speech / voice detected (${details.peakPercent}% speech level for ${(details.durationMs / 1000).toFixed(1)}s)`;
+      const reason = match.reason ?? "question";
+      const snippet = (
+        match.matchedSnippet ||
+        match.matchedWords.join(" ") ||
+        match.transcript
+      ).trim();
+
+      const description =
+        reason === "assistant"
+          ? `Voice assistant wake phrase detected: "${snippet}"`
+          : `Spoken exam content detected: "${snippet}"`;
+
+      const prohibitionMessage =
+        "Reading questions aloud or using voice assistants is prohibited";
+
+      setSpokenAlert({
+        message: prohibitionMessage,
+        matchedPhrase: snippet,
+        matchedWords: match.matchedWords,
+        reason,
+        strikeNumber: nextAudioStrikes,
+        timestamp: now,
+      });
+      if (spokenAlertTimerRef.current !== null) {
+        window.clearTimeout(spokenAlertTimerRef.current);
+      }
+      spokenAlertTimerRef.current = window.setTimeout(() => {
+        spokenAlertTimerRef.current = null;
+        setSpokenAlert(null);
+      }, 12000);
+
+      setRecentAlert(description);
+      if (recentAlertTimerRef.current !== null) {
+        window.clearTimeout(recentAlertTimerRef.current);
+      }
+      recentAlertTimerRef.current = window.setTimeout(() => {
+        recentAlertTimerRef.current = null;
+        setRecentAlert(null);
+      }, 6000);
+
+      console.info(
+        `[Audio Guard] Strike ${nextAudioStrikes}/${effectiveMaxStrikes} | ${description} | keywords=[${match.matchedWords.join(", ")}]`
+      );
 
       const entry: ViolationLogEntry = {
-        type: "AUDIO_SPEECH_DETECTED",
+        type: "SPOKEN_QUESTION_DETECTED",
         reason: description,
-        timestamp: Date.now(),
+        timestamp: now,
         strikeNumber: nextAudioStrikes,
       };
       violationLogRef.current = [...violationLogRef.current, entry];
@@ -796,13 +879,20 @@ export function useProctoring(options: UseProctoringOptions) {
       onAudioStrikeLoggedRef.current?.(nextAudioStrikes);
 
       const snapshotDataUrl = captureSnapshot();
+      const totalStrikesUsed = Math.max(
+        computeMaxStrikesUsed(),
+        nextAudioStrikes
+      );
 
-      if (nextAudioStrikes >= effectiveMaxStrikes) {
+      if (
+        nextAudioStrikes >= effectiveMaxStrikes ||
+        totalStrikesUsed >= effectiveMaxStrikes
+      ) {
         const finalLog = [...violationLogRef.current];
-        const total = computeMaxStrikesUsed();
+        const total = totalStrikesUsed;
         shutdownAllResources();
         onMaxStrikesReachedRef.current?.({
-          reason: `Exceeded ${effectiveMaxStrikes} audio violations (reading questions/answers aloud)`,
+          reason: `Exceeded ${effectiveMaxStrikes} audio violations (${description})`,
           strikes: total,
           faceStrikes: faceStrikeCountRef.current,
           audioStrikes: audioStrikeCountRef.current,
@@ -815,10 +905,15 @@ export function useProctoring(options: UseProctoringOptions) {
         const nextOverlay: AudioViolationOverlayState = {
           strikeNumber: nextAudioStrikes,
           maxStrikes: effectiveMaxStrikes,
-          title: "Audio Proctoring Violation",
-          message:
-            "Reading Exam Aloud Detected — Reading questions or answer options aloud is prohibited.",
+          title:
+            reason === "assistant"
+              ? "Voice Assistant Detected"
+              : "Spoken Exam Content Detected",
+          message: prohibitionMessage,
           detail: description,
+          matchedPhrase: snippet,
+          matchedWords: match.matchedWords,
+          reason,
         };
         audioOverlayRef.current = nextOverlay;
         setAudioOverlay(nextOverlay);
@@ -830,15 +925,19 @@ export function useProctoring(options: UseProctoringOptions) {
           examId,
           studentId,
           studentName,
-          type: "voice_detected",
-          severity: "high",
+          type: "spoken_question_detected",
+          severity:
+            nextAudioStrikes >= effectiveMaxStrikes ? "critical" : "high",
           description,
-          snapshotDataUrl,
+          snapshotDataUrl: snapshotDataUrl || undefined,
           incrementStrike: true,
-          extraAttemptFields: { audioStrikes: nextAudioStrikes },
+          extraAttemptFields: {
+            audioStrikes: nextAudioStrikes,
+            strikes: totalStrikesUsed,
+          },
         });
       } catch (err) {
-        console.warn("Failed to persist audio violation to Firestore:", err);
+        console.warn("Failed to persist spoken-content violation to Supabase:", err);
       }
     },
     [
@@ -1231,16 +1330,21 @@ export function useProctoring(options: UseProctoringOptions) {
   }, [enabled]);
 
   const activeQuestionRef = React.useRef(activeQuestion);
+  const activeQuestionSignature = activeQuestion
+    ? `${activeQuestion.text}\u0000${activeQuestion.options.join("\u0001")}`
+    : "";
   React.useEffect(() => {
     activeQuestionRef.current = activeQuestion;
     speechControllerRef.current?.clearBuffer();
-  }, [activeQuestion]);
+    // Only reset the sliding speech buffer when the displayed question/options actually change
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeQuestionSignature]);
 
   const [speechSupported] = React.useState(() =>
     typeof window !== "undefined" ? isSpeechRecognitionSupported() : true
   );
 
-  // 2. Step 2 Web Audio API + Question-Aware Speech Recognition Setup
+  // 2A. Web Audio API Mic Level Meter & Health Monitor (never triggers strikes on raw noise)
   React.useEffect(() => {
     if (!enabled || !stream) return;
     const controller = startVoiceActivityMonitor({
@@ -1261,23 +1365,34 @@ export function useProctoring(options: UseProctoringOptions) {
         );
       },
       onSustainedSpeech: () => {
-        // Disabled: raw room noise / RMS volume must never trigger audioStrikes.
+        // Disabled: raw room noise / RMS decibel levels must never trigger audio strikes.
       },
     });
     audioControllerRef.current = controller;
     controller.setPaused(hasAnyOverlayOpen());
 
+    return () => {
+      audioControllerRef.current = null;
+      controller.stop(false);
+    };
+  }, [audioContext, enabled, hasAnyOverlayOpen, micEpoch, stream]);
+
+  // 2B. Intelligent Spoken-Question & Voice-Assistant Detector (Web Speech API)
+  // Runs independently alongside LiveKit WebRTC without muting or touching MediaStream tracks.
+  React.useEffect(() => {
+    if (!enabled) return;
+
     const speechCtrl = startQuestionAwareSpeechMonitor({
       getActiveQuestion: () => activeQuestionRef.current,
-      onQuestionReadAloud: () => {
+      onStatusChange: (status) => {
+        setSpeechGuardStatus(status);
+      },
+      onQuestionReadAloud: (match) => {
         const now = Date.now();
         if (now - examStartedAtRef.current < STARTUP_GRACE_MS) return;
         if (now < continueCooldownUntilRef.current) return;
         if (hasAnyOverlayOpen() || maxStrikeTriggeredRef.current) return;
-        void recordAudioViolationStrike({
-          durationMs: 1200,
-          peakPercent: 60,
-        });
+        void recordAudioViolationStrike(match);
       },
     });
     speechControllerRef.current = speechCtrl;
@@ -1286,19 +1401,10 @@ export function useProctoring(options: UseProctoringOptions) {
     }
 
     return () => {
-      audioControllerRef.current = null;
-      controller.stop(false);
       speechControllerRef.current = null;
       speechCtrl.stop();
     };
-  }, [
-    audioContext,
-    enabled,
-    hasAnyOverlayOpen,
-    micEpoch,
-    recordAudioViolationStrike,
-    stream,
-  ]);
+  }, [enabled, hasAnyOverlayOpen, recordAudioViolationStrike]);
 
   // 3. SINGLE UNIFIED STAGGERED SCHEDULER:
   // - FaceLandmarker: every 120ms (~8 FPS)
@@ -2284,6 +2390,14 @@ export function useProctoring(options: UseProctoringOptions) {
     }
   }, [stream]);
 
+  const dismissSpokenAlert = React.useCallback(() => {
+    if (spokenAlertTimerRef.current !== null) {
+      window.clearTimeout(spokenAlertTimerRef.current);
+      spokenAlertTimerRef.current = null;
+    }
+    setSpokenAlert(null);
+  }, []);
+
   return {
     visionStatus,
     visionError,
@@ -2300,6 +2414,9 @@ export function useProctoring(options: UseProctoringOptions) {
     micWarning,
     audioCalibrating,
     speechSupported,
+    speechGuardStatus,
+    spokenAlert,
+    dismissSpokenAlert,
     faceStrikes: Math.max(initialFaceStrikes, faceStrikes),
     audioStrikes: Math.max(initialAudioStrikes, audioStrikes),
     deviceStrikes: Math.max(initialDeviceStrikes, deviceStrikes),

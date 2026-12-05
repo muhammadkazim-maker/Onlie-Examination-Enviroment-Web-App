@@ -191,6 +191,7 @@ export type ViolationType =
   | "book_detected"
   | "device_detected"
   | "voice_detected"
+  | "spoken_question_detected"
   | "location_changed"
   | "tab_switch"
   | "window_blur"
@@ -231,6 +232,7 @@ export const VIOLATION_LABELS: Record<ViolationType, string> = {
   book_detected: "Book / Notes Detected",
   device_detected: "Prohibited Device Detected",
   voice_detected: "Speech / Voice Activity Detected",
+  spoken_question_detected: "Spoken Exam Content / Voice Assistant Detected",
   location_changed: "Location / Environment Changed",
   tab_switch: "Tab / App Switched",
   window_blur: "Window Focus Lost",

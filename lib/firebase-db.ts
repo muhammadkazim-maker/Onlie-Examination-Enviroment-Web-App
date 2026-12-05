@@ -677,7 +677,8 @@ function inferSeverityFromType(
     type === "book_detected" ||
     type === "tab_switch" ||
     type === "fullscreen_exit" ||
-    type === "location_changed"
+    type === "location_changed" ||
+    type === "spoken_question_detected"
   ) {
     return { severity: "high", cleanMessage: msg };
   }

@@ -769,6 +769,14 @@ export function SecureExamRoom({
 
   const effectiveMaxStrikes = exam.maxStrikes > 0 ? exam.maxStrikes : 3;
 
+  const activeQuestionForProctoring = React.useMemo(
+    () =>
+      currentQuestion
+        ? { text: currentQuestion.text, options: currentQuestion.options }
+        : null,
+    [currentQuestion]
+  );
+
   // Unified AI Proctoring Hook (zero per-frame re-renders + unified scheduler)
   const proctoring = useProctoring({
     enabled: !finalResult,
@@ -789,9 +797,7 @@ export function SecureExamRoom({
     initialLocationStrikes: attempt.locationStrikes ?? 0,
     initialIdentityStrikes: attempt.identityStrikes ?? 0,
     enrolledDescriptor: student.faceDescriptor ?? null,
-    activeQuestion: currentQuestion
-      ? { text: currentQuestion.text, options: currentQuestion.options }
-      : null,
+    activeQuestion: activeQuestionForProctoring,
     onMaxStrikesReached: ({
       reason,
       strikes,
@@ -1179,11 +1185,18 @@ export function SecureExamRoom({
                 {proctoring.audioOverlay.message}
               </p>
 
-              <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3 text-xs text-slate-300">
-                Detected:{" "}
-                <span className="font-semibold text-amber-300">
-                  {proctoring.audioOverlay.detail}
-                </span>
+              <div className="rounded-xl border border-red-500/40 bg-red-950/50 p-3 text-xs text-slate-200 space-y-1.5">
+                <div>
+                  Detected:{" "}
+                  <span className="font-semibold text-amber-300">
+                    {proctoring.audioOverlay.detail}
+                  </span>
+                </div>
+                {proctoring.audioOverlay.matchedPhrase && (
+                  <div className="rounded-lg bg-red-900/60 px-2.5 py-1.5 font-mono text-[11px] text-red-100 border border-red-500/30">
+                    Matched speech: &ldquo;{proctoring.audioOverlay.matchedPhrase}&rdquo;
+                  </div>
+                )}
               </div>
 
               <Button
@@ -1561,11 +1574,12 @@ export function SecureExamRoom({
 
             <Badge
               variant={
-                proctoring.micStatus !== "active"
+                proctoring.micStatus !== "active" || proctoring.spokenAlert
                   ? "destructive"
                   : activeAudioStrikes >= effectiveMaxStrikes - 1
                     ? "destructive"
-                    : activeAudioStrikes > 0
+                    : activeAudioStrikes > 0 ||
+                        proctoring.speechGuardStatus === "error"
                       ? "warning"
                       : "success"
               }
@@ -1579,10 +1593,15 @@ export function SecureExamRoom({
                 <span>Mic {proctoring.micStatus}</span>
               ) : (
                 <span className="inline-flex items-center gap-1.5">
-                  <span className="hidden lg:inline">
-                    {proctoring.audioCalibrating
-                      ? "Mic Calibrating... |"
-                      : "Mic Active |"}
+                  <span className="hidden sm:inline">
+                    {!proctoring.speechSupported ||
+                    proctoring.speechGuardStatus === "unsupported"
+                      ? "Audio Guard: Unsupported |"
+                      : proctoring.speechGuardStatus === "error"
+                        ? "Audio Guard: Mic Blocked |"
+                        : proctoring.speechGuardStatus === "paused"
+                          ? "Audio Guard: Active |"
+                          : "Audio Guard: Listening |"}
                   </span>
                   Audio: {activeAudioStrikes}/{effectiveMaxStrikes}
                   <HeaderMicLevelBar
@@ -1693,6 +1712,35 @@ export function SecureExamRoom({
             <span className="shrink-0 rounded-lg bg-red-800/80 px-2.5 py-1 font-mono text-xs">
               Strike {activeIdentityStrikes}/{effectiveMaxStrikes}
             </span>
+          </div>
+        </div>
+      )}
+
+      {/* Immediate Red Warning Alert Banner on Spoken Exam Content / Voice Assistant */}
+      {proctoring.spokenAlert && (
+        <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500 bg-red-600 px-4 py-3 text-xs sm:text-sm font-bold text-white shadow-lg">
+            <span className="flex items-center gap-2.5">
+              <Mic className="h-5 w-5 shrink-0 animate-pulse" />
+              <span>
+                {proctoring.spokenAlert.message} — Matched:{" "}
+                <span className="rounded bg-red-900/70 px-1.5 py-0.5 font-mono text-amber-200">
+                  &ldquo;{proctoring.spokenAlert.matchedPhrase}&rdquo;
+                </span>
+              </span>
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="rounded-lg bg-red-800/80 px-2.5 py-1 font-mono text-xs">
+                Audio Strike {activeAudioStrikes}/{effectiveMaxStrikes}
+              </span>
+              <button
+                type="button"
+                onClick={proctoring.dismissSpokenAlert}
+                className="rounded-lg bg-white/15 px-2 py-1 text-xs font-semibold hover:bg-white/25"
+              >
+                Dismiss
+              </button>
+            </div>
           </div>
         </div>
       )}
