@@ -82,6 +82,7 @@ const WAR_ROOM_PAGE_SIZE = 12;
 function renderViolationTypeIcon(type: ViolationDoc["type"]) {
   if (
     type === "mobile_phone_detected" ||
+    type === "electronic_device_detected" ||
     type === "phone_detected" ||
     type === "device_detected"
   ) {
@@ -97,6 +98,29 @@ function renderViolationTypeIcon(type: ViolationDoc["type"]) {
     return <Volume2 className="h-3 w-3 shrink-0" />;
   }
   return <AlertTriangle className="h-3 w-3 shrink-0" />;
+}
+
+function formatViolationBadgeLabel(v: ViolationDoc): string {
+  if (v.type === "electronic_device_detected") {
+    const desc = (v.description || "").toLowerCase();
+    if (desc.includes("smartwatch")) {
+      return "Prohibited Electronic: Smartwatch";
+    }
+    if (desc.includes("camera")) {
+      return "Prohibited Electronic: Camera";
+    }
+    if (desc.includes("tablet")) {
+      return "Prohibited Electronic: Tablet";
+    }
+    if (desc.includes("laptop")) {
+      return "Prohibited Electronic: Secondary Laptop";
+    }
+    if (desc.includes("earbuds") || desc.includes("smart_glasses")) {
+      return "Prohibited Electronic: Smart Glasses / Earbuds";
+    }
+    return "Prohibited Electronic Device";
+  }
+  return VIOLATION_LABELS[v.type] ?? v.type;
 }
 
 function StudentLiveVideo({
@@ -1194,7 +1218,7 @@ export function LiveWarRoomContent() {
                             className="inline-flex items-center gap-1 text-[10px]"
                           >
                             {renderViolationTypeIcon(v.type)}
-                            <span>{VIOLATION_LABELS[v.type] ?? v.type}</span>
+                            <span>{formatViolationBadgeLabel(v)}</span>
                           </Badge>
                           <span className="text-[10px] text-slate-400">
                             {formatDateTime(v.timestamp)}

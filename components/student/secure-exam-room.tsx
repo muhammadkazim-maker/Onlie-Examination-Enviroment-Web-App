@@ -42,6 +42,7 @@ import {
   subscribeAttempt,
   syncAttemptProgress,
 } from "@/lib/firebase-db";
+import { isMobileBrowser } from "@/lib/proctoring/media";
 import {
   clearOfflineQueue,
   enqueueOfflineMutation,
@@ -940,15 +941,17 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
         ) : (
           <span className="inline-flex items-center gap-1.5">
             <span className="hidden sm:inline">
-              {!speechSupported ||
-              speechGuardStatus === "unsupported" ||
-              speechGuardStatus === "mic_active_fallback"
-                ? "Audio Guard: Mic Active (Tap to Re-Arm) |"
-                : speechGuardStatus === "error"
-                  ? "Audio Guard: Mic Blocked (Tap to Retry) |"
-                  : contextKeywordCount > 0
-                    ? `Audio Guard: Ultra-Sensitive Context Lock (${contextKeywordCount} words) |`
-                    : "Audio Guard: Ultra-Sensitive Context Lock |"}
+              {isMobileBrowser()
+                ? "Audio Guard: Active (Mobile AI Context Lock) |"
+                : !speechSupported ||
+                    speechGuardStatus === "unsupported" ||
+                    speechGuardStatus === "mic_active_fallback"
+                  ? "Audio Guard: Mic Active (Tap to Re-Arm) |"
+                  : speechGuardStatus === "error"
+                    ? "Audio Guard: Mic Blocked (Tap to Retry) |"
+                    : contextKeywordCount > 0
+                      ? `Audio Guard: Ultra-Sensitive Context Lock (${contextKeywordCount} words) |`
+                      : "Audio Guard: Ultra-Sensitive Context Lock |"}
             </span>
             Audio: {activeAudioStrikes}/{effectiveMaxStrikes}
             <HeaderMicLevelBar subscribeMicLevel={subscribeMicLevel} />

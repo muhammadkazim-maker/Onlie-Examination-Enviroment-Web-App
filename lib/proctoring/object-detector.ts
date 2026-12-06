@@ -2,6 +2,7 @@ import type {
   Detection,
   ObjectDetector,
 } from "@mediapipe/tasks-vision";
+import { isMobileBrowser } from "@/lib/proctoring/media";
 import type { ViolationType } from "@/types/exam";
 
 let detectorInstance: ObjectDetector | null = null;
@@ -22,17 +23,31 @@ export const DEVICE_SCORE_THRESHOLD = 0.60;
 export const DEVICE_SCAN_INTERVAL_MS = 500;
 export const DEVICE_CONSECUTIVE_REQUIRED = 3;
 
-// Part 3: Ultra-Sensitive Dual-Pass Front & Back Mobile-Phone Detection Constants
-export const PHONE_SCAN_INTERVAL_MS = 1200; // Faster staggered 1200ms cadence
+// Part 1: Two-Stage Intelligent Electronic-Device Guard Constants
+export const PHONE_SCAN_INTERVAL_MS = 1500; // 1500ms staggered local scan cadence
 export const PHONE_STAGGER_OFFSET_MS = 1100; // Offset +1100ms from Face/Location loops
-export const PHONE_MODEL_SCORE_THRESHOLD = 0.25; // Model-level threshold so dark phone backs/cases are never dropped early
-export const PHONE_HIGH_CONFIDENCE_SCORE = 0.55; // High-confidence "cell phone" threshold
-export const PHONE_MEDIUM_CONFIDENCE_SCORE = 0.28; // Medium-confidence "cell phone" threshold (phone back, matte case, angled phone)
-export const PHONE_REMOTE_BACK_MIN_SCORE = 0.40; // Guarded foreground "remote" co-detector threshold for back of smartphone
-export const PHONE_CONSECUTIVE_REQUIRED = 2; // 2 consecutive ticks for medium/high cell phone
-export const PHONE_STRIKE_COOLDOWN_MS = 18_000; // 18-second cooldown between phone strikes
-export const PHONE_MAX_INFERENCE_MS = 350; // Auto-downgrade lite2 -> lite0 if frame inference exceeds 350ms on low-end mobile
-export const PHONE_CANVAS_MAX_DIM = 448; // Reused 448x448 offscreen canvas max dimension
+export const PHONE_MODEL_SCORE_THRESHOLD = 0.25; // Model-level threshold so dark phone backs/smartwatches are spotted
+export const PHONE_HIGH_CONFIDENCE_SCORE = 0.55;
+export const PHONE_MEDIUM_CONFIDENCE_SCORE = 0.28; // cell phone >= 0.28
+export const PHONE_REMOTE_BACK_MIN_SCORE = 0.35; // remote >= 0.35 (candidate only -> verified by AI)
+export const DEVICE_CLOCK_WATCH_MIN_SCORE = 0.30; // clock >= 0.30 (COCO maps smartwatches to clock -> verified by AI)
+export const DEVICE_LAPTOP_TV_MIN_SCORE = 0.40; // laptop/tv >= 0.40 inside foreground -> verified by AI
+export const OFFLINE_FALLBACK_CELL_PHONE_SCORE = 0.78; // Offline-only fallback threshold (>= 0.78 for 3 consecutive ticks)
+export const OFFLINE_FALLBACK_CONSECUTIVE_TICKS = 3;
+export const PERIODIC_WRIST_SWEEP_INTERVAL_MS = 25_000; // 25s periodic smartwatch/camera sweep when foreground motion changes
+export const DEVICE_VERIFY_COOLDOWN_MS = 6_000; // 6-second minimum cooldown between /api/proctoring/verify-device calls
+export const NON_ELECTRONIC_SUPPRESS_DURATION_MS = 15_000; // 15-second suppression for AI-rejected non-electronic boxes (e.g., stapler)
+export const PHONE_CONSECUTIVE_REQUIRED = 2;
+export const PHONE_STRIKE_COOLDOWN_MS = 18_000; // 18-second cooldown between electronic device strikes
+export const PHONE_MAX_INFERENCE_MS = 350; // Auto-downgrade lite2 -> lite0 if frame inference exceeds 350ms
+export const PHONE_CANVAS_MAX_DIM = 384; // Dynamic aspect-ratio offscreen canvas capped at 384px longest edge
+
+export type LocalCandidateCategory =
+  | "cell phone"
+  | "remote"
+  | "clock"
+  | "laptop"
+  | "tv";
 
 export interface NormalizedBox {
   x: number; // 0..1 left
@@ -41,12 +56,17 @@ export interface NormalizedBox {
   h: number; // 0..1 height
 }
 
-export interface PhoneCandidateDetection {
-  category: "cell phone" | "remote";
+export interface ElectronicCandidateDetection {
+  category: LocalCandidateCategory;
   score: number;
   pass: "full_frame" | "hand_zone_crop";
   box: NormalizedBox;
-  kind: "high_cell_phone" | "medium_cell_phone" | "foreground_remote";
+  kind:
+    | "high_cell_phone"
+    | "medium_cell_phone"
+    | "foreground_remote"
+    | "foreground_watch_clock"
+    | "foreground_screen";
 }
 
 interface StationaryTrackEntry {
@@ -57,33 +77,40 @@ interface StationaryTrackEntry {
   isStaticExcluded: boolean;
 }
 
+interface SuppressedBoxEntry {
+  box: NormalizedBox;
+  expiresAt: number;
+  itemLabel: string;
+}
+
 export interface PhoneGuardTracker {
   startedAtMs: number;
   tickCount: number;
   canvas: HTMLCanvasElement | null;
-  cellPhoneStreak: number;
-  remoteBackStreak: number;
+  cropCanvas: HTMLCanvasElement | null;
+  motionCanvas: HTMLCanvasElement | null;
+  candidateStreak: number;
+  offlineHighCellStreak: number;
   emptyStreak: number;
-  rollingHistory: Array<"high_cell" | "med_cell" | "remote_back" | "none">;
   stationaryTracks: StationaryTrackEntry[];
-  lastWarningActive: boolean;
+  suppressedBoxes: SuppressedBoxEntry[];
+  lastWristSweepAtMs: number;
+  lastForegroundLumaGrid: Float32Array | null;
 }
 
-export interface MobilePhoneConsensusResult {
-  detected: boolean;
-  shouldWarn: boolean;
-  shouldStrike: boolean;
+export interface Stage1DeviceCandidateResult {
+  detectedCandidate: boolean;
+  shouldVerifyWithAi: boolean;
+  verificationTriggerReason: "active_candidate" | "periodic_wrist_sweep" | null;
+  candidateLabel: string;
+  candidateBox: NormalizedBox | null;
   score: number;
   confidencePercent: number;
   pass: "full_frame" | "hand_zone_crop";
-  matchedKind:
-    | "high_cell_phone"
-    | "medium_cell_phone"
-    | "foreground_remote"
-    | null;
-  warningMessage: string;
-  strikeBannerMessage: string;
-  strikeDescription: string;
+  verificationFrameBase64: string | null;
+  verificationCropBase64: string | null;
+  shouldOfflineFallbackStrike: boolean;
+  offlineStrikeDescription: string;
 }
 
 export interface DetectedProhibitedDevice {
@@ -92,7 +119,11 @@ export interface DetectedProhibitedDevice {
   score: number;
   violationType: Extract<
     ViolationType,
-    "phone_detected" | "mobile_phone_detected" | "book_detected" | "device_detected"
+    | "phone_detected"
+    | "mobile_phone_detected"
+    | "electronic_device_detected"
+    | "book_detected"
+    | "device_detected"
   >;
 }
 
@@ -157,41 +188,40 @@ export function computeNormalizedBoxIoU(
 
 /**
  * Checks whether a box sits in the outer room background (outside the central-lower
- * student torso & hand region where a student holds a phone).
+ * student torso & hand region where a student holds a phone or wears a watch).
  */
 function isOuterBackgroundZone(box: NormalizedBox): boolean {
   const cx = box.x + box.w / 2;
   const cy = box.y + box.h / 2;
-  return cx < 0.16 || cx > 0.84 || cy < 0.24;
+  return cx < 0.14 || cx > 0.86 || cy < 0.22;
 }
 
 /**
- * Plausible Geometry Filter (Part 3.3.1):
- * - Box area must be between 0.6% (0.006) and 55% (0.55) of the full frame
- * - Aspect ratio (pixelW / pixelH) must be between 0.28 and 3.4 (portrait or landscape phone)
+ * Plausible Geometry Filter:
+ * - Box area must be between 0.4% (0.004, accommodates smartwatches/earbuds) and 60% (0.60) of the frame
+ * - Aspect ratio (pixelW / pixelH) between 0.22 and 3.8
  */
-function passesPlausiblePhoneGeometry(
+function passesPlausibleCandidateGeometry(
   box: NormalizedBox,
   frameWidth: number,
   frameHeight: number
 ): boolean {
   const areaRatio = box.w * box.h;
-  if (areaRatio < 0.006 || areaRatio > 0.55) {
+  if (areaRatio < 0.004 || areaRatio > 0.60) {
     return false;
   }
   const pixelW = box.w * Math.max(1, frameWidth);
   const pixelH = box.h * Math.max(1, frameHeight);
   if (pixelH <= 1 || pixelW <= 1) return false;
   const aspectRatio = pixelW / pixelH;
-  return aspectRatio >= 0.28 && aspectRatio <= 3.4;
+  return aspectRatio >= 0.22 && aspectRatio <= 3.8;
 }
 
 /**
- * Static Room-Object Exclusion (Part 3.3.2):
- * Registers persistent stationary boxes (IoU >= 0.80) seen during the initial 6s
- * camera stabilization in the outer background or pinned motionless for > 15s
- * in the outer background so wall switches, AC remotes on shelves, or frames
- * never trigger false positives.
+ * Static Room-Object Exclusion:
+ * Ignores stationary room objects (wall clocks, TVs on a distant wall, AC remotes on shelves,
+ * or switchboards) that sit motionless at the same coordinates (IoU >= 0.80) outside the
+ * student's foreground hand/torso area.
  */
 function isExcludedStaticRoomObject(
   tracker: PhoneGuardTracker,
@@ -201,7 +231,6 @@ function isExcludedStaticRoomObject(
   const inOuterBg = isOuterBackgroundZone(box);
   const inInitialStabilization = nowMs - tracker.startedAtMs <= 6000;
 
-  // Prune stale non-static tracks older than 30s
   tracker.stationaryTracks = tracker.stationaryTracks.filter(
     (t) => t.isStaticExcluded || nowMs - t.lastSeenAt <= 30_000
   );
@@ -211,7 +240,6 @@ function isExcludedStaticRoomObject(
     if (iou >= 0.80) {
       track.lastSeenAt = nowMs;
       track.hits += 1;
-      // Smooth box coordinates slightly
       track.box = {
         x: track.box.x * 0.7 + box.x * 0.3,
         y: track.box.y * 0.7 + box.y * 0.3,
@@ -221,7 +249,7 @@ function isExcludedStaticRoomObject(
 
       if (
         inOuterBg &&
-        (inInitialStabilization || nowMs - track.firstSeenAt >= 15_000)
+        (inInitialStabilization || nowMs - track.firstSeenAt >= 12_000)
       ) {
         track.isStaticExcluded = true;
       }
@@ -244,24 +272,91 @@ function isExcludedStaticRoomObject(
   return immediatelyStatic;
 }
 
+/**
+ * Checks if a candidate bounding box overlaps an area recently verified by AI
+ * as a harmless non-electronic object (e.g., stapler, pen, mug) within the last 15 seconds.
+ */
+function isSuppressedNonElectronicBox(
+  tracker: PhoneGuardTracker,
+  box: NormalizedBox,
+  nowMs: number
+): boolean {
+  tracker.suppressedBoxes = tracker.suppressedBoxes.filter(
+    (s) => s.expiresAt > nowMs
+  );
+  for (const entry of tracker.suppressedBoxes) {
+    if (computeNormalizedBoxIoU(entry.box, box) >= 0.58) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Registers a bounding box verified by `/api/proctoring/verify-device` as a non-electronic
+ * item (e.g., stapler) so the same region is suppressed for 15 seconds and candidate streaks reset.
+ */
+export function suppressNonElectronicBox(
+  tracker: PhoneGuardTracker | null,
+  box: NormalizedBox | null,
+  itemLabel: string,
+  nowMs: number = Date.now()
+): void {
+  if (!tracker) return;
+  tracker.candidateStreak = 0;
+  tracker.offlineHighCellStreak = 0;
+  if (box) {
+    tracker.suppressedBoxes = [
+      ...tracker.suppressedBoxes.filter((s) => s.expiresAt > nowMs),
+      {
+        box,
+        expiresAt: nowMs + NON_ELECTRONIC_SUPPRESS_DURATION_MS,
+        itemLabel,
+      },
+    ];
+  }
+}
+
+export function resetDeviceCandidateStreak(
+  tracker: PhoneGuardTracker | null
+): void {
+  if (!tracker) return;
+  tracker.candidateStreak = 0;
+  tracker.offlineHighCellStreak = 0;
+}
+
 export function createPhoneGuardTracker(): PhoneGuardTracker {
   let canvas: HTMLCanvasElement | null = null;
+  let cropCanvas: HTMLCanvasElement | null = null;
+  let motionCanvas: HTMLCanvasElement | null = null;
   if (typeof document !== "undefined") {
     canvas = document.createElement("canvas");
     canvas.width = PHONE_CANVAS_MAX_DIM;
-    canvas.height = PHONE_CANVAS_MAX_DIM;
+    canvas.height = 288;
     canvas.getContext("2d", { willReadFrequently: true });
+
+    cropCanvas = document.createElement("canvas");
+    cropCanvas.width = 224;
+    cropCanvas.height = 224;
+
+    motionCanvas = document.createElement("canvas");
+    motionCanvas.width = 24;
+    motionCanvas.height = 18;
+    motionCanvas.getContext("2d", { willReadFrequently: true });
   }
   return {
     startedAtMs: Date.now(),
     tickCount: 0,
     canvas,
-    cellPhoneStreak: 0,
-    remoteBackStreak: 0,
+    cropCanvas,
+    motionCanvas,
+    candidateStreak: 0,
+    offlineHighCellStreak: 0,
     emptyStreak: 0,
-    rollingHistory: [],
     stationaryTracks: [],
-    lastWarningActive: false,
+    suppressedBoxes: [],
+    lastWristSweepAtMs: Date.now(),
+    lastForegroundLumaGrid: null,
   };
 }
 
@@ -269,42 +364,191 @@ export function disposePhoneGuardTracker(
   tracker: PhoneGuardTracker | null
 ): void {
   if (!tracker) return;
-  if (tracker.canvas) {
-    tracker.canvas.width = 0;
-    tracker.canvas.height = 0;
-    tracker.canvas = null;
+  for (const c of [tracker.canvas, tracker.cropCanvas, tracker.motionCanvas]) {
+    if (c) {
+      c.width = 0;
+      c.height = 0;
+    }
   }
-  tracker.rollingHistory = [];
+  tracker.canvas = null;
+  tracker.cropCanvas = null;
+  tracker.motionCanvas = null;
   tracker.stationaryTracks = [];
+  tracker.suppressedBoxes = [];
+  tracker.lastForegroundLumaGrid = null;
 }
 
 /**
- * Dual-Pass Full-Frame + Contrast-Boosted Hand-Zone Mobile Phone Detector (Part 3.2 & 3.3).
- * - Even ticks: Full-Frame pass (448x448 max) catches phones held anywhere in front of the webcam.
- * - Odd ticks: Central-lower foreground/hand-zone crop (x: 8%–92%, y: 20%–100%) with
- *   `contrast(1.22) brightness(1.08)` so matte black phone backs and camera lenses stand out clearly.
- * - Passes every candidate through Plausible Geometry, Static Room-Object Exclusion (IoU >= 0.80),
- *   and Front + Back Consensus Scoring.
+ * Computes whether the student's foreground hand/wrist zone (x: 10%–90%, y: 25%–100%)
+ * had meaningful motion since the last periodic 25s sweep.
  */
-export function evaluateDualPassMobilePhoneFrame(
+function hasForegroundWristMotionChanged(
+  video: HTMLVideoElement,
+  tracker: PhoneGuardTracker
+): boolean {
+  const mCanvas = tracker.motionCanvas;
+  if (!mCanvas) return false;
+  const ctx = mCanvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return false;
+
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  const gridW = 24;
+  const gridH = 18;
+  if (mCanvas.width !== gridW) mCanvas.width = gridW;
+  if (mCanvas.height !== gridH) mCanvas.height = gridH;
+
+  ctx.drawImage(
+    video,
+    Math.round(vw * 0.10),
+    Math.round(vh * 0.25),
+    Math.round(vw * 0.80),
+    Math.round(vh * 0.75),
+    0,
+    0,
+    gridW,
+    gridH
+  );
+
+  const img = ctx.getImageData(0, 0, gridW, gridH).data;
+  const currentLuma = new Float32Array(gridW * gridH);
+  for (let i = 0, p = 0; i < img.length; i += 4, p += 1) {
+    currentLuma[p] =
+      (0.299 * img[i] + 0.587 * img[i + 1] + 0.114 * img[i + 2]) / 255;
+  }
+
+  const prevLuma = tracker.lastForegroundLumaGrid;
+  tracker.lastForegroundLumaGrid = currentLuma;
+
+  if (!prevLuma || prevLuma.length !== currentLuma.length) {
+    return true;
+  }
+
+  let diffSum = 0;
+  for (let i = 0; i < currentLuma.length; i += 1) {
+    diffSum += Math.abs(currentLuma[i] - prevLuma[i]);
+  }
+  const meanAbsDiff = diffSum / currentLuma.length;
+  return meanAbsDiff >= 0.032;
+}
+
+/**
+ * Captures a compact 384px-max-edge JPEG (quality 0.6, ~12-20KB) of the full webcam frame
+ * preserving exact portrait or landscape aspect ratio, plus an optional zoomed 224x224 crop
+ * around the candidate bounding box so Gemini Vision can clearly distinguish a stapler from a phone.
+ */
+function captureVerificationImages(
+  video: HTMLVideoElement,
+  tracker: PhoneGuardTracker,
+  candidateBox: NormalizedBox | null
+): { frameBase64: string | null; cropBase64: string | null } {
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  if (vw <= 0 || vh <= 0) {
+    return { frameBase64: null, cropBase64: null };
+  }
+
+  let frameBase64: string | null = null;
+  let cropBase64: string | null = null;
+
+  const canvas = tracker.canvas;
+  if (canvas) {
+    const scale = Math.min(1, PHONE_CANVAS_MAX_DIM / Math.max(vw, vh));
+    const targetW = Math.max(64, Math.round(vw * scale));
+    const targetH = Math.max(64, Math.round(vh * scale));
+    if (canvas.width !== targetW) canvas.width = targetW;
+    if (canvas.height !== targetH) canvas.height = targetH;
+
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (ctx) {
+      ctx.save();
+      ctx.filter = "none";
+      ctx.drawImage(video, 0, 0, vw, vh, 0, 0, targetW, targetH);
+      ctx.restore();
+      try {
+        frameBase64 = canvas.toDataURL("image/jpeg", 0.6);
+      } catch {
+        frameBase64 = null;
+      }
+    }
+  }
+
+  if (candidateBox && tracker.cropCanvas) {
+    const cropCanvas = tracker.cropCanvas;
+    const pad = 0.06;
+    const x0 = Math.max(0, candidateBox.x - pad);
+    const y0 = Math.max(0, candidateBox.y - pad);
+    const x1 = Math.min(1, candidateBox.x + candidateBox.w + pad);
+    const y1 = Math.min(1, candidateBox.y + candidateBox.h + pad);
+    const sw = Math.max(16, Math.round((x1 - x0) * vw));
+    const sh = Math.max(16, Math.round((y1 - y0) * vh));
+
+    const cropMax = 224;
+    const cropScale = Math.min(1, cropMax / Math.max(sw, sh));
+    const cw = Math.max(48, Math.round(sw * cropScale));
+    const ch = Math.max(48, Math.round(sh * cropScale));
+    if (cropCanvas.width !== cw) cropCanvas.width = cw;
+    if (cropCanvas.height !== ch) cropCanvas.height = ch;
+
+    const cctx = cropCanvas.getContext("2d");
+    if (cctx) {
+      cctx.clearRect(0, 0, cw, ch);
+      cctx.drawImage(
+        video,
+        Math.round(x0 * vw),
+        Math.round(y0 * vh),
+        sw,
+        sh,
+        0,
+        0,
+        cw,
+        ch
+      );
+      try {
+        cropBase64 = cropCanvas.toDataURL("image/jpeg", 0.65);
+      } catch {
+        cropBase64 = null;
+      }
+    }
+  }
+
+  return { frameBase64, cropBase64 };
+}
+
+/**
+ * Stage 1 Local Candidate Spotter (Part 1.1):
+ * - Dynamically sizes the reused offscreen canvas from `video.videoWidth` and `video.videoHeight`
+ *   (capped at 384px on the longest edge) so portrait mobile cameras and landscape laptop cameras
+ *   both preserve exact aspect ratios.
+ * - Never fires a direct Red Strike on raw COCO labels (so staplers, pens, mugs, and books produce 0 strikes).
+ * - Triggers Stage 2 AI Verification (`/api/proctoring/verify-device`) when:
+ *   1. An active non-static, non-suppressed foreground candidate (`cell phone >= 0.28`, `remote >= 0.35`,
+ *      `clock >= 0.30`, `laptop/tv >= 0.40`) is spotted for 1-2 ticks.
+ *   2. Or 25 seconds have elapsed since the last periodic wrist/handheld sweep AND foreground motion changed.
+ */
+export function evaluateStage1ElectronicCandidateFrame(
   detector: ObjectDetector,
   video: HTMLVideoElement,
   tracker: PhoneGuardTracker,
   timestampMs: number,
   nowMs: number = Date.now()
-): MobilePhoneConsensusResult {
-  const emptyResult: MobilePhoneConsensusResult = {
-    detected: false,
-    shouldWarn: false,
-    shouldStrike: false,
+): Stage1DeviceCandidateResult {
+  const currentPass: "full_frame" | "hand_zone_crop" =
+    tracker.tickCount % 2 === 0 ? "full_frame" : "hand_zone_crop";
+
+  const emptyResult: Stage1DeviceCandidateResult = {
+    detectedCandidate: false,
+    shouldVerifyWithAi: false,
+    verificationTriggerReason: null,
+    candidateLabel: "",
+    candidateBox: null,
     score: 0,
     confidencePercent: 0,
-    pass: tracker.tickCount % 2 === 0 ? "full_frame" : "hand_zone_crop",
-    matchedKind: null,
-    warningMessage:
-      "Mobile phone detected — remove it from view immediately",
-    strikeBannerMessage: "",
-    strikeDescription: "",
+    pass: currentPass,
+    verificationFrameBase64: null,
+    verificationCropBase64: null,
+    shouldOfflineFallbackStrike: false,
+    offlineStrikeDescription: "",
   };
 
   if (
@@ -320,9 +564,6 @@ export function evaluateDualPassMobilePhoneFrame(
   const vh = video.videoHeight;
   const isEvenTick = tracker.tickCount % 2 === 0;
   tracker.tickCount += 1;
-  const currentPass: "full_frame" | "hand_zone_crop" = isEvenTick
-    ? "full_frame"
-    : "hand_zone_crop";
 
   if (!tracker.canvas && typeof document !== "undefined") {
     tracker.canvas = document.createElement("canvas");
@@ -330,8 +571,6 @@ export function evaluateDualPassMobilePhoneFrame(
 
   const canvas = tracker.canvas;
   let rawDetections: Detection[] = [];
-  let canvasW = vw;
-  let canvasH = vh;
 
   // Crop bounds in normalized full-frame space
   const cropX0 = isEvenTick ? 0 : 0.08;
@@ -339,16 +578,16 @@ export function evaluateDualPassMobilePhoneFrame(
   const cropW = isEvenTick ? 1.0 : 0.84;
   const cropH = isEvenTick ? 1.0 : 0.80;
 
-  const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
+  const srcW = Math.max(1, Math.round(vw * cropW));
+  const srcH = Math.max(1, Math.round(vh * cropH));
+  const scale = Math.min(1, PHONE_CANVAS_MAX_DIM / Math.max(srcW, srcH));
+  const canvasW = Math.max(64, Math.round(srcW * scale));
+  const canvasH = Math.max(64, Math.round(srcH * scale));
+
+  const t0 =
+    typeof performance !== "undefined" ? performance.now() : Date.now();
 
   if (canvas) {
-    const scale = Math.min(
-      1,
-      PHONE_CANVAS_MAX_DIM / Math.max(1, vw * cropW),
-      PHONE_CANVAS_MAX_DIM / Math.max(1, vh * cropH)
-    );
-    canvasW = Math.max(64, Math.round(vw * cropW * scale));
-    canvasH = Math.max(64, Math.round(vh * cropH * scale));
     if (canvas.width !== canvasW) canvas.width = canvasW;
     if (canvas.height !== canvasH) canvas.height = canvasH;
 
@@ -356,18 +595,13 @@ export function evaluateDualPassMobilePhoneFrame(
     if (ctx) {
       ctx.save();
       ctx.clearRect(0, 0, canvasW, canvasH);
-      if (!isEvenTick) {
-        // Odd Ticks: mild contrast & brightness boost so matte black phone backs stand out
-        ctx.filter = "contrast(1.22) brightness(1.08)";
-      } else {
-        ctx.filter = "none";
-      }
+      ctx.filter = isEvenTick ? "none" : "contrast(1.22) brightness(1.08)";
       ctx.drawImage(
         video,
         Math.round(vw * cropX0),
         Math.round(vh * cropY0),
-        Math.round(vw * cropW),
-        Math.round(vh * cropH),
+        srcW,
+        srcH,
         0,
         0,
         canvasW,
@@ -390,17 +624,15 @@ export function evaluateDualPassMobilePhoneFrame(
     inferenceMs > PHONE_MAX_INFERENCE_MS &&
     !fallbackDowngradeInFlight
   ) {
-    // Low-end mobile safety: transparently downgrade efficientdet_lite2 -> efficientdet_lite0
     void downgradeToEfficientDetLite0();
   }
 
-  const validCandidates: PhoneCandidateDetection[] = [];
+  const validCandidates: ElectronicCandidateDetection[] = [];
 
   for (const det of rawDetections) {
     const bbox = det.boundingBox;
     if (!bbox || canvasW <= 0 || canvasH <= 0) continue;
 
-    // Map bounding box back to normalized [0..1] full-frame coordinates
     const normBox: NormalizedBox = {
       x: Math.max(0, Math.min(1, cropX0 + (bbox.originX / canvasW) * cropW)),
       y: Math.max(0, Math.min(1, cropY0 + (bbox.originY / canvasH) * cropH)),
@@ -408,18 +640,25 @@ export function evaluateDualPassMobilePhoneFrame(
       h: Math.max(0, Math.min(1, (bbox.height / canvasH) * cropH)),
     };
 
-    // Filter 1: Plausible phone geometry (0.6%..55% area, 0.28..3.4 aspect ratio)
-    if (!passesPlausiblePhoneGeometry(normBox, vw, vh)) {
+    if (!passesPlausibleCandidateGeometry(normBox, vw, vh)) {
       continue;
     }
 
-    // Filter 2: Static Room-Object Exclusion (IoU >= 0.80 in outer background)
     if (isExcludedStaticRoomObject(tracker, normBox, nowMs)) {
+      continue;
+    }
+
+    if (isSuppressedNonElectronicBox(tracker, normBox, nowMs)) {
       continue;
     }
 
     const centerX = normBox.x + normBox.w / 2;
     const centerY = normBox.y + normBox.h / 2;
+    const inActiveForeground =
+      centerX >= 0.08 &&
+      centerX <= 0.92 &&
+      centerY >= 0.14 &&
+      centerY <= 1.00;
 
     for (const cat of det.categories ?? []) {
       const name = (cat.categoryName || "").trim().toLowerCase();
@@ -439,12 +678,8 @@ export function evaluateDualPassMobilePhoneFrame(
       } else if (
         name === "remote" &&
         score >= PHONE_REMOTE_BACK_MIN_SCORE &&
-        centerX >= 0.10 &&
-        centerX <= 0.90 &&
-        centerY >= 0.15 &&
-        centerY <= 1.00
+        inActiveForeground
       ) {
-        // Back-of-Phone "remote" Co-Detector (strictly inside active foreground zone & non-static)
         validCandidates.push({
           category: "remote",
           score,
@@ -452,138 +687,146 @@ export function evaluateDualPassMobilePhoneFrame(
           box: normBox,
           kind: "foreground_remote",
         });
+      } else if (
+        name === "clock" &&
+        score >= DEVICE_CLOCK_WATCH_MIN_SCORE &&
+        inActiveForeground &&
+        normBox.w * normBox.h <= 0.18
+      ) {
+        // COCO maps smartwatches on wrists to "clock"
+        validCandidates.push({
+          category: "clock",
+          score,
+          pass: currentPass,
+          box: normBox,
+          kind: "foreground_watch_clock",
+        });
+      } else if (
+        (name === "laptop" || name === "tv") &&
+        score >= DEVICE_LAPTOP_TV_MIN_SCORE &&
+        inActiveForeground
+      ) {
+        validCandidates.push({
+          category: name as "laptop" | "tv",
+          score,
+          pass: currentPass,
+          box: normBox,
+          kind: "foreground_screen",
+        });
       }
     }
   }
 
-  // Sort candidates by priority: high_cell_phone -> medium_cell_phone -> foreground_remote, then score
   validCandidates.sort((a, b) => {
-    const rank = (k: PhoneCandidateDetection["kind"]) =>
-      k === "high_cell_phone" ? 3 : k === "medium_cell_phone" ? 2 : 1;
+    const rank = (k: ElectronicCandidateDetection["kind"]) =>
+      k === "high_cell_phone"
+        ? 4
+        : k === "medium_cell_phone"
+          ? 3
+          : k === "foreground_watch_clock"
+            ? 2
+            : 1;
     const diff = rank(b.kind) - rank(a.kind);
     return diff !== 0 ? diff : b.score - a.score;
   });
 
   const best = validCandidates[0] ?? null;
 
-  if (!best) {
-    tracker.emptyStreak += 1;
-    tracker.rollingHistory = [
-      ...tracker.rollingHistory,
-      "none" as const,
-    ].slice(-4);
+  if (best) {
+    tracker.emptyStreak = 0;
+    tracker.candidateStreak += 1;
 
-    // Reset counters cleanly once 2 consecutive ticks show no phone
-    if (tracker.emptyStreak >= 2) {
-      tracker.cellPhoneStreak = 0;
-      tracker.remoteBackStreak = 0;
-      tracker.rollingHistory = [];
-      tracker.lastWarningActive = false;
+    if (
+      best.category === "cell phone" &&
+      best.score >= OFFLINE_FALLBACK_CELL_PHONE_SCORE
+    ) {
+      tracker.offlineHighCellStreak += 1;
+    } else {
+      tracker.offlineHighCellStreak = 0;
     }
 
-    return {
-      ...emptyResult,
+    // Trigger Stage 2 AI verification immediately on tick 1 for clear cell phone (>= 0.42),
+    // or on tick 1-2 for medium cell phone / remote / smartwatch clock / laptop
+    const requiredTicksForVerify =
+      best.category === "cell phone" && best.score >= 0.42 ? 1 : 2;
+    const shouldVerifyWithAi =
+      tracker.candidateStreak >= requiredTicksForVerify;
+
+    let verificationFrameBase64: string | null = null;
+    let verificationCropBase64: string | null = null;
+    if (shouldVerifyWithAi) {
+      const imgs = captureVerificationImages(video, tracker, best.box);
+      verificationFrameBase64 = imgs.frameBase64;
+      verificationCropBase64 = imgs.cropBase64;
+    }
+
+    const confidencePercent = Math.round(best.score * 100);
+    const shouldOfflineFallbackStrike =
+      tracker.offlineHighCellStreak >= OFFLINE_FALLBACK_CONSECUTIVE_TICKS;
+
+    console.debug("[PhoneGuard]", {
       pass: currentPass,
-      shouldWarn: tracker.lastWarningActive && tracker.emptyStreak < 2,
+      candidate: {
+        category: best.category,
+        kind: best.kind,
+        score: Number(best.score.toFixed(2)),
+      },
+      streak: {
+        candidateStreak: tracker.candidateStreak,
+        offlineHighCellStreak: tracker.offlineHighCellStreak,
+        shouldVerifyWithAi,
+      },
+    });
+
+    return {
+      detectedCandidate: true,
+      shouldVerifyWithAi,
+      verificationTriggerReason: shouldVerifyWithAi ? "active_candidate" : null,
+      candidateLabel: best.category,
+      candidateBox: best.box,
+      score: best.score,
+      confidencePercent,
+      pass: currentPass,
+      verificationFrameBase64,
+      verificationCropBase64,
+      shouldOfflineFallbackStrike,
+      offlineStrikeDescription: `Mobile phone detected in camera view (offline local consensus: ${confidencePercent}%)`,
     };
   }
 
-  tracker.emptyStreak = 0;
-  const confidencePercent = Math.round(best.score * 100);
-  let shouldWarn = false;
-  let shouldStrike = false;
+  // No local candidate on this tick
+  tracker.emptyStreak += 1;
+  tracker.offlineHighCellStreak = 0;
+  if (tracker.emptyStreak >= 2) {
+    tracker.candidateStreak = 0;
+  }
 
-  if (best.kind === "high_cell_phone") {
-    tracker.cellPhoneStreak += 1;
-    tracker.remoteBackStreak = 0;
-    tracker.rollingHistory = [
-      ...tracker.rollingHistory,
-      "high_cell" as const,
-    ].slice(-4);
-
-    // High confidence (score >= 0.55):
-    // Stage 1 Yellow Warning on tick 1; Stage 2 Red Strike on 2 detections within any rolling 3-tick window (~3.6s)
-    const last3 = tracker.rollingHistory.slice(-3);
-    const cellHitsInLast3 = last3.filter(
-      (h) => h === "high_cell" || h === "med_cell"
-    ).length;
-
-    shouldWarn = true;
-    if (cellHitsInLast3 >= 2 || tracker.cellPhoneStreak >= 2) {
-      shouldStrike = true;
-    }
-  } else if (best.kind === "medium_cell_phone") {
-    tracker.cellPhoneStreak += 1;
-    tracker.remoteBackStreak = 0;
-    tracker.rollingHistory = [
-      ...tracker.rollingHistory,
-      "med_cell" as const,
-    ].slice(-4);
-
-    // Medium confidence (0.28 <= score < 0.55, phone back / matte case / tilted phone):
-    // Stage 1 Yellow Warning on tick 1; Stage 2 Red Strike on 2 consecutive ticks (~2.4s) OR 3 detections in 4-tick window
-    const cellHitsInLast4 = tracker.rollingHistory.filter(
-      (h) => h === "high_cell" || h === "med_cell"
-    ).length;
-
-    shouldWarn = true;
-    if (tracker.cellPhoneStreak >= 2 || cellHitsInLast4 >= 3) {
-      shouldStrike = true;
-    }
-  } else {
-    // Back-of-phone "remote" co-detector (score >= 0.40, foreground hand zone, non-static):
-    // Stage 1 Yellow Warning after 2 consecutive ticks; Stage 2 Red Strike after 3 consecutive ticks (~3.6s)
-    tracker.remoteBackStreak += 1;
-    tracker.rollingHistory = [
-      ...tracker.rollingHistory,
-      "remote_back" as const,
-    ].slice(-4);
-
-    if (tracker.remoteBackStreak >= 2) {
-      shouldWarn = true;
-    }
-    if (tracker.remoteBackStreak >= 3) {
-      shouldStrike = true;
+  // Periodic 25-second Wrist/Handheld Electronic Sweep (catches smartwatches & cameras missed by COCO)
+  if (nowMs - tracker.lastWristSweepAtMs >= PERIODIC_WRIST_SWEEP_INTERVAL_MS) {
+    tracker.lastWristSweepAtMs = nowMs;
+    const motionChanged = hasForegroundWristMotionChanged(video, tracker);
+    if (motionChanged) {
+      const imgs = captureVerificationImages(video, tracker, {
+        x: 0.12,
+        y: 0.25,
+        w: 0.76,
+        h: 0.72,
+      });
+      if (imgs.frameBase64) {
+        return {
+          ...emptyResult,
+          shouldVerifyWithAi: true,
+          verificationTriggerReason: "periodic_wrist_sweep",
+          candidateLabel: "periodic_wrist_handheld_sweep",
+          candidateBox: { x: 0.12, y: 0.25, w: 0.76, h: 0.72 },
+          verificationFrameBase64: imgs.frameBase64,
+          verificationCropBase64: imgs.cropBase64,
+        };
+      }
     }
   }
 
-  tracker.lastWarningActive = shouldWarn && !shouldStrike;
-
-  console.debug("[PhoneGuard]", {
-    pass: currentPass,
-    detections: validCandidates.map((c) => ({
-      category: c.category,
-      kind: c.kind,
-      score: Number(c.score.toFixed(2)),
-    })),
-    streak: {
-      cellPhoneStreak: tracker.cellPhoneStreak,
-      remoteBackStreak: tracker.remoteBackStreak,
-      rollingWindow: tracker.rollingHistory,
-    },
-  });
-
-  if (shouldStrike) {
-    tracker.cellPhoneStreak = 0;
-    tracker.remoteBackStreak = 0;
-    tracker.rollingHistory = [];
-    tracker.lastWarningActive = false;
-  }
-
-  const msg = `Mobile phone detected in camera view (confidence: ${confidencePercent}%)`;
-  return {
-    detected: true,
-    shouldWarn,
-    shouldStrike,
-    score: best.score,
-    confidencePercent,
-    pass: currentPass,
-    matchedKind: best.kind,
-    warningMessage:
-      "Mobile phone detected — remove it from view immediately",
-    strikeBannerMessage: msg,
-    strikeDescription: msg,
-  };
+  return emptyResult;
 }
 
 function isHeldUpInForeground(
@@ -720,7 +963,7 @@ async function createDetectorInstance(
     },
     runningMode: "VIDEO",
     scoreThreshold: PHONE_MODEL_SCORE_THRESHOLD,
-    categoryAllowlist: ["cell phone", "remote"],
+    categoryAllowlist: ["cell phone", "remote", "laptop", "tv", "clock"],
     maxResults: 8,
   });
 }
@@ -751,7 +994,7 @@ async function downgradeToEfficientDetLite0(): Promise<void> {
       // Ignore old detector disposal error
     }
     console.info(
-      "[PhoneGuard] Auto-switched ObjectDetector from efficientdet_lite2 to efficientdet_lite0 for 60fps mobile stability."
+      "[PhoneGuard] Auto-switched ObjectDetector from efficientdet_lite2 to efficientdet_lite0 for 60fps stability."
     );
   } catch {
     // Keep current detector if downgrade fails
@@ -761,8 +1004,11 @@ async function downgradeToEfficientDetLite0(): Promise<void> {
 }
 
 /**
- * Loads MediaPipe ObjectDetector starting with higher-recall `efficientdet_lite2` (float16)
- * on GPU, with automatic fallback to CPU and `efficientdet_lite0` if WebGL or lite2 is unsupported.
+ * Device-Aware Model Loading (Part 1.1):
+ * - On Mobile (`isMobileBrowser() === true`): Loads lightweight `efficientdet_lite0` directly
+ *   (avoiding `lite2` on mobile WebGL to prevent OOM or WebGL context loss) with GPU -> CPU fallback.
+ * - On Desktop (`!isMobileBrowser()`): Loads higher-recall `efficientdet_lite2` (float16) on GPU
+ *   with automatic fallback to CPU and `efficientdet_lite0`.
  */
 export async function loadObjectDetector(
   onProgress?: (msg: string) => void
@@ -775,35 +1021,54 @@ export async function loadObjectDetector(
       throw new Error("ObjectDetector runs only in a client browser.");
     }
 
+    const mobile = isMobileBrowser();
+
     try {
-      onProgress?.("Loading AI Phone Detector (efficientdet_lite2)...");
       let instance: ObjectDetector;
-      try {
-        instance = await createDetectorInstance(
-          EFFICIENTDET_LITE2_MODEL_URL,
-          "GPU"
-        );
-        activeModelVariant = "lite2";
-      } catch {
+      if (mobile) {
+        onProgress?.("Loading Mobile AI Device Spotter (efficientdet_lite0)...");
+        try {
+          instance = await createDetectorInstance(
+            EFFICIENTDET_LITE0_MODEL_URL,
+            "GPU"
+          );
+          activeModelVariant = "lite0";
+        } catch {
+          instance = await createDetectorInstance(
+            EFFICIENTDET_LITE0_MODEL_URL,
+            "CPU"
+          );
+          activeModelVariant = "lite0";
+        }
+      } else {
+        onProgress?.("Loading AI Device Spotter (efficientdet_lite2)...");
         try {
           instance = await createDetectorInstance(
             EFFICIENTDET_LITE2_MODEL_URL,
-            "CPU"
+            "GPU"
           );
           activeModelVariant = "lite2";
         } catch {
           try {
             instance = await createDetectorInstance(
-              EFFICIENTDET_LITE0_MODEL_URL,
-              "GPU"
-            );
-            activeModelVariant = "lite0";
-          } catch {
-            instance = await createDetectorInstance(
-              EFFICIENTDET_LITE0_MODEL_URL,
+              EFFICIENTDET_LITE2_MODEL_URL,
               "CPU"
             );
-            activeModelVariant = "lite0";
+            activeModelVariant = "lite2";
+          } catch {
+            try {
+              instance = await createDetectorInstance(
+                EFFICIENTDET_LITE0_MODEL_URL,
+                "GPU"
+              );
+              activeModelVariant = "lite0";
+            } catch {
+              instance = await createDetectorInstance(
+                EFFICIENTDET_LITE0_MODEL_URL,
+                "CPU"
+              );
+              activeModelVariant = "lite0";
+            }
           }
         }
       }

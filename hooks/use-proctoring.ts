@@ -11,6 +11,8 @@ import { enqueueOfflineMutation } from "@/lib/resilient-network";
 import { generateId } from "@/lib/utils";
 import {
   AUDIO_SAMPLE_INTERVAL_MS,
+  captureMobileThreeSecondWhisperClip,
+  MOBILE_AUDIO_CLIP_COOLDOWN_MS,
   startVoiceActivityMonitor,
   type AudioMonitorController,
   type MicStreamStatus,
@@ -50,7 +52,10 @@ import {
   type FaceBoundingBox,
   type LocationFrameData,
 } from "@/lib/proctoring/location-monitor";
-import { requestMicrophoneStream } from "@/lib/proctoring/media";
+import {
+  isMobileBrowser,
+  requestMicrophoneStream,
+} from "@/lib/proctoring/media";
 import {
   isSpeechRecognitionSupported,
   precomputeActiveQuestionDictionary,
@@ -64,13 +69,16 @@ import {
   closeObjectDetector,
   createDeviceConsecutiveTracker,
   createPhoneGuardTracker,
+  DEVICE_VERIFY_COOLDOWN_MS,
   disposePhoneGuardTracker,
-  evaluateDualPassMobilePhoneFrame,
+  evaluateStage1ElectronicCandidateFrame,
   getActiveObjectDetector,
   loadObjectDetector,
   PHONE_SCAN_INTERVAL_MS,
   PHONE_STAGGER_OFFSET_MS,
   PHONE_STRIKE_COOLDOWN_MS,
+  resetDeviceCandidateStreak,
+  suppressNonElectronicBox,
   type PhoneGuardTracker,
 } from "@/lib/proctoring/object-detector";
 import type {
@@ -132,6 +140,7 @@ export interface ScreenShieldAlertState {
   type:
     | "screenshot_attempt"
     | "mobile_phone_detected"
+    | "electronic_device_detected"
     | "tampering_detected"
     | "shortcut_blocked";
   message: string;
@@ -294,11 +303,11 @@ export function useProctoring(options: UseProctoringOptions) {
   const [audioCalibrating, setAudioCalibrating] = React.useState(true);
   const [micEpoch, setMicEpoch] = React.useState(0);
   const [speechGuardStatus, setSpeechGuardStatus] =
-    React.useState<SpeechGuardStatus>(() =>
-      typeof window !== "undefined" && !isSpeechRecognitionSupported()
-        ? "unsupported"
-        : "starting"
-    );
+    React.useState<SpeechGuardStatus>(() => {
+      if (typeof window === "undefined") return "starting";
+      if (isMobileBrowser()) return "listening";
+      return isSpeechRecognitionSupported() ? "starting" : "unsupported";
+    });
   const [spokenAlert, setSpokenAlert] =
     React.useState<SpokenViolationAlertState | null>(null);
   const spokenAlertTimerRef = React.useRef<number | null>(null);
@@ -335,6 +344,12 @@ export function useProctoring(options: UseProctoringOptions) {
   const isDefensiveMetaShiftBlackoutRef = React.useRef(false);
   const phoneTrackerRef = React.useRef<PhoneGuardTracker | null>(null);
   const isPhoneCheckBusyRef = React.useRef(false);
+  const isVerifyInFlightRef = React.useRef(false);
+  const lastDeviceVerifyAtRef = React.useRef<number>(0);
+  const deviceVerifyAbortRef = React.useRef<AbortController | null>(null);
+  const isAudioCheckInFlightRef = React.useRef(false);
+  const lastMobileAudioClipAtRef = React.useRef<number>(0);
+  const mobileAudioAbortRef = React.useRef<AbortController | null>(null);
   const [screenShieldAlert, setScreenShieldAlert] =
     React.useState<ScreenShieldAlertState | null>(null);
   const screenShieldAlertTimerRef = React.useRef<number | null>(null);
@@ -785,6 +800,26 @@ export function useProctoring(options: UseProctoringOptions) {
     setYellowPreWarning(null);
     setScreenShieldAlert(null);
 
+    if (deviceVerifyAbortRef.current) {
+      try {
+        deviceVerifyAbortRef.current.abort();
+      } catch {
+        // Ignore abort error
+      }
+      deviceVerifyAbortRef.current = null;
+    }
+    isVerifyInFlightRef.current = false;
+
+    if (mobileAudioAbortRef.current) {
+      try {
+        mobileAudioAbortRef.current.abort();
+      } catch {
+        // Ignore abort error
+      }
+      mobileAudioAbortRef.current = null;
+    }
+    isAudioCheckInFlightRef.current = false;
+
     audioControllerRef.current?.stop(true);
     audioControllerRef.current = null;
 
@@ -1228,6 +1263,7 @@ export function useProctoring(options: UseProctoringOptions) {
       type:
         | "screenshot_attempt"
         | "mobile_phone_detected"
+        | "electronic_device_detected"
         | "tampering_detected"
         | "shortcut_blocked"
         | "phone_detected"
@@ -1245,6 +1281,7 @@ export function useProctoring(options: UseProctoringOptions) {
       const cooldown =
         params.cooldownMs ??
         (params.type === "mobile_phone_detected" ||
+        params.type === "electronic_device_detected" ||
         params.type === "phone_detected"
           ? PHONE_STRIKE_COOLDOWN_MS
           : SCREEN_SHIELD_COOLDOWN_MS);
@@ -1267,6 +1304,7 @@ export function useProctoring(options: UseProctoringOptions) {
 
       if (
         params.type === "mobile_phone_detected" ||
+        params.type === "electronic_device_detected" ||
         params.type === "phone_detected"
       ) {
         setPreWarningCategory("mobile_phone", null);
@@ -1280,11 +1318,14 @@ export function useProctoring(options: UseProctoringOptions) {
         params.type === "mobile_phone_detected" ||
         params.type === "phone_detected"
           ? "mobile_phone_detected"
-          : params.type === "tampering_detected"
-            ? "tampering_detected"
-            : params.type === "shortcut_blocked"
-              ? "shortcut_blocked"
-              : "screenshot_attempt";
+          : params.type === "electronic_device_detected" ||
+              params.type === "device_detected"
+            ? "electronic_device_detected"
+            : params.type === "tampering_detected"
+              ? "tampering_detected"
+              : params.type === "shortcut_blocked"
+                ? "shortcut_blocked"
+                : "screenshot_attempt";
 
       setScreenShieldAlert({
         type: alertType,
@@ -1352,6 +1393,7 @@ export function useProctoring(options: UseProctoringOptions) {
         type: params.type,
         severity:
           params.type === "mobile_phone_detected" ||
+          params.type === "electronic_device_detected" ||
           params.type === "tampering_detected" ||
           nextDeviceStrikes >= effectiveMaxStrikes
             ? "critical"
@@ -1741,8 +1783,9 @@ export function useProctoring(options: UseProctoringOptions) {
 
   React.useEffect(() => {
     activeQuestionRef.current = activeQuestion;
-    // Reset 6-second audio cooldown and clear any pending alert timer on question change
+    // Reset 6-second audio cooldown (both desktop & mobile) and clear any pending alert timer on question change
     lastSpokenStrikeAtRef.current = 0;
+    lastMobileAudioClipAtRef.current = 0;
     if (spokenAlertTimerRef.current !== null) {
       window.clearTimeout(spokenAlertTimerRef.current);
       spokenAlertTimerRef.current = null;
@@ -1765,12 +1808,113 @@ export function useProctoring(options: UseProctoringOptions) {
   }, [recordAudioViolationStrike]);
 
   const [speechSupported] = React.useState(() =>
-    typeof window !== "undefined" ? isSpeechRecognitionSupported() : true
+    typeof window !== "undefined"
+      ? isMobileBrowser() || isSpeechRecognitionSupported()
+      : true
   );
 
-  // 2A. Web Audio AnalyserNode Mic Level Bar Only (visual health indicator via DOM refs; 0 strikes)
+  // 2A. Web Audio AnalyserNode Mic Level Bar + Mobile Local Vocal Gate (350ms sustained -> 3s whisper clip -> /api/proctoring/check-speech)
   React.useEffect(() => {
     if (!enabled || !stream) return;
+    let cancelled = false;
+    const mobile = isMobileBrowser();
+
+    const triggerMobileAiSpeechCheck = async () => {
+      if (cancelled || !mobile) return;
+      const now = Date.now();
+      if (now - examStartedAtRef.current < SPOKEN_STARTUP_GRACE_MS) return;
+      if (now < continueCooldownUntilRef.current) return;
+      if (hasAnyOverlayOpen() || maxStrikeTriggeredRef.current) return;
+      if (isAudioCheckInFlightRef.current) return;
+      if (
+        now - lastMobileAudioClipAtRef.current <
+        MOBILE_AUDIO_CLIP_COOLDOWN_MS
+      ) {
+        return;
+      }
+      const q = activeQuestionRef.current;
+      if (!q || (!q.text && (!q.options || q.options.length === 0))) {
+        return;
+      }
+
+      isAudioCheckInFlightRef.current = true;
+      lastMobileAudioClipAtRef.current = now;
+      const abortCtrl = new AbortController();
+      mobileAudioAbortRef.current = abortCtrl;
+      const timeoutId = window.setTimeout(() => {
+        try {
+          abortCtrl.abort();
+        } catch {
+          // Ignore abort error
+        }
+      }, 7500);
+
+      try {
+        const clip = await captureMobileThreeSecondWhisperClip(
+          stream,
+          3000,
+          abortCtrl.signal
+        );
+        if (!clip || cancelled || abortCtrl.signal.aborted) {
+          return;
+        }
+
+        const currentQ = activeQuestionRef.current ?? q;
+        const response = await fetch("/api/proctoring/check-speech", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            audioBase64: clip.audioBase64,
+            mimeType: clip.mimeType,
+            questionText: currentQ.text,
+            options: currentQ.options ?? [],
+          }),
+          signal: abortCtrl.signal,
+        });
+
+        if (!response.ok) return;
+        const data = (await response.json()) as {
+          hasQuestionWordMatch?: boolean;
+          matchedWord?: string;
+          transcript?: string;
+          confidence?: number;
+        };
+
+        if (
+          data.hasQuestionWordMatch &&
+          !cancelled &&
+          !hasAnyOverlayOpen() &&
+          !maxStrikeTriggeredRef.current
+        ) {
+          const matchedWord =
+            (data.matchedWord || "").trim() ||
+            (data.transcript || "").trim().split(/\s+/)[0] ||
+            "question term";
+          const transcript = (data.transcript || matchedWord).trim();
+
+          await recordAudioViolationStrikeRef.current({
+            matched: true,
+            reason: "question",
+            matchedWord,
+            spokenToken: matchedWord,
+            matchedWords: [matchedWord],
+            matchedSnippet: transcript,
+            matchType: "exact_word",
+            matchLayer: "Layer 1 (Exact Word)",
+            transcript,
+          });
+        }
+      } catch {
+        // Ignore transient network or aborted mobile audio clip errors
+      } finally {
+        window.clearTimeout(timeoutId);
+        if (mobileAudioAbortRef.current === abortCtrl) {
+          mobileAudioAbortRef.current = null;
+        }
+        isAudioCheckInFlightRef.current = false;
+      }
+    };
+
     const controller = startVoiceActivityMonitor({
       stream,
       existingAudioContext: audioContext,
@@ -1788,21 +1932,32 @@ export function useProctoring(options: UseProctoringOptions) {
           status === "active" ? null : (reason ?? "Microphone unavailable.")
         );
       },
+      onSustainedVocalActivity: mobile
+        ? () => {
+            void triggerMobileAiSpeechCheck();
+          }
+        : undefined,
     });
     audioControllerRef.current = controller;
     controller.setPaused(hasAnyOverlayOpen());
 
     return () => {
+      cancelled = true;
       audioControllerRef.current = null;
       controller.stop(false);
     };
   }, [audioContext, enabled, hasAnyOverlayOpen, micEpoch, stream]);
 
-  // 2B. Ultra-Sensitive Context Lock Voice Guard (Web Speech API, maxAlternatives=10, en-IN)
-  // - Fast guarded 100ms auto-restart + 2000ms watchdog interval
-  // - Inspects all 10 interim & final alternatives (zero confidence drop) through the 5-Layer Whisper Engine
+  // 2B. Desktop Ultra-Sensitive Context Lock Voice Guard (Web Speech API, maxAlternatives=10, en-IN)
+  // - On Desktop (`!isMobileBrowser()`): Preserves the exact 5-Layer Whisper Engine completely unchanged!
+  // - On Mobile (`isMobileBrowser() === true`): Uses the Mobile-Native Web Audio + 3s MediaRecorder -> /api/proctoring/check-speech
+  //   pipeline above so Android Chrome's webkitSpeechRecognition never conflicts with getUserMedia / LiveKit.
   React.useEffect(() => {
     if (!enabled) return;
+
+    if (isMobileBrowser()) {
+      return;
+    }
 
     const speechCtrl = startQuestionAwareSpeechMonitor({
       lang: "en-IN",
@@ -2113,14 +2268,13 @@ export function useProctoring(options: UseProctoringOptions) {
     videoRef,
   ]);
 
-  // 3A-Phone. LAYER 3: Dedicated Staggered Dual-Pass AI Mobile-Phone Detection Loop (1200ms interval, +1100ms offset)
-  // - Uses existing webcam <video> stream with an `isPhoneCheckBusyRef` lock, paused when `document.hidden === true`.
-  // - Alternates between Even Ticks (Full Frame 448x448) and Odd Ticks (Contrast-Boosted Foreground Hand-Zone Crop)
-  //   with Plausible Geometry, Static Room-Object Exclusion (IoU >= 0.80), and Front+Back Consensus Scoring:
-  //   * Stage 1 (Yellow Warning): "Mobile phone detected — remove it from view immediately" (0 strikes)
-  //   * Stage 2 (Red Strike): Logs `mobile_phone_detected` ("Mobile phone detected in camera view (confidence: XX%)")
-  //     with 320px JPEG (0.5) snapshot and 18s cooldown.
-  //   * Resets counters cleanly once 2 consecutive ticks show no phone.
+  // 3A-Phone. LAYER 3: Two-Stage Intelligent Electronic-Device Guard (1500ms interval, +1100ms offset)
+  // - Stage 1 (Local MediaPipe Candidate Spotter): Uses `efficientdet_lite2` on desktop and `efficientdet_lite0` on mobile
+  //   with a dynamic aspect-ratio 384px canvas, static background-object exclusion (IoU >= 0.80), and 25s wrist/handheld motion sweeps.
+  //   NEVER fires a Red Strike directly from a raw COCO label (so staplers, pens, mugs, and books produce 0 strikes).
+  // - Stage 2 (AI Electronic-Device Verifier `/api/proctoring/verify-device`):
+  //   Enforces a 6s cooldown + 5s AbortController timeout. Suppresses AI-rejected non-electronic boxes for 15s (0 warnings, 0 strikes),
+  //   and logs `mobile_phone_detected` or `electronic_device_detected` ONLY when `isProhibitedElectronic === true && confidence >= 0.72`.
   React.useEffect(() => {
     if (!enabled) return;
 
@@ -2131,6 +2285,153 @@ export function useProctoring(options: UseProctoringOptions) {
     if (!phoneTrackerRef.current) {
       phoneTrackerRef.current = createPhoneGuardTracker();
     }
+
+    const formatDeviceFriendlyName = (category: string, detectedItem: string) => {
+      switch (category) {
+        case "mobile_phone":
+          return "Mobile Phone";
+        case "smartwatch":
+          return "Smartwatch";
+        case "camera":
+          return "Camera";
+        case "tablet":
+          return "Tablet";
+        case "laptop":
+          return "Secondary Laptop / Monitor";
+        case "earbuds_or_smart_glasses":
+          return "Smart Glasses / Earbuds";
+        default:
+          return detectedItem || "Electronic Device";
+      }
+    };
+
+    const verifyCandidateWithAi = async (
+      stage1: ReturnType<typeof evaluateStage1ElectronicCandidateFrame>,
+      tracker: PhoneGuardTracker
+    ) => {
+      if (
+        cancelled ||
+        isVerifyInFlightRef.current ||
+        !stage1.verificationFrameBase64
+      ) {
+        return;
+      }
+
+      const nowMs = Date.now();
+      if (nowMs - lastDeviceVerifyAtRef.current < DEVICE_VERIFY_COOLDOWN_MS) {
+        return;
+      }
+
+      isVerifyInFlightRef.current = true;
+      lastDeviceVerifyAtRef.current = nowMs;
+
+      const abortCtrl = new AbortController();
+      deviceVerifyAbortRef.current = abortCtrl;
+      const timeoutId = window.setTimeout(() => {
+        try {
+          abortCtrl.abort();
+        } catch {
+          // Ignore abort error
+        }
+      }, 5000);
+
+      try {
+        const res = await fetch("/api/proctoring/verify-device", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            imageBase64: stage1.verificationFrameBase64,
+            cropBase64: stage1.verificationCropBase64 ?? undefined,
+            candidateLabel: stage1.candidateLabel,
+            boundingBox: stage1.candidateBox ?? undefined,
+          }),
+          signal: abortCtrl.signal,
+        });
+
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+
+        const result = (await res.json()) as {
+          isProhibitedElectronic?: boolean;
+          deviceCategory?: string;
+          detectedItem?: string;
+          confidence?: number;
+          reason?: string;
+        };
+
+        if (cancelled || maxStrikeTriggeredRef.current) return;
+
+        const isProhibited = Boolean(result.isProhibitedElectronic);
+        const confidence =
+          typeof result.confidence === "number" ? result.confidence : 0;
+        const detectedItem =
+          (result.detectedItem || "non-electronic object").trim();
+        const deviceCategory = (result.deviceCategory || "none").trim();
+
+        if (!isProhibited || deviceCategory === "none" || confidence < 0.72) {
+          console.debug(
+            "[DeviceGuard] Ignored non-electronic:",
+            detectedItem,
+            result
+          );
+          suppressNonElectronicBox(
+            tracker,
+            stage1.candidateBox,
+            detectedItem,
+            Date.now()
+          );
+          setPreWarningCategory("mobile_phone", null);
+          return;
+        }
+
+        // Confirmed prohibited electronic device (confidence >= 0.72)
+        resetDeviceCandidateStreak(tracker);
+        setPreWarningCategory("mobile_phone", null);
+
+        const friendlyName = formatDeviceFriendlyName(
+          deviceCategory,
+          detectedItem
+        );
+        const confPct = Math.round(confidence * 100);
+        const violationType =
+          deviceCategory === "mobile_phone"
+            ? "mobile_phone_detected"
+            : "electronic_device_detected";
+
+        await recordScreenShieldViolationRef.current({
+          type: violationType,
+          bannerMessage: `Prohibited electronic device detected: ${friendlyName} — remove it immediately`,
+          description: `Prohibited electronic device confirmed: ${deviceCategory} (${detectedItem}, ${confPct}%)`,
+          cooldownMs: PHONE_STRIKE_COOLDOWN_MS,
+        });
+      } catch {
+        // Offline Fallback: ONLY if /api/proctoring/verify-device is unreachable AND local detector saw
+        // a very high-confidence "cell phone" (score >= 0.78) for 3 consecutive ticks.
+        // Never trigger offline on "remote", "clock", or low/medium confidence boxes!
+        if (
+          !cancelled &&
+          !maxStrikeTriggeredRef.current &&
+          stage1.shouldOfflineFallbackStrike
+        ) {
+          resetDeviceCandidateStreak(tracker);
+          setPreWarningCategory("mobile_phone", null);
+          await recordScreenShieldViolationRef.current({
+            type: "mobile_phone_detected",
+            bannerMessage:
+              "Prohibited electronic device detected: Mobile Phone — remove it immediately",
+            description: stage1.offlineStrikeDescription,
+            cooldownMs: PHONE_STRIKE_COOLDOWN_MS,
+          });
+        }
+      } finally {
+        window.clearTimeout(timeoutId);
+        if (deviceVerifyAbortRef.current === abortCtrl) {
+          deviceVerifyAbortRef.current = null;
+        }
+        isVerifyInFlightRef.current = false;
+      }
+    };
 
     const runPhoneDetectionTick = () => {
       if (isPhoneCheckBusyRef.current) return;
@@ -2176,7 +2477,7 @@ export function useProctoring(options: UseProctoringOptions) {
         );
         lastMonoTimestampMs = monoMs;
 
-        const phoneResult = evaluateDualPassMobilePhoneFrame(
+        const stage1 = evaluateStage1ElectronicCandidateFrame(
           detector,
           video,
           tracker,
@@ -2184,25 +2485,11 @@ export function useProctoring(options: UseProctoringOptions) {
           nowMs
         );
 
-        if (phoneResult.shouldStrike) {
-          setPreWarningCategory("mobile_phone", null);
-          void recordScreenShieldViolationRef.current({
-            type: "mobile_phone_detected",
-            bannerMessage: phoneResult.strikeBannerMessage,
-            description: phoneResult.strikeDescription,
-            cooldownMs: PHONE_STRIKE_COOLDOWN_MS,
-          });
-          return;
+        if (stage1.shouldVerifyWithAi && stage1.verificationFrameBase64) {
+          void verifyCandidateWithAi(stage1, tracker);
         }
-
-        if (phoneResult.shouldWarn) {
-          setPreWarningCategory("mobile_phone", phoneResult.warningMessage);
-          return;
-        }
-
-        setPreWarningCategory("mobile_phone", null);
       } catch (err) {
-        console.warn("Staggered AI Mobile-Phone scan error:", err);
+        console.warn("Staggered Electronic-Device Guard scan error:", err);
       } finally {
         isPhoneCheckBusyRef.current = false;
       }

@@ -682,6 +682,7 @@ function inferSeverityFromType(
     type === "face_mismatch" ||
     type === "phone_detected" ||
     type === "mobile_phone_detected" ||
+    type === "electronic_device_detected" ||
     type === "device_detected" ||
     type === "tampering_detected"
   ) {

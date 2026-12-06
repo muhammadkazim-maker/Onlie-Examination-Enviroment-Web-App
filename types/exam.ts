@@ -206,6 +206,7 @@ export type ViolationType =
   | "face_mismatch"
   | "screenshot_attempt"
   | "mobile_phone_detected"
+  | "electronic_device_detected"
   | "tampering_detected";
 
 export type ViolationSeverity = "low" | "medium" | "high" | "critical";
@@ -239,6 +240,7 @@ export const VIOLATION_LABELS: Record<ViolationType, string> = {
   identity_mismatch: "Unauthorized Person / Identity Mismatch",
   phone_detected: "Mobile Phone Detected",
   mobile_phone_detected: "Mobile Phone Detected on Camera",
+  electronic_device_detected: "Prohibited Electronic Device Detected",
   book_detected: "Book / Notes Detected",
   device_detected: "Prohibited Device Detected",
   voice_detected: "Speech / Voice Activity Detected",
