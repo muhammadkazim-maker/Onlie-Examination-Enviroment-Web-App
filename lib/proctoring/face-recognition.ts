@@ -6,9 +6,12 @@ let faceApiPromise: Promise<FaceApiModule> | null = null;
 let modelsLoaded = false;
 let modelsLoadingPromise: Promise<void> | null = null;
 
-const LOCAL_MODEL_URI = "/models/face-api";
-const CDN_MODEL_URI =
+const PRIMARY_CDN_MODEL_URI =
   "https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.15/model";
+const FALLBACK_CDN_MODEL_URI =
+  "https://unpkg.com/@vladmandic/face-api@1.7.15/model";
+const TFJS_WASM_CDN_URI =
+  "https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-backend-wasm@4.22.0/dist/";
 
 async function getFaceApi(): Promise<FaceApiModule> {
   if (typeof window === "undefined") {
@@ -20,7 +23,7 @@ async function getFaceApi(): Promise<FaceApiModule> {
       try {
         const wasmMod = await import("@tensorflow/tfjs-backend-wasm");
         if (typeof wasmMod.setWasmPaths === "function") {
-          wasmMod.setWasmPaths("/models/tfjs-wasm/");
+          wasmMod.setWasmPaths(TFJS_WASM_CDN_URI);
         }
       } catch {
         // Optional WASM backend registration
@@ -69,10 +72,10 @@ export async function loadFaceApiModels(
       };
 
       try {
-        await loadFrom(LOCAL_MODEL_URI);
-      } catch (localErr) {
-        console.warn("Local face-api models failed, falling back to CDN:", localErr);
-        await loadFrom(CDN_MODEL_URI);
+        await loadFrom(PRIMARY_CDN_MODEL_URI);
+      } catch (primaryErr) {
+        console.warn("Primary face-api CDN failed, trying fallback CDN:", primaryErr);
+        await loadFrom(FALLBACK_CDN_MODEL_URI);
       }
 
       modelsLoaded = true;

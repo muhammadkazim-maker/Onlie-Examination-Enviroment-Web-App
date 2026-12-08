@@ -44,4 +44,15 @@ next-env.d.ts
 # cloudflare / opennext
 /.open-next/
 /.wrangler/
+/dist/
 .dev.vars*
+
+# heavy model & worker binaries (loaded from CDN at runtime)
+/public/models/
+/public/pdf.worker*.mjs
+/public/assets/aistudio/
+/.aistudio/
+*.wasm
+*.tflite
+*.task
+*.bin

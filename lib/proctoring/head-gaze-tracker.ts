@@ -6,10 +6,10 @@ import type {
 let landmarkerInstance: FaceLandmarker | null = null;
 let landmarkerPromise: Promise<FaceLandmarker> | null = null;
 
-const LOCAL_WASM_DIR = "/models/mediapipe/wasm";
-const CDN_WASM_DIR =
-  "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm";
-const LOCAL_MODEL_ASSET = "/models/mediapipe/face_landmarker.task";
+const PRIMARY_CDN_WASM_DIR =
+  "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm";
+const FALLBACK_CDN_WASM_DIR =
+  "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
 const CDN_MODEL_ASSET =
   "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
 
@@ -66,9 +66,9 @@ export async function loadHeadGazeTracker(
 
       let vision;
       try {
-        vision = await FilesetResolver.forVisionTasks(LOCAL_WASM_DIR);
+        vision = await FilesetResolver.forVisionTasks(PRIMARY_CDN_WASM_DIR);
       } catch {
-        vision = await FilesetResolver.forVisionTasks(CDN_WASM_DIR);
+        vision = await FilesetResolver.forVisionTasks(FALLBACK_CDN_WASM_DIR);
       }
 
       const createWithModel = async (
@@ -92,8 +92,7 @@ export async function loadHeadGazeTracker(
       onProgress?.("Initializing FaceLandmarker model...");
       const errors: string[] = [];
       for (const [asset, delegate] of [
-        [LOCAL_MODEL_ASSET, "GPU"],
-        [LOCAL_MODEL_ASSET, "CPU"],
+        [CDN_MODEL_ASSET, "GPU"],
         [CDN_MODEL_ASSET, "CPU"],
       ] as const) {
         try {

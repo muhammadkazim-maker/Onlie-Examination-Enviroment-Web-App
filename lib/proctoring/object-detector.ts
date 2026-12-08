@@ -10,9 +10,10 @@ let detectorPromise: Promise<ObjectDetector> | null = null;
 let activeModelVariant: "lite2" | "lite0" = "lite2";
 let fallbackDowngradeInFlight = false;
 
-const LOCAL_WASM_DIR = "/models/mediapipe/wasm";
-const CDN_WASM_DIR =
-  "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.2.3/wasm";
+const PRIMARY_CDN_WASM_DIR =
+  "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm";
+const FALLBACK_CDN_WASM_DIR =
+  "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
 
 const EFFICIENTDET_LITE2_MODEL_URL =
   "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/float16/1/efficientdet_lite2.tflite";
@@ -951,9 +952,9 @@ async function createDetectorInstance(
 
   let vision;
   try {
-    vision = await FilesetResolver.forVisionTasks(LOCAL_WASM_DIR);
+    vision = await FilesetResolver.forVisionTasks(PRIMARY_CDN_WASM_DIR);
   } catch {
-    vision = await FilesetResolver.forVisionTasks(CDN_WASM_DIR);
+    vision = await FilesetResolver.forVisionTasks(FALLBACK_CDN_WASM_DIR);
   }
 
   return ObjectDetector.createFromOptions(vision, {

@@ -454,7 +454,8 @@ export async function extractMcqsFromPdfClientChunked(params: {
   // Dynamic client-only import of pdfjs-dist so Cloudflare OpenNext server bundle never touches it
   const pdfjs = await import("pdfjs-dist");
   if (typeof window !== "undefined" && pdfjs.GlobalWorkerOptions) {
-    pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
+    const version = pdfjs.version || "6.5.438";
+    pdfjs.GlobalWorkerOptions.workerSrc = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${version}/build/pdf.worker.min.mjs`;
   }
 
   const arrayBuffer = await file.arrayBuffer();
