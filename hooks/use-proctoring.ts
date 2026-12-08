@@ -305,9 +305,16 @@ export function useProctoring(options: UseProctoringOptions) {
   const [speechGuardStatus, setSpeechGuardStatus] =
     React.useState<SpeechGuardStatus>(() => {
       if (typeof window === "undefined") return "starting";
-      if (isMobileBrowser()) return "listening";
-      return isSpeechRecognitionSupported() ? "starting" : "unsupported";
+      if (isMobileBrowser() || !isSpeechRecognitionSupported()) {
+        return "mic_active_fallback";
+      }
+      return "starting";
     });
+  const isAiAudioFallbackActiveRef = React.useRef<boolean>(
+    typeof window !== "undefined"
+      ? isMobileBrowser() || !isSpeechRecognitionSupported()
+      : false
+  );
   const [spokenAlert, setSpokenAlert] =
     React.useState<SpokenViolationAlertState | null>(null);
   const spokenAlertTimerRef = React.useRef<number | null>(null);
@@ -1813,14 +1820,14 @@ export function useProctoring(options: UseProctoringOptions) {
       : true
   );
 
-  // 2A. Web Audio AnalyserNode Mic Level Bar + Mobile Local Vocal Gate (350ms sustained -> 3s whisper clip -> /api/proctoring/check-speech)
+  // 2A. Web Audio AnalyserNode Mic Level Bar (Dedicated 100ms Timer) + Vocal-Band Gate (300ms sustained -> 3s clip -> /api/proctoring/check-speech)
+  // Active on Mobile AND automatically activated on Laptop if browser SpeechRecognition is unavailable or fails 3 consecutive times.
   React.useEffect(() => {
     if (!enabled || !stream) return;
     let cancelled = false;
-    const mobile = isMobileBrowser();
 
-    const triggerMobileAiSpeechCheck = async () => {
-      if (cancelled || !mobile) return;
+    const triggerAiAudioSpeechCheck = async () => {
+      if (cancelled || !isAiAudioFallbackActiveRef.current) return;
       const now = Date.now();
       if (now - examStartedAtRef.current < SPOKEN_STARTUP_GRACE_MS) return;
       if (now < continueCooldownUntilRef.current) return;
@@ -1850,6 +1857,9 @@ export function useProctoring(options: UseProctoringOptions) {
       }, 7500);
 
       try {
+        console.debug(
+          "[AudioGuard] Vocal-band gate sustained >= 300ms — capturing 3s audio clip for AI context-word check"
+        );
         const clip = await captureMobileThreeSecondWhisperClip(
           stream,
           3000,
@@ -1880,6 +1890,8 @@ export function useProctoring(options: UseProctoringOptions) {
           confidence?: number;
         };
 
+        console.debug("[AudioGuard] AI Audio check result:", data);
+
         if (
           data.hasQuestionWordMatch &&
           !cancelled &&
@@ -1905,7 +1917,7 @@ export function useProctoring(options: UseProctoringOptions) {
           });
         }
       } catch {
-        // Ignore transient network or aborted mobile audio clip errors
+        // Ignore transient network or aborted audio clip errors
       } finally {
         window.clearTimeout(timeoutId);
         if (mobileAudioAbortRef.current === abortCtrl) {
@@ -1918,7 +1930,7 @@ export function useProctoring(options: UseProctoringOptions) {
     const controller = startVoiceActivityMonitor({
       stream,
       existingAudioContext: audioContext,
-      useExternalScheduler: true,
+      useExternalScheduler: false, // Dedicated 100ms timer guarantees live RMS meter & vocal gate never stall
       onVolumeChange: (level) => {
         if (micLevelRef.current !== level) {
           micLevelRef.current = level;
@@ -1932,11 +1944,11 @@ export function useProctoring(options: UseProctoringOptions) {
           status === "active" ? null : (reason ?? "Microphone unavailable.")
         );
       },
-      onSustainedVocalActivity: mobile
-        ? () => {
-            void triggerMobileAiSpeechCheck();
-          }
-        : undefined,
+      onSustainedVocalActivity: () => {
+        if (isAiAudioFallbackActiveRef.current) {
+          void triggerAiAudioSpeechCheck();
+        }
+      },
     });
     audioControllerRef.current = controller;
     controller.setPaused(hasAnyOverlayOpen());
@@ -1949,13 +1961,15 @@ export function useProctoring(options: UseProctoringOptions) {
   }, [audioContext, enabled, hasAnyOverlayOpen, micEpoch, stream]);
 
   // 2B. Desktop Ultra-Sensitive Context Lock Voice Guard (Web Speech API, maxAlternatives=10, en-IN)
-  // - On Desktop (`!isMobileBrowser()`): Preserves the exact 5-Layer Whisper Engine completely unchanged!
-  // - On Mobile (`isMobileBrowser() === true`): Uses the Mobile-Native Web Audio + 3s MediaRecorder -> /api/proctoring/check-speech
-  //   pipeline above so Android Chrome's webkitSpeechRecognition never conflicts with getUserMedia / LiveKit.
+  // - On Desktop (`!isMobileBrowser()`): Runs 5-Layer SpeechRecognition primary engine and automatically
+  //   activates the AI Audio fallback (`isAiAudioFallbackActiveRef.current = true`) if SpeechRecognition
+  //   is unavailable or fails 3 consecutive times (`network`, `service-not-allowed`, `not-allowed`, `audio-capture`).
+  // - On Mobile (`isMobileBrowser() === true`): Uses AI Audio directly so mobile hardware mic never conflicts.
   React.useEffect(() => {
     if (!enabled) return;
 
     if (isMobileBrowser()) {
+      isAiAudioFallbackActiveRef.current = true;
       return;
     }
 
@@ -1963,7 +1977,23 @@ export function useProctoring(options: UseProctoringOptions) {
       lang: "en-IN",
       getActiveQuestion: () => activeQuestionRef.current,
       onStatusChange: (status) => {
+        if (status === "listening") {
+          isAiAudioFallbackActiveRef.current = false;
+        } else if (
+          status === "mic_active_fallback" ||
+          status === "unsupported"
+        ) {
+          isAiAudioFallbackActiveRef.current = true;
+        }
         setSpeechGuardStatus(status);
+      },
+      onFallbackToAiAudio: (reason) => {
+        console.debug(
+          "[AudioGuard] Activating self-healing AI Audio fallback on laptop:",
+          reason
+        );
+        isAiAudioFallbackActiveRef.current = true;
+        setSpeechGuardStatus("mic_active_fallback");
       },
       onQuestionReadAloud: (match) => {
         const now = Date.now();
@@ -1974,6 +2004,9 @@ export function useProctoring(options: UseProctoringOptions) {
       },
     });
     speechControllerRef.current = speechCtrl;
+    if (!speechCtrl.supported) {
+      isAiAudioFallbackActiveRef.current = true;
+    }
     if (hasAnyOverlayOpen()) {
       speechCtrl.pause();
     }
@@ -3612,11 +3645,16 @@ export function useProctoring(options: UseProctoringOptions) {
   const reArmAudioGuardFromGesture = React.useCallback(() => {
     try {
       audioControllerRef.current?.resumeContext();
-      speechControllerRef.current?.reArmFromUserGesture();
+      if (micStatus !== "active") {
+        void reEnableMicrophone();
+      }
+      if (!isMobileBrowser()) {
+        speechControllerRef.current?.reArmFromUserGesture();
+      }
     } catch {
       // Ignore gesture re-arm errors
     }
-  }, []);
+  }, [micStatus, reEnableMicrophone]);
 
   return {
     visionStatus,

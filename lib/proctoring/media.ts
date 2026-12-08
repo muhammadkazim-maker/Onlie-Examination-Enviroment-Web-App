@@ -88,25 +88,7 @@ export async function requestCameraStream(): Promise<MediaStream> {
 export function isMobileBrowser(): boolean {
   if (typeof navigator === "undefined") return false;
   const ua = navigator.userAgent || "";
-  if (/Android|iPhone|iPad|iPod|Mobile|IEMobile|Opera Mini/i.test(ua)) {
-    return true;
-  }
-  // iPadOS 13+ requests desktop site with MacIntel + multi-touch
-  if (
-    navigator.platform === "MacIntel" &&
-    (navigator.maxTouchPoints ?? 0) > 1
-  ) {
-    return true;
-  }
-  // Coarse pointer + no hover (excludes Windows touchscreen laptops which have fine trackpad/mouse hover)
-  if (
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    window.matchMedia("(pointer: coarse) and (hover: none)").matches
-  ) {
-    return true;
-  }
-  return false;
+  return /Android|iPhone|iPad|iPod/i.test(ua);
 }
 
 /**

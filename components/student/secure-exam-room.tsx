@@ -930,28 +930,30 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
         }
         onClick={onReArmAudioGuard}
         className="shrink-0 cursor-pointer gap-1.5 whitespace-nowrap"
-        title="Tap to ensure microphone & speech guard remain active"
+        title={`Tap to ensure microphone & speech guard remain active (${contextKeywordCount} active question keywords)`}
       >
         <HeaderMicStatusDot
           subscribeMicLevel={subscribeMicLevel}
           active={micStatus === "active"}
         />
         {micStatus !== "active" ? (
-          <span>Mic {micStatus}</span>
+          <span className="inline-flex items-center gap-1.5">
+            <span>Audio Guard: Mic Blocked / Inactive</span>
+            <span className="rounded bg-white/20 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">
+              Enable Mic
+            </span>
+          </span>
         ) : (
           <span className="inline-flex items-center gap-1.5">
             <span className="hidden sm:inline">
-              {isMobileBrowser()
-                ? "Audio Guard: Active (Mobile AI Context Lock) |"
-                : !speechSupported ||
-                    speechGuardStatus === "unsupported" ||
-                    speechGuardStatus === "mic_active_fallback"
-                  ? "Audio Guard: Mic Active (Tap to Re-Arm) |"
-                  : speechGuardStatus === "error"
-                    ? "Audio Guard: Mic Blocked (Tap to Retry) |"
-                    : contextKeywordCount > 0
-                      ? `Audio Guard: Ultra-Sensitive Context Lock (${contextKeywordCount} words) |`
-                      : "Audio Guard: Ultra-Sensitive Context Lock |"}
+              {isMobileBrowser() ||
+              !speechSupported ||
+              speechGuardStatus === "unsupported" ||
+              speechGuardStatus === "mic_active_fallback"
+                ? "Audio Guard: Listening (AI Audio) |"
+                : speechGuardStatus === "error"
+                  ? "Audio Guard: Mic Blocked / Inactive (Enable Mic) |"
+                  : "Audio Guard: Listening (Live Speech) |"}
             </span>
             Audio: {activeAudioStrikes}/{effectiveMaxStrikes}
             <HeaderMicLevelBar subscribeMicLevel={subscribeMicLevel} />

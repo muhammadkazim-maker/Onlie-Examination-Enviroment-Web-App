@@ -3,9 +3,9 @@ import { isMobileBrowser } from "@/lib/proctoring/media";
 export type MicStreamStatus = "active" | "muted" | "ended" | "missing";
 
 export const AUDIO_SAMPLE_INTERVAL_MS = 100; // 100ms visual mic-level & local vocal gate sampling
-export const MOBILE_VOCAL_GATE_SUSTAINED_MS = 350; // 350ms sustained vocal energy above noise floor triggers 3s MediaRecorder clip
+export const MOBILE_VOCAL_GATE_SUSTAINED_MS = 300; // 300ms sustained vocal energy above noise floor triggers 3s MediaRecorder clip
 export const MOBILE_WHISPER_CLIP_DURATION_MS = 3000; // 3-second whisper audio clip for /api/proctoring/check-speech
-export const MOBILE_AUDIO_CLIP_COOLDOWN_MS = 6000; // 6-second cooldown between mobile AI speech checks (reset on question change)
+export const MOBILE_AUDIO_CLIP_COOLDOWN_MS = 6000; // 6-second cooldown between AI speech checks (reset on question change)
 
 export interface AudioSampleMetrics {
   voiceEnergy: number; // 0..1 RMS energy in 300Hz-3400Hz human vocal band

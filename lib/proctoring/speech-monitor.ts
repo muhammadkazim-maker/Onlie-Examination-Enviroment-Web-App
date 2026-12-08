@@ -194,10 +194,10 @@ const SPOKEN_NUMBER_TO_DIGIT: Record<string, string> = {
 const SPEECH_MAX_ALTERNATIVES = 10; // Inspect ALL returned alternatives (0..9) on every interim & final tick
 const SPEECH_DESKTOP_RESTART_DELAY_MS = 100; // Fast guarded 100ms auto-restart on desktop
 const SPEECH_MOBILE_RESTART_DELAY_MS = 550; // 550ms mobile restart spacing for Android Chrome mic release
-const SPEECH_BACKOFF_STEPS_MS = [600, 1500, 3000]; // Exponential backoff for consecutive audio-capture / aborted errors
-const SPEECH_MAX_CONSECUTIVE_FAILURES = 4; // Transition to clean Mic Active fallback badge after 4 consecutive fast failures
+const SPEECH_BACKOFF_STEPS_MS = [400, 900, 1800]; // Backoff for consecutive audio-capture / network / aborted errors
+const SPEECH_MAX_CONSECUTIVE_FAILURES = 3; // Auto-switch to Gemini AI Audio fallback after 3 consecutive failures
 const SPEECH_ROLLING_DEDUP_COOLDOWN_MS = 6000; // 6s rolling normalized transcript dedup window (resets on question change)
-const SPEECH_WATCHDOG_INTERVAL_MS = 2000; // 2000ms watchdog interval to heal silent Chrome stalls
+const SPEECH_WATCHDOG_INTERVAL_MS = 3000; // 3000ms watchdog interval to heal silent SpeechRecognition stalls
 const SPEECH_SILENT_STALL_RESET_MS = 30_000; // Refresh recognition if completely idle for 30s
 
 function escapeRegExp(str: string): string {
@@ -818,11 +818,14 @@ export function startQuestionAwareSpeechMonitor(params: {
   ) => void;
   onStatusChange?: (status: SpeechGuardStatus) => void;
   onDictionaryUpdate?: (keywordCount: number) => void;
+  onFallbackToAiAudio?: (reason: string) => void;
   lang?: string;
 }): SpeechMonitorController {
   const Ctor = getSpeechRecognitionCtor();
   if (!Ctor) {
+    console.debug("[AudioGuard] SpeechRecognition API unavailable in browser — switching to AI Audio fallback.");
     params.onStatusChange?.("mic_active_fallback");
+    params.onFallbackToAiAudio?.("speech_recognition_unsupported");
     return {
       supported: false,
       pause: () => {},
@@ -842,9 +845,9 @@ export function startQuestionAwareSpeechMonitor(params: {
 
   let isMounted = true;
   let paused = false;
-  let isRunning = false;
+  const isRunningRef = { current: false };
   let inFallbackStandby = false;
-  let consecutiveFastFailures = 0;
+  let consecutiveFatalFailures = 0;
   let lastStartAttemptAt = 0;
   let lastErrorCode: string | null = null;
   let lastActivityAt = Date.now();
@@ -859,7 +862,6 @@ export function startQuestionAwareSpeechMonitor(params: {
   const processedSegmentsForQuestion = new Set<string>();
 
   // Rolling normalized transcript deduplication window (`lastMatchedKeyRef` + 6s cooldown reset on question change)
-  // Prevents Android Chrome cumulative interimResults from re-firing on the same whispered word across indices.
   const lastMatchedKeyRef: {
     current: {
       key: string;
@@ -869,13 +871,23 @@ export function startQuestionAwareSpeechMonitor(params: {
     } | null;
   } = { current: null };
 
+  const activeQuestionDictRef: { current: ActiveQuestionDictionary | null } = {
+    current: null,
+  };
+
   const initialQ = params.getActiveQuestion();
-  let cachedDict: ActiveQuestionDictionary | null = initialQ
+  activeQuestionDictRef.current = initialQ
     ? precomputeActiveQuestionDictionary(initialQ.text, initialQ.options)
     : null;
-  if (cachedDict) {
-    params.onDictionaryUpdate?.(cachedDict.keywordCount);
+  if (activeQuestionDictRef.current) {
+    params.onDictionaryUpdate?.(activeQuestionDictRef.current.keywordCount);
   }
+
+  console.debug("[AudioGuard] Initializing Desktop SpeechRecognition Monitor", {
+    lang: params.lang ?? "en-IN",
+    maxAlternatives: SPEECH_MAX_ALTERNATIVES,
+    keywordCount: activeQuestionDictRef.current?.keywordCount ?? 0,
+  });
 
   const resetRollingDedupForNewQuestion = () => {
     minValidResultIndex = latestResultCount;
@@ -886,16 +898,22 @@ export function startQuestionAwareSpeechMonitor(params: {
   const ensureLatestDictionary = (): ActiveQuestionDictionary | null => {
     const q = params.getActiveQuestion();
     if (!q || (!q.text && (!q.options || q.options.length === 0))) {
-      cachedDict = null;
+      activeQuestionDictRef.current = null;
       return null;
     }
     const sig = `${q.text}\u0000${(q.options ?? []).join("\u0001")}`;
-    if (!cachedDict || cachedDict.signature !== sig) {
-      cachedDict = precomputeActiveQuestionDictionary(q.text, q.options ?? []);
+    if (
+      !activeQuestionDictRef.current ||
+      activeQuestionDictRef.current.signature !== sig
+    ) {
+      activeQuestionDictRef.current = precomputeActiveQuestionDictionary(
+        q.text,
+        q.options ?? []
+      );
       resetRollingDedupForNewQuestion();
-      params.onDictionaryUpdate?.(cachedDict.keywordCount);
+      params.onDictionaryUpdate?.(activeQuestionDictRef.current.keywordCount);
     }
-    return cachedDict;
+    return activeQuestionDictRef.current;
   };
 
   const clearRestartTimer = () => {
@@ -905,18 +923,43 @@ export function startQuestionAwareSpeechMonitor(params: {
     }
   };
 
+  const activateAiAudioFallback = (reason: string) => {
+    if (inFallbackStandby) return;
+    inFallbackStandby = true;
+    isRunningRef.current = false;
+    clearRestartTimer();
+    const activeRec = recognition;
+    recognition = null;
+    try {
+      activeRec?.abort?.();
+      activeRec?.stop();
+    } catch {
+      // Ignore abort race
+    }
+    console.debug("[AudioGuard] Switching to AI Audio fallback:", {
+      reason,
+      consecutiveFatalFailures,
+    });
+    params.onStatusChange?.("mic_active_fallback");
+    params.onFallbackToAiAudio?.(reason);
+  };
+
   const scheduleRestart = (delayMs: number) => {
     if (!isMounted || paused || inFallbackStandby) return;
     clearRestartTimer();
     restartTimer = window.setTimeout(() => {
       restartTimer = null;
-      if (!isMounted || paused || isRunning || inFallbackStandby) return;
+      if (!isMounted || paused || isRunningRef.current || inFallbackStandby) {
+        return;
+      }
       startInstance();
     }, delayMs);
   };
 
   const startInstance = () => {
-    if (!isMounted || paused || isRunning || inFallbackStandby) return;
+    if (!isMounted || paused || isRunningRef.current || inFallbackStandby) {
+      return;
+    }
     clearRestartTimer();
 
     try {
@@ -926,7 +969,7 @@ export function startQuestionAwareSpeechMonitor(params: {
       rec.maxAlternatives = SPEECH_MAX_ALTERNATIVES; // Inspect all top 10 alternatives (0..9), zero confidence filtering
       rec.lang = params.lang ?? "en-IN";
       recognition = rec;
-      isRunning = true;
+      isRunningRef.current = true;
       lastErrorCode = null;
       lastStartAttemptAt = Date.now();
       lastActivityAt = Date.now();
@@ -936,20 +979,22 @@ export function startQuestionAwareSpeechMonitor(params: {
 
       rec.onstart = () => {
         if (recognition !== rec || !isMounted || paused) return;
+        isRunningRef.current = true;
         lastActivityAt = Date.now();
+        console.debug("[AudioGuard] SpeechRecognition onstart — actively listening (Live Speech)");
         params.onStatusChange?.("listening");
       };
 
       rec.onaudiostart = () => {
         if (recognition !== rec || !isMounted) return;
         lastActivityAt = Date.now();
-        consecutiveFastFailures = 0;
+        consecutiveFatalFailures = 0;
       };
 
       rec.onspeechstart = () => {
         if (recognition !== rec || !isMounted) return;
         lastActivityAt = Date.now();
-        consecutiveFastFailures = 0;
+        consecutiveFatalFailures = 0;
       };
 
       rec.onresult = (event) => {
@@ -957,7 +1002,7 @@ export function startQuestionAwareSpeechMonitor(params: {
           if (recognition !== rec || !isMounted || paused) return;
 
           lastActivityAt = Date.now();
-          consecutiveFastFailures = 0;
+          consecutiveFatalFailures = 0;
           latestResultCount = event.results.length;
 
           const dict = ensureLatestDictionary();
@@ -991,15 +1036,20 @@ export function startQuestionAwareSpeechMonitor(params: {
               const normalizedTranscript = normalizePlainText(transcript);
               if (!normalizedTranscript) continue;
 
-              // Rolling normalized transcript deduplication across cumulative Android Chrome interimResults
               const segKey = `${i}:${altIdx}:${normalizedTranscript}`;
               if (processedSegmentsForQuestion.has(segKey)) {
                 continue;
               }
               processedSegmentsForQuestion.add(segKey);
 
-              // If Android Chrome re-emits the same cumulative phrase within 6s on the same question,
-              // strip the already-matched prefix tokens before evaluating new spoken words.
+              if (altIdx === 0) {
+                console.debug("[AudioGuard] Transcript heard:", {
+                  transcript,
+                  isFinal: Boolean(result.isFinal),
+                  resultIndex: i,
+                });
+              }
+
               let textToEvaluate = transcript;
               if (
                 prevMatch &&
@@ -1042,7 +1092,7 @@ export function startQuestionAwareSpeechMonitor(params: {
                   signature: dict.signature,
                 };
 
-                console.debug("[AudioGuard]", {
+                console.debug("[AudioGuard] Context-word match triggered:", {
                   heard: transcript,
                   spokenToken: match.spokenToken,
                   matchedWord: match.matchedWord,
@@ -1051,7 +1101,6 @@ export function startQuestionAwareSpeechMonitor(params: {
                   isFinal: Boolean(result.isFinal),
                 });
 
-                // Advance minValidResultIndex past this matched segment if final, and clear per-index cache
                 if (result.isFinal) {
                   minValidResultIndex = i + 1;
                 }
@@ -1073,55 +1122,66 @@ export function startQuestionAwareSpeechMonitor(params: {
         if (recognition !== rec) return;
         const code = event?.error ?? "unknown";
         lastErrorCode = code;
+
+        // CRITICAL FIX: Always reset isRunningRef.current = false inside onerror so a browser
+        // that fires onerror without onend can NEVER permanently block restarts!
+        isRunningRef.current = false;
+
         if (code === "no-speech") {
           lastActivityAt = Date.now();
-          consecutiveFastFailures = 0;
+          consecutiveFatalFailures = 0;
           return;
         }
+
+        console.debug("[AudioGuard] SpeechRecognition onerror:", {
+          error: code,
+          consecutiveFatalFailures: consecutiveFatalFailures + 1,
+        });
+
         if (
-          code === "audio-capture" ||
-          code === "aborted" ||
-          code === "not-allowed" ||
+          code === "network" ||
           code === "service-not-allowed" ||
-          code === "network"
+          code === "not-allowed" ||
+          code === "audio-capture"
         ) {
-          const runDurationMs = Date.now() - lastStartAttemptAt;
-          if (runDurationMs < 2500 || code !== "aborted") {
-            consecutiveFastFailures += 1;
+          consecutiveFatalFailures += 1;
+          if (consecutiveFatalFailures >= SPEECH_MAX_CONSECUTIVE_FAILURES) {
+            activateAiAudioFallback(code);
+            return;
           }
-          if (
-            code === "not-allowed" ||
-            code === "service-not-allowed" ||
-            consecutiveFastFailures >= SPEECH_MAX_CONSECUTIVE_FAILURES
-          ) {
-            inFallbackStandby = true;
-            params.onStatusChange?.("mic_active_fallback");
+        } else if (code === "aborted") {
+          const runDurationMs = Date.now() - lastStartAttemptAt;
+          if (runDurationMs < 1500) {
+            consecutiveFatalFailures += 1;
+            if (consecutiveFatalFailures >= SPEECH_MAX_CONSECUTIVE_FAILURES) {
+              activateAiAudioFallback(code);
+              return;
+            }
           }
         }
       };
 
       rec.onend = () => {
         if (recognition !== rec) return;
-        isRunning = false;
+        // CRITICAL FIX: Always reset isRunningRef.current = false inside onend
+        isRunningRef.current = false;
         recognition = null;
         if (!isMounted || paused || inFallbackStandby) return;
 
-        // If recognition ended immediately (< 900ms) with an error on mobile, apply exponential backoff
-        const runDurationMs = Date.now() - lastStartAttemptAt;
         if (
-          lastErrorCode === "audio-capture" ||
-          lastErrorCode === "aborted" ||
           lastErrorCode === "network" ||
-          (isMobile && runDurationMs < 900 && lastErrorCode !== null)
+          lastErrorCode === "service-not-allowed" ||
+          lastErrorCode === "not-allowed" ||
+          lastErrorCode === "audio-capture" ||
+          lastErrorCode === "aborted"
         ) {
-          if (consecutiveFastFailures >= SPEECH_MAX_CONSECUTIVE_FAILURES) {
-            inFallbackStandby = true;
-            params.onStatusChange?.("mic_active_fallback");
+          if (consecutiveFatalFailures >= SPEECH_MAX_CONSECUTIVE_FAILURES) {
+            activateAiAudioFallback(lastErrorCode);
             return;
           }
           const backoffIdx = Math.min(
             SPEECH_BACKOFF_STEPS_MS.length - 1,
-            Math.max(0, consecutiveFastFailures - 1)
+            Math.max(0, consecutiveFatalFailures - 1)
           );
           const backoffDelay = SPEECH_BACKOFF_STEPS_MS[backoffIdx];
           scheduleRestart(backoffDelay);
@@ -1132,18 +1192,21 @@ export function startQuestionAwareSpeechMonitor(params: {
       };
 
       rec.start();
-    } catch {
-      isRunning = false;
+    } catch (err) {
+      isRunningRef.current = false;
       recognition = null;
-      consecutiveFastFailures += 1;
-      if (consecutiveFastFailures >= SPEECH_MAX_CONSECUTIVE_FAILURES) {
-        inFallbackStandby = true;
-        params.onStatusChange?.("mic_active_fallback");
+      consecutiveFatalFailures += 1;
+      console.debug("[AudioGuard] SpeechRecognition start() exception:", {
+        error: err instanceof Error ? err.message : String(err),
+        consecutiveFatalFailures,
+      });
+      if (consecutiveFatalFailures >= SPEECH_MAX_CONSECUTIVE_FAILURES) {
+        activateAiAudioFallback("start_exception");
         return;
       }
       const backoffIdx = Math.min(
         SPEECH_BACKOFF_STEPS_MS.length - 1,
-        Math.max(0, consecutiveFastFailures - 1)
+        Math.max(0, consecutiveFatalFailures - 1)
       );
       scheduleRestart(SPEECH_BACKOFF_STEPS_MS[backoffIdx]);
     }
@@ -1151,24 +1214,25 @@ export function startQuestionAwareSpeechMonitor(params: {
 
   startInstance();
 
-  // 2000ms unbreakable watchdog: restarts Chrome SpeechRecognition if silently killed or stalled
+  // 3000ms unbreakable watchdog: restarts desktop SpeechRecognition if it stops unexpectedly while active
   watchdogTimer = window.setInterval(() => {
     try {
       if (!isMounted || paused || inFallbackStandby) return;
       if (typeof document !== "undefined" && document.hidden) return;
 
-      if (!isRunning && restartTimer === null) {
+      if (!isRunningRef.current && restartTimer === null) {
+        console.debug("[AudioGuard] 3000ms watchdog restarting idle SpeechRecognition");
         startInstance();
         return;
       }
 
       if (
-        isRunning &&
+        isRunningRef.current &&
         recognition &&
         Date.now() - lastActivityAt > SPEECH_SILENT_STALL_RESET_MS
       ) {
         const staleRec = recognition;
-        isRunning = false;
+        isRunningRef.current = false;
         recognition = null;
         try {
           staleRec.abort?.();
@@ -1192,7 +1256,7 @@ export function startQuestionAwareSpeechMonitor(params: {
       clearRestartTimer();
       params.onStatusChange?.("paused");
       const activeRec = recognition;
-      isRunning = false;
+      isRunningRef.current = false;
       recognition = null;
       try {
         activeRec?.stop();
@@ -1202,7 +1266,7 @@ export function startQuestionAwareSpeechMonitor(params: {
     },
     resume: () => {
       if (!isMounted) return;
-      if (!paused && isRunning) return;
+      if (!paused && isRunningRef.current) return;
       paused = false;
       processedSegmentsForQuestion.clear();
       if (!inFallbackStandby) {
@@ -1211,9 +1275,9 @@ export function startQuestionAwareSpeechMonitor(params: {
     },
     reArmFromUserGesture: () => {
       if (!isMounted || paused) return;
-      if (isRunning && !inFallbackStandby) return;
+      if (isRunningRef.current && !inFallbackStandby) return;
       inFallbackStandby = false;
-      consecutiveFastFailures = 0;
+      consecutiveFatalFailures = 0;
       clearRestartTimer();
       startInstance();
     },
@@ -1224,22 +1288,22 @@ export function startQuestionAwareSpeechMonitor(params: {
       question: { text: string; options: string[] } | null
     ) => {
       if (!question) {
-        cachedDict = null;
+        activeQuestionDictRef.current = null;
         params.onDictionaryUpdate?.(0);
       } else {
-        cachedDict = precomputeActiveQuestionDictionary(
+        activeQuestionDictRef.current = precomputeActiveQuestionDictionary(
           question.text,
           question.options ?? []
         );
-        params.onDictionaryUpdate?.(cachedDict.keywordCount);
+        params.onDictionaryUpdate?.(activeQuestionDictRef.current.keywordCount);
       }
       resetRollingDedupForNewQuestion();
     },
-    getKeywordCount: () => cachedDict?.keywordCount ?? 0,
+    getKeywordCount: () => activeQuestionDictRef.current?.keywordCount ?? 0,
     stop: () => {
       isMounted = false;
       paused = true;
-      isRunning = false;
+      isRunningRef.current = false;
       inFallbackStandby = false;
       processedSegmentsForQuestion.clear();
       lastMatchedKeyRef.current = null;
