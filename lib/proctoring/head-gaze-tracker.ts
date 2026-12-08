@@ -20,6 +20,8 @@ export type GazeStatus =
 
 export type Step1ViolationCode = "FACE_MISSING" | "HEAD_TURNED";
 
+export type HeadPoseDirection = "left" | "right" | "up" | "down" | null;
+
 export interface FacePoseQualityGate {
   isFrontalAndValid: boolean;
   yawDeg: number;
@@ -43,6 +45,7 @@ export interface GazeTelemetry {
   yawDeg?: number;
   pitchDeg?: number;
   rollDeg?: number;
+  headPoseDirection?: HeadPoseDirection;
   poseGate?: FacePoseQualityGate;
   primaryLandmarks?: NormalizedLandmark[];
 }
@@ -83,10 +86,10 @@ export async function loadHeadGazeTracker(
           runningMode: "VIDEO",
           numFaces: 3,
           outputFaceBlendshapes: false,
-          outputFacialTransformationMatrixes: false,
-          minFaceDetectionConfidence: 0.25,
-          minFacePresenceConfidence: 0.25,
-          minTrackingConfidence: 0.25,
+          outputFacialTransformationMatrixes: true,
+          minFaceDetectionConfidence: 0.35,
+          minFacePresenceConfidence: 0.35,
+          minTrackingConfidence: 0.35,
         });
 
       onProgress?.("Initializing FaceLandmarker model...");
@@ -134,9 +137,63 @@ function isNearFrameBorder(pt?: NormalizedLandmark): boolean {
   return pt.x < 0.04 || pt.x > 0.96 || pt.y < 0.04 || pt.y > 0.96;
 }
 
+/**
+ * Extracts 3D Euler Yaw, Pitch, and Roll in degrees from a MediaPipe 4x4 column-major
+ * facialTransformationMatrix:
+ * - yawDeg: negative = turned left, positive = turned right
+ * - pitchDeg: positive = looking UP (chin lifted / under-chin exposed),
+ *             negative = looking DOWN (top-of-head exposed / looking into lap)
+ */
+export function extractEulerAnglesFromMatrix(
+  matrixData?: number[] | Float32Array | null
+): { yawDeg: number; pitchDeg: number; rollDeg: number } | null {
+  if (!matrixData || matrixData.length < 16) return null;
+
+  // MediaPipe Matrix is 4x4 column-major:
+  // col 0: m[0], m[1], m[2]
+  // col 1: m[4], m[5], m[6]
+  // col 2 (forward Z): m[8], m[9], m[10]
+  const r00 = matrixData[0] ?? 1;
+  const r10 = matrixData[1] ?? 0;
+  const r20 = matrixData[2] ?? 0;
+  const r11 = matrixData[5] ?? 1;
+  const r21 = matrixData[6] ?? 0;
+  const r02 = matrixData[8] ?? 0;
+  const r12 = matrixData[9] ?? 0;
+  const r22 = matrixData[10] ?? 1;
+
+  if (
+    !Number.isFinite(r00) ||
+    !Number.isFinite(r11) ||
+    !Number.isFinite(r22)
+  ) {
+    return null;
+  }
+
+  // Forward face normal vector components in camera space
+  const yawRad = Math.atan2(r02, Math.max(1e-4, Math.hypot(r12, r22)));
+  // In MediaPipe camera space, tilting head up tips the Z normal upward;
+  // standardize sign so positive = looking UP, negative = looking DOWN
+  const rawPitchRad = Math.atan2(-r12, Math.max(1e-4, Math.hypot(r02, r22)));
+  const rollRad = Math.atan2(r10, Math.max(1e-4, Math.abs(r00)));
+
+  // Fallback check via rotation matrix elements if forward column is near-zero
+  const altPitchRad = Math.atan2(-r21, Math.max(1e-4, r22));
+  const pitchRad =
+    Math.abs(rawPitchRad) > 1e-3 ? rawPitchRad : altPitchRad;
+  void r20;
+
+  return {
+    yawDeg: Number(((yawRad * 180) / Math.PI).toFixed(1)),
+    pitchDeg: Number(((pitchRad * 180) / Math.PI).toFixed(1)),
+    rollDeg: Number(((rollRad * 180) / Math.PI).toFixed(1)),
+  };
+}
+
 export function evaluateFacePoseQualityGate(
   landmarks: NormalizedLandmark[],
-  aspectRatio = 1.333
+  aspectRatio = 1.333,
+  matrixData?: number[] | Float32Array | null
 ): FacePoseQualityGate {
   const safeAspect =
     Number.isFinite(aspectRatio) && aspectRatio > 0.3 && aspectRatio < 3.5
@@ -194,36 +251,58 @@ export function evaluateFacePoseQualityGate(
   const eyeDx = (rightEye.x - leftEye.x) * safeAspect;
   const eyeDy = rightEye.y - leftEye.y;
   const rollRad = Math.atan2(eyeDy, Math.max(1e-4, Math.abs(eyeDx)));
-  const rollDeg = Number(((rollRad * 180) / Math.PI).toFixed(1));
+  const landmarkRollDeg = Number(((rollRad * 180) / Math.PI).toFixed(1));
 
   // Estimate Yaw (deg) combining 2D nose ratio between cheeks + 3D cheek Z-depth delta
   const cheekSpan2D = Math.max(0.02, Math.abs(rightCheek.x - leftCheek.x));
   const minCheekX = Math.min(leftCheek.x, rightCheek.x);
   const noseRatio = (noseTip.x - minCheekX) / cheekSpan2D;
-  const yawFrom2D = (noseRatio - 0.5) * 90; // 0.5 -> 0°, 0.25/0.75 -> ±22.5°
+  const yawFrom2D = (noseRatio - 0.5) * 95; // 0.5 -> 0°, 0.25/0.75 -> ±23.75°
 
   const cheekDx3D = (rightCheek.x - leftCheek.x) * safeAspect;
   const cheekDz3D = ((rightCheek.z ?? 0) - (leftCheek.z ?? 0)) * safeAspect;
   const yawFrom3D =
     (Math.atan2(cheekDz3D, Math.max(0.02, Math.abs(cheekDx3D))) * 180) /
     Math.PI;
-  const yawDeg = Number((yawFrom2D * 0.65 + yawFrom3D * 0.35).toFixed(1));
+  const landmarkYawDeg = yawFrom2D * 0.65 + yawFrom3D * 0.35;
 
-  // Estimate Pitch (deg) combining vertical nose position between eye-mid and chin + 3D forehead-chin Z-tilt
+  // Estimate Pitch (deg) using standardized convention:
+  // positive (+) = looking UP (chin raised / nose closer to eyes, under-chin exposed)
+  // negative (-) = looking DOWN (head bowed down toward lap / top-of-head exposed)
   const eyeMidY = (leftEye.y + rightEye.y) / 2;
   const verticalSpan = Math.max(0.03, chin.y - forehead.y);
   const noseVerticalRatio = (noseTip.y - eyeMidY) / verticalSpan;
-  // Neutral frontal noseVerticalRatio is ~0.27; looking down increases it, looking up decreases it
-  const pitchFrom2D = (noseVerticalRatio - 0.27) * 115;
+  // Neutral frontal noseVerticalRatio is ~0.27; looking UP decreases noseVerticalRatio (< 0.27 -> positive pitch),
+  // looking DOWN increases noseVerticalRatio (> 0.27 -> negative pitch)
+  const pitchFrom2D = (0.27 - noseVerticalRatio) * 120;
   const fhChinDy = chin.y - forehead.y;
-  const fhChinDz = ((chin.z ?? 0) - (forehead.z ?? 0)) * safeAspect;
+  // When looking DOWN, forehead moves closer to camera (forehead.z < chin.z -> chin.z - forehead.z > 0 -> negative pitch)
+  // When looking UP, chin moves closer to camera (chin.z < forehead.z -> forehead.z - chin.z > 0 -> positive pitch)
+  const fhChinDz = ((forehead.z ?? 0) - (chin.z ?? 0)) * safeAspect;
   const pitchFrom3D =
     (Math.atan2(fhChinDz, Math.max(0.03, Math.abs(fhChinDy))) * 180) / Math.PI;
-  const pitchDeg = Number((pitchFrom2D * 0.65 + pitchFrom3D * 0.35).toFixed(1));
+  const landmarkPitchDeg = pitchFrom2D * 0.62 + pitchFrom3D * 0.38;
+
+  const matrixAngles = extractEulerAnglesFromMatrix(matrixData);
+  const yawDeg = Number(
+    (
+      matrixAngles
+        ? matrixAngles.yawDeg * 0.45 + landmarkYawDeg * 0.55
+        : landmarkYawDeg
+    ).toFixed(1)
+  );
+  const pitchDeg = Number(
+    (
+      matrixAngles
+        ? matrixAngles.pitchDeg * 0.45 + landmarkPitchDeg * 0.55
+        : landmarkPitchDeg
+    ).toFixed(1)
+  );
+  const rollDeg = matrixAngles ? matrixAngles.rollDeg : landmarkRollDeg;
 
   const tooSmall = faceBoxWidth < 0.08 || faceBoxHeight < 0.1;
   const yawExceeds = Math.abs(yawDeg) > 22;
-  const pitchExceeds = Math.abs(pitchDeg) > 20;
+  const pitchExceeds = Math.abs(pitchDeg) > 18;
 
   let skipReason: string | null = null;
   if (isClipped) {
@@ -233,7 +312,7 @@ export function evaluateFacePoseQualityGate(
   } else if (yawExceeds) {
     skipReason = `Head yaw (${yawDeg}°) exceeds ±22° frontal gate`;
   } else if (pitchExceeds) {
-    skipReason = `Head pitch (${pitchDeg}°) exceeds ±20° frontal gate`;
+    skipReason = `Head pitch (${pitchDeg}°) exceeds ±18° frontal gate`;
   }
 
   return {
@@ -250,7 +329,8 @@ export function evaluateFacePoseQualityGate(
 
 export function evaluateLandmarksForFrame(
   landmarks: NormalizedLandmark[],
-  aspectRatio = 1.333
+  aspectRatio = 1.333,
+  matrixData?: number[] | Float32Array | null
 ): GazeTelemetry {
   const noseTip = landmarks[1];
   const leftEye = landmarks[33];
@@ -266,10 +346,15 @@ export function evaluateLandmarksForFrame(
       reason: "Face landmarks incomplete inside frame",
       noseRatio: 0.5,
       yawOffset: 0,
+      headPoseDirection: null,
     };
   }
 
-  const poseGate = evaluateFacePoseQualityGate(landmarks, aspectRatio);
+  const poseGate = evaluateFacePoseQualityGate(
+    landmarks,
+    aspectRatio,
+    matrixData
+  );
 
   // Out-of-frame check based on face center (nose tip) and eye visibility,
   // ignoring forehead/chin proximity so natural tall or low framing never misfires.
@@ -289,24 +374,29 @@ export function evaluateLandmarksForFrame(
       yawDeg: poseGate.yawDeg,
       pitchDeg: poseGate.pitchDeg,
       rollDeg: poseGate.rollDeg,
+      headPoseDirection: null,
       poseGate,
     };
   }
 
-  // Wide safe viewing cone for natural screen reading, thinking, and glancing at timer:
-  // Only flag head_turn when head/gaze is turned sharply off-screen (e.g., far left/right at another device or steeply down into lap)
   const faceWidth = Math.abs(rightCheek.x - leftCheek.x);
   if (faceWidth < 0.018) {
+    const dir: HeadPoseDirection =
+      noseTip.x < (leftCheek.x + rightCheek.x) / 2 ? "left" : "right";
     return {
       faceCount: 1,
       status: "head_turn",
       violationCode: "HEAD_TURNED",
-      reason: "Head turned sharply off-screen (cheek facing camera)",
+      reason:
+        dir === "left"
+          ? "Head turned left for >1s"
+          : "Head turned right for >1s",
       noseRatio: 0.5,
       yawOffset: 0.5,
       yawDeg: poseGate.yawDeg,
       pitchDeg: poseGate.pitchDeg,
       rollDeg: poseGate.rollDeg,
+      headPoseDirection: dir,
       poseGate,
     };
   }
@@ -316,23 +406,44 @@ export function evaluateLandmarksForFrame(
   const roundedRatio = Number(noseRatio.toFixed(3));
   const yawOffset = Number((noseRatio - 0.5).toFixed(3));
 
-  const sharpHorizontalTurn =
-    noseRatio < 0.16 || noseRatio > 0.84 || Math.abs(poseGate.yawDeg) > 36;
-  const sharpLapLookDown = poseGate.pitchDeg > 34;
+  // Part 3: Strict Head Turn (Left/Right) + Head Pitch (Up/Down) Detection
+  // 1. Left / Right Head Turn: |yawDeg| > 24° (or extreme profile noseRatio < 0.22 / > 0.78)
+  // 2. Head Tilted Up (Looking Up): pitchDeg > +18° (looking up at ceiling/wall, under-chin exposed)
+  // 3. Head Tilted Down (Looking Down): pitchDeg < -20° (steep downward tilt toward lap/desk; allows -12° reading glances)
+  const turnedLeft = poseGate.yawDeg < -24 || noseRatio < 0.22;
+  const turnedRight = poseGate.yawDeg > 24 || noseRatio > 0.78;
+  const tiltedUp = poseGate.pitchDeg > 18;
+  const tiltedDown = poseGate.pitchDeg < -20;
 
-  if (sharpHorizontalTurn || sharpLapLookDown) {
+  if (turnedLeft || turnedRight || tiltedUp || tiltedDown) {
+    let headPoseDirection: HeadPoseDirection = "left";
+    let reason = "Head turned away from screen";
+
+    if (turnedLeft) {
+      headPoseDirection = "left";
+      reason = "Head turned left for >1s";
+    } else if (turnedRight) {
+      headPoseDirection = "right";
+      reason = "Head turned right for >1s";
+    } else if (tiltedUp) {
+      headPoseDirection = "up";
+      reason = "Head tilted up for >1s";
+    } else if (tiltedDown) {
+      headPoseDirection = "down";
+      reason = "Head tilted down for >1s";
+    }
+
     return {
       faceCount: 1,
       status: "head_turn",
       violationCode: "HEAD_TURNED",
-      reason: sharpLapLookDown
-        ? "Looking sharply down off-screen"
-        : "Head turned sharply away from screen",
+      reason,
       noseRatio: roundedRatio,
       yawOffset,
       yawDeg: poseGate.yawDeg,
       pitchDeg: poseGate.pitchDeg,
       rollDeg: poseGate.rollDeg,
+      headPoseDirection,
       poseGate,
     };
   }
@@ -347,6 +458,7 @@ export function evaluateLandmarksForFrame(
     yawDeg: poseGate.yawDeg,
     pitchDeg: poseGate.pitchDeg,
     rollDeg: poseGate.rollDeg,
+    headPoseDirection: null,
     poseGate,
   };
 }
@@ -661,8 +773,36 @@ export function compareAppearanceSignatures(a: number[], b: number[]): number {
   return Math.max(0, Math.min(1, Number(score.toFixed(4))));
 }
 
-function computeLandmarkBoundingArea(landmarks: NormalizedLandmark[]): number {
-  if (!landmarks || landmarks.length === 0) return 0;
+interface LandmarkBox {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  area: number;
+}
+
+function computeLandmarkBox(
+  landmarks: NormalizedLandmark[]
+): LandmarkBox | null {
+  if (!landmarks || landmarks.length < 400) return null;
+
+  // Require valid key eyes, nose, mouth, forehead, and chin landmarks
+  const keyIndices = [1, 33, 263, 61, 291, 10, 152];
+  for (const idx of keyIndices) {
+    const pt = landmarks[idx];
+    if (
+      !pt ||
+      !Number.isFinite(pt.x) ||
+      !Number.isFinite(pt.y) ||
+      pt.x < -0.05 ||
+      pt.x > 1.05 ||
+      pt.y < -0.05 ||
+      pt.y > 1.05
+    ) {
+      return null;
+    }
+  }
+
   let minX = 1;
   let maxX = 0;
   let minY = 1;
@@ -677,8 +817,30 @@ function computeLandmarkBoundingArea(landmarks: NormalizedLandmark[]): number {
     if (pt.y > maxY) maxY = pt.y;
     valid += 1;
   }
-  if (valid < 10 || maxX <= minX || maxY <= minY) return 0;
-  return (maxX - minX) * (maxY - minY);
+  if (valid < 50 || maxX <= minX || maxY <= minY) return null;
+  const w = maxX - minX;
+  const h = maxY - minY;
+  if (w < 0.03 || h < 0.04) return null;
+  return {
+    minX,
+    minY,
+    maxX,
+    maxY,
+    area: w * h,
+  };
+}
+
+function computeLandmarkBoxIoU(a: LandmarkBox, b: LandmarkBox): number {
+  const xA = Math.max(a.minX, b.minX);
+  const yA = Math.max(a.minY, b.minY);
+  const xB = Math.min(a.maxX, b.maxX);
+  const yB = Math.min(a.maxY, b.maxY);
+  const interW = Math.max(0, xB - xA);
+  const interH = Math.max(0, yB - yA);
+  const interArea = interW * interH;
+  if (interArea <= 0) return 0;
+  const unionArea = a.area + b.area - interArea;
+  return unionArea > 0 ? interArea / unionArea : 0;
 }
 
 export function analyzeHeadAndGaze(
@@ -700,11 +862,13 @@ export function analyzeHeadAndGaze(
       reason: "Waiting for camera frame",
       noseRatio: 0.5,
       yawOffset: 0,
+      headPoseDirection: null,
     };
   }
 
   const result = landmarker.detectForVideo(video, timestampMs);
   const allLandmarks = result.faceLandmarks ?? [];
+  const allMatrixes = result.facialTransformationMatrixes ?? [];
   const rawFaceCount = allLandmarks.length;
 
   if (rawFaceCount === 0) {
@@ -717,35 +881,84 @@ export function analyzeHeadAndGaze(
       reason: "No face visible in camera frame",
       noseRatio: 0.5,
       yawOffset: 0,
+      headPoseDirection: null,
     };
   }
 
-  // Sort detected faces by bounding box area descending so the primary student is always index 0,
-  // and filter out tiny/distant background faces whose bounding box area is < 20% of the primary face area.
-  const facesWithArea = allLandmarks
-    .map((lm) => ({
-      landmarks: lm,
-      area: computeLandmarkBoundingArea(lm),
-    }))
-    .sort((a, b) => b.area - a.area);
+  // Part 4: Multi-Face Validation (Zero False Positives)
+  // 1. Validate key eyes/nose/mouth landmarks
+  // 2. Sort by bounding box area descending so primary student is index 0
+  // 3. Duplicate-Box Rejection: reject any overlapping box with IoU > 0.35 (glasses/shadow split on one face)
+  // 4. Tiny Noise Rejection: reject any box whose area is < 12% (0.12) of the primary student's face box area
+  const candidatesWithBox: Array<{
+    landmarks: NormalizedLandmark[];
+    matrixData: number[] | Float32Array | null;
+    box: LandmarkBox;
+  }> = [];
 
-  const primary = facesWithArea[0];
-  const primaryArea = Math.max(1e-5, primary?.area ?? 0);
-  const significantFaces = facesWithArea.filter(
-    (item, idx) => idx === 0 || item.area >= primaryArea * 0.2
-  );
-  const significantFaceCount = significantFaces.length;
+  for (let i = 0; i < allLandmarks.length; i += 1) {
+    const lm = allLandmarks[i];
+    if (!lm) continue;
+    const box = computeLandmarkBox(lm);
+    if (!box) continue;
+    const mat = allMatrixes[i]?.data ?? null;
+    candidatesWithBox.push({
+      landmarks: lm,
+      matrixData: mat,
+      box,
+    });
+  }
+
+  if (candidatesWithBox.length === 0) {
+    return {
+      faceCount: 0,
+      rawFaceCount,
+      significantFaceCount: 0,
+      status: "no_face",
+      violationCode: "FACE_MISSING",
+      reason: "No valid face landmarks in camera frame",
+      noseRatio: 0.5,
+      yawOffset: 0,
+      headPoseDirection: null,
+    };
+  }
+
+  candidatesWithBox.sort((a, b) => b.box.area - a.box.area);
+
+  const primary = candidatesWithBox[0]!;
+  const primaryArea = Math.max(1e-5, primary.box.area);
+
+  const distinctValidFaces: typeof candidatesWithBox = [primary];
+  for (let i = 1; i < candidatesWithBox.length; i += 1) {
+    const candidate = candidatesWithBox[i]!;
+    // Tiny noise rejection: must be >= 12% of primary student's face area
+    if (candidate.box.area < primaryArea * 0.12) {
+      continue;
+    }
+    // Duplicate-box rejection: reject if IoU > 0.35 with any already accepted face
+    const isDuplicate = distinctValidFaces.some(
+      (accepted) => computeLandmarkBoxIoU(accepted.box, candidate.box) > 0.35
+    );
+    if (isDuplicate) {
+      continue;
+    }
+    distinctValidFaces.push(candidate);
+  }
+
+  const significantFaceCount = distinctValidFaces.length;
 
   const aspect =
     video.videoHeight > 0 ? video.videoWidth / video.videoHeight : 1.333;
 
-  const primaryLandmarks = primary?.landmarks ?? allLandmarks[0];
-
   return {
-    ...evaluateLandmarksForFrame(primaryLandmarks, aspect),
+    ...evaluateLandmarksForFrame(
+      primary.landmarks,
+      aspect,
+      primary.matrixData
+    ),
     faceCount: significantFaceCount,
     rawFaceCount,
     significantFaceCount,
-    primaryLandmarks,
+    primaryLandmarks: primary.landmarks,
   };
 }

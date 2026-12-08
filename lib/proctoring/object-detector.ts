@@ -25,23 +25,24 @@ export const DEVICE_SCAN_INTERVAL_MS = 500;
 export const DEVICE_CONSECUTIVE_REQUIRED = 3;
 
 // Part 1: Two-Stage Intelligent Electronic-Device Guard Constants
-export const PHONE_SCAN_INTERVAL_MS = 1500; // 1500ms staggered local scan cadence
-export const PHONE_STAGGER_OFFSET_MS = 1100; // Offset +1100ms from Face/Location loops
+export const PHONE_SCAN_INTERVAL_MS = 800; // 800ms staggered local scan cadence
+export const PHONE_STAGGER_OFFSET_MS = 400; // Offset +400ms from Face/Location ticks
 export const PHONE_MODEL_SCORE_THRESHOLD = 0.25; // Model-level threshold so dark phone backs/smartwatches are spotted
 export const PHONE_HIGH_CONFIDENCE_SCORE = 0.55;
 export const PHONE_MEDIUM_CONFIDENCE_SCORE = 0.28; // cell phone >= 0.28
 export const PHONE_REMOTE_BACK_MIN_SCORE = 0.35; // remote >= 0.35 (candidate only -> verified by AI)
 export const DEVICE_CLOCK_WATCH_MIN_SCORE = 0.30; // clock >= 0.30 (COCO maps smartwatches to clock -> verified by AI)
 export const DEVICE_LAPTOP_TV_MIN_SCORE = 0.40; // laptop/tv >= 0.40 inside foreground -> verified by AI
-export const OFFLINE_FALLBACK_CELL_PHONE_SCORE = 0.78; // Offline-only fallback threshold (>= 0.78 for 3 consecutive ticks)
-export const OFFLINE_FALLBACK_CONSECUTIVE_TICKS = 3;
+export const OFFLINE_FALLBACK_CELL_PHONE_SCORE = 0.80; // Offline-only fallback threshold (>= 0.80 for 2 consecutive ticks)
+export const OFFLINE_FALLBACK_CONSECUTIVE_TICKS = 2;
 export const PERIODIC_WRIST_SWEEP_INTERVAL_MS = 25_000; // 25s periodic smartwatch/camera sweep when foreground motion changes
-export const DEVICE_VERIFY_COOLDOWN_MS = 6_000; // 6-second minimum cooldown between /api/proctoring/verify-device calls
+export const DEVICE_VERIFY_COOLDOWN_MS = 4_500; // 4.5-second minimum cooldown between /api/proctoring/verify-device calls
 export const NON_ELECTRONIC_SUPPRESS_DURATION_MS = 15_000; // 15-second suppression for AI-rejected non-electronic boxes (e.g., stapler)
-export const PHONE_CONSECUTIVE_REQUIRED = 2;
-export const PHONE_STRIKE_COOLDOWN_MS = 18_000; // 18-second cooldown between electronic device strikes
+export const PHONE_CONSECUTIVE_REQUIRED = 1;
+export const PHONE_STRIKE_COOLDOWN_MS = 12_000; // 12-second cooldown between electronic device strikes
 export const PHONE_MAX_INFERENCE_MS = 350; // Auto-downgrade lite2 -> lite0 if frame inference exceeds 350ms
 export const PHONE_CANVAS_MAX_DIM = 384; // Dynamic aspect-ratio offscreen canvas capped at 384px longest edge
+export const PHONE_VERIFY_IMAGE_MAX_DIM = 320; // Compact 320px JPEG (0.55 quality) for fast AI verification
 
 export type LocalCandidateCategory =
   | "cell phone"
@@ -434,7 +435,7 @@ function hasForegroundWristMotionChanged(
 }
 
 /**
- * Captures a compact 384px-max-edge JPEG (quality 0.6, ~12-20KB) of the full webcam frame
+ * Captures a compact 320px-max-edge JPEG (quality 0.55, ~10-16KB) of the full webcam frame
  * preserving exact portrait or landscape aspect ratio, plus an optional zoomed 224x224 crop
  * around the candidate bounding box so Gemini Vision can clearly distinguish a stapler from a phone.
  */
@@ -454,7 +455,7 @@ function captureVerificationImages(
 
   const canvas = tracker.canvas;
   if (canvas) {
-    const scale = Math.min(1, PHONE_CANVAS_MAX_DIM / Math.max(vw, vh));
+    const scale = Math.min(1, PHONE_VERIFY_IMAGE_MAX_DIM / Math.max(vw, vh));
     const targetW = Math.max(64, Math.round(vw * scale));
     const targetH = Math.max(64, Math.round(vh * scale));
     if (canvas.width !== targetW) canvas.width = targetW;
@@ -467,7 +468,7 @@ function captureVerificationImages(
       ctx.drawImage(video, 0, 0, vw, vh, 0, 0, targetW, targetH);
       ctx.restore();
       try {
-        frameBase64 = canvas.toDataURL("image/jpeg", 0.6);
+        frameBase64 = canvas.toDataURL("image/jpeg", 0.55);
       } catch {
         frameBase64 = null;
       }
@@ -506,7 +507,7 @@ function captureVerificationImages(
         ch
       );
       try {
-        cropBase64 = cropCanvas.toDataURL("image/jpeg", 0.65);
+        cropBase64 = cropCanvas.toDataURL("image/jpeg", 0.55);
       } catch {
         cropBase64 = null;
       }
@@ -517,15 +518,14 @@ function captureVerificationImages(
 }
 
 /**
- * Stage 1 Local Candidate Spotter (Part 1.1):
+ * Stage 1 Local Candidate Spotter (Part 7):
  * - Dynamically sizes the reused offscreen canvas from `video.videoWidth` and `video.videoHeight`
  *   (capped at 384px on the longest edge) so portrait mobile cameras and landscape laptop cameras
  *   both preserve exact aspect ratios.
  * - Never fires a direct Red Strike on raw COCO labels (so staplers, pens, mugs, and books produce 0 strikes).
- * - Triggers Stage 2 AI Verification (`/api/proctoring/verify-device`) when:
- *   1. An active non-static, non-suppressed foreground candidate (`cell phone >= 0.28`, `remote >= 0.35`,
- *      `clock >= 0.30`, `laptop/tv >= 0.40`) is spotted for 1-2 ticks.
- *   2. Or 25 seconds have elapsed since the last periodic wrist/handheld sweep AND foreground motion changed.
+ * - Triggers Stage 2 AI Verification (`/api/proctoring/verify-device`) on the VERY FIRST TICK
+ *   a non-static, non-suppressed foreground candidate (`cell phone >= 0.28`, `remote >= 0.35`,
+ *   `clock >= 0.30`, `laptop/tv >= 0.40`) is spotted (or every 25s when foreground motion changes).
  */
 export function evaluateStage1ElectronicCandidateFrame(
   detector: ObjectDetector,
@@ -746,12 +746,9 @@ export function evaluateStage1ElectronicCandidateFrame(
       tracker.offlineHighCellStreak = 0;
     }
 
-    // Trigger Stage 2 AI verification immediately on tick 1 for clear cell phone (>= 0.42),
-    // or on tick 1-2 for medium cell phone / remote / smartwatch clock / laptop
-    const requiredTicksForVerify =
-      best.category === "cell phone" && best.score >= 0.42 ? 1 : 2;
-    const shouldVerifyWithAi =
-      tracker.candidateStreak >= requiredTicksForVerify;
+    // Trigger Stage 2 AI verification immediately on the VERY FIRST TICK (requiredTicks = 1)
+    // a non-static, non-suppressed candidate is spotted
+    const shouldVerifyWithAi = tracker.candidateStreak >= 1;
 
     let verificationFrameBase64: string | null = null;
     let verificationCropBase64: string | null = null;

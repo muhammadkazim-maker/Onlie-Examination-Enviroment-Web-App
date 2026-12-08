@@ -186,10 +186,20 @@ export async function POST(request: NextRequest) {
 
     const modelAttempts: Array<{
       model: string;
-      thinkingLevel: ThinkingLevel;
+      thinkingConfig: { thinkingBudget?: number; thinkingLevel?: ThinkingLevel };
     }> = [
-      { model: "gemini-3.1-flash-lite", thinkingLevel: ThinkingLevel.MINIMAL },
-      { model: "gemini-4-hydrogen", thinkingLevel: ThinkingLevel.LOW },
+      {
+        model: "gemini-3.1-flash-lite",
+        thinkingConfig: { thinkingBudget: 0 },
+      },
+      {
+        model: "gemini-3.1-flash-lite",
+        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+      },
+      {
+        model: "gemini-4-hydrogen",
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      },
     ];
 
     let rawJsonText = "";
@@ -204,7 +214,7 @@ export async function POST(request: NextRequest) {
             systemInstruction: SYSTEM_INSTRUCTION,
             responseMimeType: "application/json",
             responseSchema: VERIFY_DEVICE_SCHEMA,
-            thinkingConfig: { thinkingLevel: attempt.thinkingLevel },
+            thinkingConfig: attempt.thinkingConfig,
           },
         });
         rawJsonText = (response.text ?? "").trim();

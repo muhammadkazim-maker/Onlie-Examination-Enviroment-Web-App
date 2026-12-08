@@ -3,16 +3,17 @@ export const LOCATION_GRID_HEIGHT = 48;
 export const LOCATION_BASELINE_SAMPLE_INTERVAL_MS = 500;
 export const LOCATION_BASELINE_STABLE_FRAMES_REQUIRED = 4;
 export const LOCATION_BASELINE_MAX_WAIT_MS = 8000;
-export const LOCATION_BG_CHECK_INTERVAL_MS = 2500;
-export const LOCATION_STAGGER_OFFSET_MS = 700;
+export const LOCATION_BG_CHECK_INTERVAL_MS = 500; // 500ms staggered 64x48 background check
+export const LOCATION_STAGGER_OFFSET_MS = 250;
 export const LOCATION_EDGE_SIMILARITY_THRESHOLD = 0.55;
 export const LOCATION_CHROMA_DIFF_THRESHOLD = 0.042;
 export const LOCATION_PLAIN_WALL_EDGE_THRESHOLD = 7.0;
 export const LOCATION_PLAIN_WALL_CHROMA_THRESHOLD = 0.075;
 export const LOCATION_ZONES_FAILED_REQUIRED = 2;
-export const LOCATION_BG_WARNING_CONSECUTIVE_REQUIRED = 2; // 2 consecutive checks (~5 seconds) -> Stage 1 Yellow Pre-Warning
-export const LOCATION_BG_CONSECUTIVE_REQUIRED = 4; // 4 consecutive checks (~10 continuous seconds) -> Stage 2 Official Red Strike
-export const LOCATION_STRIKE_COOLDOWN_MS = 30_000; // 30-second cooldown
+export const LOCATION_BG_WARNING_CONSECUTIVE_REQUIRED = 2; // 2 consecutive 500ms ticks (~1.0s) -> start 3.0s Reminder Phase
+export const LOCATION_REMINDER_DURATION_MS = 3_000; // 3.0s live countdown reminder before official strike
+export const LOCATION_BG_CONSECUTIVE_REQUIRED = 8; // 1.0s detection + 3.0s reminder (~4.0s total)
+export const LOCATION_STRIKE_COOLDOWN_MS = 12_000; // 12-second cooldown
 
 export type BackgroundZoneId = "top" | "left" | "right";
 

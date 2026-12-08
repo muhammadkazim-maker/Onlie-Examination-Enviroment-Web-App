@@ -823,6 +823,38 @@ const ForensicWatermarkAndBlackoutShield = React.memo(
   }
 );
 
+const BackgroundReminderCountdownBadge = React.memo(
+  function BackgroundReminderCountdownBadge({
+    subscribeBackgroundCountdown,
+  }: {
+    subscribeBackgroundCountdown: (
+      cb: (remainingSec: number | null) => void
+    ) => () => void;
+  }) {
+    const spanRef = React.useRef<HTMLSpanElement | null>(null);
+
+    React.useEffect(() => {
+      return subscribeBackgroundCountdown((sec) => {
+        if (!spanRef.current) return;
+        if (sec === null) {
+          spanRef.current.textContent = "Pre-Warning • 0 Strikes Logged";
+        } else {
+          spanRef.current.textContent = `Return within ${sec}s • 0 Strikes Logged`;
+        }
+      });
+    }, [subscribeBackgroundCountdown]);
+
+    return (
+      <span
+        ref={spanRef}
+        className="rounded-md bg-amber-200/80 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-900 dark:bg-amber-900/70 dark:text-amber-200"
+      >
+        Return within 3s • 0 Strikes Logged
+      </span>
+    );
+  }
+);
+
 const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
   visionStatus,
   activeFaceStrikes,
@@ -890,7 +922,7 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
             ? "destructive"
             : visionStatus === "loading"
               ? "secondary"
-              : activeFaceStrikes >= effectiveMaxStrikes - 1
+              : activeFaceStrikes >= 2
                 ? "destructive"
                 : activeFaceStrikes > 0
                   ? "warning"
@@ -908,12 +940,12 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
           <span>AI Proctoring Error</span>
         ) : visionStatus === "loading" ? (
           <span>
-            AI Loading... | Face: {activeFaceStrikes}/{effectiveMaxStrikes}
+            AI Loading... | Face: {activeFaceStrikes}/3
           </span>
         ) : (
           <span>
             <span className="hidden lg:inline">AI Proctoring Active | </span>
-            Face: {activeFaceStrikes}/{effectiveMaxStrikes}
+            Face: {activeFaceStrikes}/3
           </span>
         )}
       </Badge>
@@ -969,7 +1001,7 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
               ? "destructive"
               : deviceDetectorStatus === "loading"
                 ? "secondary"
-                : activeDeviceStrikes >= effectiveMaxStrikes - 1
+                : activeDeviceStrikes >= 2
                   ? "destructive"
                   : activeDeviceStrikes > 0
                     ? "warning"
@@ -984,7 +1016,7 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
         )}
         <span>
           <span className="hidden sm:inline">Screen Shield: Active | </span>
-          Device: {activeDeviceStrikes}/{effectiveMaxStrikes}
+          Device: {activeDeviceStrikes}/3
         </span>
       </Badge>
 
@@ -992,7 +1024,7 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
         variant={
           hasLocationAlert
             ? "destructive"
-            : activeLocationStrikes >= effectiveMaxStrikes - 1
+            : activeLocationStrikes >= 2
               ? "destructive"
               : activeLocationStrikes > 0
                 ? "warning"
@@ -1011,7 +1043,7 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
               ? "Location Guard: Calibrating... | "
               : "Location Guard: Active | "}
           </span>
-          Location: {activeLocationStrikes}/{effectiveMaxStrikes}
+          Location: {activeLocationStrikes}/3
         </span>
       </Badge>
 
@@ -1019,7 +1051,7 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
         variant={
           identityGuardStatus === "multiple_people" ||
           identityGuardStatus === "mismatch" ||
-          activeIdentityStrikes >= effectiveMaxStrikes - 1
+          activeIdentityStrikes >= 2
             ? "destructive"
             : activeIdentityStrikes > 0
               ? "warning"
@@ -1053,7 +1085,7 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
               )
             </>
           )}{" "}
-          | Strikes: {activeIdentityStrikes}/{effectiveMaxStrikes}
+          | Strikes: {activeIdentityStrikes}/3
         </span>
       </Badge>
 
@@ -3090,14 +3122,52 @@ export function SecureExamRoom({
               <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
               <span>{proctoring.yellowPreWarning.message}</span>
             </span>
-            <span className="rounded-md bg-amber-200/80 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-900 dark:bg-amber-900/70 dark:text-amber-200">
-              Pre-Warning • 0 Strikes Logged
-            </span>
+            {proctoring.yellowPreWarning.category === "location_shift" ? (
+              <BackgroundReminderCountdownBadge
+                subscribeBackgroundCountdown={
+                  proctoring.subscribeBackgroundCountdown
+                }
+              />
+            ) : (
+              <span className="rounded-md bg-amber-200/80 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-900 dark:bg-amber-900/70 dark:text-amber-200">
+                Pre-Warning • 0 Strikes Logged
+              </span>
+            )}
           </div>
         </div>
       )}
 
-      {/* Immediate Red Warning Alert Banner on Screenshot / Screen Capture / AI Mobile Phone / Tampering */}
+      {/* Non-Blocking Red Warning Banner for Head Turn/Pitch (>1s), Multiple People (<1s), and Unauthorized Person (<1s, 3 Chances) */}
+      {proctoring.faceAlert && (
+        <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500 bg-red-600 px-4 py-3 text-xs sm:text-sm font-bold text-white shadow-lg">
+            <span className="flex items-center gap-2.5">
+              {proctoring.faceAlert.type === "multiple_faces" ? (
+                <Users className="h-5 w-5 shrink-0 animate-pulse" />
+              ) : (
+                <AlertTriangle className="h-5 w-5 shrink-0 animate-pulse" />
+              )}
+              <span>{proctoring.faceAlert.message}</span>
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="rounded-lg bg-red-800/80 px-2.5 py-1 font-mono text-xs">
+                Strike {proctoring.faceAlert.strikeNumber}/
+                {proctoring.faceAlert.maxChances} (
+                {proctoring.faceAlert.remainingChances} left)
+              </span>
+              <button
+                type="button"
+                onClick={proctoring.dismissFaceAlert}
+                className="rounded-lg bg-white/15 px-2 py-1 text-xs font-semibold hover:bg-white/25"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Immediate Red Warning Alert Banner on Screenshot / Screen Capture / AI Electronic Device (3 Chances) / Tampering */}
       {proctoring.screenShieldAlert && (
         <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500 bg-red-600 px-4 py-3 text-xs sm:text-sm font-bold text-white shadow-lg">
@@ -3107,7 +3177,9 @@ export function SecureExamRoom({
             </span>
             <div className="flex items-center gap-2 shrink-0">
               <span className="rounded-lg bg-red-800/80 px-2.5 py-1 font-mono text-xs">
-                Screen/Device Strike {activeDeviceStrikes}/{effectiveMaxStrikes}
+                Device Strike {proctoring.screenShieldAlert.strikeNumber}/
+                {proctoring.screenShieldAlert.maxChances} (
+                {proctoring.screenShieldAlert.remainingChances} left)
               </span>
               <button
                 type="button"
@@ -3122,13 +3194,13 @@ export function SecureExamRoom({
       )}
 
       {/* Immediate Red Warning Alert Banner on Identity Mismatch */}
-      {proctoring.identityGuardStatus === "mismatch" && (
+      {proctoring.identityGuardStatus === "mismatch" && !proctoring.faceAlert && (
         <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
           <div className="flex items-center justify-between gap-3 rounded-xl border border-red-500 bg-red-600 px-4 py-3 text-xs sm:text-sm font-bold text-white shadow-lg">
             <span className="flex items-center gap-2.5">
               <AlertTriangle className="h-5 w-5 shrink-0 animate-bounce" />
               <span>
-                IDENTITY MISMATCH DETECTED: Different person detected — live face does not match logged-in student (
+                UNAUTHORIZED PERSON DETECTED: Live face does not match registered student (
                 <IdentityMatchPercentText
                   subscribeIdentityMatch={proctoring.subscribeIdentityMatch}
                 />{" "}
@@ -3136,7 +3208,7 @@ export function SecureExamRoom({
               </span>
             </span>
             <span className="shrink-0 rounded-lg bg-red-800/80 px-2.5 py-1 font-mono text-xs">
-              Strike {activeIdentityStrikes}/{effectiveMaxStrikes}
+              Strike {activeIdentityStrikes}/3
             </span>
           </div>
         </div>
@@ -3166,7 +3238,7 @@ export function SecureExamRoom({
         </div>
       )}
 
-      {/* Immediate Red Warning Alert Banner on Place Change / Relocation */}
+      {/* Immediate Red Warning Alert Banner on Background Change / Relocation (3 Chances) */}
       {proctoring.locationAlert && (
         <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500 bg-red-600 px-4 py-3 text-xs sm:text-sm font-bold text-white shadow-lg">
@@ -3181,7 +3253,9 @@ export function SecureExamRoom({
             </span>
             <div className="flex items-center gap-2 shrink-0">
               <span className="rounded-lg bg-red-800/80 px-2.5 py-1 font-mono text-xs">
-                Location Strike {activeLocationStrikes}/{effectiveMaxStrikes}
+                Location Strike {proctoring.locationAlert.strikeNumber}/
+                {proctoring.locationAlert.maxChances} (
+                {proctoring.locationAlert.remainingChances} left)
               </span>
               <button
                 type="button"

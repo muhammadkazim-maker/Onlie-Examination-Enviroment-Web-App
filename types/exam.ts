@@ -189,6 +189,7 @@ export interface ExamAttempt {
 
 export type ViolationType =
   | "look_away"
+  | "gaze_away"
   | "head_turn"
   | "no_face"
   | "multiple_faces"
@@ -234,6 +235,7 @@ export interface ParsedPdfQuestion {
 
 export const VIOLATION_LABELS: Record<ViolationType, string> = {
   look_away: "Looked Away from Screen",
+  gaze_away: "Head Turned / Tilted Away from Screen",
   head_turn: "Head Turned / Profile Detected",
   no_face: "Face Not Visible",
   multiple_faces: "Multiple People Detected",
