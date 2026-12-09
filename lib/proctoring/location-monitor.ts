@@ -1,19 +1,23 @@
 export const LOCATION_GRID_WIDTH = 64;
 export const LOCATION_GRID_HEIGHT = 48;
-export const LOCATION_BASELINE_SAMPLE_INTERVAL_MS = 500;
-export const LOCATION_BASELINE_STABLE_FRAMES_REQUIRED = 4;
-export const LOCATION_BASELINE_MAX_WAIT_MS = 8000;
-export const LOCATION_BG_CHECK_INTERVAL_MS = 500; // 500ms staggered 64x48 background check
-export const LOCATION_STAGGER_OFFSET_MS = 250;
-export const LOCATION_EDGE_SIMILARITY_THRESHOLD = 0.55;
-export const LOCATION_CHROMA_DIFF_THRESHOLD = 0.042;
-export const LOCATION_PLAIN_WALL_EDGE_THRESHOLD = 7.0;
-export const LOCATION_PLAIN_WALL_CHROMA_THRESHOLD = 0.075;
-export const LOCATION_ZONES_FAILED_REQUIRED = 2;
-export const LOCATION_BG_WARNING_CONSECUTIVE_REQUIRED = 2; // 2 consecutive 500ms ticks (~1.0s) -> start 3.0s Reminder Phase
-export const LOCATION_REMINDER_DURATION_MS = 3_000; // 3.0s live countdown reminder before official strike
-export const LOCATION_BG_CONSECUTIVE_REQUIRED = 8; // 1.0s detection + 3.0s reminder (~4.0s total)
+export const LOCATION_BASELINE_SAMPLE_INTERVAL_MS = 250;
+export const LOCATION_BASELINE_STABLE_FRAMES_REQUIRED = 4; // ~1.0s at 250ms cadence
+export const LOCATION_BASELINE_MAX_WAIT_MS = 5000;
+export const LOCATION_BG_CHECK_INTERVAL_MS = 250; // Fast 250ms 64x48 background check (< 1ms CPU)
+export const LOCATION_STAGGER_OFFSET_MS = 0;
+
+// Calibrated stationary-safe multi-signal thresholds (lighting/auto-exposure invariant)
+export const LOCATION_LUMA_DIFF_THRESHOLD = 0.34; // 1 - ZNCC_luma >= 0.34
+export const LOCATION_SOBEL_DIFF_THRESHOLD = 0.42; // 1 - ZNCC_sobel >= 0.42
+export const LOCATION_EDGE_DENSITY_DELTA_THRESHOLD = 5.5; // Textured <-> plain wall edge density shift
+export const LOCATION_CHROMA_L1_THRESHOLD = 0.055; // |r_now - r_base| + |g_now - g_base| >= 0.055
+
+export const LOCATION_ZONES_FAILED_REQUIRED = 2; // >= 2 of 3 outer zones (Top 20%, Left 20%, Right 20%)
+export const LOCATION_BG_WARNING_CONSECUTIVE_REQUIRED = 2; // 2 consecutive 250ms ticks (500ms, < 1s) -> show amber countdown
+export const LOCATION_BG_CLEAN_RESET_CONSECUTIVE_REQUIRED = 2; // 2 consecutive clean ticks -> clear reminder
+export const LOCATION_REMINDER_DURATION_MS = 3_000; // Official violation at exactly 3.0s elapsed
 export const LOCATION_STRIKE_COOLDOWN_MS = 12_000; // 12-second cooldown
+export const LOCATION_FACE_MASK_FALLBACK_MS = 2_500; // Keep last known face center mask for 2.5s during brief face loss
 
 export type BackgroundZoneId = "top" | "left" | "right";
 
@@ -37,12 +41,15 @@ export interface LocationFrameData {
 export interface ZoneVerificationDetail {
   zone: BackgroundZoneId;
   pixelCount: number;
+  lumaDiff: number;
+  sobelDiff: number;
+  edgeDensityDelta: number;
   meanEdgeBaseline: number;
   meanEdgeLive: number;
   edgeScore: number;
   chromaDiff: number;
-  isPlainWall: boolean;
-  structureFailed: boolean;
+  lumaFailed: boolean;
+  sobelFailed: boolean;
   chromaFailed: boolean;
   failed: boolean;
 }
@@ -57,7 +64,13 @@ export interface ThreeZoneBackgroundEvaluation {
   zones: Record<BackgroundZoneId, ZoneVerificationDetail>;
   zoneScores: Record<
     BackgroundZoneId,
-    { edge: number; chromaDiff: number; plainWall: boolean; failed: boolean }
+    {
+      lumaDiff: number;
+      sobelDiff: number;
+      edgeDelta: number;
+      chromaDiff: number;
+      failed: boolean;
+    }
   >;
 }
 
@@ -70,7 +83,6 @@ function clamp01(value: number): number {
 
 /**
  * Extracts a normalized [0..1] face bounding box from MediaPipe landmarks.
- * Returns null if no valid landmarks are available.
  */
 export function computeFaceBoxFromLandmarks(
   landmarks?: Array<{ x: number; y: number }> | null
@@ -105,9 +117,10 @@ export function computeFaceBoxFromLandmarks(
 }
 
 /**
- * Wide dynamic student + chair mask:
- * Expands the active MediaPipe face bounding box by 55% horizontally (covering
- * shoulders, chair back, and leaning) and extends all the way down to y = 1.0.
+ * Masks ONLY the student's central body/head column (`centerX ± 23%`, 46% width total),
+ * keeping the outer perimeter strips (`Top 20%`, `Left 20%`, `Right 20%`) reliably open.
+ * When `faceBox` is null (e.g. student briefly loses face tracking while carrying/rotating laptop),
+ * cleanly falls back to the default center column (`x: 27%–73%`).
  */
 export function isPixelInStudentMask(
   x: number,
@@ -119,30 +132,22 @@ export function isPixelInStudentMask(
   const nx = (x + 0.5) / width;
   const ny = (y + 0.5) / height;
 
-  if (faceBox) {
-    const boxW = faceBox.maxX - faceBox.minX;
-    const boxH = faceBox.maxY - faceBox.minY;
-    const horizPad = boxW * 0.55;
-    const topPad = boxH * 0.15;
+  const rawCenterX = faceBox ? (faceBox.minX + faceBox.maxX) / 2 : 0.5;
+  // Keep center column clamped so at least one side strip always stays exposed
+  const centerX = Math.max(0.26, Math.min(0.74, rawCenterX));
+  const maskMinX = Math.max(0.0, centerX - 0.23);
+  const maskMaxX = Math.min(1.0, centerX + 0.23);
+  // Protect Top 20% ceiling/upper wall unless the student's head is very high
+  const maskMinY = faceBox ? Math.max(0.16, faceBox.minY - 0.05) : 0.20;
 
-    const maskMinX = Math.max(0.0, faceBox.minX - horizPad);
-    const maskMaxX = Math.min(1.0, faceBox.maxX + horizPad);
-    const maskMinY = Math.max(0.02, faceBox.minY - topPad);
-
-    if (maskMaxX > maskMinX) {
-      return nx >= maskMinX && nx <= maskMaxX && ny >= maskMinY && ny <= 1.0;
-    }
-  }
-
-  // Fallback center-bottom exclusion (used only during perimeter stability calibration)
-  return nx >= 0.16 && nx <= 0.84 && ny >= 0.18 && ny <= 1.0;
+  return nx >= maskMinX && nx <= maskMaxX && ny >= maskMinY && ny <= 1.0;
 }
 
 /**
- * Assigns unmasked outer perimeter pixels into 3 independent outer strips:
- * 1. Top Strip: Top 18% of frame (ny <= 0.18)
- * 2. Far-Left Strip: Far-left 16% of frame (nx <= 0.16, ny > 0.18)
- * 3. Far-Right Strip: Far-right 16% of frame (nx >= 0.84, ny > 0.18)
+ * Assigns unmasked outer perimeter pixels into 3 independent outer zones:
+ * 1. Top 20%: ny <= 0.20
+ * 2. Left 20%: nx <= 0.20 (ny > 0.20)
+ * 3. Right 20%: nx >= 0.80 (ny > 0.20)
  */
 export function getBackgroundPerimeterZone(
   x: number,
@@ -158,13 +163,13 @@ export function getBackgroundPerimeterZone(
   const nx = (x + 0.5) / width;
   const ny = (y + 0.5) / height;
 
-  if (ny <= 0.18) {
+  if (ny <= 0.20) {
     return "top";
   }
-  if (nx <= 0.16) {
+  if (nx <= 0.20) {
     return "left";
   }
-  if (nx >= 0.84) {
+  if (nx >= 0.80) {
     return "right";
   }
   return null;
@@ -172,7 +177,7 @@ export function getBackgroundPerimeterZone(
 
 /**
  * Lightweight 3x3 box blur on a 64x48 float buffer to suppress webcam sensor
- * grain, JPEG compression artifacts, and minor 1-2px desk vibration.
+ * grain, JPEG compression artifacts, and minor desk vibration.
  */
 export function applyBoxBlur3x3(
   input: ArrayLike<number>,
@@ -207,8 +212,6 @@ export function applyBoxBlur3x3(
 
 /**
  * Computes a 3x3 Sobel gradient magnitude map on a smoothed grayscale buffer.
- * Captures structural edges (doors, wall corners, shelves, frames) while
- * rejecting uniform luminance/auto-exposure shifts.
  */
 export function computeSobelMagnitudeMap(
   gray: ArrayLike<number>,
@@ -235,7 +238,6 @@ export function computeSobelMagnitudeMap(
 
       const gx = -tl - 2 * ml - bl + tr + 2 * mr + br;
       const gy = -tl - 2 * tc - tr + bl + 2 * bc + br;
-      // Scale down by 4 to keep magnitudes in intuitive [0..255] gradient range
       mag[rowCurr + x] = Math.sqrt(gx * gx + gy * gy) * 0.25;
     }
   }
@@ -245,8 +247,7 @@ export function computeSobelMagnitudeMap(
 
 /**
  * Captures a 64x48 exposure-invariant feature frame using a single reused
- * offscreen canvas (`{ willReadFrequently: true }`), returning 3x3 smoothed
- * luminance, Sobel gradient magnitude, and normalized chromaticity (r, g).
+ * offscreen canvas (`{ willReadFrequently: true }`) in < 1ms CPU.
  */
 export function captureLocationFrame(
   video: HTMLVideoElement | null | undefined,
@@ -288,7 +289,7 @@ export function captureLocationFrame(
       rawGray[i] = 0.299 * r + 0.587 * g + 0.114 * b;
 
       const rgbSum = r + g + b;
-      if (rgbSum >= 36) {
+      if (rgbSum >= 30) {
         rawChromaR[i] = r / rgbSum;
         rawChromaG[i] = g / rgbSum;
         validChroma[i] = 1;
@@ -319,8 +320,8 @@ export function captureLocationFrame(
 }
 
 /**
- * Checks whether two consecutive 500ms calibration frames have settled in
- * auto-exposure and auto-white-balance across the outer perimeter strips.
+ * Checks whether two consecutive 250ms calibration frames have settled across
+ * the outer perimeter zones.
  */
 export function areLocationFramesStable(
   prev: LocationFrameData,
@@ -347,9 +348,9 @@ export function areLocationFramesStable(
       pixelCount += 1;
 
       if (prev.validChroma[idx] && next.validChroma[idx]) {
-        const dr = prev.chromaR[idx] - next.chromaR[idx];
-        const dg = prev.chromaG[idx] - next.chromaG[idx];
-        chromaDiffSum += Math.sqrt(dr * dr + dg * dg);
+        chromaDiffSum +=
+          Math.abs(prev.chromaR[idx] - next.chromaR[idx]) +
+          Math.abs(prev.chromaG[idx] - next.chromaG[idx]);
         chromaCount += 1;
       }
     }
@@ -361,12 +362,11 @@ export function areLocationFramesStable(
   const meanEdgeDrift = edgeDiffSum / pixelCount;
   const meanChromaDrift = chromaCount > 0 ? chromaDiffSum / chromaCount : 0;
 
-  return meanGrayDrift < 4.5 && meanEdgeDrift < 3.5 && meanChromaDrift < 0.02;
+  return meanGrayDrift < 5.5 && meanEdgeDrift < 4.0 && meanChromaDrift < 0.025;
 }
 
 /**
- * Averages multiple stable calibration frames into a clean, noise-free
- * baseline storing smoothed grayscale, Sobel edges, and normalized chromaticity.
+ * Averages multiple stable calibration frames into a clean baseline.
  */
 export function averageLocationFrames(
   frames: LocationFrameData[]
@@ -426,25 +426,30 @@ function makeEmptyZoneDetail(zone: BackgroundZoneId): ZoneVerificationDetail {
   return {
     zone,
     pixelCount: 0,
+    lumaDiff: 0,
+    sobelDiff: 0,
+    edgeDensityDelta: 0,
     meanEdgeBaseline: 0,
     meanEdgeLive: 0,
     edgeScore: 1,
     chromaDiff: 0,
-    isPlainWall: true,
-    structureFailed: false,
+    lumaFailed: false,
+    sobelFailed: false,
     chromaFailed: false,
     failed: false,
   };
 }
 
 /**
- * Evaluates 3 independent outer perimeter strips (Top 18%, Far-Left 16%, Far-Right 16%)
- * using exposure-invariant Sobel edge similarity + normalized chromaticity (R/(R+G+B), G/(R+G+B)):
- * - Completely skips evaluation if no MediaPipe face box is active on this tick.
- * - Masks out the student + shoulders + chair back (face box expanded 55% horizontally to bottom).
- * - Plain-wall protection: blank walls never fail on edge noise; only strong chromaticity shifts fail them.
- * - Textured zones must fail BOTH edge similarity AND chromaticity similarity simultaneously.
- * - Consensus requires >= 2 of 3 zones (or all visible perimeter zones) to fail simultaneously.
+ * Evaluates 3 outer perimeter zones (Top 20%, Left 20%, Right 20%) using 3 lighting-invariant signals:
+ * 1. Zero-Mean Luma Correlation (1 - ZNCC_luma) + contrast-collapse detection
+ * 2. Sobel Edge Structure (1 - ZNCC_sobel) + edge density delta (|meanEdgeLive - meanEdgeBase|)
+ * 3. Normalized Chromaticity Shift (mean(|r_now - r_base| + |g_now - g_base|))
+ *
+ * - Masks ONLY the student's center column (`centerX ± 23%`) and falls back to `x: 27%–73%`
+ *   when face tracking is temporarily absent (NEVER skips/resets during laptop movement).
+ * - Marks a zone CHANGED if ANY normalized signal crosses its calibrated threshold.
+ * - Requires >= 2 of 3 outer zones to be CHANGED simultaneously.
  */
 export function evaluateThreeZoneBackground(
   baseline: LocationFrameData,
@@ -458,24 +463,10 @@ export function evaluateThreeZoneBackground(
     right: makeEmptyZoneDetail("right"),
   };
   const emptyZoneScores: ThreeZoneBackgroundEvaluation["zoneScores"] = {
-    top: { edge: 1, chromaDiff: 0, plainWall: true, failed: false },
-    left: { edge: 1, chromaDiff: 0, plainWall: true, failed: false },
-    right: { edge: 1, chromaDiff: 0, plainWall: true, failed: false },
+    top: { lumaDiff: 0, sobelDiff: 0, edgeDelta: 0, chromaDiff: 0, failed: false },
+    left: { lumaDiff: 0, sobelDiff: 0, edgeDelta: 0, chromaDiff: 0, failed: false },
+    right: { lumaDiff: 0, sobelDiff: 0, edgeDelta: 0, chromaDiff: 0, failed: false },
   };
-
-  // Fix #2: Never compare background if no face box is detected on this tick
-  if (!faceBox) {
-    return {
-      skipped: true,
-      skipReason: "no_face_box",
-      visibleZoneCount: 0,
-      failedZoneCount: 0,
-      failedZones: [],
-      isMismatch: false,
-      zones: emptyZones,
-      zoneScores: emptyZoneScores,
-    };
-  }
 
   const { width, height } = baseline;
   if (live.width !== width || live.height !== height) {
@@ -497,7 +488,6 @@ export function evaluateThreeZoneBackground(
     right: [],
   };
 
-  // Avoid outer 1px border where Sobel gradient is 0
   for (let y = 1; y < height - 1; y += 1) {
     for (let x = 1; x < width - 1; x += 1) {
       const zone = getBackgroundPerimeterZone(x, y, width, height, faceBox);
@@ -515,7 +505,7 @@ export function evaluateThreeZoneBackground(
   for (const zone of zoneIds) {
     const indices = zoneIndices[zone];
     const count = indices.length;
-    if (count < 6) {
+    if (count < 8) {
       zoneDetails[zone] = {
         ...makeEmptyZoneDetail(zone),
         pixelCount: count,
@@ -525,74 +515,103 @@ export function evaluateThreeZoneBackground(
 
     visibleZones.push(zone);
 
+    // Pass 1: Compute means for zero-mean normalization (immune to uniform brightness/exposure shifts)
+    let sumGrayA = 0;
+    let sumGrayB = 0;
     let sumEdgeA = 0;
     let sumEdgeB = 0;
-    let dotEdge = 0;
-    let normSqA = 0;
-    let normSqB = 0;
     let chromaDiffSum = 0;
     let chromaValidCount = 0;
 
     for (let i = 0; i < count; i += 1) {
       const idx = indices[i];
-      const ea = baseline.sobel[idx];
-      const eb = live.sobel[idx];
-
-      sumEdgeA += ea;
-      sumEdgeB += eb;
-      dotEdge += ea * eb;
-      normSqA += ea * ea;
-      normSqB += eb * eb;
+      sumGrayA += baseline.gray[idx];
+      sumGrayB += live.gray[idx];
+      sumEdgeA += baseline.sobel[idx];
+      sumEdgeB += live.sobel[idx];
 
       if (baseline.validChroma[idx] && live.validChroma[idx]) {
-        const dr = baseline.chromaR[idx] - live.chromaR[idx];
-        const dg = baseline.chromaG[idx] - live.chromaG[idx];
-        chromaDiffSum += Math.sqrt(dr * dr + dg * dg);
+        chromaDiffSum +=
+          Math.abs(baseline.chromaR[idx] - live.chromaR[idx]) +
+          Math.abs(baseline.chromaG[idx] - live.chromaG[idx]);
         chromaValidCount += 1;
       }
     }
 
+    const meanGrayA = sumGrayA / count;
+    const meanGrayB = sumGrayB / count;
     const meanEdgeA = sumEdgeA / count;
     const meanEdgeB = sumEdgeB / count;
-    const denom = Math.sqrt(normSqA * normSqB);
-    const edgeScore =
-      denom > 1e-3 && Number.isFinite(dotEdge / denom)
-        ? clamp01(dotEdge / denom)
-        : 1;
+
+    // Pass 2: Zero-mean normalized cross-correlation (ZNCC) for Luma & Sobel Edges
+    let covGray = 0;
+    let varGrayA = 0;
+    let varGrayB = 0;
+    let covEdge = 0;
+    let varEdgeA = 0;
+    let varEdgeB = 0;
+
+    for (let i = 0; i < count; i += 1) {
+      const idx = indices[i];
+      const dga = baseline.gray[idx] - meanGrayA;
+      const dgb = live.gray[idx] - meanGrayB;
+      covGray += dga * dgb;
+      varGrayA += dga * dga;
+      varGrayB += dgb * dgb;
+
+      const dea = baseline.sobel[idx] - meanEdgeA;
+      const deb = live.sobel[idx] - meanEdgeB;
+      covEdge += dea * deb;
+      varEdgeA += dea * dea;
+      varEdgeB += deb * deb;
+    }
+
+    const stdGrayA = Math.sqrt(varGrayA / count);
+    const stdGrayB = Math.sqrt(varGrayB / count);
+    const grayDenom = Math.sqrt(varGrayA * varGrayB);
+
+    let lumaDiff = 0;
+    const hasLumaContrast = stdGrayA >= 6.0 || stdGrayB >= 6.0;
+    const bothHaveLumaContrast = stdGrayA >= 5.0 && stdGrayB >= 5.0;
+    if (bothHaveLumaContrast && grayDenom > 1e-3) {
+      const znccLuma = Math.max(-1, Math.min(1, covGray / grayDenom));
+      lumaDiff = clamp01(1 - Math.max(0, znccLuma));
+    } else if (hasLumaContrast && Math.abs(stdGrayB - stdGrayA) >= 11.0) {
+      // Textured room rotated to a plain wall (or vice-versa)
+      lumaDiff = 0.85;
+    }
+
+    const edgeDenom = Math.sqrt(varEdgeA * varEdgeB);
+    const edgeDensityDelta = Math.abs(meanEdgeB - meanEdgeA);
+    let sobelScore = 1;
+    let sobelDiff = 0;
+
+    const hasEdgeTexture = meanEdgeA >= 5.5 || meanEdgeB >= 5.5;
+    const bothHaveEdgeTexture = meanEdgeA >= 5.0 && meanEdgeB >= 5.0;
+    if (bothHaveEdgeTexture && edgeDenom > 1e-3) {
+      const znccSobel = Math.max(-1, Math.min(1, covEdge / edgeDenom));
+      sobelScore = clamp01(znccSobel);
+      sobelDiff = clamp01(1 - sobelScore);
+    } else if (hasEdgeTexture && edgeDensityDelta >= LOCATION_EDGE_DENSITY_DELTA_THRESHOLD) {
+      // Sharp textured-to-plain or plain-to-textured structural change
+      sobelScore = 0.15;
+      sobelDiff = 0.85;
+    }
+
     const chromaDiff =
       chromaValidCount >= 4 ? chromaDiffSum / chromaValidCount : 0;
 
-    const isPlainWall =
-      meanEdgeA < LOCATION_PLAIN_WALL_EDGE_THRESHOLD &&
-      meanEdgeB < LOCATION_PLAIN_WALL_EDGE_THRESHOLD;
+    const lumaFailed = lumaDiff >= LOCATION_LUMA_DIFF_THRESHOLD;
+    const sobelFailed =
+      (hasEdgeTexture && sobelDiff >= LOCATION_SOBEL_DIFF_THRESHOLD) ||
+      (edgeDensityDelta >= LOCATION_EDGE_DENSITY_DELTA_THRESHOLD &&
+        Math.min(meanEdgeA, meanEdgeB) < 6.0) ||
+      edgeDensityDelta >= 8.5;
+    const chromaFailed =
+      chromaValidCount >= 4 && chromaDiff >= LOCATION_CHROMA_L1_THRESHOLD;
 
-    let structureFailed = false;
-    let chromaFailed = false;
-    let failed = false;
-
-    if (isPlainWall) {
-      // Plain blank wall protection: never fail on edge/sensor grain.
-      // Fail ONLY if normalized chromaticity shifted strongly (e.g. moved to a differently colored wall/room).
-      chromaFailed =
-        chromaValidCount >= 4 &&
-        chromaDiff > LOCATION_PLAIN_WALL_CHROMA_THRESHOLD;
-      structureFailed = chromaFailed;
-      failed = chromaFailed;
-    } else {
-      const edgeTextureChangedDramatically =
-        Math.abs(meanEdgeB - meanEdgeA) > 12 &&
-        (meanEdgeA < LOCATION_PLAIN_WALL_EDGE_THRESHOLD ||
-          meanEdgeB < LOCATION_PLAIN_WALL_EDGE_THRESHOLD);
-
-      structureFailed =
-        edgeScore < LOCATION_EDGE_SIMILARITY_THRESHOLD ||
-        edgeTextureChangedDramatically;
-      chromaFailed =
-        chromaValidCount >= 4 && chromaDiff > LOCATION_CHROMA_DIFF_THRESHOLD;
-
-      // Require BOTH structural edge shift AND normalized chromaticity shift simultaneously
-      failed = structureFailed && chromaFailed;
-    }
+    // ANY lighting-invariant signal crossing its calibrated threshold marks the zone CHANGED
+    const failed = lumaFailed || sobelFailed || chromaFailed;
 
     if (failed) {
       failedZones.push(zone);
@@ -601,20 +620,24 @@ export function evaluateThreeZoneBackground(
     zoneDetails[zone] = {
       zone,
       pixelCount: count,
+      lumaDiff: Number(lumaDiff.toFixed(3)),
+      sobelDiff: Number(sobelDiff.toFixed(3)),
+      edgeDensityDelta: Number(edgeDensityDelta.toFixed(2)),
       meanEdgeBaseline: Number(meanEdgeA.toFixed(2)),
       meanEdgeLive: Number(meanEdgeB.toFixed(2)),
-      edgeScore: Number(edgeScore.toFixed(3)),
+      edgeScore: Number(sobelScore.toFixed(3)),
       chromaDiff: Number(chromaDiff.toFixed(4)),
-      isPlainWall,
-      structureFailed,
+      lumaFailed,
+      sobelFailed,
       chromaFailed,
       failed,
     };
 
     zoneScores[zone] = {
-      edge: Number(edgeScore.toFixed(3)),
+      lumaDiff: Number(lumaDiff.toFixed(3)),
+      sobelDiff: Number(sobelDiff.toFixed(3)),
+      edgeDelta: Number(edgeDensityDelta.toFixed(2)),
       chromaDiff: Number(chromaDiff.toFixed(4)),
-      plainWall: isPlainWall,
       failed,
     };
   }

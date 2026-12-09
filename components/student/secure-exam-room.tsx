@@ -851,7 +851,7 @@ const BackgroundReminderCountdownBadge = React.memo(
         if (sec === null) {
           spanRef.current.textContent = "Pre-Warning • 0 Strikes Logged";
         } else {
-          spanRef.current.textContent = `Return within ${sec}s • 0 Strikes Logged`;
+          spanRef.current.textContent = `Violation in ${sec.toFixed(1)}s... • 0 Strikes Logged`;
         }
       });
     }, [subscribeBackgroundCountdown]);
@@ -861,7 +861,7 @@ const BackgroundReminderCountdownBadge = React.memo(
         ref={spanRef}
         className="rounded-md bg-amber-200/80 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-900 dark:bg-amber-900/70 dark:text-amber-200"
       >
-        Return within 3s • 0 Strikes Logged
+        Violation in 2.5s... • 0 Strikes Logged
       </span>
     );
   }

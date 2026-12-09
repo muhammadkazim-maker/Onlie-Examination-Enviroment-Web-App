@@ -25,29 +25,32 @@ export const DEVICE_SCORE_THRESHOLD = 0.60;
 export const DEVICE_SCAN_INTERVAL_MS = 500;
 export const DEVICE_CONSECUTIVE_REQUIRED = 3;
 
-// Part 3: Three-Channel High-Precision Electronic-Device & Earbud Guard Constants
-export const PHONE_SCAN_INTERVAL_MS = 900; // 900ms staggered local scan cadence
-export const PHONE_STAGGER_OFFSET_MS = 400; // Offset +400ms from Face/Location ticks
-export const PHONE_MODEL_SCORE_THRESHOLD = 0.22; // Model-level threshold (0.22) so phone backsides, smartwatches, and small gadgets are caught
-export const PHONE_HIGH_CONFIDENCE_SCORE = 0.55;
-export const PHONE_MEDIUM_CONFIDENCE_SCORE = 0.22; // cell phone >= 0.22
-export const PHONE_REMOTE_BACK_MIN_SCORE = 0.26; // remote >= 0.26 (phone backsides frequently trigger COCO 'remote')
-export const DEVICE_CLOCK_WATCH_MIN_SCORE = 0.24; // clock >= 0.24 (COCO maps smartwatches to 'clock')
-export const DEVICE_LAPTOP_TV_MIN_SCORE = 0.34; // laptop/tv >= 0.34 inside foreground
-export const OFFLINE_FALLBACK_CELL_PHONE_SCORE = 0.80; // Offline-only fallback threshold (>= 0.80 for 2 consecutive ticks)
+// Part 1.2: Fast Dual-Path Electronic-Device & Earbud Guard Constants (< 1s detection)
+export const PHONE_SCAN_INTERVAL_MS = 350; // Fast 350ms staggered local scan cadence
+export const PHONE_STAGGER_OFFSET_MS = 175;
+export const PHONE_MODEL_SCORE_THRESHOLD = 0.22; // Model-level threshold (0.22) so phones, backsides, smartwatches, and gadgets are caught
+export const PHONE_INSTANT_LOCAL_STRIKE_SCORE = 0.62; // Path A: high-confidence held cell phone (>= 0.62 for 2 rapid 350ms ticks -> ~0.7s instant strike)
+export const PHONE_INSTANT_LOCAL_CONSECUTIVE_TICKS = 2;
+export const PHONE_HIGH_CONFIDENCE_SCORE = 0.62;
+export const PHONE_MEDIUM_CONFIDENCE_SCORE = 0.22; // cell phone 0.22..0.61 -> Path B immediate AI verification
+export const PHONE_REMOTE_BACK_MIN_SCORE = 0.25; // remote >= 0.25 (phone backsides frequently trigger COCO 'remote')
+export const DEVICE_CLOCK_WATCH_MIN_SCORE = 0.25; // clock >= 0.25 (COCO maps smartwatches to 'clock')
+export const DEVICE_LAPTOP_TV_MIN_SCORE = 0.30; // laptop/tv >= 0.30 inside foreground
+export const OFFLINE_FALLBACK_CELL_PHONE_SCORE = 0.72; // Offline fallback threshold if verify API unreachable
 export const OFFLINE_FALLBACK_CONSECUTIVE_TICKS = 2;
-export const INITIAL_EARBUD_SWEEP_DELAY_MS = 3_000; // Channel C1: Automatic initial earbud & hidden-device check 3s after exam start
-export const PERIODIC_HIDDEN_DEVICE_SWEEP_MS = 14_000; // Channel C2: Smart low-frequency sweep every 14s while student is visible
-export const FOREGROUND_MOTION_SURGE_THRESHOLD = 0.030; // Channel B: Foreground torso/hand/head-side motion surge threshold
-export const FOREGROUND_MOTION_SETTLE_MS = 400; // Channel B: ~400ms settle window after motion surge before capturing crisp composite
-export const DEVICE_VERIFY_COOLDOWN_MS = 5_000; // 5-second minimum cooldown between /api/proctoring/verify-device calls
-export const NON_ELECTRONIC_SUPPRESS_DURATION_MS = 15_000; // 15-second suppression for AI-rejected non-electronic boxes (e.g., stapler)
+export const INITIAL_EARBUD_SWEEP_DELAY_MS = 2_000; // Channel C1: Automatic initial earbud & hidden-device sweep 2s after exam start
+export const PERIODIC_HIDDEN_DEVICE_SWEEP_MS = 10_000; // Channel C2: Automatic sweep every 10s while student is visible
+export const FOREGROUND_MOTION_SURGE_THRESHOLD = 0.028; // Channel B: Foreground chest/hand/ear motion surge threshold
+export const FOREGROUND_MOTION_SETTLE_MS = 250; // Channel B: 250ms settle window after motion surge
+export const DEVICE_VERIFY_COOLDOWN_MS = 2_500; // Fast 2.5s minimum cooldown between /api/proctoring/verify-device calls
+export const NON_ELECTRONIC_SUPPRESS_DURATION_MS = 8_000; // 8-second suppression for AI-rejected stationary non-electronic boxes (IoU >= 0.75)
+export const STATIC_OUTER_BG_EXCLUDE_MS = 20_000; // Only ignore outer-edge static background items motionless (IoU >= 0.85) for > 20s
 export const PHONE_CONSECUTIVE_REQUIRED = 1;
-export const PHONE_STRIKE_COOLDOWN_MS = 10_000; // 10-second cooldown between electronic device strikes
-export const PHONE_MAX_INFERENCE_MS = 350; // Auto-downgrade lite2 -> lite0 if frame inference exceeds 350ms
+export const PHONE_STRIKE_COOLDOWN_MS = 10_000; // 10-second post-violation cooldown between electronic device strikes
+export const PHONE_MAX_INFERENCE_MS = 180; // Auto-downgrade lite2 -> lite0 if frame inference exceeds 180ms
 export const PHONE_CANVAS_MAX_DIM = 384; // Dynamic aspect-ratio offscreen canvas capped at 384px longest edge
-export const COMPOSITE_CANVAS_WIDTH = 640; // 640x480 4-panel multi-view composite canvas
-export const COMPOSITE_CANVAS_HEIGHT = 480;
+export const COMPOSITE_CANVAS_WIDTH = 512; // Compact 512x384 4-panel multi-view composite canvas (~22-32 KB JPEG)
+export const COMPOSITE_CANVAS_HEIGHT = 384;
 
 export type LocalCandidateCategory =
   | "cell phone"
@@ -73,6 +76,8 @@ export interface ElectronicCandidateDetection {
   score: number;
   pass: "full_frame" | "hand_zone_crop";
   box: NormalizedBox;
+  aspectRatio: number;
+  inActiveForeground: boolean;
   kind:
     | "high_cell_phone"
     | "medium_cell_phone"
@@ -102,6 +107,7 @@ export interface PhoneGuardTracker {
   compositeCanvas: HTMLCanvasElement | null;
   motionCanvas: HTMLCanvasElement | null;
   candidateStreak: number;
+  instantLocalPhoneStreak: number;
   offlineHighCellStreak: number;
   emptyStreak: number;
   stationaryTracks: StationaryTrackEntry[];
@@ -116,6 +122,8 @@ export interface PhoneGuardTracker {
 
 export interface Stage1DeviceCandidateResult {
   detectedCandidate: boolean;
+  shouldInstantLocalPhoneStrike: boolean;
+  instantLocalStrikeDescription: string;
   shouldVerifyWithAi: boolean;
   verificationTriggerReason: DeviceTriggerChannel | null;
   candidateLabel: string;
@@ -211,7 +219,18 @@ export function computeNormalizedBoxIoU(
 function isOuterBackgroundZone(box: NormalizedBox): boolean {
   const cx = box.x + box.w / 2;
   const cy = box.y + box.h / 2;
-  return cx < 0.12 || cx > 0.88 || cy < 0.18;
+  return cx < 0.12 || cx > 0.88 || cy < 0.16;
+}
+
+function computeBoxAspectRatio(
+  box: NormalizedBox,
+  frameWidth: number,
+  frameHeight: number
+): number {
+  const pixelW = box.w * Math.max(1, frameWidth);
+  const pixelH = box.h * Math.max(1, frameHeight);
+  if (pixelH <= 1 || pixelW <= 1) return 0;
+  return pixelW / pixelH;
 }
 
 function passesPlausibleCandidateGeometry(
@@ -220,63 +239,60 @@ function passesPlausibleCandidateGeometry(
   frameHeight: number
 ): boolean {
   const areaRatio = box.w * box.h;
-  if (areaRatio < 0.003 || areaRatio > 0.65) {
+  if (areaRatio < 0.0025 || areaRatio > 0.70) {
     return false;
   }
-  const pixelW = box.w * Math.max(1, frameWidth);
-  const pixelH = box.h * Math.max(1, frameHeight);
-  if (pixelH <= 1 || pixelW <= 1) return false;
-  const aspectRatio = pixelW / pixelH;
+  const aspectRatio = computeBoxAspectRatio(box, frameWidth, frameHeight);
   return aspectRatio >= 0.20 && aspectRatio <= 4.2;
 }
 
+/**
+ * Never blocks foreground hand/chest/face regions.
+ * ONLY ignores an object as a static background item if it sits completely motionless
+ * (IoU >= 0.85) in the outer background edge for > 20 seconds.
+ */
 function isExcludedStaticRoomObject(
   tracker: PhoneGuardTracker,
   box: NormalizedBox,
   nowMs: number
 ): boolean {
-  const inOuterBg = isOuterBackgroundZone(box);
-  const inInitialStabilization = nowMs - tracker.startedAtMs <= 6000;
+  if (!isOuterBackgroundZone(box)) {
+    return false;
+  }
 
   tracker.stationaryTracks = tracker.stationaryTracks.filter(
-    (t) => t.isStaticExcluded || nowMs - t.lastSeenAt <= 30_000
+    (t) => nowMs - t.lastSeenAt <= 25_000
   );
 
   for (const track of tracker.stationaryTracks) {
     const iou = computeNormalizedBoxIoU(track.box, box);
-    if (iou >= 0.80) {
+    if (iou >= 0.85) {
       track.lastSeenAt = nowMs;
       track.hits += 1;
       track.box = {
-        x: track.box.x * 0.7 + box.x * 0.3,
-        y: track.box.y * 0.7 + box.y * 0.3,
-        w: track.box.w * 0.7 + box.w * 0.3,
-        h: track.box.h * 0.7 + box.h * 0.3,
+        x: track.box.x * 0.8 + box.x * 0.2,
+        y: track.box.y * 0.8 + box.y * 0.2,
+        w: track.box.w * 0.8 + box.w * 0.2,
+        h: track.box.h * 0.8 + box.h * 0.2,
       };
 
-      if (
-        inOuterBg &&
-        (inInitialStabilization || nowMs - track.firstSeenAt >= 12_000)
-      ) {
+      if (nowMs - track.firstSeenAt > STATIC_OUTER_BG_EXCLUDE_MS) {
         track.isStaticExcluded = true;
-      }
-      if (track.isStaticExcluded) {
         return true;
       }
       return false;
     }
   }
 
-  const immediatelyStatic = inOuterBg && inInitialStabilization;
   tracker.stationaryTracks.push({
     box,
     firstSeenAt: nowMs,
     lastSeenAt: nowMs,
     hits: 1,
-    isStaticExcluded: immediatelyStatic,
+    isStaticExcluded: false,
   });
 
-  return immediatelyStatic;
+  return false;
 }
 
 function isSuppressedNonElectronicBox(
@@ -288,7 +304,7 @@ function isSuppressedNonElectronicBox(
     (s) => s.expiresAt > nowMs
   );
   for (const entry of tracker.suppressedBoxes) {
-    if (computeNormalizedBoxIoU(entry.box, box) >= 0.58) {
+    if (computeNormalizedBoxIoU(entry.box, box) >= 0.75) {
       return true;
     }
   }
@@ -303,6 +319,7 @@ export function suppressNonElectronicBox(
 ): void {
   if (!tracker) return;
   tracker.candidateStreak = 0;
+  tracker.instantLocalPhoneStreak = 0;
   tracker.offlineHighCellStreak = 0;
   if (box) {
     tracker.suppressedBoxes = [
@@ -321,6 +338,7 @@ export function resetDeviceCandidateStreak(
 ): void {
   if (!tracker) return;
   tracker.candidateStreak = 0;
+  tracker.instantLocalPhoneStreak = 0;
   tracker.offlineHighCellStreak = 0;
 }
 
@@ -352,6 +370,7 @@ export function createPhoneGuardTracker(): PhoneGuardTracker {
     compositeCanvas,
     motionCanvas,
     candidateStreak: 0,
+    instantLocalPhoneStreak: 0,
     offlineHighCellStreak: 0,
     emptyStreak: 0,
     stationaryTracks: [],
@@ -603,12 +622,12 @@ function drawPanelBadge(
 }
 
 /**
- * Part 3.2: Builds a single 640x480 Multi-View Composite Snapshot (JPEG quality 0.75)
+ * Part 1.1: Builds a compact 512x384 4-Panel Composite JPEG (quality 0.68, ~22-32 KB)
  * right before calling `/api/proctoring/verify-device`:
- * - Left Panel (440x480): Main webcam frame with subtle contrast/brightness boost, labeled "MAIN"
- * - Top-Right (200x160): 2.5x–3x zoomed crop of the LEFT EAR, labeled "LEFT EAR"
- * - Middle-Right (200x160): 2.5x–3x zoomed crop of the RIGHT EAR, labeled "RIGHT EAR"
- * - Bottom-Right (200x160): Tightly zoomed crop (+25% padding) around the candidate box or foreground hand/chest area, labeled "OBJECT/HAND"
+ * - Left Panel (352x384): Main webcam frame with subtle contrast/brightness boost, labeled "MAIN"
+ * - Top-Right (160x128): Zoomed crop of the LEFT EAR, labeled "LEFT EAR"
+ * - Middle-Right (160x128): Zoomed crop of the RIGHT EAR, labeled "RIGHT EAR"
+ * - Bottom-Right (160x128): Tightly zoomed crop (+25% padding) around candidate box / hand / chest, labeled "OBJECT/HAND"
  */
 export function buildMultiViewCompositeSnapshot(
   video: HTMLVideoElement,
@@ -636,18 +655,22 @@ export function buildMultiViewCompositeSnapshot(
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) return null;
 
+  const mainW = 352;
+  const sideW = 160;
+  const sideH = 128;
+
   ctx.save();
   ctx.fillStyle = "#020617";
   ctx.fillRect(0, 0, COMPOSITE_CANVAS_WIDTH, COMPOSITE_CANVAS_HEIGHT);
 
-  // 1. Left Panel (440x480): Main Webcam Frame with subtle contrast/brightness boost
+  // 1. Left Panel (352x384): Main Webcam Frame
   ctx.save();
   ctx.filter = "contrast(1.12) brightness(1.05)";
-  ctx.drawImage(video, 0, 0, vw, vh, 0, 0, 440, 480);
+  ctx.drawImage(video, 0, 0, vw, vh, 0, 0, mainW, COMPOSITE_CANVAS_HEIGHT);
   ctx.restore();
   drawPanelBadge(ctx, "MAIN", 0, 0);
 
-  // 2. Top-Right Panel (200x160): 2.5x-3x zoomed LEFT EAR crop
+  // 2. Top-Right Panel (160x128): Zoomed LEFT EAR crop
   const leftEarBox = computeEarCropBoxFromLandmarks(primaryLandmarks, "left");
   ctx.save();
   ctx.filter = "contrast(1.14) brightness(1.06)";
@@ -657,15 +680,15 @@ export function buildMultiViewCompositeSnapshot(
     Math.round(leftEarBox.y * vh),
     Math.max(16, Math.round(leftEarBox.w * vw)),
     Math.max(16, Math.round(leftEarBox.h * vh)),
-    440,
+    mainW,
     0,
-    200,
-    160
+    sideW,
+    sideH
   );
   ctx.restore();
-  drawPanelBadge(ctx, "LEFT EAR", 440, 0);
+  drawPanelBadge(ctx, "LEFT EAR", mainW, 0);
 
-  // 3. Middle-Right Panel (200x160): 2.5x-3x zoomed RIGHT EAR crop
+  // 3. Middle-Right Panel (160x128): Zoomed RIGHT EAR crop
   const rightEarBox = computeEarCropBoxFromLandmarks(primaryLandmarks, "right");
   ctx.save();
   ctx.filter = "contrast(1.14) brightness(1.06)";
@@ -675,15 +698,15 @@ export function buildMultiViewCompositeSnapshot(
     Math.round(rightEarBox.y * vh),
     Math.max(16, Math.round(rightEarBox.w * vw)),
     Math.max(16, Math.round(rightEarBox.h * vh)),
-    440,
-    160,
-    200,
-    160
+    mainW,
+    sideH,
+    sideW,
+    sideH
   );
   ctx.restore();
-  drawPanelBadge(ctx, "RIGHT EAR", 440, 160);
+  drawPanelBadge(ctx, "RIGHT EAR", mainW, sideH);
 
-  // 4. Bottom-Right Panel (200x160): Tightly zoomed OBJECT/HAND crop (+25% padding)
+  // 4. Bottom-Right Panel (160x128): Tightly zoomed OBJECT/HAND crop (+25% padding)
   const targetBox = candidateBox ??
     tracker.activeMotionBox ?? {
       x: 0.18,
@@ -706,41 +729,43 @@ export function buildMultiViewCompositeSnapshot(
     Math.round(objY0 * vh),
     Math.max(16, Math.round((objX1 - objX0) * vw)),
     Math.max(16, Math.round((objY1 - objY0) * vh)),
-    440,
-    320,
-    200,
-    160
+    mainW,
+    sideH * 2,
+    sideW,
+    sideH
   );
   ctx.restore();
-  drawPanelBadge(ctx, "OBJECT/HAND", 440, 320);
+  drawPanelBadge(ctx, "OBJECT/HAND", mainW, sideH * 2);
 
-  // Divider lines between panels so Gemini Vision clearly separates the 4 views
+  // Divider lines between panels
   ctx.strokeStyle = "rgba(148, 163, 184, 0.45)";
   ctx.lineWidth = 1.5;
   ctx.beginPath();
-  ctx.moveTo(440, 0);
-  ctx.lineTo(440, 480);
-  ctx.moveTo(440, 160);
-  ctx.lineTo(640, 160);
-  ctx.moveTo(440, 320);
-  ctx.lineTo(640, 320);
+  ctx.moveTo(mainW, 0);
+  ctx.lineTo(mainW, COMPOSITE_CANVAS_HEIGHT);
+  ctx.moveTo(mainW, sideH);
+  ctx.lineTo(COMPOSITE_CANVAS_WIDTH, sideH);
+  ctx.moveTo(mainW, sideH * 2);
+  ctx.lineTo(COMPOSITE_CANVAS_WIDTH, sideH * 2);
   ctx.stroke();
 
   ctx.restore();
 
   try {
-    return canvas.toDataURL("image/jpeg", 0.75);
+    return canvas.toDataURL("image/jpeg", 0.68);
   } catch {
     return null;
   }
 }
 
 /**
- * Stage 1 Three-Channel Candidate & Earbud Spotter:
- * - Channel A: Fast local `ObjectDetector` non-static foreground candidate (`scoreThreshold: 0.22`).
- * - Channel B: Foreground Hand/Object/Head-Side motion surge (`meanAbsDiff >= 0.030`) that settles for ~400ms.
- * - Channel C: Automatic Earbud & Hidden-Device Sweep 3 seconds after exam start and every 14 seconds thereafter while student is visible.
- * Whenever any channel triggers, builds the 640x480 4-panel Multi-View Composite Snapshot (`MAIN`, `LEFT EAR`, `RIGHT EAR`, `OBJECT/HAND`).
+ * Part 1.2 Dual-Path Sub-1-Second Electronic Device Detector:
+ * - Path A (Instant Local Strike, ~0.7s): High-confidence "cell phone" (score >= 0.62) in active
+ *   foreground with valid phone aspect ratio (0.28..3.2) for 2 rapid 350ms ticks -> instant strike!
+ * - Path B (Immediate Sub-Second AI Vision Verification, ~0.5s-1.0s):
+ *   1. Local ObjectDetector sees cell phone (0.22..0.61), remote (>= 0.25), clock (>= 0.25), laptop, or tv
+ *   2. Foreground hand/object motion near chest/desk/ears settles for 250ms
+ *   3. Automatic Earbud & Hidden-Device Sweep at 2s after exam start and every 10s while visible
  */
 export function evaluateStage1ElectronicCandidateFrame(
   detector: ObjectDetector,
@@ -756,6 +781,8 @@ export function evaluateStage1ElectronicCandidateFrame(
 
   const emptyResult: Stage1DeviceCandidateResult = {
     detectedCandidate: false,
+    shouldInstantLocalPhoneStrike: false,
+    instantLocalStrikeDescription: "",
     shouldVerifyWithAi: false,
     verificationTriggerReason: null,
     candidateLabel: "",
@@ -812,7 +839,7 @@ export function evaluateStage1ElectronicCandidateFrame(
     if (ctx) {
       ctx.save();
       ctx.clearRect(0, 0, canvasW, canvasH);
-      ctx.filter = isEvenTick ? "none" : "contrast(1.20) brightness(1.07)";
+      ctx.filter = isEvenTick ? "none" : "contrast(1.18) brightness(1.06)";
       ctx.drawImage(
         video,
         Math.round(vw * cropX0),
@@ -872,12 +899,13 @@ export function evaluateStage1ElectronicCandidateFrame(
       continue;
     }
 
+    const aspectRatio = computeBoxAspectRatio(normBox, vw, vh);
     const centerX = normBox.x + normBox.w / 2;
     const centerY = normBox.y + normBox.h / 2;
     const inActiveForeground =
       centerX >= 0.06 &&
       centerX <= 0.94 &&
-      centerY >= 0.12 &&
+      centerY >= 0.10 &&
       centerY <= 1.00;
 
     for (const cat of det.categories ?? []) {
@@ -890,6 +918,8 @@ export function evaluateStage1ElectronicCandidateFrame(
           score,
           pass: currentPass,
           box: normBox,
+          aspectRatio,
+          inActiveForeground,
           kind:
             score >= PHONE_HIGH_CONFIDENCE_SCORE
               ? "high_cell_phone"
@@ -905,19 +935,23 @@ export function evaluateStage1ElectronicCandidateFrame(
           score,
           pass: currentPass,
           box: normBox,
+          aspectRatio,
+          inActiveForeground,
           kind: "foreground_remote",
         });
       } else if (
         name === "clock" &&
         score >= DEVICE_CLOCK_WATCH_MIN_SCORE &&
         inActiveForeground &&
-        normBox.w * normBox.h <= 0.20
+        normBox.w * normBox.h <= 0.22
       ) {
         validCandidates.push({
           category: "clock",
           score,
           pass: currentPass,
           box: normBox,
+          aspectRatio,
+          inActiveForeground,
           kind: "foreground_watch_clock",
         });
       } else if (
@@ -930,6 +964,8 @@ export function evaluateStage1ElectronicCandidateFrame(
           score,
           pass: currentPass,
           box: normBox,
+          aspectRatio,
+          inActiveForeground,
           kind: "foreground_screen",
         });
       }
@@ -951,10 +987,25 @@ export function evaluateStage1ElectronicCandidateFrame(
 
   const best = validCandidates[0] ?? null;
 
-  // CHANNEL A: Fast Local ObjectDetector Candidate (Immediate)
+  // CHANNEL A: Fast Local ObjectDetector Candidate
   if (best) {
     tracker.emptyStreak = 0;
     tracker.candidateStreak += 1;
+
+    // Path A: Unmistakable high-confidence mobile phone in active foreground (aspect ratio 0.28..3.2)
+    // for 2 rapid 350ms ticks (~0.7s) -> immediate local strike without waiting for AI round-trip
+    const isValidPhoneAspect =
+      best.aspectRatio >= 0.28 && best.aspectRatio <= 3.2;
+    if (
+      best.category === "cell phone" &&
+      best.score >= PHONE_INSTANT_LOCAL_STRIKE_SCORE &&
+      best.inActiveForeground &&
+      isValidPhoneAspect
+    ) {
+      tracker.instantLocalPhoneStreak += 1;
+    } else {
+      tracker.instantLocalPhoneStreak = 0;
+    }
 
     if (
       best.category === "cell phone" &&
@@ -965,20 +1016,26 @@ export function evaluateStage1ElectronicCandidateFrame(
       tracker.offlineHighCellStreak = 0;
     }
 
-    const compositeBase64 = buildMultiViewCompositeSnapshot(
-      video,
-      tracker,
-      primaryLandmarks,
-      best.box
-    );
-
     const confidencePercent = Math.round(best.score * 100);
+    const shouldInstantLocalPhoneStrike =
+      tracker.instantLocalPhoneStreak >= PHONE_INSTANT_LOCAL_CONSECUTIVE_TICKS;
     const shouldOfflineFallbackStrike =
       tracker.offlineHighCellStreak >= OFFLINE_FALLBACK_CONSECUTIVE_TICKS;
 
+    const compositeBase64 = shouldInstantLocalPhoneStrike
+      ? null
+      : buildMultiViewCompositeSnapshot(
+          video,
+          tracker,
+          primaryLandmarks,
+          best.box
+        );
+
     return {
       detectedCandidate: true,
-      shouldVerifyWithAi: Boolean(compositeBase64),
+      shouldInstantLocalPhoneStrike,
+      instantLocalStrikeDescription: `Mobile phone detected in active view (${confidencePercent}% local confidence)`,
+      shouldVerifyWithAi: !shouldInstantLocalPhoneStrike && Boolean(compositeBase64),
       verificationTriggerReason: "channel_a_detector",
       candidateLabel: best.category,
       candidateBox: best.box,
@@ -994,12 +1051,13 @@ export function evaluateStage1ElectronicCandidateFrame(
 
   // No local ObjectDetector candidate on this tick
   tracker.emptyStreak += 1;
+  tracker.instantLocalPhoneStreak = 0;
   tracker.offlineHighCellStreak = 0;
   if (tracker.emptyStreak >= 2) {
     tracker.candidateStreak = 0;
   }
 
-  // CHANNEL C1: Initial Earbud & Hidden-Device Sweep 3 seconds after exam start
+  // CHANNEL C1: Initial Earbud & Hidden-Device Sweep 2 seconds after exam start
   if (
     !tracker.initialEarbudSweepDone &&
     studentVisible &&
@@ -1019,14 +1077,14 @@ export function evaluateStage1ElectronicCandidateFrame(
         ...emptyResult,
         shouldVerifyWithAi: true,
         verificationTriggerReason: "channel_c_sweep",
-        candidateLabel: "initial_3s_earbud_and_device_sweep",
+        candidateLabel: "initial_2s_earbud_and_device_sweep",
         candidateBox: defaultBox,
         verificationFrameBase64: compositeBase64,
       };
     }
   }
 
-  // CHANNEL B: Foreground Hand/Object/Head-Side Motion settled (~400ms after motion surge)
+  // CHANNEL B: Foreground Hand/Object/Ear Motion settled (250ms after motion surge)
   if (motionEval.shouldTriggerMotionChannel && motionEval.motionBox) {
     if (!isSuppressedNonElectronicBox(tracker, motionEval.motionBox, nowMs)) {
       const compositeBase64 = buildMultiViewCompositeSnapshot(
@@ -1048,7 +1106,7 @@ export function evaluateStage1ElectronicCandidateFrame(
     }
   }
 
-  // CHANNEL C2: Periodic 14-second Earbud & Hidden-Device Sweep while student is visible
+  // CHANNEL C2: Periodic 10-second Earbud & Hidden-Device Sweep while student is visible
   if (
     studentVisible &&
     nowMs - tracker.lastPeriodicSweepAtMs >= PERIODIC_HIDDEN_DEVICE_SWEEP_MS
@@ -1071,7 +1129,7 @@ export function evaluateStage1ElectronicCandidateFrame(
         ...emptyResult,
         shouldVerifyWithAi: true,
         verificationTriggerReason: "channel_c_sweep",
-        candidateLabel: "periodic_14s_earbud_and_device_sweep",
+        candidateLabel: "periodic_10s_earbud_and_device_sweep",
         candidateBox: sweepBox,
         verificationFrameBase64: compositeBase64,
       };

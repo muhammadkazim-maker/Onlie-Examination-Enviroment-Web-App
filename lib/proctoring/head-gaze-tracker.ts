@@ -22,11 +22,25 @@ export type Step1ViolationCode = "FACE_MISSING" | "HEAD_TURNED";
 
 export type HeadPoseDirection = "left" | "right" | "up" | "down" | null;
 
+export interface HeadPoseBaseline {
+  yawDeg: number;
+  pitchDeg: number;
+  noseVerticalPos: number;
+  chinExposeRatio: number;
+  sampleCount: number;
+  locked: boolean;
+}
+
 export interface FacePoseQualityGate {
   isFrontalAndValid: boolean;
+  isStrictFrontalForIdentity: boolean;
   yawDeg: number;
   pitchDeg: number;
   rollDeg: number;
+  yawDelta: number;
+  pitchDelta: number;
+  noseVerticalPos: number;
+  chinExposeRatio: number;
   faceBoxWidth: number;
   faceBoxHeight: number;
   isClipped: boolean;
@@ -45,10 +59,27 @@ export interface GazeTelemetry {
   yawDeg?: number;
   pitchDeg?: number;
   rollDeg?: number;
+  yawDelta?: number;
+  pitchDelta?: number;
+  noseVerticalPos?: number;
+  chinExposeRatio?: number;
   headPoseDirection?: HeadPoseDirection;
   poseGate?: FacePoseQualityGate;
   primaryLandmarks?: NormalizedLandmark[];
 }
+
+export function createInitialHeadPoseBaseline(): HeadPoseBaseline {
+  return {
+    yawDeg: 0,
+    pitchDeg: 0,
+    noseVerticalPos: 0.27,
+    chinExposeRatio: 0.65,
+    sampleCount: 0,
+    locked: false,
+  };
+}
+
+export const HEAD_POSE_CALIBRATION_FRAMES = 4;
 
 export async function loadHeadGazeTracker(
   onProgress?: (msg: string) => void
@@ -149,10 +180,6 @@ export function extractEulerAnglesFromMatrix(
 ): { yawDeg: number; pitchDeg: number; rollDeg: number } | null {
   if (!matrixData || matrixData.length < 16) return null;
 
-  // MediaPipe Matrix is 4x4 column-major:
-  // col 0: m[0], m[1], m[2]
-  // col 1: m[4], m[5], m[6]
-  // col 2 (forward Z): m[8], m[9], m[10]
   const r00 = matrixData[0] ?? 1;
   const r10 = matrixData[1] ?? 0;
   const r20 = matrixData[2] ?? 0;
@@ -170,14 +197,9 @@ export function extractEulerAnglesFromMatrix(
     return null;
   }
 
-  // Forward face normal vector components in camera space
   const yawRad = Math.atan2(r02, Math.max(1e-4, Math.hypot(r12, r22)));
-  // In MediaPipe camera space, tilting head up tips the Z normal upward;
-  // standardize sign so positive = looking UP, negative = looking DOWN
   const rawPitchRad = Math.atan2(-r12, Math.max(1e-4, Math.hypot(r02, r22)));
   const rollRad = Math.atan2(r10, Math.max(1e-4, Math.abs(r00)));
-
-  // Fallback check via rotation matrix elements if forward column is near-zero
   const altPitchRad = Math.atan2(-r21, Math.max(1e-4, r22));
   const pitchRad =
     Math.abs(rawPitchRad) > 1e-3 ? rawPitchRad : altPitchRad;
@@ -193,7 +215,8 @@ export function extractEulerAnglesFromMatrix(
 export function evaluateFacePoseQualityGate(
   landmarks: NormalizedLandmark[],
   aspectRatio = 1.333,
-  matrixData?: number[] | Float32Array | null
+  matrixData?: number[] | Float32Array | null,
+  baseline?: HeadPoseBaseline | null
 ): FacePoseQualityGate {
   const safeAspect =
     Number.isFinite(aspectRatio) && aspectRatio > 0.3 && aspectRatio < 3.5
@@ -219,9 +242,14 @@ export function evaluateFacePoseQualityGate(
   ) {
     return {
       isFrontalAndValid: false,
+      isStrictFrontalForIdentity: false,
       yawDeg: 90,
       pitchDeg: 90,
       rollDeg: 0,
+      yawDelta: 90,
+      pitchDelta: 90,
+      noseVerticalPos: 0.27,
+      chinExposeRatio: 0.65,
       faceBoxWidth: 0,
       faceBoxHeight: 0,
       isClipped: true,
@@ -257,7 +285,7 @@ export function evaluateFacePoseQualityGate(
   const cheekSpan2D = Math.max(0.02, Math.abs(rightCheek.x - leftCheek.x));
   const minCheekX = Math.min(leftCheek.x, rightCheek.x);
   const noseRatio = (noseTip.x - minCheekX) / cheekSpan2D;
-  const yawFrom2D = (noseRatio - 0.5) * 95; // 0.5 -> 0°, 0.25/0.75 -> ±23.75°
+  const yawFrom2D = (noseRatio - 0.5) * 95;
 
   const cheekDx3D = (rightCheek.x - leftCheek.x) * safeAspect;
   const cheekDz3D = ((rightCheek.z ?? 0) - (leftCheek.z ?? 0)) * safeAspect;
@@ -266,18 +294,21 @@ export function evaluateFacePoseQualityGate(
     Math.PI;
   const landmarkYawDeg = yawFrom2D * 0.65 + yawFrom3D * 0.35;
 
-  // Estimate Pitch (deg) using standardized convention:
-  // positive (+) = looking UP (chin raised / nose closer to eyes, under-chin exposed)
-  // negative (-) = looking DOWN (head bowed down toward lap / top-of-head exposed)
+  // Exact Landmark-Calibrated Up/Down Pitch Geometry (Zero Sign Ambiguity):
+  // - noseVerticalPos = (noseY - eyeMidY) / faceHeight
+  //   (tilting UP shrinks noseVerticalPos as nose moves closer to eye line; tilting DOWN increases it)
+  // - chinExposeRatio = (chinY - noseY) / max(0.02, noseY - foreheadY)
+  //   (tilting UP exposes more chin -> chinExposeRatio increases; tilting DOWN hides chin -> decreases)
   const eyeMidY = (leftEye.y + rightEye.y) / 2;
-  const verticalSpan = Math.max(0.03, chin.y - forehead.y);
-  const noseVerticalRatio = (noseTip.y - eyeMidY) / verticalSpan;
-  // Neutral frontal noseVerticalRatio is ~0.27; looking UP decreases noseVerticalRatio (< 0.27 -> positive pitch),
-  // looking DOWN increases noseVerticalRatio (> 0.27 -> negative pitch)
-  const pitchFrom2D = (0.27 - noseVerticalRatio) * 120;
+  const faceHeight = Math.max(0.05, chin.y - forehead.y);
+  const noseVerticalPos = Number(((noseTip.y - eyeMidY) / faceHeight).toFixed(4));
+  const chinExposeRatio = Number(
+    ((chin.y - noseTip.y) / Math.max(0.02, noseTip.y - forehead.y)).toFixed(4)
+  );
+
+  // Standardized Pitch (deg): positive (+) = looking UP, negative (-) = looking DOWN
+  const pitchFrom2D = (0.27 - noseVerticalPos) * 120;
   const fhChinDy = chin.y - forehead.y;
-  // When looking DOWN, forehead moves closer to camera (forehead.z < chin.z -> chin.z - forehead.z > 0 -> negative pitch)
-  // When looking UP, chin moves closer to camera (chin.z < forehead.z -> forehead.z - chin.z > 0 -> positive pitch)
   const fhChinDz = ((forehead.z ?? 0) - (chin.z ?? 0)) * safeAspect;
   const pitchFrom3D =
     (Math.atan2(fhChinDz, Math.max(0.03, Math.abs(fhChinDy))) * 180) / Math.PI;
@@ -300,26 +331,56 @@ export function evaluateFacePoseQualityGate(
   );
   const rollDeg = matrixAngles ? matrixAngles.rollDeg : landmarkRollDeg;
 
+  const hasLockedBaseline = Boolean(baseline && baseline.locked);
+  const refYaw = hasLockedBaseline ? baseline!.yawDeg : 0;
+  const refPitch = hasLockedBaseline ? baseline!.pitchDeg : 0;
+  const refNosePos = hasLockedBaseline ? baseline!.noseVerticalPos : 0.27;
+
+  const yawDelta = Number((yawDeg - refYaw).toFixed(1));
+  const pitchDelta = Number((pitchDeg - refPitch).toFixed(1));
+
   const tooSmall = faceBoxWidth < 0.08 || faceBoxHeight < 0.1;
-  const yawExceeds = Math.abs(yawDeg) > 22;
-  const pitchExceeds = Math.abs(pitchDeg) > 18;
+
+  // Hard Frontal-Only Lock for Identity Verification:
+  // |yawDelta| <= 12°, |pitchDelta| <= 10°, |noseVerticalPos - baselineNosePos| <= 0.04, |rollDeg| <= 12°, not clipped
+  const strictYawOk = Math.abs(yawDelta) <= 12;
+  const strictPitchOk = Math.abs(pitchDelta) <= 10;
+  const strictNosePosOk = Math.abs(noseVerticalPos - refNosePos) <= 0.04;
+  const strictRollOk = Math.abs(rollDeg) <= 12;
+
+  const isStrictFrontalForIdentity =
+    !isClipped &&
+    !tooSmall &&
+    strictYawOk &&
+    strictPitchOk &&
+    strictNosePosOk &&
+    strictRollOk;
 
   let skipReason: string | null = null;
   if (isClipped) {
     skipReason = "Face near frame edge";
   } else if (tooSmall) {
     skipReason = "Face bounding box too small";
-  } else if (yawExceeds) {
-    skipReason = `Head yaw (${yawDeg}°) exceeds ±22° frontal gate`;
-  } else if (pitchExceeds) {
-    skipReason = `Head pitch (${pitchDeg}°) exceeds ±18° frontal gate`;
+  } else if (!strictYawOk) {
+    skipReason = `Head yaw delta (${yawDelta}°) exceeds ±12° strict frontal gate`;
+  } else if (!strictPitchOk) {
+    skipReason = `Head pitch delta (${pitchDelta}°) exceeds ±10° strict frontal gate`;
+  } else if (!strictNosePosOk) {
+    skipReason = `Vertical nose shift (${(noseVerticalPos - refNosePos).toFixed(3)}) exceeds ±0.04 frontal gate`;
+  } else if (!strictRollOk) {
+    skipReason = `Head roll (${rollDeg}°) exceeds ±12° strict frontal gate`;
   }
 
   return {
-    isFrontalAndValid: !isClipped && !tooSmall && !yawExceeds && !pitchExceeds,
+    isFrontalAndValid: isStrictFrontalForIdentity,
+    isStrictFrontalForIdentity,
     yawDeg,
     pitchDeg,
     rollDeg,
+    yawDelta,
+    pitchDelta,
+    noseVerticalPos,
+    chinExposeRatio,
     faceBoxWidth: Number(faceBoxWidth.toFixed(3)),
     faceBoxHeight: Number(faceBoxHeight.toFixed(3)),
     isClipped,
@@ -330,7 +391,8 @@ export function evaluateFacePoseQualityGate(
 export function evaluateLandmarksForFrame(
   landmarks: NormalizedLandmark[],
   aspectRatio = 1.333,
-  matrixData?: number[] | Float32Array | null
+  matrixData?: number[] | Float32Array | null,
+  baseline?: HeadPoseBaseline | null
 ): GazeTelemetry {
   const noseTip = landmarks[1];
   const leftEye = landmarks[33];
@@ -353,11 +415,11 @@ export function evaluateLandmarksForFrame(
   const poseGate = evaluateFacePoseQualityGate(
     landmarks,
     aspectRatio,
-    matrixData
+    matrixData,
+    baseline
   );
 
-  // Out-of-frame check based on face center (nose tip) and eye visibility,
-  // ignoring forehead/chin proximity so natural tall or low framing never misfires.
+  // Out-of-frame check based on face center (nose tip) and eye visibility
   const noseOutHorizontally = noseTip.x < 0.08 || noseTip.x > 0.92;
   const noseOutVertically = noseTip.y < 0.06 || noseTip.y > 0.94;
   const bothEyesCutOff =
@@ -374,6 +436,10 @@ export function evaluateLandmarksForFrame(
       yawDeg: poseGate.yawDeg,
       pitchDeg: poseGate.pitchDeg,
       rollDeg: poseGate.rollDeg,
+      yawDelta: poseGate.yawDelta,
+      pitchDelta: poseGate.pitchDelta,
+      noseVerticalPos: poseGate.noseVerticalPos,
+      chinExposeRatio: poseGate.chinExposeRatio,
       headPoseDirection: null,
       poseGate,
     };
@@ -389,13 +455,17 @@ export function evaluateLandmarksForFrame(
       violationCode: "HEAD_TURNED",
       reason:
         dir === "left"
-          ? "Head turned left for >1s"
-          : "Head turned right for >1s",
+          ? "Head turned left — keep your face straight"
+          : "Head turned right — keep your face straight",
       noseRatio: 0.5,
       yawOffset: 0.5,
       yawDeg: poseGate.yawDeg,
       pitchDeg: poseGate.pitchDeg,
       rollDeg: poseGate.rollDeg,
+      yawDelta: poseGate.yawDelta,
+      pitchDelta: poseGate.pitchDelta,
+      noseVerticalPos: poseGate.noseVerticalPos,
+      chinExposeRatio: poseGate.chinExposeRatio,
       headPoseDirection: dir,
       poseGate,
     };
@@ -406,31 +476,40 @@ export function evaluateLandmarksForFrame(
   const roundedRatio = Number(noseRatio.toFixed(3));
   const yawOffset = Number((noseRatio - 0.5).toFixed(3));
 
-  // Part 3: Strict Head Turn (Left/Right) + Head Pitch (Up/Down) Detection
-  // 1. Left / Right Head Turn: |yawDeg| > 24° (or extreme profile noseRatio < 0.22 / > 0.78)
-  // 2. Head Tilted Up (Looking Up): pitchDeg > +18° (looking up at ceiling/wall, under-chin exposed)
-  // 3. Head Tilted Down (Looking Down): pitchDeg < -20° (steep downward tilt toward lap/desk; allows -12° reading glances)
-  const turnedLeft = poseGate.yawDeg < -24 || noseRatio < 0.22;
-  const turnedRight = poseGate.yawDeg > 24 || noseRatio > 0.78;
-  const tiltedUp = poseGate.pitchDeg > 18;
-  const tiltedDown = poseGate.pitchDeg < -20;
+  // Part 2.1: Bulletproof Landmark-Calibrated Up/Down Pitch & Left/Right Yaw Detection
+  const hasLockedBaseline = Boolean(baseline && baseline.locked);
+  const refNosePos = hasLockedBaseline ? baseline!.noseVerticalPos : 0.27;
+  const refChinRatio = hasLockedBaseline ? baseline!.chinExposeRatio : 0.65;
+
+  const tiltedUp =
+    poseGate.noseVerticalPos < refNosePos - 0.065 ||
+    poseGate.chinExposeRatio > refChinRatio * 1.30 ||
+    poseGate.pitchDelta >= 13;
+
+  const tiltedDown =
+    poseGate.noseVerticalPos > refNosePos + 0.085 ||
+    poseGate.chinExposeRatio < refChinRatio * 0.72 ||
+    poseGate.pitchDelta <= -16;
+
+  const turnedLeft = poseGate.yawDelta <= -22 || noseRatio < 0.24;
+  const turnedRight = poseGate.yawDelta >= 22 || noseRatio > 0.76;
 
   if (turnedLeft || turnedRight || tiltedUp || tiltedDown) {
     let headPoseDirection: HeadPoseDirection = "left";
-    let reason = "Head turned away from screen";
+    let reason = "Head turned away from screen — keep your face straight";
 
-    if (turnedLeft) {
-      headPoseDirection = "left";
-      reason = "Head turned left for >1s";
-    } else if (turnedRight) {
-      headPoseDirection = "right";
-      reason = "Head turned right for >1s";
-    } else if (tiltedUp) {
+    if (tiltedUp) {
       headPoseDirection = "up";
-      reason = "Head tilted up for >1s";
+      reason = "Head tilted upward — keep your face straight";
     } else if (tiltedDown) {
       headPoseDirection = "down";
-      reason = "Head tilted down for >1s";
+      reason = "Head tilted downward — keep your face straight";
+    } else if (turnedLeft) {
+      headPoseDirection = "left";
+      reason = "Head turned left — keep your face straight";
+    } else if (turnedRight) {
+      headPoseDirection = "right";
+      reason = "Head turned right — keep your face straight";
     }
 
     return {
@@ -443,6 +522,10 @@ export function evaluateLandmarksForFrame(
       yawDeg: poseGate.yawDeg,
       pitchDeg: poseGate.pitchDeg,
       rollDeg: poseGate.rollDeg,
+      yawDelta: poseGate.yawDelta,
+      pitchDelta: poseGate.pitchDelta,
+      noseVerticalPos: poseGate.noseVerticalPos,
+      chinExposeRatio: poseGate.chinExposeRatio,
       headPoseDirection,
       poseGate,
     };
@@ -458,6 +541,10 @@ export function evaluateLandmarksForFrame(
     yawDeg: poseGate.yawDeg,
     pitchDeg: poseGate.pitchDeg,
     rollDeg: poseGate.rollDeg,
+    yawDelta: poseGate.yawDelta,
+    pitchDelta: poseGate.pitchDelta,
+    noseVerticalPos: poseGate.noseVerticalPos,
+    chinExposeRatio: poseGate.chinExposeRatio,
     headPoseDirection: null,
     poseGate,
   };
@@ -846,7 +933,8 @@ function computeLandmarkBoxIoU(a: LandmarkBox, b: LandmarkBox): number {
 export function analyzeHeadAndGaze(
   landmarker: FaceLandmarker,
   video: HTMLVideoElement,
-  timestampMs: number
+  timestampMs: number,
+  baseline?: HeadPoseBaseline | null
 ): GazeTelemetry {
   if (
     video.readyState < 2 ||
@@ -885,11 +973,7 @@ export function analyzeHeadAndGaze(
     };
   }
 
-  // Part 4: Multi-Face Validation (Zero False Positives)
-  // 1. Validate key eyes/nose/mouth landmarks
-  // 2. Sort by bounding box area descending so primary student is index 0
-  // 3. Duplicate-Box Rejection: reject any overlapping box with IoU > 0.35 (glasses/shadow split on one face)
-  // 4. Tiny Noise Rejection: reject any box whose area is < 12% (0.12) of the primary student's face box area
+  // Multi-Face Validation (Zero False Positives)
   const candidatesWithBox: Array<{
     landmarks: NormalizedLandmark[];
     matrixData: number[] | Float32Array | null;
@@ -931,11 +1015,9 @@ export function analyzeHeadAndGaze(
   const distinctValidFaces: typeof candidatesWithBox = [primary];
   for (let i = 1; i < candidatesWithBox.length; i += 1) {
     const candidate = candidatesWithBox[i]!;
-    // Tiny noise rejection: must be >= 12% of primary student's face area
     if (candidate.box.area < primaryArea * 0.12) {
       continue;
     }
-    // Duplicate-box rejection: reject if IoU > 0.35 with any already accepted face
     const isDuplicate = distinctValidFaces.some(
       (accepted) => computeLandmarkBoxIoU(accepted.box, candidate.box) > 0.35
     );
@@ -954,7 +1036,8 @@ export function analyzeHeadAndGaze(
     ...evaluateLandmarksForFrame(
       primary.landmarks,
       aspect,
-      primary.matrixData
+      primary.matrixData,
+      baseline
     ),
     faceCount: significantFaceCount,
     rawFaceCount,

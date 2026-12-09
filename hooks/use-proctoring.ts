@@ -30,8 +30,11 @@ import {
   compareGeometryDescriptors,
   computeFaceAppearanceSignature,
   computeMediaPipeGeometryDescriptor,
+  createInitialHeadPoseBaseline,
+  HEAD_POSE_CALIBRATION_FRAMES,
   loadHeadGazeTracker,
   type GazeTelemetry,
+  type HeadPoseBaseline,
   type Step1ViolationCode,
 } from "@/lib/proctoring/head-gaze-tracker";
 import {
@@ -43,7 +46,9 @@ import {
   LOCATION_BASELINE_MAX_WAIT_MS,
   LOCATION_BASELINE_STABLE_FRAMES_REQUIRED,
   LOCATION_BG_CHECK_INTERVAL_MS,
+  LOCATION_BG_CLEAN_RESET_CONSECUTIVE_REQUIRED,
   LOCATION_BG_WARNING_CONSECUTIVE_REQUIRED,
+  LOCATION_FACE_MASK_FALLBACK_MS,
   LOCATION_GRID_HEIGHT,
   LOCATION_GRID_WIDTH,
   LOCATION_REMINDER_DURATION_MS,
@@ -599,12 +604,31 @@ export function useProctoring(options: UseProctoringOptions) {
   const snapshotCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
   const appearanceCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
 
-  // Step 3 refs (Device Detector & Exposure-Invariant 3-Strip Location Guard)
+  // Head pose baseline auto-calibration (first 4 frontal frames) + throttled diagnostics
+  const headPoseBaselineRef = React.useRef<HeadPoseBaseline>(
+    createInitialHeadPoseBaseline()
+  );
+  const headPoseBaselineSamplesRef = React.useRef<
+    Array<{
+      yawDeg: number;
+      pitchDeg: number;
+      noseVerticalPos: number;
+      chinExposeRatio: number;
+    }>
+  >([]);
+  const lastDiagLogAtRef = React.useRef<Record<string, number>>({});
+
+  // Step 3 refs (Device Detector & Multi-Signal 3-Zone Location Guard)
   const deviceTrackerRef = React.useRef(createDeviceConsecutiveTracker());
   const locationBaselineRef = React.useRef<LocationFrameData | null>(null);
   const locationBaselineSamplesRef = React.useRef<LocationFrameData[]>([]);
   const activeFaceBoxRef = React.useRef<FaceBoundingBox | null>(null);
+  const lastKnownFaceBoxRef = React.useRef<FaceBoundingBox | null>(null);
+  const lastKnownFaceBoxAtRef = React.useRef<number>(0);
   const backgroundMismatchStreakRef = React.useRef<number>(0);
+  const bgCleanConsecutiveRef = React.useRef<number>(0);
+  const bgChangeStartPerfRef = React.useRef<number | null>(null);
+  const pendingLocationRecalibrationRef = React.useRef<boolean>(false);
   const lastLocationStrikeAtRef = React.useRef<number>(0);
   const locationCheckInFlightRef = React.useRef<boolean>(false);
   const faceAnalysisInFlightRef = React.useRef<boolean>(false);
@@ -1070,7 +1094,16 @@ export function useProctoring(options: UseProctoringOptions) {
       disposePhoneGuardTracker(phoneTrackerRef.current);
       phoneTrackerRef.current = null;
       locationBaselineRef.current = null;
+      locationBaselineSamplesRef.current = [];
       activeFaceBoxRef.current = null;
+      lastKnownFaceBoxRef.current = null;
+      lastKnownFaceBoxAtRef.current = 0;
+      backgroundMismatchStreakRef.current = 0;
+      bgCleanConsecutiveRef.current = 0;
+      bgChangeStartPerfRef.current = null;
+      pendingLocationRecalibrationRef.current = false;
+      headPoseBaselineRef.current = createInitialHeadPoseBaseline();
+      headPoseBaselineSamplesRef.current = [];
       locationCheckInFlightRef.current = false;
       faceAnalysisInFlightRef.current = false;
       isTickRunningRef.current = false;
@@ -1697,9 +1730,19 @@ export function useProctoring(options: UseProctoringOptions) {
         return;
       }
       lastLocationStrikeAtRef.current = now;
+      backgroundMismatchStreakRef.current = 0;
+      bgCleanConsecutiveRef.current = 0;
+      bgChangeStartPerfRef.current = null;
       bgReminderStartMsRef.current = null;
       publishBackgroundCountdown(null);
       setPreWarningCategory("location_shift", null);
+
+      const nextStrikeCount =
+        (categoryStrikesRef.current.background_change ?? 0) + 1;
+      // Allow auto-recalibration only on Strike 1 and 2 after 3s strike fires
+      if (nextStrikeCount < CATEGORY_STRIKE_LIMIT) {
+        pendingLocationRecalibrationRef.current = true;
+      }
 
       await commitCategoryStrike({
         category: "background_change",
@@ -2108,6 +2151,23 @@ export function useProctoring(options: UseProctoringOptions) {
       }
     };
 
+    const logThrottledDebug = (
+      tag: string,
+      intervalMs: number,
+      ...args: unknown[]
+    ) => {
+      const now = Date.now();
+      const last = lastDiagLogAtRef.current[tag] ?? 0;
+      if (now - last >= intervalMs) {
+        lastDiagLogAtRef.current[tag] = now;
+        try {
+          console.debug(tag, ...args);
+        } catch {
+          // Ignore debug logging errors
+        }
+      }
+    };
+
     const verifyCandidateWithAi = async (
       stage1: ReturnType<typeof evaluateStage1ElectronicCandidateFrame>,
       tracker: PhoneGuardTracker
@@ -2139,6 +2199,12 @@ export function useProctoring(options: UseProctoringOptions) {
       }, 6500);
 
       try {
+        console.debug("[DeviceGuard] Sending 512x384 composite to verify-device:", {
+          channel: stage1.verificationTriggerReason,
+          candidate: stage1.candidateLabel,
+          localScore: Number(stage1.score.toFixed(2)),
+        });
+
         const res = await fetch("/api/proctoring/verify-device", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -2153,42 +2219,64 @@ export function useProctoring(options: UseProctoringOptions) {
         });
 
         if (!res.ok) {
-          throw new Error(`HTTP ${res.status}`);
+          let errPayload = "";
+          try {
+            errPayload = await res.text();
+          } catch {
+            errPayload = `HTTP ${res.status}`;
+          }
+          console.warn(
+            "[DeviceGuard] /api/proctoring/verify-device error:",
+            res.status,
+            errPayload.slice(0, 300)
+          );
+          throw new Error(`HTTP ${res.status}: ${errPayload.slice(0, 150)}`);
         }
 
         const result = (await res.json()) as {
           isProhibitedElectronic?: boolean;
           deviceCategory?: string;
           detectedItem?: string;
-          confidence?: number;
+          confidence?: number | string;
           reason?: string;
+          model?: string;
         };
 
         if (cancelled || maxStrikeTriggeredRef.current) return;
 
         const isProhibited = Boolean(result.isProhibitedElectronic);
-        const confidence =
-          typeof result.confidence === "number" ? result.confidence : 0;
-        const detectedItem =
-          (result.detectedItem || "non-electronic object").trim();
+        const rawConf =
+          typeof result.confidence === "number"
+            ? result.confidence
+            : typeof result.confidence === "string"
+              ? Number.parseFloat(result.confidence)
+              : 0;
+        // Normalize confidence on client as well (handles 0..100 or 0..1)
+        const confidence = Number.isFinite(rawConf)
+          ? Math.max(0, Math.min(1, rawConf > 1 ? rawConf / 100 : rawConf))
+          : 0;
+        const detectedItem = (
+          result.detectedItem || "non-electronic object"
+        ).trim();
         const deviceCategory = (result.deviceCategory || "none").trim();
 
-        // Part 3.3 Strike Confirmation Rule:
-        // - earbuds_or_headphones requires confidence >= 0.78
-        // - mobile_phone_front / mobile_phone_back / smartwatch / camera / tablet / secondary_laptop / smart_glasses requires confidence >= 0.72
+        // Part 1.2 Strike Confirmation Rule:
+        // - earbuds_or_headphones requires confidence >= 0.68
+        // - mobile_phone_front / mobile_phone_back / smartwatch / camera / tablet / secondary_laptop / smart_glasses requires confidence >= 0.65
         const requiredConfidence =
-          deviceCategory === "earbuds_or_headphones" ? 0.78 : 0.72;
+          deviceCategory === "earbuds_or_headphones" ? 0.68 : 0.65;
 
         if (
           !isProhibited ||
           deviceCategory === "none" ||
           confidence < requiredConfidence
         ) {
-          console.debug(
-            "[DeviceGuard] Ignored non-electronic or low-confidence item:",
-            detectedItem,
-            result
-          );
+          console.debug("[DeviceGuard] Non-electronic ignored:", detectedItem, {
+            deviceCategory,
+            confidence,
+            model: result.model,
+            reason: result.reason,
+          });
           if (stage1.verificationTriggerReason !== "channel_c_sweep") {
             suppressNonElectronicBox(
               tracker,
@@ -2202,6 +2290,12 @@ export function useProctoring(options: UseProctoringOptions) {
         }
 
         // Confirmed prohibited electronic device
+        console.debug("[DeviceGuard] Confirmed prohibited electronic device:", {
+          deviceCategory,
+          detectedItem,
+          confidence,
+          model: result.model,
+        });
         resetDeviceCandidateStreak(tracker);
         setPreWarningCategory("mobile_phone", null);
 
@@ -2222,9 +2316,14 @@ export function useProctoring(options: UseProctoringOptions) {
           description: `${friendlyDetail} (${confPct}% confidence)`,
           cooldownMs: PHONE_STRIKE_COOLDOWN_MS,
         });
-      } catch {
-        // Offline Fallback: ONLY if /api/proctoring/verify-device is unreachable AND local detector saw
-        // a very high-confidence "cell phone" (score >= 0.80) for 2 consecutive ticks.
+      } catch (err) {
+        if (!abortCtrl.signal.aborted) {
+          console.warn(
+            "[DeviceGuard] Verification request failed:",
+            err instanceof Error ? err.message : String(err)
+          );
+        }
+        // Offline fallback if API unreachable & local detector saw strong cell phone
         if (
           !cancelled &&
           !maxStrikeTriggeredRef.current &&
@@ -2234,8 +2333,7 @@ export function useProctoring(options: UseProctoringOptions) {
           setPreWarningCategory("mobile_phone", null);
           await recordScreenShieldViolationRef.current({
             type: "mobile_phone_detected",
-            bannerMessage:
-              "Mobile phone detected in camera view",
+            bannerMessage: "Mobile phone detected in camera view",
             description: stage1.offlineStrikeDescription,
             cooldownMs: PHONE_STRIKE_COOLDOWN_MS,
           });
@@ -2255,6 +2353,7 @@ export function useProctoring(options: UseProctoringOptions) {
     ) => {
       if (
         faceApiCheckInFlightRef.current ||
+        violationStartTimeRef.current !== null ||
         (!forceImmediateIdentityCheckRef.current &&
           nowMs - lastIdentityCheckAtRef.current <
             IDENTITY_CHECK_INTERVAL_MS - 80)
@@ -2271,11 +2370,13 @@ export function useProctoring(options: UseProctoringOptions) {
           if (cancelled || maxStrikeTriggeredRef.current) return;
           if (!liveDesc || liveDesc.length !== 128) return;
 
+          // Hard Frontal-Only Lock: ignore async descriptor if head tilted/turned while extracting
           const postTelemetry = gazeTelemetryRef.current;
           if (
             postTelemetry.faceCount !== 1 ||
             postTelemetry.status !== "ok" ||
-            !postTelemetry.poseGate?.isFrontalAndValid
+            violationStartTimeRef.current !== null ||
+            !postTelemetry.poseGate?.isStrictFrontalForIdentity
           ) {
             return;
           }
@@ -2364,11 +2465,23 @@ export function useProctoring(options: UseProctoringOptions) {
         });
     };
 
-    const runLocationSubTick = (video: HTMLVideoElement, nowMs: number) => {
+    const runLocationSubTick = (
+      video: HTMLVideoElement,
+      nowMs: number,
+      nowPerf: number
+    ) => {
       if (locationCheckInFlightRef.current) return;
       locationCheckInFlightRef.current = true;
       try {
-        // Phase A: Baseline Calibration (4 stable 500ms frames, max 6s wait)
+        // Keep last known face center mask for up to 2.5s during brief face loss (or fallback to center 27%-73%)
+        const effectiveFaceBox =
+          activeFaceBoxRef.current ??
+          (lastKnownFaceBoxRef.current &&
+          nowMs - lastKnownFaceBoxAtRef.current <= LOCATION_FACE_MASK_FALLBACK_MS
+            ? lastKnownFaceBoxRef.current
+            : null);
+
+        // Phase A: Baseline Calibration (4 stable 250ms frames -> ~1.0s after camera start)
         if (!locationBaselineRef.current) {
           if (videoReadySinceMs === null) {
             videoReadySinceMs = nowMs;
@@ -2397,11 +2510,7 @@ export function useProctoring(options: UseProctoringOptions) {
           } else {
             const prevFrame = stableRun[stableRun.length - 1];
             if (
-              areLocationFramesStable(
-                prevFrame,
-                sampleFrame,
-                activeFaceBoxRef.current
-              )
+              areLocationFramesStable(prevFrame, sampleFrame, effectiveFaceBox)
             ) {
               stableRun.push(sampleFrame);
             } else {
@@ -2428,17 +2537,13 @@ export function useProctoring(options: UseProctoringOptions) {
               locationBaselineSamplesRef.current = [];
               allCalibrationFrames = [];
               setLocationStatus("locked");
+              console.debug("[LocationGuard] Baseline locked");
             }
           }
           return;
         }
 
-        // Phase B: Live 3-Zone Background Monitor (1s Detection -> 3s Live Reminder -> Strike 1/3, 2/3, 3/3)
-        const activeFaceBox = activeFaceBoxRef.current;
-        if (!activeFaceBox) {
-          return;
-        }
-
+        // Phase B: Live 3-Zone Background Monitor (< 1s detection at 500ms -> 3.0s violation)
         const currentFrame = captureLocationFrame(
           video,
           locationCanvasRef.current,
@@ -2450,60 +2555,83 @@ export function useProctoring(options: UseProctoringOptions) {
         const zoneEval = evaluateThreeZoneBackground(
           locationBaselineRef.current,
           currentFrame,
-          activeFaceBox
+          effectiveFaceBox
         );
         if (zoneEval.skipped) return;
 
         if (zoneEval.isMismatch) {
+          bgCleanConsecutiveRef.current = 0;
           backgroundMismatchStreakRef.current += 1;
-          const consecutiveFails = backgroundMismatchStreakRef.current;
+          if (bgChangeStartPerfRef.current === null) {
+            bgChangeStartPerfRef.current = nowPerf;
+          }
+          const elapsedMs = nowPerf - bgChangeStartPerfRef.current;
 
-          // After 2 consecutive failed 500ms ticks (1.0s), enter the 3-Second Reminder Phase
-          if (consecutiveFails >= LOCATION_BG_WARNING_CONSECUTIVE_REQUIRED) {
-            if (bgReminderStartMsRef.current === null) {
-              bgReminderStartMsRef.current = nowMs;
-            }
-            const reminderElapsedMs = nowMs - bgReminderStartMsRef.current;
-            if (reminderElapsedMs >= LOCATION_REMINDER_DURATION_MS) {
-              // 3.0s reminder expired while background is still changed -> fire 3-Chance Strike
+          logThrottledDebug("[LocationGuard]", 950, {
+            changedZones: zoneEval.failedZones,
+            elapsedMs: Math.round(elapsedMs),
+            scores: zoneEval.zoneScores,
+          });
+
+          // Detection in < 1 second (2 consecutive 250ms ticks = 500ms)
+          if (
+            backgroundMismatchStreakRef.current >=
+            LOCATION_BG_WARNING_CONSECUTIVE_REQUIRED
+          ) {
+            if (elapsedMs >= LOCATION_REMINDER_DURATION_MS) {
+              // Official Violation at exactly 3.0 seconds
               backgroundMismatchStreakRef.current = 0;
+              bgCleanConsecutiveRef.current = 0;
+              bgChangeStartPerfRef.current = null;
               bgReminderStartMsRef.current = null;
               publishBackgroundCountdown(null);
               setPreWarningCategory("location_shift", null);
               const changedZonesLabel = zoneEval.failedZones
                 .map((z) => z.toUpperCase())
                 .join(" & ");
+              console.debug("[LocationGuard] 3.0s threshold reached -> Strike:", {
+                changedZones: zoneEval.failedZones,
+                elapsedMs: Math.round(elapsedMs),
+              });
               void recordLocationViolationRef.current?.({
-                detail: `Exam background changed across ${changedZonesLabel || "multiple"} perimeter zones after 3s reminder`,
+                detail: `Background / Location Changed across ${changedZonesLabel || "multiple"} outer zones for 3.0s`,
               });
             } else {
               const remainingSec = Math.max(
-                1,
-                Math.ceil(
-                  (LOCATION_REMINDER_DURATION_MS - reminderElapsedMs) / 1000
+                0.1,
+                Number(
+                  ((LOCATION_REMINDER_DURATION_MS - elapsedMs) / 1000).toFixed(1)
                 )
               );
               publishBackgroundCountdown(remainingSec);
               setPreWarningCategory(
                 "location_shift",
-                `Background changed! Return to your original position within ${remainingSec}s...`
+                "Background changed! Return to your original position"
               );
             }
           }
         } else {
-          // Background returned to original baseline -> clear immediately with 0 strikes
-          if (
-            backgroundMismatchStreakRef.current > 0 ||
-            bgReminderStartMsRef.current !== null
-          ) {
-            backgroundMismatchStreakRef.current = 0;
-            bgReminderStartMsRef.current = null;
-            publishBackgroundCountdown(null);
-            setPreWarningCategory("location_shift", null);
+          backgroundMismatchStreakRef.current = 0;
+          if (bgChangeStartPerfRef.current !== null) {
+            bgCleanConsecutiveRef.current += 1;
+            if (
+              bgCleanConsecutiveRef.current >=
+              LOCATION_BG_CLEAN_RESET_CONSECUTIVE_REQUIRED
+            ) {
+              // Returned to original background before 3.0s -> reset cleanly with 0 strikes
+              bgChangeStartPerfRef.current = null;
+              bgCleanConsecutiveRef.current = 0;
+              bgReminderStartMsRef.current = null;
+              publishBackgroundCountdown(null);
+              setPreWarningCategory("location_shift", null);
+              console.debug(
+                "[LocationGuard] Returned to baseline before 3.0s — reset with 0 strikes"
+              );
+            }
           }
         }
-      } catch {
-        // Never crash exam on canvas/frame processing errors
+      } catch (err) {
+        console.warn("[LocationGuard] evaluation error:", err);
       } finally {
         locationCheckInFlightRef.current = false;
       }
@@ -2541,11 +2669,33 @@ export function useProctoring(options: UseProctoringOptions) {
           gazeTelemetryRef.current.faceCount >= 1
         );
 
+        // Path A: Instant Local Strike for Unmistakable Front/Held Mobile Phone (~0.7s)
+        if (stage1.shouldInstantLocalPhoneStrike) {
+          console.debug(
+            "[DeviceGuard] Path A instant local phone strike (< 1s):",
+            {
+              label: stage1.candidateLabel,
+              confidencePercent: stage1.confidencePercent,
+              pass: stage1.pass,
+            }
+          );
+          resetDeviceCandidateStreak(tracker);
+          setPreWarningCategory("mobile_phone", null);
+          void recordScreenShieldViolationRef.current({
+            type: "mobile_phone_detected",
+            bannerMessage: "Mobile phone detected in active view",
+            description: stage1.instantLocalStrikeDescription,
+            cooldownMs: PHONE_STRIKE_COOLDOWN_MS,
+          });
+          return;
+        }
+
+        // Path B: Immediate Sub-Second AI Vision Verification
         if (stage1.shouldVerifyWithAi && stage1.verificationFrameBase64) {
           void verifyCandidateWithAi(stage1, tracker);
         }
       } catch (err) {
-        console.warn("Staggered Electronic-Device Guard scan error:", err);
+        console.warn("[DeviceGuard] scan error:", err);
       } finally {
         isPhoneCheckBusyRef.current = false;
       }
@@ -2585,24 +2735,12 @@ export function useProctoring(options: UseProctoringOptions) {
           multiPersonConsecutiveTicksRef.current = 0;
           identityMismatchConsecutiveTicksRef.current = 0;
           backgroundMismatchStreakRef.current = 0;
+          bgCleanConsecutiveRef.current = 0;
+          bgChangeStartPerfRef.current = null;
           bgReminderStartMsRef.current = null;
           publishBackgroundCountdown(null);
           deviceTrackerRef.current = createDeviceConsecutiveTracker();
           return;
-        }
-
-        // Keep live 3s background countdown smooth on 250ms ticks while reminder is active
-        if (bgReminderStartMsRef.current !== null) {
-          const elapsedReminder = nowMs - bgReminderStartMsRef.current;
-          if (elapsedReminder < LOCATION_REMINDER_DURATION_MS) {
-            const remSec = Math.max(
-              1,
-              Math.ceil(
-                (LOCATION_REMINDER_DURATION_MS - elapsedReminder) / 1000
-              )
-            );
-            publishBackgroundCountdown(remSec);
-          }
         }
 
         const video = videoRef.current;
@@ -2620,10 +2758,8 @@ export function useProctoring(options: UseProctoringOptions) {
         const elapsedSinceStart = nowMs - examStartedAtRef.current;
         const pastGrace = elapsedSinceStart >= STARTUP_GRACE_MS;
 
-        let didIdentityMathThisTick = false;
-
         // ============================================================================
-        // STEP A: Shared 250ms FaceLandmarker Pass (Feeds Head Turn/Pitch, Multi-Person & Identity)
+        // STEP A: Shared 250ms FaceLandmarker Pass (Head Pose, Multi-Person & Strict Frontal Identity)
         // ============================================================================
         if (
           !faceAnalysisInFlightRef.current &&
@@ -2641,15 +2777,66 @@ export function useProctoring(options: UseProctoringOptions) {
             const telemetry = analyzeHeadAndGaze(
               landmarkerRef.current,
               video,
-              monotonicMs
+              monotonicMs,
+              headPoseBaselineRef.current
             );
             const prev = gazeTelemetryRef.current;
             gazeTelemetryRef.current = telemetry;
 
-            activeFaceBoxRef.current =
+            const detectedFaceBox =
               telemetry.faceCount >= 1 && telemetry.primaryLandmarks
                 ? computeFaceBoxFromLandmarks(telemetry.primaryLandmarks)
                 : null;
+            activeFaceBoxRef.current = detectedFaceBox;
+            if (detectedFaceBox) {
+              lastKnownFaceBoxRef.current = detectedFaceBox;
+              lastKnownFaceBoxAtRef.current = nowMs;
+            }
+
+            // Auto-calibrate neutral Head Pose Baseline on the first 4 clean frontal frames
+            if (
+              !headPoseBaselineRef.current.locked &&
+              telemetry.faceCount === 1 &&
+              telemetry.poseGate &&
+              !telemetry.poseGate.isClipped &&
+              Math.abs(telemetry.poseGate.yawDeg) <= 16 &&
+              Math.abs(telemetry.poseGate.pitchDeg) <= 16 &&
+              Math.abs(telemetry.poseGate.rollDeg) <= 15
+            ) {
+              headPoseBaselineSamplesRef.current.push({
+                yawDeg: telemetry.poseGate.yawDeg,
+                pitchDeg: telemetry.poseGate.pitchDeg,
+                noseVerticalPos: telemetry.poseGate.noseVerticalPos,
+                chinExposeRatio: telemetry.poseGate.chinExposeRatio,
+              });
+              if (
+                headPoseBaselineSamplesRef.current.length >=
+                HEAD_POSE_CALIBRATION_FRAMES
+              ) {
+                const samples = headPoseBaselineSamplesRef.current;
+                const n = samples.length;
+                const avgYaw =
+                  samples.reduce((acc, s) => acc + s.yawDeg, 0) / n;
+                const avgPitch =
+                  samples.reduce((acc, s) => acc + s.pitchDeg, 0) / n;
+                const avgNose =
+                  samples.reduce((acc, s) => acc + s.noseVerticalPos, 0) / n;
+                const avgChin =
+                  samples.reduce((acc, s) => acc + s.chinExposeRatio, 0) / n;
+                headPoseBaselineRef.current = {
+                  yawDeg: Number(avgYaw.toFixed(1)),
+                  pitchDeg: Number(avgPitch.toFixed(1)),
+                  noseVerticalPos: Number(avgNose.toFixed(4)),
+                  chinExposeRatio: Number(avgChin.toFixed(4)),
+                  sampleCount: n,
+                  locked: true,
+                };
+                console.debug(
+                  "[HeadPose] Baseline locked:",
+                  headPoseBaselineRef.current
+                );
+              }
+            }
 
             if (
               prev.status !== telemetry.status ||
@@ -2694,7 +2881,7 @@ export function useProctoring(options: UseProctoringOptions) {
             }
 
             // ------------------------------------------------------------------------
-            // CHECK 2: Head Turn (Left/Right) + Pitch (Up/Down) (1s Wait -> Strike in 2nd Second)
+            // CHECK 2: Head Turn (Left/Right) + Pitch (Up/Down) (1s Wait -> Strike at >= 1.15s)
             // ------------------------------------------------------------------------
             if (inContinueCooldown || !pastGrace) {
               violationStartTimeRef.current = null;
@@ -2706,6 +2893,8 @@ export function useProctoring(options: UseProctoringOptions) {
               telemetry.status === "no_face" ||
               telemetry.status === "head_turn"
             ) {
+              // Mutual-exclusion: immediately reset FaceID mismatch streak on first frame of any head deviation
+              identityMismatchConsecutiveTicksRef.current = 0;
               consecutiveOkFramesRef.current = 0;
               const currentMode = telemetry.status;
               if (
@@ -2732,9 +2921,16 @@ export function useProctoring(options: UseProctoringOptions) {
                   );
                 }
               } else {
-                // Head turned left/right (|yaw| > 24°) or tilted up (> +18°) / down (< -20°):
+                logThrottledDebug("[HeadPose]", 500, {
+                  dir: telemetry.headPoseDirection,
+                  elapsedMs,
+                  yawDelta: telemetry.yawDelta,
+                  pitchDelta: telemetry.pitchDelta,
+                  nosePos: telemetry.noseVerticalPos,
+                  chinRatio: telemetry.chinExposeRatio,
+                });
                 // 0.0s - 1.0s: subtle amber warning at 0.5s; 0 strikes if corrected before 1.0s
-                // >= 1.15s (in the 2nd second): immediately fire gaze_away violation strike
+                // >= 1.15s (in the 2nd second): immediately fire head_pose violation strike
                 if (elapsedMs >= GAZE_AWAY_CONTINUOUS_MS) {
                   violationStartTimeRef.current = null;
                   activeFaceViolationModeRef.current = null;
@@ -2748,7 +2944,6 @@ export function useProctoring(options: UseProctoringOptions) {
                 }
               }
             } else {
-              // Student returned to centered frontal pose -> clear immediately with 0 strikes
               consecutiveOkFramesRef.current += 1;
               if (
                 consecutiveOkFramesRef.current >= CONSECUTIVE_OK_RESET_FRAMES
@@ -2761,17 +2956,17 @@ export function useProctoring(options: UseProctoringOptions) {
             }
 
             // ------------------------------------------------------------------------
-            // CHECK 3: Sudden Unauthorized Person / Face Mismatch (< 1s, 2 Frontal Ticks, 3 Chances)
-            // Strict Frontal Gate: ONLY evaluate when 1 face is present, centered, and frontal
-            // (|yaw| <= 22°, |pitch| <= 18°) so head turns never trigger a false face_mismatch.
+            // CHECK 3: HARD FRONTAL-ONLY LOCK for Unauthorized Person / Face Mismatch
+            // Moving face up/down/left/right immediately sets mismatch streak = 0 and SKIPS FaceID.
             // ------------------------------------------------------------------------
-            if (
+            const isStrictlyFrontalSingleFace =
               telemetry.faceCount === 1 &&
               telemetry.status === "ok" &&
-              telemetry.primaryLandmarks &&
-              telemetry.poseGate?.isFrontalAndValid
-            ) {
-              didIdentityMathThisTick = true;
+              violationStartTimeRef.current === null &&
+              Boolean(telemetry.primaryLandmarks) &&
+              Boolean(telemetry.poseGate?.isStrictFrontalForIdentity);
+
+            if (isStrictlyFrontalSingleFace && telemetry.primaryLandmarks) {
               const aspect =
                 video.videoHeight > 0
                   ? video.videoWidth / video.videoHeight
@@ -2852,8 +3047,6 @@ export function useProctoring(options: UseProctoringOptions) {
                 const isFastBiometricMismatch =
                   combinedBiometricSim < IDENTITY_GEOMETRY_MIN_SIMILARITY;
 
-                // Require clear mismatch from either fresh 128-D descriptor + biometric signature
-                // or a sharp drop in 3D pose-normalized geometry and illumination-normalized appearance (< 60%)
                 const isClearFrontalMismatch = faceApiFresh
                   ? isFaceApiMismatch && combinedBiometricSim < 0.68
                   : isFastBiometricMismatch;
@@ -2867,6 +3060,16 @@ export function useProctoring(options: UseProctoringOptions) {
 
                 if (isClearFrontalMismatch) {
                   identityMismatchConsecutiveTicksRef.current += 1;
+                  logThrottledDebug("[FaceID]", 450, {
+                    event: "frontal_mismatch_tick",
+                    streak: identityMismatchConsecutiveTicksRef.current,
+                    approxMatchPct,
+                    combinedBiometricSim: Number(
+                      combinedBiometricSim.toFixed(3)
+                    ),
+                    yawDelta: telemetry.yawDelta,
+                    pitchDelta: telemetry.pitchDelta,
+                  });
                   if (
                     identityMismatchConsecutiveTicksRef.current >=
                     IDENTITY_MISMATCH_CONSECUTIVE_TICKS
@@ -2888,11 +3091,19 @@ export function useProctoring(options: UseProctoringOptions) {
                 }
               }
             } else {
-              // Face not frontal/single -> do NOT accumulate mismatch ticks from head turns
-              identityMismatchConsecutiveTicksRef.current = 0;
+              // Strictly skip FaceID & reset mismatch streak whenever head moves or isn't frontal
+              if (identityMismatchConsecutiveTicksRef.current > 0) {
+                identityMismatchConsecutiveTicksRef.current = 0;
+              }
+              if (telemetry.faceCount === 1 && telemetry.poseGate?.skipReason) {
+                logThrottledDebug("[FaceID]", 1500, {
+                  event: "skipped_non_frontal",
+                  reason: telemetry.poseGate.skipReason,
+                });
+              }
             }
           } catch (err) {
-            console.warn("FaceLandmarker frame analysis error:", err);
+            console.warn("[HeadPose] FaceLandmarker frame error:", err);
           } finally {
             faceAnalysisInFlightRef.current = false;
           }
@@ -2903,20 +3114,14 @@ export function useProctoring(options: UseProctoringOptions) {
         }
 
         // ============================================================================
-        // STEP B: Staggered Secondary Checks (Never run Location & ObjectDetector on same tick)
+        // STEP B: Fast 250ms Location Guard (< 1ms CPU) + Fast 350ms Electronic Device Guard
         // ============================================================================
-        const locationDue =
-          nowMs - lastLocationSampleAt >= LOCATION_BG_CHECK_INTERVAL_MS;
-        const phoneDue =
-          pastGrace && nowMs - lastPhoneScanAt >= PHONE_SCAN_INTERVAL_MS;
-
-        if (phoneDue && !didIdentityMathThisTick) {
-          lastPhoneScanAt = nowMs;
-          runPhoneSubTick(video, nowMs);
-        } else if (locationDue) {
+        if (nowMs - lastLocationSampleAt >= LOCATION_BG_CHECK_INTERVAL_MS) {
           lastLocationSampleAt = nowMs;
-          runLocationSubTick(video, nowMs);
-        } else if (phoneDue) {
+          runLocationSubTick(video, nowMs, nowPerf);
+        }
+
+        if (pastGrace && nowMs - lastPhoneScanAt >= PHONE_SCAN_INTERVAL_MS) {
           lastPhoneScanAt = nowMs;
           runPhoneSubTick(video, nowMs);
         }
@@ -2939,6 +3144,8 @@ export function useProctoring(options: UseProctoringOptions) {
       locationBaselineRef.current = null;
       locationBaselineSamplesRef.current = [];
       allCalibrationFrames = [];
+      bgChangeStartPerfRef.current = null;
+      bgCleanConsecutiveRef.current = 0;
       bgReminderStartMsRef.current = null;
       locationCheckInFlightRef.current = false;
     };
@@ -3419,6 +3626,8 @@ export function useProctoring(options: UseProctoringOptions) {
     consecutiveOkFramesRef.current = 0;
     deviceTrackerRef.current = createDeviceConsecutiveTracker();
     backgroundMismatchStreakRef.current = 0;
+    bgCleanConsecutiveRef.current = 0;
+    bgChangeStartPerfRef.current = null;
     bgReminderStartMsRef.current = null;
     publishBackgroundCountdown(null);
     multiPersonConsecutiveTicksRef.current = 0;
@@ -3454,6 +3663,15 @@ export function useProctoring(options: UseProctoringOptions) {
     activeViolationCardRef.current = null;
     setActiveViolationCard(null);
     if (!currentCard?.isTerminated) {
+      if (pendingLocationRecalibrationRef.current) {
+        pendingLocationRecalibrationRef.current = false;
+        locationBaselineRef.current = null;
+        locationBaselineSamplesRef.current = [];
+        setLocationStatus("calibrating");
+        console.debug(
+          "[LocationGuard] Auto-recalibrating room baseline after Strike 1/2 acknowledgement"
+        );
+      }
       applySharedContinueReset();
     }
   }, [
