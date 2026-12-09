@@ -463,6 +463,24 @@ const ExamVideoPreview = React.memo(function ExamVideoPreview({
   videoRef: React.RefObject<HTMLVideoElement | null>;
   gazeOk: boolean;
 }) {
+  React.useEffect(() => {
+    const resumeIfPaused = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      const v = videoRef.current;
+      if (v && v.srcObject && v.paused) {
+        void v.play().catch(() => {});
+      }
+    };
+    document.addEventListener("visibilitychange", resumeIfPaused);
+    window.addEventListener("orientationchange", resumeIfPaused);
+    window.addEventListener("resize", resumeIfPaused);
+    return () => {
+      document.removeEventListener("visibilitychange", resumeIfPaused);
+      window.removeEventListener("orientationchange", resumeIfPaused);
+      window.removeEventListener("resize", resumeIfPaused);
+    };
+  }, [videoRef]);
+
   return (
     <div className="relative h-10 w-13 shrink-0 overflow-hidden rounded-lg border border-slate-300 bg-slate-950 sm:h-11 sm:w-14 dark:border-slate-700">
       <video
@@ -949,7 +967,7 @@ const ViolationOverlayCard = React.memo(function ViolationOverlayCard({
       }}
       className="flex items-center justify-center p-4 select-none"
     >
-      <div className="aspect-square w-[330px] h-[330px] sm:w-[390px] sm:h-[390px] rounded-2xl border-2 border-red-500/80 bg-slate-900/95 p-5 sm:p-6 text-center text-white shadow-[0_0_55px_rgba(239,68,68,0.38)] flex flex-col items-center justify-between">
+      <div className="w-[min(90vw,380px)] aspect-square rounded-2xl border-2 border-red-500/80 bg-slate-900/95 p-5 sm:p-6 text-center text-white shadow-[0_0_55px_rgba(239,68,68,0.38)] flex flex-col items-center justify-between">
         {/* 1. Prominent Violation Sign */}
         <div className="flex flex-col items-center gap-2">
           <div className="flex h-14 w-14 sm:h-16 sm:w-16 items-center justify-center rounded-full bg-red-500/20 text-red-400 ring-2 ring-red-500/60 shadow-[0_0_24px_rgba(239,68,68,0.4)]">
@@ -2627,7 +2645,7 @@ export function SecureExamRoom({
 
   if (pendingSync && !finalResult) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 px-4 py-10 dark:bg-slate-950">
+      <div className="min-h-[100dvh] overflow-x-hidden flex items-center justify-center bg-slate-50 px-4 py-10 dark:bg-slate-950">
         {proctoring.activeViolationCard && !terminatedCardDismissed && (
           <ViolationOverlayCard
             card={proctoring.activeViolationCard}
@@ -2709,7 +2727,7 @@ export function SecureExamRoom({
         : null);
 
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 px-4 py-10 dark:bg-slate-950 transition-all duration-200 ease-out">
+      <div className="min-h-[100dvh] overflow-x-hidden flex items-center justify-center bg-slate-50 px-4 py-10 dark:bg-slate-950 transition-all duration-200 ease-out">
         {/* Keep centered square ViolationOverlayCard open on Strike 3/3 until student clicks View Submission / Exit Exam */}
         {proctoring.activeViolationCard && !terminatedCardDismissed && (
           <ViolationOverlayCard
@@ -2900,7 +2918,7 @@ export function SecureExamRoom({
       onCopy={(e) => e.preventDefault()}
       onCut={(e) => e.preventDefault()}
       onDragStart={(e) => e.preventDefault()}
-      className="exam-lockdown-surface min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950 select-none"
+      className="exam-lockdown-surface min-h-[100dvh] overflow-x-hidden flex flex-col bg-slate-50 dark:bg-slate-950 select-none"
     >
       {/* Layer 1 & Layer 4: Pre-Mounted < 1ms Blackout Curtain + Dynamic Tiled Forensic Watermark + MutationObserver */}
       <ForensicWatermarkAndBlackoutShield

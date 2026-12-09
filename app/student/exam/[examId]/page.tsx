@@ -133,7 +133,7 @@ function StudentExamPageContent() {
 
   if (authLoading || loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
+      <div className="min-h-[100dvh] overflow-x-hidden flex items-center justify-center bg-slate-50 dark:bg-slate-950">
         <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
       </div>
     );
@@ -141,7 +141,7 @@ function StudentExamPageContent() {
 
   if (error || !exam || !profile) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 px-4 dark:bg-slate-950">
+      <div className="min-h-[100dvh] overflow-x-hidden flex items-center justify-center bg-slate-50 px-4 dark:bg-slate-950">
         <Card className="w-full max-w-md text-center">
           <CardContent className="space-y-4 py-8">
             <p className="text-sm font-medium text-red-600 dark:text-red-400">
@@ -159,7 +159,7 @@ function StudentExamPageContent() {
 
   if (!unlockedStream || !attempt) {
     return (
-      <div className="min-h-screen bg-slate-50 dark:bg-slate-950">
+      <div className="min-h-[100dvh] overflow-x-hidden bg-slate-50 dark:bg-slate-950">
         <PreFlightCheck
           exam={exam}
           student={profile}
@@ -200,7 +200,7 @@ export default function StudentExamPage() {
     >
       <React.Suspense
         fallback={
-          <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
+          <div className="min-h-[100dvh] overflow-x-hidden flex items-center justify-center bg-slate-50 dark:bg-slate-950">
             <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
           </div>
         }

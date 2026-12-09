@@ -106,9 +106,23 @@ export function PreFlightCheck({
         }
       });
 
+    const resumePreFlightVideo = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      const v = videoRef.current;
+      if (v && v.srcObject && v.paused) {
+        void v.play().catch(() => {});
+      }
+    };
+    document.addEventListener("visibilitychange", resumePreFlightVideo);
+    window.addEventListener("orientationchange", resumePreFlightVideo);
+    window.addEventListener("resize", resumePreFlightVideo);
+
     return () => {
       active = false;
       mountedRef.current = false;
+      document.removeEventListener("visibilitychange", resumePreFlightVideo);
+      window.removeEventListener("orientationchange", resumePreFlightVideo);
+      window.removeEventListener("resize", resumePreFlightVideo);
       if (!unlockedRef.current) {
         videoStreamRef.current?.getTracks().forEach((t) => t.stop());
         audioStreamRef.current?.getTracks().forEach((t) => t.stop());

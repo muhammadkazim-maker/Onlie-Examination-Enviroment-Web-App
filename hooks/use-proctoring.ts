@@ -25,13 +25,19 @@ import {
 import {
   analyzeHeadAndGaze,
   averageNumericVectors,
-  clampCameraMountOffset,
+  clampCameraPitchOffset,
+  clampCameraYawOffset,
   closeHeadGazeTracker,
   compareAppearanceSignatures,
   compareGeometryDescriptors,
   computeFaceAppearanceSignature,
   computeMediaPipeGeometryDescriptor,
   createInitialHeadPoseBaseline,
+  FACE_DESKTOP_INTERVAL_MS,
+  FACE_INFERENCE_SLOW_THRESHOLD_MS,
+  FACE_MOBILE_INTERVAL_MS,
+  FACE_MOBILE_SLOW_INTERVAL_MS,
+  FACE_VIOLATION_CONSECUTIVE_TICKS,
   HEAD_POSE_CALIBRATION_FRAMES,
   loadHeadGazeTracker,
   type GazeTelemetry,
@@ -312,20 +318,19 @@ export interface BackgroundBannerLiveState {
   remainingSec: number | null;
 }
 
-const FACE_DETECTION_INTERVAL_MS = 250; // Single shared 250ms (4 FPS) FaceLandmarker pass
-const GAZE_AWAY_WARNING_MS = 500; // Subtle amber reminder at 0.5s ("Keep your face straight toward the screen")
-const GAZE_AWAY_CONTINUOUS_MS = 1150; // Strike in the 2nd second (>= 1.15s continuous deviation)
+const HEAD_POSE_CONSECUTIVE_TICKS = FACE_VIOLATION_CONSECUTIVE_TICKS; // 3 consecutive high-speed ticks (~360ms desktop / ~450ms mobile, < 0.5s)
 const GAZE_STRIKE_COOLDOWN_MS = 6_000; // 6-second cooldown for gaze_away strikes
 const NO_FACE_WARNING_MS = 2000; // Stage-1 yellow warning at 2.0s of missing face
 const NO_FACE_CONTINUOUS_MS = 4500; // Stage-2 strike after 4.5s continuous missing face
-const MULTI_PERSON_CONSECUTIVE_TICKS = 2; // 2 consecutive 250ms ticks (~0.3s-0.5s, < 1s) -> sudden multiple_faces strike
+const MULTI_PERSON_CONSECUTIVE_TICKS = FACE_VIOLATION_CONSECUTIVE_TICKS; // 3 consecutive high-speed ticks (< 0.5s) -> multiple_faces strike
 const MULTI_PERSON_STRIKE_COOLDOWN_MS = 10_000; // 10-second cooldown for multiple_faces strikes
 const IDENTITY_CHECK_INTERVAL_MS = 1000; // Background 128-D face descriptor sync cadence
-const IDENTITY_MISMATCH_CONSECUTIVE_TICKS = 2; // 2 consecutive frontal 250ms ticks (~0.3s-0.5s, < 1s) -> sudden face_mismatch strike
+const IDENTITY_ENROLLMENT_FRAMES_REQUIRED = 6; // 6 clean frontal frames for dual-signal centroid enrollment
+const IDENTITY_MISMATCH_CONSECUTIVE_TICKS = FACE_VIOLATION_CONSECUTIVE_TICKS; // 3 consecutive frontal ticks (< 0.5s) -> face_mismatch strike
 const IDENTITY_STRIKE_COOLDOWN_MS = 10_000; // 10-second cooldown for face_mismatch strikes (3 chances)
 const IDENTITY_MISMATCH_DISTANCE_THRESHOLD = 0.56; // Adaptive baseline tolerance for glasses/lighting shifts
 const IDENTITY_COSINE_MIN_THRESHOLD = 0.69; // Adaptive cosine threshold for warm/cool room lighting
-const IDENTITY_GEOMETRY_MIN_SIMILARITY = 0.60; // 3D pose-normalized geometry + appearance threshold (< 60% = clear different person)
+const IDENTITY_COMBINED_MISMATCH_THRESHOLD = 0.62; // Dual-signal 50/50 3D-geometry + inner-face appearance threshold (< 0.62 = unauthorized person)
 const TAB_SWITCH_GRACE_MS = 2000; // 2.0s grace period before logging tab_switch
 const WINDOW_BLUR_GRACE_MS = 3500; // 3.5s grace period before logging lost_focus on window.blur
 const PER_VIOLATION_STRIKE_COOLDOWN_MS = 10_000; // 10s default per-violation-type cooldown
@@ -333,7 +338,7 @@ const SCREEN_SHIELD_COOLDOWN_MS = 10_000; // 10s cooldown for screenshot / print
 const AUDIO_STRIKE_COOLDOWN_MS = 6_000; // Responsive 6-second cooldown between spoken context-word strikes (resets on question change)
 const SPOKEN_STARTUP_GRACE_MS = 1500; // Brief 1.5s startup settle for speech recognition
 const CONSECUTIVE_OK_RESET_FRAMES = 1; // Immediate reset when student returns to normal posture
-const CONTINUE_COOLDOWN_MS = 3000; // 3.0s settle grace after clicking Acknowledge & Resume Exam
+const CONTINUE_COOLDOWN_MS = 2000; // 2.0s settle grace after clicking Acknowledge & Resume Exam
 const STARTUP_GRACE_MS = 2500; // 2.5s startup calibration & grace period
 
 export function useProctoring(options: UseProctoringOptions) {
@@ -560,12 +565,16 @@ export function useProctoring(options: UseProctoringOptions) {
   const identityStrikeCountRef = React.useRef(initialIdentityStrikes);
   const multiPersonConsecutiveTicksRef = React.useRef<number>(0);
   const identityMismatchConsecutiveTicksRef = React.useRef<number>(0);
+  const headPoseConsecutiveTicksRef = React.useRef<number>(0);
+  const prevFaceCenterRef = React.useRef<{ x: number; y: number } | null>(null);
   const geometrySamplesRef = React.useRef<number[][]>([]);
   const baselineGeometryRef = React.useRef<number[] | null>(null);
   const baselineGeometryLockedRef = React.useRef(false);
+  const baselineGeomSelfSimRef = React.useRef<number>(0.88);
   const appearanceSamplesRef = React.useRef<number[][]>([]);
   const baselineAppearanceRef = React.useRef<number[] | null>(null);
   const baselineAppearanceLockedRef = React.useRef(false);
+  const baselineAppSelfSimRef = React.useRef<number>(0.86);
   const enrolledFaceDescriptorRef = React.useRef<number[] | null>(
     parseFaceDescriptorVector(enrolledDescriptor)
   );
@@ -1130,6 +1139,8 @@ export function useProctoring(options: UseProctoringOptions) {
       pendingLocationRecalibrationRef.current = false;
       headPoseBaselineRef.current = createInitialHeadPoseBaseline();
       headPoseBaselineSamplesRef.current = [];
+      headPoseConsecutiveTicksRef.current = 0;
+      prevFaceCenterRef.current = null;
       locationCheckInFlightRef.current = false;
       faceAnalysisInFlightRef.current = false;
       isTickRunningRef.current = false;
@@ -2128,6 +2139,24 @@ export function useProctoring(options: UseProctoringOptions) {
     let lastPhoneScanAt = 0;
     let videoReadySinceMs: number | null = null;
     let allCalibrationFrames: LocationFrameData[] = [];
+    const isMobileDevice = isMobileBrowser();
+    let adaptiveFaceIntervalMs = isMobileDevice
+      ? FACE_MOBILE_INTERVAL_MS
+      : FACE_DESKTOP_INTERVAL_MS;
+
+    const resumeVideoIfPaused = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      const v = videoRef.current;
+      if (v && v.srcObject && v.paused) {
+        void v.play().catch(() => {});
+      }
+    };
+
+    if (typeof window !== "undefined" && typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", resumeVideoIfPaused);
+      window.addEventListener("orientationchange", resumeVideoIfPaused);
+      window.addEventListener("resize", resumeVideoIfPaused);
+    }
 
     deviceTrackerRef.current = createDeviceConsecutiveTracker();
     if (!phoneTrackerRef.current) {
@@ -2782,7 +2811,7 @@ export function useProctoring(options: UseProctoringOptions) {
       }
     };
 
-    const scheduleNextTick = (delayMs = FACE_DETECTION_INTERVAL_MS) => {
+    const scheduleNextTick = (delayMs = adaptiveFaceIntervalMs) => {
       if (cancelled || maxStrikeTriggeredRef.current) return;
       if (unifiedTickTimerRef.current !== null) {
         window.clearTimeout(unifiedTickTimerRef.current);
@@ -2793,12 +2822,12 @@ export function useProctoring(options: UseProctoringOptions) {
     const runUnifiedTick = () => {
       if (cancelled || maxStrikeTriggeredRef.current) return;
       if (isTickRunningRef.current) {
-        scheduleNextTick(FACE_DETECTION_INTERVAL_MS);
+        scheduleNextTick(adaptiveFaceIntervalMs);
         return;
       }
 
       if (typeof document !== "undefined" && document.hidden) {
-        scheduleNextTick(FACE_DETECTION_INTERVAL_MS);
+        scheduleNextTick(adaptiveFaceIntervalMs);
         return;
       }
 
@@ -2813,6 +2842,7 @@ export function useProctoring(options: UseProctoringOptions) {
         if (overlayOpen) {
           violationStartTimeRef.current = null;
           consecutiveOkFramesRef.current = 0;
+          headPoseConsecutiveTicksRef.current = 0;
           multiPersonConsecutiveTicksRef.current = 0;
           identityMismatchConsecutiveTicksRef.current = 0;
           bgTier2StreakRef.current = 0;
@@ -2826,6 +2856,9 @@ export function useProctoring(options: UseProctoringOptions) {
         }
 
         const video = videoRef.current;
+        if (video && video.srcObject && video.paused) {
+          void video.play().catch(() => {});
+        }
         const videoReady = Boolean(
           video &&
             video.readyState >= 2 &&
@@ -2841,7 +2874,8 @@ export function useProctoring(options: UseProctoringOptions) {
         const pastGrace = elapsedSinceStart >= STARTUP_GRACE_MS;
 
         // ============================================================================
-        // STEP A: Shared 250ms FaceLandmarker Pass (Identity-First Priority + 3D Head Pose)
+        // STEP A: High-Speed Shared FaceLandmarker Pass (120ms Desktop / 150ms Mobile)
+        //   - 3-Tick Sub-0.5s Confirmation for Head Movement, Unauthorized Person & Multiple People
         // ============================================================================
         if (
           !faceAnalysisInFlightRef.current &&
@@ -2860,10 +2894,31 @@ export function useProctoring(options: UseProctoringOptions) {
               landmarkerRef.current,
               video,
               monotonicMs,
-              headPoseBaselineRef.current
+              headPoseBaselineRef.current,
+              prevFaceCenterRef.current
             );
             const prev = gazeTelemetryRef.current;
             gazeTelemetryRef.current = telemetry;
+
+            // Adapt mobile cadence between 150ms and 180ms if single inference > 70ms on low-end phones
+            const tickInferenceMs = telemetry.inferenceDurationMs ?? 0;
+            if (isMobileDevice) {
+              adaptiveFaceIntervalMs =
+                tickInferenceMs > FACE_INFERENCE_SLOW_THRESHOLD_MS
+                  ? FACE_MOBILE_SLOW_INTERVAL_MS
+                  : FACE_MOBILE_INTERVAL_MS;
+            } else {
+              adaptiveFaceIntervalMs = FACE_DESKTOP_INTERVAL_MS;
+            }
+
+            if (telemetry.faceCount === 1 && telemetry.poseGate) {
+              prevFaceCenterRef.current = {
+                x: telemetry.poseGate.faceCenterX,
+                y: telemetry.poseGate.faceCenterY,
+              };
+            } else {
+              prevFaceCenterRef.current = null;
+            }
 
             const detectedFaceBox =
               telemetry.faceCount >= 1 && telemetry.primaryLandmarks
@@ -2875,7 +2930,8 @@ export function useProctoring(options: UseProctoringOptions) {
               lastKnownFaceBoxAtRef.current = nowMs;
             }
 
-            // Calibrate ONLY tiny clamped camera-mount tilt offset (±8° max) on first 4 clean frontal frames
+            // Camera-Mount Zero Calibration (First 6 Clean Frontal Frames):
+            // baselineCameraPitch clamped to ±10° max, baselineCameraYaw clamped to ±5° max
             if (
               !headPoseBaselineRef.current.locked &&
               telemetry.faceCount === 1 &&
@@ -2883,7 +2939,8 @@ export function useProctoring(options: UseProctoringOptions) {
               !telemetry.poseGate.isClipped &&
               Math.abs(telemetry.poseGate.rawYawDeg) <= 14 &&
               Math.abs(telemetry.poseGate.rawPitchDeg) <= 14 &&
-              Math.abs(telemetry.poseGate.rollDeg) <= 14
+              Math.abs(telemetry.poseGate.rollDeg) <= 14 &&
+              telemetry.poseGate.centerMotionDelta < 0.035
             ) {
               headPoseBaselineSamplesRef.current.push({
                 rawYawDeg: telemetry.poseGate.rawYawDeg,
@@ -2900,13 +2957,13 @@ export function useProctoring(options: UseProctoringOptions) {
                 const avgPitch =
                   samples.reduce((acc, s) => acc + s.rawPitchDeg, 0) / n;
                 headPoseBaselineRef.current = {
-                  cameraYawOffsetDeg: clampCameraMountOffset(avgYaw),
-                  cameraPitchOffsetDeg: clampCameraMountOffset(avgPitch),
+                  cameraYawOffsetDeg: clampCameraYawOffset(avgYaw),
+                  cameraPitchOffsetDeg: clampCameraPitchOffset(avgPitch),
                   sampleCount: n,
                   locked: true,
                 };
                 console.debug(
-                  "[FaceGuard] Camera-mount offset locked (±8° max):",
+                  "[FaceEngine] Camera-mount offset locked (yaw ±5° max, pitch ±10° max):",
                   headPoseBaselineRef.current
                 );
               }
@@ -2921,11 +2978,18 @@ export function useProctoring(options: UseProctoringOptions) {
               setLiveFaceCount(telemetry.faceCount);
             }
 
+            let latestIdentityScore: number | null = null;
+            const isFrontalForIdentity =
+              telemetry.faceCount === 1 &&
+              Boolean(telemetry.primaryLandmarks) &&
+              Boolean(telemetry.poseGate?.isFrontalForIdentity);
+
             // ------------------------------------------------------------------------
-            // CHECK 1: Sudden Multiple People Detection (2 consecutive 250ms ticks, < 1s)
+            // CHECK 1: Intelligent Multiple People Detection (3 consecutive ticks, < 0.5s)
             // ------------------------------------------------------------------------
             if (telemetry.faceCount >= 2) {
               identityMismatchConsecutiveTicksRef.current = 0;
+              headPoseConsecutiveTicksRef.current = 0;
               violationStartTimeRef.current = null;
               activeFaceViolationModeRef.current = null;
               if (pastGrace && !inContinueCooldown) {
@@ -2939,7 +3003,7 @@ export function useProctoring(options: UseProctoringOptions) {
                   setIdentityGuardStatus("multiple_people");
                   void recordIdentityViolationStrike(
                     "multiple_people",
-                    `${telemetry.faceCount} people detected in frame`
+                    "Multiple People Detected — Only the registered candidate may be in view"
                   );
                 }
               }
@@ -2950,29 +3014,19 @@ export function useProctoring(options: UseProctoringOptions) {
               }
 
               // ----------------------------------------------------------------------
-              // IDENTITY-FIRST PRIORITY ENGINE (Strict Step A -> Step B -> Step C)
+              // CHECK 2: Super-Sensitive Dual-Signal Unauthorized Person Detection (< 0.5s)
+              //   - Straight-Ahead Quality Gate: |yawDelta| <= 13°, pitchUpDelta <= 10°,
+              //     pitchDownDelta <= 12°, |roll| <= 14°, centerMotionDelta < 0.045.
+              //   - Runs BEFORE Head Movement when straight-ahead.
+              //   - If NOT straight-ahead, immediately resets identityMismatchConsecutiveTicksRef = 0.
               // ----------------------------------------------------------------------
-              // Step A: Person-independent 3D frontal angle check
-              // (|yaw| <= 22°, |pitch| <= 20°, |roll| <= 18°, not severely clipped).
-              // NEVER blocked by prior headPoseDeviationStartRef!
-              const isFrontalForIdentity =
-                telemetry.faceCount === 1 &&
-                Boolean(telemetry.primaryLandmarks) &&
-                Boolean(telemetry.poseGate?.isFrontalForIdentity);
-
               let identityMismatchActiveThisTick = false;
-              let latestIdentityScore: number | null = null;
 
-              // Step B: Run Unauthorized Person (face_mismatch) FIRST whenever frontal
               if (isFrontalForIdentity && telemetry.primaryLandmarks) {
-                const aspect =
-                  video.videoHeight > 0
-                    ? video.videoWidth / video.videoHeight
-                    : 1.333;
-
                 const liveGeom = computeMediaPipeGeometryDescriptor(
                   telemetry.primaryLandmarks,
-                  aspect
+                  video.videoWidth,
+                  video.videoHeight
                 );
 
                 if (
@@ -2988,25 +3042,72 @@ export function useProctoring(options: UseProctoringOptions) {
                   appearanceCanvasRef.current
                 );
 
-                if (!baselineGeometryLockedRef.current && liveGeom.length > 0) {
+                // Multi-Frame Reference Enrollment (First 6 Clean Frontal Frames)
+                const isCleanEnrollmentFrame =
+                  Math.abs(telemetry.poseGate?.yawDeg ?? 0) <= 10 &&
+                  Math.abs(telemetry.poseGate?.pitchDeg ?? 0) <= 10 &&
+                  (telemetry.poseGate?.centerMotionDelta ?? 0) < 0.03;
+
+                if (
+                  !baselineGeometryLockedRef.current &&
+                  liveGeom.length > 0 &&
+                  (isCleanEnrollmentFrame ||
+                    geometrySamplesRef.current.length === 0)
+                ) {
                   geometrySamplesRef.current.push(liveGeom);
-                  baselineGeometryRef.current = averageNumericVectors(
+                  const centroidGeom = averageNumericVectors(
                     geometrySamplesRef.current
                   );
-                  if (geometrySamplesRef.current.length >= 3) {
+                  baselineGeometryRef.current = centroidGeom;
+                  if (geometrySamplesRef.current.length >= 2) {
+                    const selfSim = compareGeometryDescriptors(
+                      liveGeom,
+                      centroidGeom
+                    );
+                    baselineGeomSelfSimRef.current = Number(
+                      (
+                        baselineGeomSelfSimRef.current * 0.5 +
+                        selfSim * 0.5
+                      ).toFixed(4)
+                    );
+                  }
+                  if (
+                    geometrySamplesRef.current.length >=
+                      IDENTITY_ENROLLMENT_FRAMES_REQUIRED ||
+                    (pastGrace && geometrySamplesRef.current.length >= 3)
+                  ) {
                     baselineGeometryLockedRef.current = true;
                   }
                 }
 
                 if (
                   !baselineAppearanceLockedRef.current &&
-                  liveApp.length > 0
+                  liveApp.length > 0 &&
+                  (isCleanEnrollmentFrame ||
+                    appearanceSamplesRef.current.length === 0)
                 ) {
                   appearanceSamplesRef.current.push(liveApp);
-                  baselineAppearanceRef.current = averageNumericVectors(
+                  const centroidApp = averageNumericVectors(
                     appearanceSamplesRef.current
                   );
-                  if (appearanceSamplesRef.current.length >= 3) {
+                  baselineAppearanceRef.current = centroidApp;
+                  if (appearanceSamplesRef.current.length >= 2) {
+                    const selfSim = compareAppearanceSignatures(
+                      liveApp,
+                      centroidApp
+                    );
+                    baselineAppSelfSimRef.current = Number(
+                      (
+                        baselineAppSelfSimRef.current * 0.5 +
+                        selfSim * 0.5
+                      ).toFixed(4)
+                    );
+                  }
+                  if (
+                    appearanceSamplesRef.current.length >=
+                      IDENTITY_ENROLLMENT_FRAMES_REQUIRED ||
+                    (pastGrace && appearanceSamplesRef.current.length >= 3)
+                  ) {
                     baselineAppearanceLockedRef.current = true;
                   }
                 }
@@ -3024,21 +3125,32 @@ export function useProctoring(options: UseProctoringOptions) {
                   liveGeom.length > 0 &&
                   liveApp.length > 0
                 ) {
-                  const geomSim = compareGeometryDescriptors(
+                  const geometryScore = compareGeometryDescriptors(
                     liveGeom,
                     baselineGeometryRef.current
                   );
-                  const appSim = compareAppearanceSignatures(
+                  const appearanceScore = compareAppearanceSignatures(
                     liveApp,
                     baselineAppearanceRef.current
                   );
-                  const combinedBiometricSim = geomSim * 0.6 + appSim * 0.4;
-                  latestIdentityScore = Number(combinedBiometricSim.toFixed(3));
+                  const combinedIdentityScore =
+                    0.5 * geometryScore + 0.5 * appearanceScore;
+                  latestIdentityScore = Number(
+                    combinedIdentityScore.toFixed(3)
+                  );
 
-                  if (combinedBiometricSim < 0.66) {
+                  if (combinedIdentityScore < 0.68) {
                     forceImmediateIdentityCheckRef.current = true;
                     triggerBackgroundFaceDescriptorSync(video, nowMs);
                   }
+
+                  // Hard single-signal divergence check for unmistakable anatomical or inner-face swap
+                  const hardGeometryDivergence =
+                    geometryScore <
+                    Math.min(0.54, baselineGeomSelfSimRef.current - 0.3);
+                  const hardAppearanceDivergence =
+                    appearanceScore <
+                    Math.min(0.52, baselineAppSelfSimRef.current - 0.32);
 
                   const faceApiMatch = latestFaceApiMatchRef.current;
                   const faceApiFresh =
@@ -3055,22 +3167,27 @@ export function useProctoring(options: UseProctoringOptions) {
                       faceApiMatch.cosineSimilarity <
                         IDENTITY_COSINE_MIN_THRESHOLD);
 
-                  // A very recent (<650ms) strong face-api match can protect against lighting glitches,
-                  // but a stale match from Person A can NEVER veto an immediate swap to Person B!
+                  // Very recent (<650ms) strong 128-D match protects against minor room-lighting flicker
+                  // only when neither hard single-signal divergence has triggered
                   const faceApiConfirmedSameNow =
                     faceApiVeryRecent &&
                     faceApiMatch.matched &&
-                    faceApiMatch.distance <= 0.46;
+                    faceApiMatch.distance <= 0.44 &&
+                    !hardGeometryDivergence &&
+                    !hardAppearanceDivergence;
 
                   const isFastBiometricMismatch =
-                    combinedBiometricSim < IDENTITY_GEOMETRY_MIN_SIMILARITY &&
+                    (combinedIdentityScore <
+                      IDENTITY_COMBINED_MISMATCH_THRESHOLD ||
+                      hardGeometryDivergence ||
+                      hardAppearanceDivergence) &&
                     !faceApiConfirmedSameNow;
 
                   const isClearFrontalMismatch =
                     isFastBiometricMismatch ||
                     (faceApiFresh &&
                       isFaceApiMismatch &&
-                      combinedBiometricSim < 0.72);
+                      combinedIdentityScore < 0.72);
 
                   const approxMatchPct =
                     faceApiVeryRecent && faceApiMatch
@@ -3078,7 +3195,7 @@ export function useProctoring(options: UseProctoringOptions) {
                       : Math.round(
                           Math.max(
                             0,
-                            Math.min(100, combinedBiometricSim * 100)
+                            Math.min(100, combinedIdentityScore * 100)
                           )
                         );
                   publishIdentityMatchPercent(approxMatchPct);
@@ -3087,7 +3204,8 @@ export function useProctoring(options: UseProctoringOptions) {
                     identityMismatchActiveThisTick = true;
                     identityMismatchConsecutiveTicksRef.current += 1;
 
-                    // IMMEDIATELY cancel any Head Pose timer so Head Movement CANNOT hijack Unauthorized Person
+                    // IMMEDIATELY reset Head Movement streak so Head Pose NEVER hijacks Unauthorized Person
+                    headPoseConsecutiveTicksRef.current = 0;
                     violationStartTimeRef.current = null;
                     activeFaceViolationModeRef.current = null;
                     consecutiveOkFramesRef.current = 0;
@@ -3102,17 +3220,19 @@ export function useProctoring(options: UseProctoringOptions) {
                       setPreWarningCategory("face_mismatch", null);
                       setIdentityGuardStatus("mismatch");
                       console.debug(
-                        "[FaceGuard] Unauthorized person confirmed (<1s) — firing face_mismatch:",
+                        "[FaceEngine] Unauthorized person confirmed (<0.5s, 3 ticks) — firing face_mismatch:",
                         {
                           approxMatchPct,
-                          combinedBiometricSim: latestIdentityScore,
-                          yaw: telemetry.yawDeg,
-                          pitch: telemetry.pitchDeg,
+                          combinedIdentityScore: latestIdentityScore,
+                          geometryScore: Number(geometryScore.toFixed(3)),
+                          appearanceScore: Number(appearanceScore.toFixed(3)),
+                          yawDelta: telemetry.yawDeg,
+                          pitchDelta: telemetry.pitchDeg,
                         }
                       );
                       void recordIdentityViolationStrike(
                         "identity_mismatch",
-                        `Unauthorized person detected (${approxMatchPct}% match)`
+                        "Unauthorized Person Detected — Face does not match registered student"
                       );
                     }
                   } else {
@@ -3124,64 +3244,69 @@ export function useProctoring(options: UseProctoringOptions) {
                   }
                 }
               } else {
-                // Non-frontal face (tilted up/down or turned left/right beyond frontal envelope) or no face:
-                // Immediately reset mismatch streak so the real student moving their head NEVER triggers unauthorized_person!
+                // Non-frontal face (turning or tilting head) or missing face:
+                // Immediately reset mismatch streak to 0 so the real student moving their head NEVER triggers unauthorized_person!
                 if (identityMismatchConsecutiveTicksRef.current > 0) {
                   identityMismatchConsecutiveTicksRef.current = 0;
                 }
                 setPreWarningCategory("face_mismatch", null);
               }
 
-              // Step C: Run Head Pose Check ONLY if Identity did NOT mismatch this tick
+              // ----------------------------------------------------------------------
+              // CHECK 3: Intelligent 3D Head Movement Guard (< 0.5s = 3 consecutive ticks)
+              //          + Missing Face Timer (2.0s warning -> 4.5s strike)
+              // ----------------------------------------------------------------------
               if (
                 !identityMismatchActiveThisTick &&
                 !inContinueCooldown &&
                 pastGrace
               ) {
-                if (
-                  telemetry.status === "no_face" ||
-                  telemetry.status === "head_turn"
-                ) {
+                if (telemetry.status === "head_turn") {
+                  // Sub-0.5s 3-Tick Confirmation for 3D Head Movement (Left/Right/Up/Down)
                   consecutiveOkFramesRef.current = 0;
-                  const currentMode = telemetry.status;
+                  violationStartTimeRef.current = null;
+                  activeFaceViolationModeRef.current = null;
+                  setPreWarningCategory("no_face", null);
+
+                  headPoseConsecutiveTicksRef.current += 1;
+                  if (
+                    headPoseConsecutiveTicksRef.current >=
+                    HEAD_POSE_CONSECUTIVE_TICKS
+                  ) {
+                    headPoseConsecutiveTicksRef.current = 0;
+                    setPreWarningCategory("gaze_away", null);
+                    void recordFaceViolationStrike(telemetry);
+                  }
+                } else if (telemetry.status === "no_face") {
+                  // Missing Face keeps 2.0s warning -> 4.5s strike grace
+                  headPoseConsecutiveTicksRef.current = 0;
+                  consecutiveOkFramesRef.current = 0;
+                  setPreWarningCategory("gaze_away", null);
+
                   if (
                     violationStartTimeRef.current === null ||
-                    activeFaceViolationModeRef.current !== currentMode
+                    activeFaceViolationModeRef.current !== "no_face"
                   ) {
                     violationStartTimeRef.current = nowMs;
-                    activeFaceViolationModeRef.current = currentMode;
+                    activeFaceViolationModeRef.current = "no_face";
                     setPreWarningCategory("no_face", null);
-                    setPreWarningCategory("gaze_away", null);
                   }
 
                   const elapsedMs = nowMs - violationStartTimeRef.current;
-                  if (currentMode === "no_face") {
-                    if (elapsedMs >= NO_FACE_CONTINUOUS_MS) {
-                      violationStartTimeRef.current = null;
-                      activeFaceViolationModeRef.current = null;
-                      setPreWarningCategory("no_face", null);
-                      void recordFaceViolationStrike(telemetry);
-                    } else if (elapsedMs >= NO_FACE_WARNING_MS) {
-                      setPreWarningCategory(
-                        "no_face",
-                        "Face not visible — please stay in frame and center your face in the camera"
-                      );
-                    }
-                  } else {
-                    // 0.0s - 1.0s: subtle amber warning at 0.5s; >= 1.15s (2nd second): fire head_pose strike
-                    if (elapsedMs >= GAZE_AWAY_CONTINUOUS_MS) {
-                      violationStartTimeRef.current = null;
-                      activeFaceViolationModeRef.current = null;
-                      setPreWarningCategory("gaze_away", null);
-                      void recordFaceViolationStrike(telemetry);
-                    } else if (elapsedMs >= GAZE_AWAY_WARNING_MS) {
-                      setPreWarningCategory(
-                        "gaze_away",
-                        "Keep your face straight toward the screen"
-                      );
-                    }
+                  if (elapsedMs >= NO_FACE_CONTINUOUS_MS) {
+                    violationStartTimeRef.current = null;
+                    activeFaceViolationModeRef.current = null;
+                    setPreWarningCategory("no_face", null);
+                    void recordFaceViolationStrike(telemetry);
+                  } else if (elapsedMs >= NO_FACE_WARNING_MS) {
+                    setPreWarningCategory(
+                      "no_face",
+                      "Face not visible — please stay in frame and center your face in the camera"
+                    );
                   }
                 } else {
+                  // Normal straight posture: immediately reset streak to 0 so normal reading never accumulates
+                  headPoseConsecutiveTicksRef.current = 0;
                   consecutiveOkFramesRef.current += 1;
                   if (
                     consecutiveOkFramesRef.current >=
@@ -3194,37 +3319,28 @@ export function useProctoring(options: UseProctoringOptions) {
                   }
                 }
               } else if (inContinueCooldown || !pastGrace) {
+                headPoseConsecutiveTicksRef.current = 0;
                 violationStartTimeRef.current = null;
                 activeFaceViolationModeRef.current = null;
                 consecutiveOkFramesRef.current = 0;
                 setPreWarningCategory("no_face", null);
                 setPreWarningCategory("gaze_away", null);
               }
-
-              const headPoseElapsedMs =
-                violationStartTimeRef.current !== null
-                  ? Math.max(0, nowMs - violationStartTimeRef.current)
-                  : 0;
-              if (
-                identityMismatchConsecutiveTicksRef.current > 0 ||
-                headPoseElapsedMs > 0 ||
-                !isFrontalForIdentity
-              ) {
-                logThrottledDebug("[FaceGuard]", 800, {
-                  yaw: telemetry.yawDeg ?? null,
-                  pitch: telemetry.pitchDeg ?? null,
-                  roll: telemetry.rollDeg ?? null,
-                  used3DMatrix: telemetry.used3DMatrix ?? false,
-                  isFrontalForIdentity,
-                  identityScore: latestIdentityScore,
-                  mismatchStreak: identityMismatchConsecutiveTicksRef.current,
-                  headPoseElapsedMs,
-                  dir: telemetry.headPoseDirection ?? null,
-                });
-              }
             }
+
+            // Throttled [FaceEngine] diagnostic log for DevTools verification
+            logThrottledDebug("[FaceEngine]", 900, {
+              yawDelta: telemetry.yawDeg ?? 0,
+              pitchDelta: telemetry.pitchDeg ?? 0,
+              cheekAsymmetry: telemetry.cheekAsymmetry ?? 0,
+              isFrontal: isFrontalForIdentity,
+              identityScore: latestIdentityScore,
+              validFaces: telemetry.faceCount,
+              device: isMobileDevice ? "mobile" : "desktop",
+              tickMs: tickInferenceMs,
+            });
           } catch (err) {
-            console.warn("[FaceGuard] FaceLandmarker frame error:", err);
+            console.warn("[FaceEngine] FaceLandmarker frame error:", err);
           } finally {
             faceAnalysisInFlightRef.current = false;
           }
@@ -3248,7 +3364,7 @@ export function useProctoring(options: UseProctoringOptions) {
         }
       } finally {
         isTickRunningRef.current = false;
-        scheduleNextTick(FACE_DETECTION_INTERVAL_MS);
+        scheduleNextTick(adaptiveFaceIntervalMs);
       }
     };
 
@@ -3276,10 +3392,15 @@ export function useProctoring(options: UseProctoringOptions) {
     };
     stopLocationWatchersRef.current = stopWatchers;
 
-    scheduleNextTick(120);
+    scheduleNextTick(adaptiveFaceIntervalMs);
 
     return () => {
       cancelled = true;
+      if (typeof window !== "undefined" && typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", resumeVideoIfPaused);
+        window.removeEventListener("orientationchange", resumeVideoIfPaused);
+        window.removeEventListener("resize", resumeVideoIfPaused);
+      }
       stopWatchers();
       stopLocationWatchersRef.current = null;
       isTickRunningRef.current = false;
@@ -3749,6 +3870,7 @@ export function useProctoring(options: UseProctoringOptions) {
     violationStartTimeRef.current = null;
     activeFaceViolationModeRef.current = null;
     consecutiveOkFramesRef.current = 0;
+    headPoseConsecutiveTicksRef.current = 0;
     deviceTrackerRef.current = createDeviceConsecutiveTracker();
     bgTier2StreakRef.current = 0;
     bgTier3StreakRef.current = 0;
