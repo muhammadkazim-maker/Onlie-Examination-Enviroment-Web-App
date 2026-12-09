@@ -1,25 +1,34 @@
 export const LOCATION_GRID_WIDTH = 64;
 export const LOCATION_GRID_HEIGHT = 48;
-export const LOCATION_BASELINE_SAMPLE_INTERVAL_MS = 250;
-export const LOCATION_BASELINE_STABLE_FRAMES_REQUIRED = 4; // ~1.0s at 250ms cadence
-export const LOCATION_BASELINE_MAX_WAIT_MS = 5000;
-export const LOCATION_BG_CHECK_INTERVAL_MS = 250; // Fast 250ms 64x48 background check (< 1ms CPU)
-export const LOCATION_STAGGER_OFFSET_MS = 0;
+export const LOCATION_BLOCK_COLS = 8; // 8x6 grid = 48 blocks of 8x8 pixels
+export const LOCATION_BLOCK_ROWS = 6;
+export const LOCATION_BLOCK_SIZE = 8;
 
-// Calibrated stationary-safe multi-signal thresholds (lighting/auto-exposure invariant)
-export const LOCATION_LUMA_DIFF_THRESHOLD = 0.34; // 1 - ZNCC_luma >= 0.34
-export const LOCATION_SOBEL_DIFF_THRESHOLD = 0.42; // 1 - ZNCC_sobel >= 0.42
-export const LOCATION_EDGE_DENSITY_DELTA_THRESHOLD = 5.5; // Textured <-> plain wall edge density shift
-export const LOCATION_CHROMA_L1_THRESHOLD = 0.055; // |r_now - r_base| + |g_now - g_base| >= 0.055
+export const LOCATION_BG_CHECK_INTERVAL_MS = 250; // Fast 250ms cadence (< 1ms CPU)
+export const LOCATION_BASELINE_STABLE_FRAMES_REQUIRED = 6; // ~1.5s auto-exposure settle
+export const LOCATION_NOISE_FLOOR_FRAMES_REQUIRED = 4; // ~1.0s stationary sensor noise calibration
+export const LOCATION_BASELINE_MAX_WAIT_MS = 6_000;
+export const LOCATION_FACE_MASK_FALLBACK_MS = 3_000; // Keep last known face box for 3s during brief face loss
 
-export const LOCATION_ZONES_FAILED_REQUIRED = 2; // >= 2 of 3 outer zones (Top 20%, Left 20%, Right 20%)
-export const LOCATION_BG_WARNING_CONSECUTIVE_REQUIRED = 2; // 2 consecutive 250ms ticks (500ms, < 1s) -> show amber countdown
-export const LOCATION_BG_CLEAN_RESET_CONSECUTIVE_REQUIRED = 2; // 2 consecutive clean ticks -> clear reminder
-export const LOCATION_REMINDER_DURATION_MS = 3_000; // Official violation at exactly 3.0s elapsed
+// Exact 3-Tier Background Change Percentage Thresholds
+export const LOCATION_TIER2_MIN_PERCENT = 25; // 25%–60% -> Reminder ONLY (0 violations)
+export const LOCATION_TIER3_MIN_PERCENT = 60; // > 60% -> Official Violation after 3.0s
+export const LOCATION_TIER2_CONSECUTIVE_REQUIRED = 2; // 500ms before showing slight-movement reminder
+export const LOCATION_TIER3_CONSECUTIVE_REQUIRED = 2; // 500ms (< 1s) before showing >60% countdown
+export const LOCATION_REMINDER_DURATION_MS = 3_000; // Official violation at 3.0s continuous >60% change
 export const LOCATION_STRIKE_COOLDOWN_MS = 12_000; // 12-second cooldown
-export const LOCATION_FACE_MASK_FALLBACK_MS = 2_500; // Keep last known face center mask for 2.5s during brief face loss
+export const LOCATION_MEDIAN_WINDOW_SIZE = 3; // 3-tick (750ms) rolling median kills 1-frame glitches
 
-export type BackgroundZoneId = "top" | "left" | "right";
+// Calibrated stationary-safe minimum block thresholds (scaled against 2.5x measured noise floor)
+const BASE_BLOCK_LUMA_THRESHOLD = 19.0; // Gain-normalized luma meanAbsDiff (0..255 scale)
+const BASE_BLOCK_CHROMA_THRESHOLD = 0.055; // Gain-normalized chromaticity L1 shift
+const BASE_BLOCK_SOBEL_THRESHOLD = 8.0; // Gain-normalized Sobel edge meanAbsDiff
+const BASE_BLOCK_SOBEL_ZNCC_DIFF_THRESHOLD = 0.48; // 1 - ZNCC_sobel for textured blocks
+const NOISE_FLOOR_MULTIPLIER = 2.5;
+const MIN_GAIN_CLAMP = 0.65;
+const MAX_GAIN_CLAMP = 1.55;
+
+export type BackgroundChangeTier = "normal" | "slight" | "major";
 
 export interface FaceBoundingBox {
   minX: number;
@@ -31,54 +40,71 @@ export interface FaceBoundingBox {
 export interface LocationFrameData {
   width: number;
   height: number;
+  r: Float32Array;
+  g: Float32Array;
+  b: Float32Array;
   gray: Float32Array;
   sobel: Float32Array;
-  chromaR: Float32Array;
-  chromaG: Float32Array;
-  validChroma: Uint8Array;
 }
 
-export interface ZoneVerificationDetail {
-  zone: BackgroundZoneId;
-  pixelCount: number;
-  lumaDiff: number;
-  sobelDiff: number;
-  edgeDensityDelta: number;
-  meanEdgeBaseline: number;
-  meanEdgeLive: number;
-  edgeScore: number;
-  chromaDiff: number;
-  lumaFailed: boolean;
-  sobelFailed: boolean;
-  chromaFailed: boolean;
-  failed: boolean;
+export interface BackgroundNoiseFloor {
+  luma: number;
+  chroma: number;
+  sobel: number;
+  sampleCount: number;
 }
 
-export interface ThreeZoneBackgroundEvaluation {
+export interface LocationBaselineModel {
+  frame: LocationFrameData;
+  noiseFloor: BackgroundNoiseFloor;
+  locked: boolean;
+}
+
+export interface BlockGridBackgroundEvaluation {
   skipped: boolean;
   skipReason?: string;
-  visibleZoneCount: number;
-  failedZoneCount: number;
-  failedZones: BackgroundZoneId[];
-  isMismatch: boolean;
-  zones: Record<BackgroundZoneId, ZoneVerificationDetail>;
-  zoneScores: Record<
-    BackgroundZoneId,
-    {
-      lumaDiff: number;
-      sobelDiff: number;
-      edgeDelta: number;
-      chromaDiff: number;
-      failed: boolean;
-    }
-  >;
+  rawChangePercent: number;
+  changedBlocks: number;
+  totalActiveBlocks: number;
+  gainL: number;
+  gainR: number;
+  gainG: number;
+  gainB: number;
+  tier: BackgroundChangeTier;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
+  if (value < min) return min;
+  if (value > max) return max;
+  return value;
 }
 
 function clamp01(value: number): number {
-  if (!Number.isFinite(value)) return 0;
-  if (value < 0) return 0;
-  if (value > 1) return 1;
-  return value;
+  return clamp(value, 0, 1);
+}
+
+/**
+ * Computes the median of a numeric array (non-mutating for small windows, fast sort).
+ */
+export function computeMedian(values: number[]): number {
+  if (!values || values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) {
+    return sorted[mid] ?? 0;
+  }
+  return ((sorted[mid - 1] ?? 0) + (sorted[mid] ?? 0)) / 2;
+}
+
+function computePercentile(values: number[], percentile: number): number {
+  if (!values || values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const idx = Math.min(
+    sorted.length - 1,
+    Math.max(0, Math.floor((sorted.length - 1) * percentile))
+  );
+  return sorted[idx] ?? 0;
 }
 
 /**
@@ -117,12 +143,16 @@ export function computeFaceBoxFromLandmarks(
 }
 
 /**
- * Masks ONLY the student's central body/head column (`centerX ± 23%`, 46% width total),
- * keeping the outer perimeter strips (`Top 20%`, `Left 20%`, `Right 20%`) reliably open.
- * When `faceBox` is null (e.g. student briefly loses face tracking while carrying/rotating laptop),
- * cleanly falls back to the default center column (`x: 27%–73%`).
+ * Generous Dynamic Foreground Exclusion Mask (Head + Hair + Wide Shoulders + Torso):
+ * - Head & Hair Ellipse around face center:
+ *     rx = max(faceW * 1.15, 0.18), ry = max(faceH * 1.25, 0.24)
+ * - Wide Shoulders & Torso Region below chin:
+ *     y >= faceCy + faceH * 0.35
+ *     x in [faceCx - max(faceW * 2.1, 0.34), faceCx + max(faceW * 2.1, 0.34)]
+ *
+ * All pixels outside this silhouette are pure background (ceiling, walls, outer sides).
  */
-export function isPixelInStudentMask(
+export function isPixelInForegroundPersonMask(
   x: number,
   y: number,
   width: number = LOCATION_GRID_WIDTH,
@@ -132,52 +162,37 @@ export function isPixelInStudentMask(
   const nx = (x + 0.5) / width;
   const ny = (y + 0.5) / height;
 
-  const rawCenterX = faceBox ? (faceBox.minX + faceBox.maxX) / 2 : 0.5;
-  // Keep center column clamped so at least one side strip always stays exposed
-  const centerX = Math.max(0.26, Math.min(0.74, rawCenterX));
-  const maskMinX = Math.max(0.0, centerX - 0.23);
-  const maskMaxX = Math.min(1.0, centerX + 0.23);
-  // Protect Top 20% ceiling/upper wall unless the student's head is very high
-  const maskMinY = faceBox ? Math.max(0.16, faceBox.minY - 0.05) : 0.20;
+  const faceCx = faceBox ? (faceBox.minX + faceBox.maxX) / 2 : 0.5;
+  const faceCy = faceBox ? (faceBox.minY + faceBox.maxY) / 2 : 0.42;
+  const faceW = faceBox ? Math.max(0.08, faceBox.maxX - faceBox.minX) : 0.18;
+  const faceH = faceBox ? Math.max(0.12, faceBox.maxY - faceBox.minY) : 0.28;
 
-  return nx >= maskMinX && nx <= maskMaxX && ny >= maskMinY && ny <= 1.0;
-}
-
-/**
- * Assigns unmasked outer perimeter pixels into 3 independent outer zones:
- * 1. Top 20%: ny <= 0.20
- * 2. Left 20%: nx <= 0.20 (ny > 0.20)
- * 3. Right 20%: nx >= 0.80 (ny > 0.20)
- */
-export function getBackgroundPerimeterZone(
-  x: number,
-  y: number,
-  width: number = LOCATION_GRID_WIDTH,
-  height: number = LOCATION_GRID_HEIGHT,
-  faceBox: FaceBoundingBox | null = null
-): BackgroundZoneId | null {
-  if (isPixelInStudentMask(x, y, width, height, faceBox)) {
-    return null;
+  // 1. Expanded Head & Hair Ellipse
+  const rx = Math.max(faceW * 1.15, 0.18);
+  const ry = Math.max(faceH * 1.25, 0.24);
+  const edx = (nx - faceCx) / rx;
+  const edy = (ny - faceCy) / ry;
+  if (edx * edx + edy * edy <= 1.0) {
+    return true;
   }
 
-  const nx = (x + 0.5) / width;
-  const ny = (y + 0.5) / height;
+  // 2. Wide Shoulders & Torso Region below the chin
+  const shoulderTopY = faceCy + faceH * 0.35;
+  const shoulderHalfW = Math.max(faceW * 2.1, 0.34);
+  if (
+    ny >= shoulderTopY &&
+    nx >= faceCx - shoulderHalfW &&
+    nx <= faceCx + shoulderHalfW
+  ) {
+    return true;
+  }
 
-  if (ny <= 0.20) {
-    return "top";
-  }
-  if (nx <= 0.20) {
-    return "left";
-  }
-  if (nx >= 0.80) {
-    return "right";
-  }
-  return null;
+  return false;
 }
 
 /**
  * Lightweight 3x3 box blur on a 64x48 float buffer to suppress webcam sensor
- * grain, JPEG compression artifacts, and minor desk vibration.
+ * grain and JPEG compression noise.
  */
 export function applyBoxBlur3x3(
   input: ArrayLike<number>,
@@ -246,7 +261,7 @@ export function computeSobelMagnitudeMap(
 }
 
 /**
- * Captures a 64x48 exposure-invariant feature frame using a single reused
+ * Captures a lightweight 64x48 RGB + Luma + Sobel frame using a single reused
  * offscreen canvas (`{ willReadFrequently: true }`) in < 1ms CPU.
  */
 export function captureLocationFrame(
@@ -276,43 +291,36 @@ export function captureLocationFrame(
     const imgData = ctx.getImageData(0, 0, width, height).data;
     const total = width * height;
 
+    const rawR = new Float32Array(total);
+    const rawG = new Float32Array(total);
+    const rawB = new Float32Array(total);
     const rawGray = new Float32Array(total);
-    const rawChromaR = new Float32Array(total);
-    const rawChromaG = new Float32Array(total);
-    const validChroma = new Uint8Array(total);
 
     for (let i = 0; i < total; i += 1) {
       const p = i * 4;
       const r = imgData[p];
       const g = imgData[p + 1];
       const b = imgData[p + 2];
+      rawR[i] = r;
+      rawG[i] = g;
+      rawB[i] = b;
       rawGray[i] = 0.299 * r + 0.587 * g + 0.114 * b;
-
-      const rgbSum = r + g + b;
-      if (rgbSum >= 30) {
-        rawChromaR[i] = r / rgbSum;
-        rawChromaG[i] = g / rgbSum;
-        validChroma[i] = 1;
-      } else {
-        rawChromaR[i] = 1 / 3;
-        rawChromaG[i] = 1 / 3;
-        validChroma[i] = 0;
-      }
     }
 
+    const r = applyBoxBlur3x3(rawR, width, height);
+    const g = applyBoxBlur3x3(rawG, width, height);
+    const b = applyBoxBlur3x3(rawB, width, height);
     const gray = applyBoxBlur3x3(rawGray, width, height);
-    const chromaR = applyBoxBlur3x3(rawChromaR, width, height);
-    const chromaG = applyBoxBlur3x3(rawChromaG, width, height);
     const sobel = computeSobelMagnitudeMap(gray, width, height);
 
     return {
       width,
       height,
+      r,
+      g,
+      b,
       gray,
       sobel,
-      chromaR,
-      chromaG,
-      validChroma,
     };
   } catch {
     return null;
@@ -321,7 +329,7 @@ export function captureLocationFrame(
 
 /**
  * Checks whether two consecutive 250ms calibration frames have settled across
- * the outer perimeter zones.
+ * unmasked background pixels (waiting out initial webcam auto-exposure ramp).
  */
 export function areLocationFramesStable(
   prev: LocationFrameData,
@@ -333,40 +341,29 @@ export function areLocationFramesStable(
 
   let grayDiffSum = 0;
   let edgeDiffSum = 0;
-  let chromaDiffSum = 0;
   let pixelCount = 0;
-  let chromaCount = 0;
 
-  for (let y = 0; y < height; y += 1) {
-    for (let x = 0; x < width; x += 1) {
-      const zone = getBackgroundPerimeterZone(x, y, width, height, faceBox);
-      if (!zone) continue;
-
+  for (let y = 1; y < height - 1; y += 1) {
+    for (let x = 1; x < width - 1; x += 1) {
+      if (isPixelInForegroundPersonMask(x, y, width, height, faceBox)) {
+        continue;
+      }
       const idx = y * width + x;
       grayDiffSum += Math.abs(prev.gray[idx] - next.gray[idx]);
       edgeDiffSum += Math.abs(prev.sobel[idx] - next.sobel[idx]);
       pixelCount += 1;
-
-      if (prev.validChroma[idx] && next.validChroma[idx]) {
-        chromaDiffSum +=
-          Math.abs(prev.chromaR[idx] - next.chromaR[idx]) +
-          Math.abs(prev.chromaG[idx] - next.chromaG[idx]);
-        chromaCount += 1;
-      }
     }
   }
 
-  if (pixelCount < 16) return true;
+  if (pixelCount < 24) return true;
 
   const meanGrayDrift = grayDiffSum / pixelCount;
   const meanEdgeDrift = edgeDiffSum / pixelCount;
-  const meanChromaDrift = chromaCount > 0 ? chromaDiffSum / chromaCount : 0;
-
-  return meanGrayDrift < 5.5 && meanEdgeDrift < 4.0 && meanChromaDrift < 0.025;
+  return meanGrayDrift < 5.0 && meanEdgeDrift < 3.5;
 }
 
 /**
- * Averages multiple stable calibration frames into a clean baseline.
+ * Averages multiple stable calibration frames into a clean baseline frame.
  */
 export function averageLocationFrames(
   frames: LocationFrameData[]
@@ -379,296 +376,402 @@ export function averageLocationFrames(
   );
   if (validFrames.length === 0) return null;
 
+  const avgR = new Float32Array(total);
+  const avgG = new Float32Array(total);
+  const avgB = new Float32Array(total);
   const avgGray = new Float32Array(total);
-  const avgChromaR = new Float32Array(total);
-  const avgChromaG = new Float32Array(total);
-  const validVotes = new Uint16Array(total);
   const count = validFrames.length;
 
   for (let f = 0; f < count; f += 1) {
     const frame = validFrames[f];
     for (let i = 0; i < total; i += 1) {
+      avgR[i] += frame.r[i];
+      avgG[i] += frame.g[i];
+      avgB[i] += frame.b[i];
       avgGray[i] += frame.gray[i];
-      avgChromaR[i] += frame.chromaR[i];
-      avgChromaG[i] += frame.chromaG[i];
-      if (frame.validChroma[i]) {
-        validVotes[i] += 1;
-      }
     }
   }
 
-  const validChroma = new Uint8Array(total);
-  const minVotes = Math.ceil(count / 2);
   for (let i = 0; i < total; i += 1) {
+    avgR[i] /= count;
+    avgG[i] /= count;
+    avgB[i] /= count;
     avgGray[i] /= count;
-    avgChromaR[i] /= count;
-    avgChromaG[i] /= count;
-    validChroma[i] = validVotes[i] >= minVotes ? 1 : 0;
   }
 
+  const r = applyBoxBlur3x3(avgR, width, height);
+  const g = applyBoxBlur3x3(avgG, width, height);
+  const b = applyBoxBlur3x3(avgB, width, height);
   const gray = applyBoxBlur3x3(avgGray, width, height);
-  const chromaR = applyBoxBlur3x3(avgChromaR, width, height);
-  const chromaG = applyBoxBlur3x3(avgChromaG, width, height);
   const sobel = computeSobelMagnitudeMap(gray, width, height);
 
   return {
     width,
     height,
+    r,
+    g,
+    b,
     gray,
     sobel,
-    chromaR,
-    chromaG,
-    validChroma,
-  };
-}
-
-function makeEmptyZoneDetail(zone: BackgroundZoneId): ZoneVerificationDetail {
-  return {
-    zone,
-    pixelCount: 0,
-    lumaDiff: 0,
-    sobelDiff: 0,
-    edgeDensityDelta: 0,
-    meanEdgeBaseline: 0,
-    meanEdgeLive: 0,
-    edgeScore: 1,
-    chromaDiff: 0,
-    lumaFailed: false,
-    sobelFailed: false,
-    chromaFailed: false,
-    failed: false,
   };
 }
 
 /**
- * Evaluates 3 outer perimeter zones (Top 20%, Left 20%, Right 20%) using 3 lighting-invariant signals:
- * 1. Zero-Mean Luma Correlation (1 - ZNCC_luma) + contrast-collapse detection
- * 2. Sobel Edge Structure (1 - ZNCC_sobel) + edge density delta (|meanEdgeLive - meanEdgeBase|)
- * 3. Normalized Chromaticity Shift (mean(|r_now - r_base| + |g_now - g_base|))
- *
- * - Masks ONLY the student's center column (`centerX ± 23%`) and falls back to `x: 27%–73%`
- *   when face tracking is temporarily absent (NEVER skips/resets during laptop movement).
- * - Marks a zone CHANGED if ANY normalized signal crosses its calibrated threshold.
- * - Requires >= 2 of 3 outer zones to be CHANGED simultaneously.
+ * Computes global lighting & auto-exposure normalization gains across unmasked
+ * background pixels (median ratios clamped to [0.65, 1.55]).
  */
-export function evaluateThreeZoneBackground(
+function computeGlobalBackgroundGains(
+  baseline: LocationFrameData,
+  live: LocationFrameData,
+  mask: Uint8Array
+): { gainL: number; gainR: number; gainG: number; gainB: number } {
+  const total = baseline.width * baseline.height;
+  const ratiosL: number[] = [];
+  const ratiosR: number[] = [];
+  const ratiosG: number[] = [];
+  const ratiosB: number[] = [];
+
+  // Sample every 2nd pixel across unmasked background for fast median (< 0.2ms)
+  for (let i = 0; i < total; i += 2) {
+    if (mask[i]) continue;
+    const baseL = baseline.gray[i];
+    if (baseL >= 14 && live.gray[i] >= 8) {
+      ratiosL.push(live.gray[i] / baseL);
+    }
+    if (baseline.r[i] >= 14 && live.r[i] >= 8) {
+      ratiosR.push(live.r[i] / baseline.r[i]);
+    }
+    if (baseline.g[i] >= 14 && live.g[i] >= 8) {
+      ratiosG.push(live.g[i] / baseline.g[i]);
+    }
+    if (baseline.b[i] >= 14 && live.b[i] >= 8) {
+      ratiosB.push(live.b[i] / baseline.b[i]);
+    }
+  }
+
+  const gainL =
+    ratiosL.length >= 16
+      ? clamp(computeMedian(ratiosL), MIN_GAIN_CLAMP, MAX_GAIN_CLAMP)
+      : 1;
+  const gainR =
+    ratiosR.length >= 16
+      ? clamp(computeMedian(ratiosR), MIN_GAIN_CLAMP, MAX_GAIN_CLAMP)
+      : gainL;
+  const gainG =
+    ratiosG.length >= 16
+      ? clamp(computeMedian(ratiosG), MIN_GAIN_CLAMP, MAX_GAIN_CLAMP)
+      : gainL;
+  const gainB =
+    ratiosB.length >= 16
+      ? clamp(computeMedian(ratiosB), MIN_GAIN_CLAMP, MAX_GAIN_CLAMP)
+      : gainL;
+
+  return { gainL, gainR, gainG, gainB };
+}
+
+interface ActiveBlockMetrics {
+  lumaDiff: number;
+  chromaDiff: number;
+  sobelDiff: number;
+  sobelZnccDiff: number;
+  isTextured: boolean;
+}
+
+function computeActiveBlockMetrics(
   baseline: LocationFrameData,
   live: LocationFrameData,
   faceBox: FaceBoundingBox | null
-): ThreeZoneBackgroundEvaluation {
-  const zoneIds: BackgroundZoneId[] = ["top", "left", "right"];
-  const emptyZones: Record<BackgroundZoneId, ZoneVerificationDetail> = {
-    top: makeEmptyZoneDetail("top"),
-    left: makeEmptyZoneDetail("left"),
-    right: makeEmptyZoneDetail("right"),
-  };
-  const emptyZoneScores: ThreeZoneBackgroundEvaluation["zoneScores"] = {
-    top: { lumaDiff: 0, sobelDiff: 0, edgeDelta: 0, chromaDiff: 0, failed: false },
-    left: { lumaDiff: 0, sobelDiff: 0, edgeDelta: 0, chromaDiff: 0, failed: false },
-    right: { lumaDiff: 0, sobelDiff: 0, edgeDelta: 0, chromaDiff: 0, failed: false },
+): {
+  blocks: ActiveBlockMetrics[];
+  gainL: number;
+  gainR: number;
+  gainG: number;
+  gainB: number;
+} {
+  const { width, height } = baseline;
+  const total = width * height;
+  const mask = new Uint8Array(total);
+
+  for (let y = 0; y < height; y += 1) {
+    const row = y * width;
+    for (let x = 0; x < width; x += 1) {
+      if (isPixelInForegroundPersonMask(x, y, width, height, faceBox)) {
+        mask[row + x] = 1;
+      }
+    }
+  }
+
+  const gains = computeGlobalBackgroundGains(baseline, live, mask);
+  const { gainL, gainR, gainG, gainB } = gains;
+
+  const evaluateWithMinUnmaskedRatio = (
+    minRatio: number
+  ): ActiveBlockMetrics[] => {
+    const results: ActiveBlockMetrics[] = [];
+    const blockPixels = LOCATION_BLOCK_SIZE * LOCATION_BLOCK_SIZE;
+    const minUnmaskedPixels = Math.ceil(blockPixels * minRatio);
+
+    for (let br = 0; br < LOCATION_BLOCK_ROWS; br += 1) {
+      const y0 = br * LOCATION_BLOCK_SIZE;
+      const y1 = Math.min(height, y0 + LOCATION_BLOCK_SIZE);
+      for (let bc = 0; bc < LOCATION_BLOCK_COLS; bc += 1) {
+        const x0 = bc * LOCATION_BLOCK_SIZE;
+        const x1 = Math.min(width, x0 + LOCATION_BLOCK_SIZE);
+
+        let unmaskedCount = 0;
+        let lumaDiffSum = 0;
+        let chromaDiffSum = 0;
+        let chromaCount = 0;
+        let sobelDiffSum = 0;
+        let sumEdgeA = 0;
+        let sumEdgeB = 0;
+
+        for (let y = y0; y < y1; y += 1) {
+          const row = y * width;
+          for (let x = x0; x < x1; x += 1) {
+            const idx = row + x;
+            if (mask[idx]) continue;
+            unmaskedCount += 1;
+
+            const baseL = baseline.gray[idx];
+            const normL = clamp(live.gray[idx] / gainL, 0, 255);
+            lumaDiffSum += Math.abs(normL - baseL);
+
+            const baseR = baseline.r[idx];
+            const baseG = baseline.g[idx];
+            const baseB = baseline.b[idx];
+            const baseSum = baseR + baseG + baseB;
+
+            const normR = clamp(live.r[idx] / gainR, 0, 255);
+            const normG = clamp(live.g[idx] / gainG, 0, 255);
+            const normB = clamp(live.b[idx] / gainB, 0, 255);
+            const liveSum = normR + normG + normB;
+
+            if (baseSum >= 36 && liveSum >= 36) {
+              const brNorm = baseR / baseSum;
+              const bgNorm = baseG / baseSum;
+              const lrNorm = normR / liveSum;
+              const lgNorm = normG / liveSum;
+              chromaDiffSum +=
+                Math.abs(lrNorm - brNorm) + Math.abs(lgNorm - bgNorm);
+              chromaCount += 1;
+            }
+
+            const edgeA = baseline.sobel[idx];
+            const edgeB = live.sobel[idx] / gainL;
+            sobelDiffSum += Math.abs(edgeB - edgeA);
+            sumEdgeA += edgeA;
+            sumEdgeB += edgeB;
+          }
+        }
+
+        if (unmaskedCount < minUnmaskedPixels) {
+          continue;
+        }
+
+        const meanEdgeA = sumEdgeA / unmaskedCount;
+        const meanEdgeB = sumEdgeB / unmaskedCount;
+        const isTextured = meanEdgeA >= 5.5 || meanEdgeB >= 5.5;
+
+        let sobelZnccDiff = 0;
+        if (isTextured) {
+          let cov = 0;
+          let varA = 0;
+          let varB = 0;
+          for (let y = y0; y < y1; y += 1) {
+            const row = y * width;
+            for (let x = x0; x < x1; x += 1) {
+              const idx = row + x;
+              if (mask[idx]) continue;
+              const da = baseline.sobel[idx] - meanEdgeA;
+              const db = live.sobel[idx] / gainL - meanEdgeB;
+              cov += da * db;
+              varA += da * da;
+              varB += db * db;
+            }
+          }
+          const denom = Math.sqrt(varA * varB);
+          if (denom > 1e-3 && meanEdgeA >= 4.5 && meanEdgeB >= 4.5) {
+            const zncc = clamp(cov / denom, -1, 1);
+            sobelZnccDiff = clamp01(1 - Math.max(0, zncc));
+          } else if (Math.abs(meanEdgeB - meanEdgeA) >= 6.0) {
+            // Textured wall rotated to plain wall (or vice-versa)
+            sobelZnccDiff = 0.85;
+          }
+        }
+
+        results.push({
+          lumaDiff: lumaDiffSum / unmaskedCount,
+          chromaDiff: chromaCount >= 8 ? chromaDiffSum / chromaCount : 0,
+          sobelDiff: sobelDiffSum / unmaskedCount,
+          sobelZnccDiff,
+          isTextured,
+        });
+      }
+    }
+
+    return results;
   };
 
-  const { width, height } = baseline;
-  if (live.width !== width || live.height !== height) {
+  // Prefer blocks with >= 75% pure unmasked background pixels (typically 20-30 blocks).
+  // Fallback to >= 50% only if student is sitting unusually close to the lens.
+  let blocks = evaluateWithMinUnmaskedRatio(0.75);
+  if (blocks.length < 6) {
+    blocks = evaluateWithMinUnmaskedRatio(0.5);
+  }
+
+  return { blocks, gainL, gainR, gainG, gainB };
+}
+
+/**
+ * Measures the webcam's natural stationary sensor noise floor across 4 post-baseline
+ * frames so grainy webcams or compression jitter never cause false positives.
+ */
+export function measureStationaryNoiseFloor(
+  baseline: LocationFrameData,
+  stationaryFrames: LocationFrameData[],
+  faceBox: FaceBoundingBox | null
+): BackgroundNoiseFloor {
+  const lumaSamples: number[] = [];
+  const chromaSamples: number[] = [];
+  const sobelSamples: number[] = [];
+
+  for (const frame of stationaryFrames) {
+    if (
+      !frame ||
+      frame.width !== baseline.width ||
+      frame.height !== baseline.height
+    ) {
+      continue;
+    }
+    const { blocks } = computeActiveBlockMetrics(baseline, frame, faceBox);
+    for (const blk of blocks) {
+      lumaSamples.push(blk.lumaDiff);
+      chromaSamples.push(blk.chromaDiff);
+      sobelSamples.push(blk.sobelDiff);
+    }
+  }
+
+  // Use 90th percentile of stationary block drift (clamped so an accidental movement
+  // during startup never blinds the detector)
+  const lumaFloor = clamp(computePercentile(lumaSamples, 0.9), 2.0, 12.0);
+  const chromaFloor = clamp(computePercentile(chromaSamples, 0.9), 0.008, 0.035);
+  const sobelFloor = clamp(computePercentile(sobelSamples, 0.9), 1.0, 5.5);
+
+  return {
+    luma: Number(lumaFloor.toFixed(2)),
+    chroma: Number(chromaFloor.toFixed(4)),
+    sobel: Number(sobelFloor.toFixed(2)),
+    sampleCount: stationaryFrames.length,
+  };
+}
+
+/**
+ * Classifies a smoothed background change percentage (0%..100%) into the exact 3 tiers:
+ * - < 25%       -> "normal" (0 reminders, 0 violations)
+ * - 25% .. 60%  -> "slight" (Reminder ONLY, 0 violations)
+ * - > 60%       -> "major"  (< 1s detection -> 3.0s countdown -> Official Violation)
+ */
+export function classifyBackgroundChangeTier(
+  bgChangePercent: number
+): BackgroundChangeTier {
+  if (bgChangePercent > LOCATION_TIER3_MIN_PERCENT) {
+    return "major";
+  }
+  if (bgChangePercent >= LOCATION_TIER2_MIN_PERCENT) {
+    return "slight";
+  }
+  return "normal";
+}
+
+/**
+ * Evaluates exact 0%–100% background change across the 8x6 block grid using
+ * lighting-normalized appearance + chromaticity + Sobel edge difference,
+ * calibrated against the webcam's stationary noise floor.
+ */
+export function evaluateBlockGridBackground(
+  model: LocationBaselineModel,
+  live: LocationFrameData,
+  faceBox: FaceBoundingBox | null
+): BlockGridBackgroundEvaluation {
+  const { frame: baseline, noiseFloor } = model;
+  if (live.width !== baseline.width || live.height !== baseline.height) {
     return {
       skipped: true,
       skipReason: "dimension_mismatch",
-      visibleZoneCount: 0,
-      failedZoneCount: 0,
-      failedZones: [],
-      isMismatch: false,
-      zones: emptyZones,
-      zoneScores: emptyZoneScores,
+      rawChangePercent: 0,
+      changedBlocks: 0,
+      totalActiveBlocks: 0,
+      gainL: 1,
+      gainR: 1,
+      gainG: 1,
+      gainB: 1,
+      tier: "normal",
     };
   }
 
-  const zoneIndices: Record<BackgroundZoneId, number[]> = {
-    top: [],
-    left: [],
-    right: [],
-  };
+  const { blocks, gainL, gainR, gainG, gainB } = computeActiveBlockMetrics(
+    baseline,
+    live,
+    faceBox
+  );
 
-  for (let y = 1; y < height - 1; y += 1) {
-    for (let x = 1; x < width - 1; x += 1) {
-      const zone = getBackgroundPerimeterZone(x, y, width, height, faceBox);
-      if (zone) {
-        zoneIndices[zone].push(y * width + x);
-      }
-    }
-  }
-
-  const zoneDetails = { ...emptyZones };
-  const zoneScores = { ...emptyZoneScores };
-  const visibleZones: BackgroundZoneId[] = [];
-  const failedZones: BackgroundZoneId[] = [];
-
-  for (const zone of zoneIds) {
-    const indices = zoneIndices[zone];
-    const count = indices.length;
-    if (count < 8) {
-      zoneDetails[zone] = {
-        ...makeEmptyZoneDetail(zone),
-        pixelCount: count,
-      };
-      continue;
-    }
-
-    visibleZones.push(zone);
-
-    // Pass 1: Compute means for zero-mean normalization (immune to uniform brightness/exposure shifts)
-    let sumGrayA = 0;
-    let sumGrayB = 0;
-    let sumEdgeA = 0;
-    let sumEdgeB = 0;
-    let chromaDiffSum = 0;
-    let chromaValidCount = 0;
-
-    for (let i = 0; i < count; i += 1) {
-      const idx = indices[i];
-      sumGrayA += baseline.gray[idx];
-      sumGrayB += live.gray[idx];
-      sumEdgeA += baseline.sobel[idx];
-      sumEdgeB += live.sobel[idx];
-
-      if (baseline.validChroma[idx] && live.validChroma[idx]) {
-        chromaDiffSum +=
-          Math.abs(baseline.chromaR[idx] - live.chromaR[idx]) +
-          Math.abs(baseline.chromaG[idx] - live.chromaG[idx]);
-        chromaValidCount += 1;
-      }
-    }
-
-    const meanGrayA = sumGrayA / count;
-    const meanGrayB = sumGrayB / count;
-    const meanEdgeA = sumEdgeA / count;
-    const meanEdgeB = sumEdgeB / count;
-
-    // Pass 2: Zero-mean normalized cross-correlation (ZNCC) for Luma & Sobel Edges
-    let covGray = 0;
-    let varGrayA = 0;
-    let varGrayB = 0;
-    let covEdge = 0;
-    let varEdgeA = 0;
-    let varEdgeB = 0;
-
-    for (let i = 0; i < count; i += 1) {
-      const idx = indices[i];
-      const dga = baseline.gray[idx] - meanGrayA;
-      const dgb = live.gray[idx] - meanGrayB;
-      covGray += dga * dgb;
-      varGrayA += dga * dga;
-      varGrayB += dgb * dgb;
-
-      const dea = baseline.sobel[idx] - meanEdgeA;
-      const deb = live.sobel[idx] - meanEdgeB;
-      covEdge += dea * deb;
-      varEdgeA += dea * dea;
-      varEdgeB += deb * deb;
-    }
-
-    const stdGrayA = Math.sqrt(varGrayA / count);
-    const stdGrayB = Math.sqrt(varGrayB / count);
-    const grayDenom = Math.sqrt(varGrayA * varGrayB);
-
-    let lumaDiff = 0;
-    const hasLumaContrast = stdGrayA >= 6.0 || stdGrayB >= 6.0;
-    const bothHaveLumaContrast = stdGrayA >= 5.0 && stdGrayB >= 5.0;
-    if (bothHaveLumaContrast && grayDenom > 1e-3) {
-      const znccLuma = Math.max(-1, Math.min(1, covGray / grayDenom));
-      lumaDiff = clamp01(1 - Math.max(0, znccLuma));
-    } else if (hasLumaContrast && Math.abs(stdGrayB - stdGrayA) >= 11.0) {
-      // Textured room rotated to a plain wall (or vice-versa)
-      lumaDiff = 0.85;
-    }
-
-    const edgeDenom = Math.sqrt(varEdgeA * varEdgeB);
-    const edgeDensityDelta = Math.abs(meanEdgeB - meanEdgeA);
-    let sobelScore = 1;
-    let sobelDiff = 0;
-
-    const hasEdgeTexture = meanEdgeA >= 5.5 || meanEdgeB >= 5.5;
-    const bothHaveEdgeTexture = meanEdgeA >= 5.0 && meanEdgeB >= 5.0;
-    if (bothHaveEdgeTexture && edgeDenom > 1e-3) {
-      const znccSobel = Math.max(-1, Math.min(1, covEdge / edgeDenom));
-      sobelScore = clamp01(znccSobel);
-      sobelDiff = clamp01(1 - sobelScore);
-    } else if (hasEdgeTexture && edgeDensityDelta >= LOCATION_EDGE_DENSITY_DELTA_THRESHOLD) {
-      // Sharp textured-to-plain or plain-to-textured structural change
-      sobelScore = 0.15;
-      sobelDiff = 0.85;
-    }
-
-    const chromaDiff =
-      chromaValidCount >= 4 ? chromaDiffSum / chromaValidCount : 0;
-
-    const lumaFailed = lumaDiff >= LOCATION_LUMA_DIFF_THRESHOLD;
-    const sobelFailed =
-      (hasEdgeTexture && sobelDiff >= LOCATION_SOBEL_DIFF_THRESHOLD) ||
-      (edgeDensityDelta >= LOCATION_EDGE_DENSITY_DELTA_THRESHOLD &&
-        Math.min(meanEdgeA, meanEdgeB) < 6.0) ||
-      edgeDensityDelta >= 8.5;
-    const chromaFailed =
-      chromaValidCount >= 4 && chromaDiff >= LOCATION_CHROMA_L1_THRESHOLD;
-
-    // ANY lighting-invariant signal crossing its calibrated threshold marks the zone CHANGED
-    const failed = lumaFailed || sobelFailed || chromaFailed;
-
-    if (failed) {
-      failedZones.push(zone);
-    }
-
-    zoneDetails[zone] = {
-      zone,
-      pixelCount: count,
-      lumaDiff: Number(lumaDiff.toFixed(3)),
-      sobelDiff: Number(sobelDiff.toFixed(3)),
-      edgeDensityDelta: Number(edgeDensityDelta.toFixed(2)),
-      meanEdgeBaseline: Number(meanEdgeA.toFixed(2)),
-      meanEdgeLive: Number(meanEdgeB.toFixed(2)),
-      edgeScore: Number(sobelScore.toFixed(3)),
-      chromaDiff: Number(chromaDiff.toFixed(4)),
-      lumaFailed,
-      sobelFailed,
-      chromaFailed,
-      failed,
-    };
-
-    zoneScores[zone] = {
-      lumaDiff: Number(lumaDiff.toFixed(3)),
-      sobelDiff: Number(sobelDiff.toFixed(3)),
-      edgeDelta: Number(edgeDensityDelta.toFixed(2)),
-      chromaDiff: Number(chromaDiff.toFixed(4)),
-      failed,
-    };
-  }
-
-  if (visibleZones.length === 0) {
+  if (blocks.length < 4) {
     return {
       skipped: true,
-      skipReason: "no_visible_perimeter",
-      visibleZoneCount: 0,
-      failedZoneCount: 0,
-      failedZones: [],
-      isMismatch: false,
-      zones: zoneDetails,
-      zoneScores,
+      skipReason: "insufficient_background_blocks",
+      rawChangePercent: 0,
+      changedBlocks: 0,
+      totalActiveBlocks: blocks.length,
+      gainL: Number(gainL.toFixed(2)),
+      gainR: Number(gainR.toFixed(2)),
+      gainG: Number(gainG.toFixed(2)),
+      gainB: Number(gainB.toFixed(2)),
+      tier: "normal",
     };
   }
 
-  const requiredFailed = Math.min(
-    LOCATION_ZONES_FAILED_REQUIRED,
-    visibleZones.length
+  const lumaThreshold = Math.max(
+    BASE_BLOCK_LUMA_THRESHOLD,
+    noiseFloor.luma * NOISE_FLOOR_MULTIPLIER
   );
-  const failedZoneCount = failedZones.length;
-  const isMismatch = failedZoneCount >= requiredFailed;
+  const chromaThreshold = Math.max(
+    BASE_BLOCK_CHROMA_THRESHOLD,
+    noiseFloor.chroma * NOISE_FLOOR_MULTIPLIER
+  );
+  const sobelThreshold = Math.max(
+    BASE_BLOCK_SOBEL_THRESHOLD,
+    noiseFloor.sobel * NOISE_FLOOR_MULTIPLIER
+  );
+  const sobelTexConfirmMin = Math.max(4.5, noiseFloor.sobel * 2.0);
+
+  let changedBlocks = 0;
+  for (let i = 0; i < blocks.length; i += 1) {
+    const blk = blocks[i]!;
+    const appearanceChanged =
+      blk.lumaDiff >= lumaThreshold || blk.chromaDiff >= chromaThreshold;
+    const edgeChanged =
+      blk.sobelDiff >= sobelThreshold ||
+      (blk.isTextured &&
+        blk.sobelZnccDiff >= BASE_BLOCK_SOBEL_ZNCC_DIFF_THRESHOLD &&
+        blk.sobelDiff >= sobelTexConfirmMin);
+
+    if (appearanceChanged || edgeChanged) {
+      changedBlocks += 1;
+    }
+  }
+
+  const rawChangePercent = Math.round((changedBlocks / blocks.length) * 100);
 
   return {
     skipped: false,
-    visibleZoneCount: visibleZones.length,
-    failedZoneCount,
-    failedZones,
-    isMismatch,
-    zones: zoneDetails,
-    zoneScores,
+    rawChangePercent,
+    changedBlocks,
+    totalActiveBlocks: blocks.length,
+    gainL: Number(gainL.toFixed(2)),
+    gainR: Number(gainR.toFixed(2)),
+    gainG: Number(gainG.toFixed(2)),
+    gainB: Number(gainB.toFixed(2)),
+    tier: classifyBackgroundChangeTier(rawChangePercent),
   };
 }

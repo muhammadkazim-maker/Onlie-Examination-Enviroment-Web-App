@@ -20,7 +20,11 @@ export const metadata: Metadata = {
     "AI-proctored online examination platform with Gemini PDF-to-MCQ generation, facial verification, gaze tracking, object detection, and LiveKit teacher war room.",
 };
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
+export default function RootLayout({
+  children,
+}: Readonly<{
+  children: React.ReactNode;
+}>) {
   return (
     <html
       lang="en"

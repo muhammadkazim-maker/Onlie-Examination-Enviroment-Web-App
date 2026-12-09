@@ -39,6 +39,7 @@ import {
   CATEGORY_STRIKE_LIMIT,
   PROCTORING_CATEGORY_TITLES,
   type ActiveViolationCardState,
+  type BackgroundBannerLiveState,
   type CategoryStrikeMap,
   type ProctoringCategoryKey,
 } from "@/hooks/use-proctoring";
@@ -835,37 +836,83 @@ const ForensicWatermarkAndBlackoutShield = React.memo(
   }
 );
 
-const BackgroundReminderCountdownBadge = React.memo(
-  function BackgroundReminderCountdownBadge({
-    subscribeBackgroundCountdown,
-  }: {
-    subscribeBackgroundCountdown: (
-      cb: (remainingSec: number | null) => void
-    ) => () => void;
-  }) {
-    const spanRef = React.useRef<HTMLSpanElement | null>(null);
+const BackgroundLiveBanner = React.memo(function BackgroundLiveBanner({
+  mode,
+  subscribeBackgroundBanner,
+}: {
+  mode: "slight" | "major";
+  subscribeBackgroundBanner: (
+    cb: (state: BackgroundBannerLiveState | null) => void
+  ) => () => void;
+}) {
+  const messageRef = React.useRef<HTMLSpanElement | null>(null);
+  const badgeRef = React.useRef<HTMLSpanElement | null>(null);
 
-    React.useEffect(() => {
-      return subscribeBackgroundCountdown((sec) => {
-        if (!spanRef.current) return;
-        if (sec === null) {
-          spanRef.current.textContent = "Pre-Warning • 0 Strikes Logged";
+  React.useEffect(() => {
+    return subscribeBackgroundBanner((state) => {
+      if (!state) return;
+      if (messageRef.current) {
+        if (state.tier === "major") {
+          const secLabel =
+            state.remainingSec !== null
+              ? `${state.remainingSec.toFixed(1)}s`
+              : "2.5s";
+          messageRef.current.textContent = `Background changed (${state.changePercent}%)! Return to your original position — Violation in ${secLabel}...`;
         } else {
-          spanRef.current.textContent = `Violation in ${sec.toFixed(1)}s... • 0 Strikes Logged`;
+          messageRef.current.textContent = `Slight background movement detected (${state.changePercent}%) — please keep your camera steady`;
         }
-      });
-    }, [subscribeBackgroundCountdown]);
+      }
+      if (badgeRef.current) {
+        if (state.tier === "major") {
+          const secLabel =
+            state.remainingSec !== null
+              ? `${state.remainingSec.toFixed(1)}s`
+              : "2.5s";
+          badgeRef.current.textContent = `>60% Change • Violation in ${secLabel}`;
+        } else {
+          badgeRef.current.textContent = "Reminder Only • 0 Strikes";
+        }
+      }
+    });
+  }, [subscribeBackgroundBanner]);
 
-    return (
-      <span
-        ref={spanRef}
-        className="rounded-md bg-amber-200/80 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-900 dark:bg-amber-900/70 dark:text-amber-200"
-      >
-        Violation in 2.5s... • 0 Strikes Logged
+  const isMajor = mode === "major";
+
+  return (
+    <div
+      className={
+        isMajor
+          ? "flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-red-400 bg-orange-100/95 px-4 py-2.5 text-xs font-semibold text-red-950 shadow-sm sm:text-sm dark:border-red-600/80 dark:bg-red-950/85 dark:text-red-100"
+          : "flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-amber-400 bg-amber-100/95 px-4 py-2.5 text-xs font-semibold text-amber-950 shadow-sm sm:text-sm dark:border-amber-600/80 dark:bg-amber-950/85 dark:text-amber-100"
+      }
+    >
+      <span className="flex items-center gap-2.5">
+        <AlertTriangle
+          className={
+            isMajor
+              ? "h-4 w-4 shrink-0 text-red-600 dark:text-red-400"
+              : "h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400"
+          }
+        />
+        <span ref={messageRef}>
+          {isMajor
+            ? "Background changed (>60%)! Return to your original position — Violation in 2.5s..."
+            : "Slight background movement detected — please keep your camera steady"}
+        </span>
       </span>
-    );
-  }
-);
+      <span
+        ref={badgeRef}
+        className={
+          isMajor
+            ? "rounded-md bg-red-200/90 px-2 py-0.5 font-mono text-[11px] font-bold text-red-900 dark:bg-red-900/75 dark:text-red-100"
+            : "rounded-md bg-amber-200/80 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-900 dark:bg-amber-900/70 dark:text-amber-200"
+        }
+      >
+        {isMajor ? ">60% Change • Violation in 2.5s" : "Reminder Only • 0 Strikes"}
+      </span>
+    </div>
+  );
+});
 
 const ViolationOverlayCard = React.memo(function ViolationOverlayCard({
   card,
@@ -3090,26 +3137,29 @@ export function SecureExamRoom({
         </div>
       )}
 
-      {/* Stage 1 (Non-Strike) Yellow Pre-Warning Toast Banner (e.g. 3s Background Change Reminder) */}
+      {/* Stage 1 (Non-Strike) Pre-Warning Toast Banner (incl. 3-Tier Percentage Background Guard) */}
       {proctoring.yellowPreWarning && !proctoring.isBlurred && (
         <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
-          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-amber-400 bg-amber-100/95 px-4 py-2.5 text-xs font-semibold text-amber-950 shadow-sm sm:text-sm dark:border-amber-600/80 dark:bg-amber-950/85 dark:text-amber-100">
-            <span className="flex items-center gap-2.5">
-              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-              <span>{proctoring.yellowPreWarning.message}</span>
-            </span>
-            {proctoring.yellowPreWarning.category === "location_shift" ? (
-              <BackgroundReminderCountdownBadge
-                subscribeBackgroundCountdown={
-                  proctoring.subscribeBackgroundCountdown
-                }
-              />
-            ) : (
+          {proctoring.yellowPreWarning.category === "location_shift" ? (
+            <BackgroundLiveBanner
+              mode={
+                proctoring.yellowPreWarning.message === "major"
+                  ? "major"
+                  : "slight"
+              }
+              subscribeBackgroundBanner={proctoring.subscribeBackgroundBanner}
+            />
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-amber-400 bg-amber-100/95 px-4 py-2.5 text-xs font-semibold text-amber-950 shadow-sm sm:text-sm dark:border-amber-600/80 dark:bg-amber-950/85 dark:text-amber-100">
+              <span className="flex items-center gap-2.5">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                <span>{proctoring.yellowPreWarning.message}</span>
+              </span>
               <span className="rounded-md bg-amber-200/80 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-900 dark:bg-amber-900/70 dark:text-amber-200">
                 Pre-Warning • 0 Strikes Logged
               </span>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       )}
 
