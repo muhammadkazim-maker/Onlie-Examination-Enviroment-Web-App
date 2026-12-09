@@ -186,14 +186,63 @@ export interface BrowserOverlayState {
 export type VisionEngineStatus = "loading" | "active" | "error";
 export type LocationLockStatus = "calibrating" | "locked";
 
+export type ProctoringCategoryKey =
+  | "head_pose"
+  | "multiple_people"
+  | "unauthorized_person"
+  | "background_change"
+  | "voice_context"
+  | "screen_security"
+  | "electronic_device";
+
+export type CategoryStrikeMap = Record<ProctoringCategoryKey, number>;
+
+export const CATEGORY_STRIKE_LIMIT = 3;
+
+export const DEFAULT_CATEGORY_STRIKES: CategoryStrikeMap = {
+  head_pose: 0,
+  multiple_people: 0,
+  unauthorized_person: 0,
+  background_change: 0,
+  voice_context: 0,
+  screen_security: 0,
+  electronic_device: 0,
+};
+
+export const PROCTORING_CATEGORY_TITLES: Record<ProctoringCategoryKey, string> = {
+  head_pose: "Head Posture Violation",
+  multiple_people: "Multiple People Detected",
+  unauthorized_person: "Unauthorized Person Detected",
+  background_change: "Background Change Violation",
+  voice_context: "Voice Violation Detected",
+  screen_security: "Screen Security Violation",
+  electronic_device: "Electronic Device Detected",
+};
+
+export interface ActiveViolationCardState {
+  id: string;
+  category: ProctoringCategoryKey;
+  categoryTitle: string;
+  detail: string;
+  violationType: ViolationType;
+  strikeNumber: number; // 1, 2, or 3
+  maxStrikes: number; // 3
+  isTerminated: boolean; // true when strikeNumber >= 3
+  timestamp: number;
+  requiresFullscreenRestore?: boolean;
+}
+
 export interface MaxStrikesTerminationPayload {
   reason: string;
+  terminatedCategory: ProctoringCategoryKey;
+  terminatedCategoryTitle: string;
   strikes: number;
   faceStrikes: number;
   audioStrikes: number;
   deviceStrikes: number;
   locationStrikes: number;
   identityStrikes?: number;
+  categoryStrikes: CategoryStrikeMap;
   violationLog: ViolationLogEntry[];
 }
 
@@ -215,12 +264,18 @@ interface UseProctoringOptions {
   initialDeviceStrikes?: number;
   initialLocationStrikes?: number;
   initialIdentityStrikes?: number;
+  initialCategoryStrikes?: Partial<CategoryStrikeMap>;
   enrolledDescriptor?: number[] | null;
   activeQuestion?: { text: string; options: string[] } | null;
   onFaceStrikeLogged?: (nextFaceStrikes: number, code: Step1ViolationCode) => void;
   onAudioStrikeLogged?: (nextAudioStrikes: number) => void;
   onDeviceStrikeLogged?: (nextDeviceStrikes: number) => void;
   onLocationStrikeLogged?: (nextLocationStrikes: number) => void;
+  onCategoryStrikeLogged?: (
+    category: ProctoringCategoryKey,
+    nextCategoryStrikes: number,
+    allCategoryStrikes: CategoryStrikeMap
+  ) => void;
   onMaxStrikesReached?: (payload: MaxStrikesTerminationPayload) => void;
   onNetworkUnstable?: () => void;
 }
@@ -238,7 +293,7 @@ export interface PreWarningAlertState {
   message: string;
 }
 
-const THREE_CHANCE_MAX = 3; // Strict 3-chance cap (Strike 1/3, 2/3, 3/3) for Background, Unauthorized Person, and Electronic Device
+const THREE_CHANCE_MAX = 3; // Strict per-category 3/3 strike cap (Strike 1/3, 2/3, 3/3)
 const FACE_DETECTION_INTERVAL_MS = 250; // Single shared 250ms (4 FPS) FaceLandmarker pass
 const GAZE_AWAY_WARNING_MS = 500; // Subtle amber reminder at 0.5s ("Keep your face straight toward the screen")
 const GAZE_AWAY_CONTINUOUS_MS = 1150; // Strike in the 2nd second (>= 1.15s continuous deviation)
@@ -256,11 +311,11 @@ const IDENTITY_GEOMETRY_MIN_SIMILARITY = 0.60; // 3D pose-normalized geometry + 
 const TAB_SWITCH_GRACE_MS = 2000; // 2.0s grace period before logging tab_switch
 const WINDOW_BLUR_GRACE_MS = 3500; // 3.5s grace period before logging lost_focus on window.blur
 const PER_VIOLATION_STRIKE_COOLDOWN_MS = 10_000; // 10s default per-violation-type cooldown
-const SCREEN_SHIELD_COOLDOWN_MS = 12_000; // 12s cooldown for screenshot / print / tampering strikes
+const SCREEN_SHIELD_COOLDOWN_MS = 10_000; // 10s cooldown for screenshot / print / tampering strikes
 const AUDIO_STRIKE_COOLDOWN_MS = 6_000; // Responsive 6-second cooldown between spoken context-word strikes (resets on question change)
 const SPOKEN_STARTUP_GRACE_MS = 1500; // Brief 1.5s startup settle for speech recognition
 const CONSECUTIVE_OK_RESET_FRAMES = 1; // Immediate reset when student returns to normal posture
-const CONTINUE_COOLDOWN_MS = 2000; // 2.0s cooldown after clicking Continue Exam
+const CONTINUE_COOLDOWN_MS = 3000; // 3.0s settle grace after clicking Acknowledge & Resume Exam
 const STARTUP_GRACE_MS = 2500; // 2.5s startup calibration & grace period
 
 export function useProctoring(options: UseProctoringOptions) {
@@ -270,7 +325,6 @@ export function useProctoring(options: UseProctoringOptions) {
     attemptId,
     studentId,
     studentName,
-    maxStrikes = 3,
     fullscreenSupported,
     stream,
     audioContext = null,
@@ -281,16 +335,16 @@ export function useProctoring(options: UseProctoringOptions) {
     initialDeviceStrikes = 0,
     initialLocationStrikes = 0,
     initialIdentityStrikes = 0,
+    initialCategoryStrikes,
     enrolledDescriptor = null,
     onFaceStrikeLogged,
     onAudioStrikeLogged,
     onDeviceStrikeLogged,
     onLocationStrikeLogged,
+    onCategoryStrikeLogged,
     onMaxStrikesReached,
     onNetworkUnstable,
   } = options;
-
-  const effectiveMaxStrikes = maxStrikes > 0 ? maxStrikes : 3;
 
   // Coarse UI status states (never updated on every video/audio frame)
   const [visionStatus, setVisionStatus] =
@@ -384,7 +438,63 @@ export function useProctoring(options: UseProctoringOptions) {
   const screenShieldAlertTimerRef = React.useRef<number | null>(null);
   const [isFullscreenExited, setIsFullscreenExited] = React.useState(false);
 
-  // Strictly isolated strike counters & overlays
+  // Strictly isolated 7-category per-category strike counters (each capped at 3/3)
+  const resolvedInitialCategoryStrikes = React.useMemo<CategoryStrikeMap>(
+    () => ({
+      head_pose: Math.max(
+        0,
+        initialCategoryStrikes?.head_pose ?? initialFaceStrikes ?? 0
+      ),
+      multiple_people: Math.max(
+        0,
+        initialCategoryStrikes?.multiple_people ?? 0
+      ),
+      unauthorized_person: Math.max(
+        0,
+        initialCategoryStrikes?.unauthorized_person ??
+          initialIdentityStrikes ??
+          0
+      ),
+      background_change: Math.max(
+        0,
+        initialCategoryStrikes?.background_change ??
+          initialLocationStrikes ??
+          0
+      ),
+      voice_context: Math.max(
+        0,
+        initialCategoryStrikes?.voice_context ?? initialAudioStrikes ?? 0
+      ),
+      screen_security: Math.max(
+        0,
+        initialCategoryStrikes?.screen_security ?? 0
+      ),
+      electronic_device: Math.max(
+        0,
+        initialCategoryStrikes?.electronic_device ?? initialDeviceStrikes ?? 0
+      ),
+    }),
+    [
+      initialAudioStrikes,
+      initialCategoryStrikes,
+      initialDeviceStrikes,
+      initialFaceStrikes,
+      initialIdentityStrikes,
+      initialLocationStrikes,
+    ]
+  );
+
+  const [categoryStrikes, setCategoryStrikes] =
+    React.useState<CategoryStrikeMap>(resolvedInitialCategoryStrikes);
+  const categoryStrikesRef = React.useRef<CategoryStrikeMap>(
+    resolvedInitialCategoryStrikes
+  );
+
+  const [activeViolationCard, setActiveViolationCard] =
+    React.useState<ActiveViolationCardState | null>(null);
+  const activeViolationCardRef =
+    React.useRef<ActiveViolationCardState | null>(null);
+
   const [faceStrikes, setFaceStrikes] = React.useState(initialFaceStrikes);
   const [audioStrikes, setAudioStrikes] = React.useState(initialAudioStrikes);
   const [deviceStrikes, setDeviceStrikes] =
@@ -526,6 +636,7 @@ export function useProctoring(options: UseProctoringOptions) {
   const onAudioStrikeLoggedRef = React.useRef(onAudioStrikeLogged);
   const onDeviceStrikeLoggedRef = React.useRef(onDeviceStrikeLogged);
   const onLocationStrikeLoggedRef = React.useRef(onLocationStrikeLogged);
+  const onCategoryStrikeLoggedRef = React.useRef(onCategoryStrikeLogged);
   const onMaxStrikesReachedRef = React.useRef(onMaxStrikesReached);
 
   React.useEffect(() => {
@@ -541,8 +652,46 @@ export function useProctoring(options: UseProctoringOptions) {
     onLocationStrikeLoggedRef.current = onLocationStrikeLogged;
   }, [onLocationStrikeLogged]);
   React.useEffect(() => {
+    onCategoryStrikeLoggedRef.current = onCategoryStrikeLogged;
+  }, [onCategoryStrikeLogged]);
+  React.useEffect(() => {
     onMaxStrikesReachedRef.current = onMaxStrikesReached;
   }, [onMaxStrikesReached]);
+
+  React.useEffect(() => {
+    const next: CategoryStrikeMap = {
+      head_pose: Math.max(
+        categoryStrikesRef.current.head_pose,
+        resolvedInitialCategoryStrikes.head_pose
+      ),
+      multiple_people: Math.max(
+        categoryStrikesRef.current.multiple_people,
+        resolvedInitialCategoryStrikes.multiple_people
+      ),
+      unauthorized_person: Math.max(
+        categoryStrikesRef.current.unauthorized_person,
+        resolvedInitialCategoryStrikes.unauthorized_person
+      ),
+      background_change: Math.max(
+        categoryStrikesRef.current.background_change,
+        resolvedInitialCategoryStrikes.background_change
+      ),
+      voice_context: Math.max(
+        categoryStrikesRef.current.voice_context,
+        resolvedInitialCategoryStrikes.voice_context
+      ),
+      screen_security: Math.max(
+        categoryStrikesRef.current.screen_security,
+        resolvedInitialCategoryStrikes.screen_security
+      ),
+      electronic_device: Math.max(
+        categoryStrikesRef.current.electronic_device,
+        resolvedInitialCategoryStrikes.electronic_device
+      ),
+    };
+    categoryStrikesRef.current = next;
+    setCategoryStrikes(next);
+  }, [resolvedInitialCategoryStrikes]);
 
   React.useEffect(() => {
     faceStrikeCountRef.current = Math.max(
@@ -575,7 +724,6 @@ export function useProctoring(options: UseProctoringOptions) {
     );
   }, [initialIdentityStrikes]);
   React.useEffect(() => {
-    // Parse and lock enrolled descriptor from prop or directly from Supabase student_profiles.face_descriptor
     const parsedProp = parseFaceDescriptorVector(enrolledDescriptor);
     if (parsedProp && parsedProp.length === 128) {
       enrolledFaceDescriptorRef.current = parsedProp;
@@ -676,7 +824,8 @@ export function useProctoring(options: UseProctoringOptions) {
 
   const hasAnyOverlayOpen = React.useCallback(() => {
     return Boolean(
-      faceOverlayRef.current ||
+      activeViolationCardRef.current ||
+        faceOverlayRef.current ||
         audioOverlayRef.current ||
         deviceOverlayRef.current ||
         identityOverlayRef.current ||
@@ -688,7 +837,8 @@ export function useProctoring(options: UseProctoringOptions) {
   const prevOverlayOpenRef = React.useRef(false);
   React.useEffect(() => {
     const anyOpen = Boolean(
-      faceOverlay ||
+      activeViolationCard ||
+        faceOverlay ||
         audioOverlay ||
         deviceOverlay ||
         identityOverlay ||
@@ -702,6 +852,7 @@ export function useProctoring(options: UseProctoringOptions) {
     }
     prevOverlayOpenRef.current = anyOpen;
   }, [
+    activeViolationCard,
     audioOverlay,
     browserOverlay,
     deviceOverlay,
@@ -755,11 +906,22 @@ export function useProctoring(options: UseProctoringOptions) {
       isInternalOverlayUpdateRef.current = false;
     };
     if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
-      window.requestAnimationFrame(clearFlag);
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(clearFlag);
+      });
     } else {
-      setTimeout(clearFlag, 0);
+      setTimeout(clearFlag, 16);
     }
   }, []);
+
+  const openViolationCard = React.useCallback(
+    (card: ActiveViolationCardState) => {
+      markInternalOverlayMutation();
+      activeViolationCardRef.current = card;
+      setActiveViolationCard(card);
+    },
+    [markInternalOverlayMutation]
+  );
 
   /**
    * LAYER 1 & 2: Imperative < 1ms DOM-Ref Blackout Shield.
@@ -811,137 +973,145 @@ export function useProctoring(options: UseProctoringOptions) {
   );
 
   // Complete teardown of timers, watchers, MediaPipe models, AudioContext & tracks
-  const shutdownAllResources = React.useCallback(() => {
-    maxStrikeTriggeredRef.current = true;
-    if (unifiedRafIdRef.current) {
-      window.cancelAnimationFrame(unifiedRafIdRef.current);
-      unifiedRafIdRef.current = 0;
-    }
-    if (unifiedTickTimerRef.current !== null) {
-      window.clearTimeout(unifiedTickTimerRef.current);
-      unifiedTickTimerRef.current = null;
-    }
-    if (blackoutClearTimerRef.current !== null) {
-      window.clearTimeout(blackoutClearTimerRef.current);
-      blackoutClearTimerRef.current = null;
-    }
-    if (screenShieldAlertTimerRef.current !== null) {
-      window.clearTimeout(screenShieldAlertTimerRef.current);
-      screenShieldAlertTimerRef.current = null;
-    }
-    if (faceAlertTimerRef.current !== null) {
-      window.clearTimeout(faceAlertTimerRef.current);
-      faceAlertTimerRef.current = null;
-    }
-    if (recentAlertTimerRef.current !== null) {
-      window.clearTimeout(recentAlertTimerRef.current);
-      recentAlertTimerRef.current = null;
-    }
-    if (spokenAlertTimerRef.current !== null) {
-      window.clearTimeout(spokenAlertTimerRef.current);
-      spokenAlertTimerRef.current = null;
-    }
-    if (locationAlertTimerRef.current !== null) {
-      window.clearTimeout(locationAlertTimerRef.current);
-      locationAlertTimerRef.current = null;
-    }
-    if (tabSwitchGraceTimerRef.current !== null) {
-      window.clearTimeout(tabSwitchGraceTimerRef.current);
-      tabSwitchGraceTimerRef.current = null;
-    }
-    if (windowBlurGraceTimerRef.current !== null) {
-      window.clearTimeout(windowBlurGraceTimerRef.current);
-      windowBlurGraceTimerRef.current = null;
-    }
-    activePreWarningsRef.current = {};
-    bgReminderStartMsRef.current = null;
-    publishBackgroundCountdown(null);
-    setYellowPreWarning(null);
-    setScreenShieldAlert(null);
-    setFaceAlert(null);
-
-    if (deviceVerifyAbortRef.current) {
-      try {
-        deviceVerifyAbortRef.current.abort();
-      } catch {
-        // Ignore abort error
+  const shutdownAllResources = React.useCallback(
+    (keepViolationCardOpen = false) => {
+      maxStrikeTriggeredRef.current = true;
+      if (unifiedRafIdRef.current) {
+        window.cancelAnimationFrame(unifiedRafIdRef.current);
+        unifiedRafIdRef.current = 0;
       }
-      deviceVerifyAbortRef.current = null;
-    }
-    isVerifyInFlightRef.current = false;
-
-    if (mobileAudioAbortRef.current) {
-      try {
-        mobileAudioAbortRef.current.abort();
-      } catch {
-        // Ignore abort error
+      if (unifiedTickTimerRef.current !== null) {
+        window.clearTimeout(unifiedTickTimerRef.current);
+        unifiedTickTimerRef.current = null;
       }
-      mobileAudioAbortRef.current = null;
-    }
-    isAudioCheckInFlightRef.current = false;
+      if (blackoutClearTimerRef.current !== null) {
+        window.clearTimeout(blackoutClearTimerRef.current);
+        blackoutClearTimerRef.current = null;
+      }
+      if (screenShieldAlertTimerRef.current !== null) {
+        window.clearTimeout(screenShieldAlertTimerRef.current);
+        screenShieldAlertTimerRef.current = null;
+      }
+      if (faceAlertTimerRef.current !== null) {
+        window.clearTimeout(faceAlertTimerRef.current);
+        faceAlertTimerRef.current = null;
+      }
+      if (recentAlertTimerRef.current !== null) {
+        window.clearTimeout(recentAlertTimerRef.current);
+        recentAlertTimerRef.current = null;
+      }
+      if (spokenAlertTimerRef.current !== null) {
+        window.clearTimeout(spokenAlertTimerRef.current);
+        spokenAlertTimerRef.current = null;
+      }
+      if (locationAlertTimerRef.current !== null) {
+        window.clearTimeout(locationAlertTimerRef.current);
+        locationAlertTimerRef.current = null;
+      }
+      if (tabSwitchGraceTimerRef.current !== null) {
+        window.clearTimeout(tabSwitchGraceTimerRef.current);
+        tabSwitchGraceTimerRef.current = null;
+      }
+      if (windowBlurGraceTimerRef.current !== null) {
+        window.clearTimeout(windowBlurGraceTimerRef.current);
+        windowBlurGraceTimerRef.current = null;
+      }
+      activePreWarningsRef.current = {};
+      bgReminderStartMsRef.current = null;
+      publishBackgroundCountdown(null);
+      setYellowPreWarning(null);
+      setScreenShieldAlert(null);
+      setFaceAlert(null);
 
-    audioControllerRef.current?.stop(true);
-    audioControllerRef.current = null;
-
-    speechControllerRef.current?.stop();
-    speechControllerRef.current = null;
-
-    stopLocationWatchersRef.current?.();
-    stopLocationWatchersRef.current = null;
-
-    if (locationCanvasRef.current) {
-      locationCanvasRef.current.width = 0;
-      locationCanvasRef.current.height = 0;
-      locationCanvasRef.current = null;
-    }
-    if (snapshotCanvasRef.current) {
-      snapshotCanvasRef.current.width = 0;
-      snapshotCanvasRef.current.height = 0;
-      snapshotCanvasRef.current = null;
-    }
-    if (appearanceCanvasRef.current) {
-      appearanceCanvasRef.current.width = 0;
-      appearanceCanvasRef.current.height = 0;
-      appearanceCanvasRef.current = null;
-    }
-    disposePhoneGuardTracker(phoneTrackerRef.current);
-    phoneTrackerRef.current = null;
-    locationBaselineRef.current = null;
-    activeFaceBoxRef.current = null;
-    locationCheckInFlightRef.current = false;
-    faceAnalysisInFlightRef.current = false;
-    isTickRunningRef.current = false;
-
-    landmarkerRef.current = null;
-    objectDetectorRef.current = null;
-    closeHeadGazeTracker();
-    closeObjectDetector();
-
-    if (stream) {
-      stream.getTracks().forEach((t) => {
+      if (deviceVerifyAbortRef.current) {
         try {
-          t.stop();
+          deviceVerifyAbortRef.current.abort();
         } catch {
-          // Ignore track stop errors
+          // Ignore abort error
         }
-      });
-    }
-    if (audioContext && audioContext.state !== "closed") {
-      void audioContext.close().catch(() => {});
-    }
+        deviceVerifyAbortRef.current = null;
+      }
+      isVerifyInFlightRef.current = false;
 
-    faceOverlayRef.current = null;
-    audioOverlayRef.current = null;
-    deviceOverlayRef.current = null;
-    identityOverlayRef.current = null;
-    browserOverlayRef.current = null;
-    setFaceOverlay(null);
-    setAudioOverlay(null);
-    setDeviceOverlay(null);
-    setLocationAlert(null);
-    setIdentityOverlay(null);
-    setBrowserOverlay(null);
-  }, [audioContext, publishBackgroundCountdown, stream]);
+      if (mobileAudioAbortRef.current) {
+        try {
+          mobileAudioAbortRef.current.abort();
+        } catch {
+          // Ignore abort error
+        }
+        mobileAudioAbortRef.current = null;
+      }
+      isAudioCheckInFlightRef.current = false;
+
+      audioControllerRef.current?.stop(true);
+      audioControllerRef.current = null;
+
+      speechControllerRef.current?.stop();
+      speechControllerRef.current = null;
+
+      stopLocationWatchersRef.current?.();
+      stopLocationWatchersRef.current = null;
+
+      if (locationCanvasRef.current) {
+        locationCanvasRef.current.width = 0;
+        locationCanvasRef.current.height = 0;
+        locationCanvasRef.current = null;
+      }
+      if (snapshotCanvasRef.current) {
+        snapshotCanvasRef.current.width = 0;
+        snapshotCanvasRef.current.height = 0;
+        snapshotCanvasRef.current = null;
+      }
+      if (appearanceCanvasRef.current) {
+        appearanceCanvasRef.current.width = 0;
+        appearanceCanvasRef.current.height = 0;
+        appearanceCanvasRef.current = null;
+      }
+      disposePhoneGuardTracker(phoneTrackerRef.current);
+      phoneTrackerRef.current = null;
+      locationBaselineRef.current = null;
+      activeFaceBoxRef.current = null;
+      locationCheckInFlightRef.current = false;
+      faceAnalysisInFlightRef.current = false;
+      isTickRunningRef.current = false;
+
+      landmarkerRef.current = null;
+      objectDetectorRef.current = null;
+      closeHeadGazeTracker();
+      closeObjectDetector();
+
+      if (stream) {
+        stream.getTracks().forEach((t) => {
+          try {
+            t.stop();
+          } catch {
+            // Ignore track stop errors
+          }
+        });
+      }
+      if (audioContext && audioContext.state !== "closed") {
+        void audioContext.close().catch(() => {});
+      }
+
+      if (!keepViolationCardOpen) {
+        markInternalOverlayMutation();
+        activeViolationCardRef.current = null;
+        setActiveViolationCard(null);
+      }
+      faceOverlayRef.current = null;
+      audioOverlayRef.current = null;
+      deviceOverlayRef.current = null;
+      identityOverlayRef.current = null;
+      browserOverlayRef.current = null;
+      setFaceOverlay(null);
+      setAudioOverlay(null);
+      setDeviceOverlay(null);
+      setLocationAlert(null);
+      setIdentityOverlay(null);
+      setBrowserOverlay(null);
+    },
+    [audioContext, markInternalOverlayMutation, publishBackgroundCountdown, stream]
+  );
 
   // Deferred unmount cleanup (safe against React 19 StrictMode simulated unmount in dev,
   // guaranteed cleanup on actual navigation/unmount)
@@ -954,7 +1124,7 @@ export function useProctoring(options: UseProctoringOptions) {
     return () => {
       unmountCleanupTimerRef.current = window.setTimeout(() => {
         unmountCleanupTimerRef.current = null;
-        shutdownAllResources();
+        shutdownAllResources(false);
       }, 80);
     };
   }, [shutdownAllResources]);
@@ -1017,17 +1187,22 @@ export function useProctoring(options: UseProctoringOptions) {
     return null;
   }, [videoRef]);
 
-  const computeMaxStrikesUsed = React.useCallback(() => {
-    return Math.max(
-      faceStrikeCountRef.current,
-      audioStrikeCountRef.current,
-      deviceStrikeCountRef.current,
-      locationStrikeCountRef.current,
-      identityStrikeCountRef.current
-    );
-  }, []);
+  const computeHighestCategoryStrike = React.useCallback(
+    (map: CategoryStrikeMap = categoryStrikesRef.current) => {
+      return Math.max(
+        map.head_pose,
+        map.multiple_people,
+        map.unauthorized_person,
+        map.background_change,
+        map.voice_context,
+        map.screen_security,
+        map.electronic_device
+      );
+    },
+    []
+  );
 
-  // Non-strike browser warnings (tab switch, window blur, fullscreen exit, blocked keys)
+  // Non-strike browser warnings (e.g. fullscreen exit, copy/paste blocked keys)
   const logBrowserEvent = React.useCallback(
     async (params: {
       type: ViolationType;
@@ -1042,18 +1217,10 @@ export function useProctoring(options: UseProctoringOptions) {
       const cooldown = params.cooldownMs ?? 6000;
       const lastAt = cooldownMapRef.current[params.type] ?? 0;
       if (now - lastAt < cooldown) {
-        if (params.overlay && !browserOverlayRef.current) {
-          browserOverlayRef.current = params.overlay;
-          setBrowserOverlay(params.overlay);
-        }
         return;
       }
       cooldownMapRef.current[params.type] = now;
 
-      if (params.overlay) {
-        browserOverlayRef.current = params.overlay;
-        setBrowserOverlay(params.overlay);
-      }
       setRecentAlert(params.description);
       if (recentAlertTimerRef.current !== null) {
         window.clearTimeout(recentAlertTimerRef.current);
@@ -1086,24 +1253,204 @@ export function useProctoring(options: UseProctoringOptions) {
     ]
   );
 
-  // Helper to format remaining chances string for 3-chance & sudden violations
   const formatChanceMessage = React.useCallback(
     (strikeNumber: number, maxChances: number) => {
       const remaining = Math.max(0, maxChances - strikeNumber);
       if (remaining <= 0) {
-        return `${strikeNumber}/${maxChances} chances exhausted — exam auto-submitted / flagged critical`;
+        return `Strike ${strikeNumber} of ${maxChances} — Exam Terminated`;
       }
       if (remaining === 1) {
-        return `Violation recorded — Strike ${strikeNumber} of ${maxChances} (1 final chance remaining)`;
+        return `Strike ${strikeNumber} of ${maxChances} — Final warning (1 chance remaining)`;
       }
-      return `Violation recorded — Strike ${strikeNumber} of ${maxChances} (${remaining} chances remaining)`;
+      return `Strike ${strikeNumber} of ${maxChances} — ${remaining} chances remaining for this violation`;
     },
     []
   );
 
-  // Rule 1: Record Face violation strike (Head Turn Left/Right, Head Pitch Up/Down, or No Face)
-  // - Uses "gaze_away" for head turn/pitch (>1s in 2nd second) with 6s cooldown
-  // - Displays non-blocking red warning banner on Strikes 1 and 2; auto-submits on Strike 3
+  /**
+   * PART 1 & PART 2: Unified Per-Category 3-of-3 Strike & Centered Square Violation Card Engine.
+   * - Tracks 7 strictly independent category counters (`0/3 -> 1/3 -> 2/3 -> 3/3`).
+   * - Never terminates the exam across mixed categories.
+   * - Terminates ONLY when the single incremented category reaches `3 of 3`.
+   * - Opens the centered square `<ViolationOverlayCard />` with blurred screen on every strike.
+   */
+  const commitCategoryStrike = React.useCallback(
+    async (params: {
+      category: ProctoringCategoryKey;
+      violationType: ViolationType;
+      detail: string;
+      logTypeLabel: string;
+      requiresFullscreenRestore?: boolean;
+      step1Code?: Step1ViolationCode;
+    }) => {
+      if (!enabled || maxStrikeTriggeredRef.current) {
+        return;
+      }
+
+      const now = Date.now();
+      const prevMap = categoryStrikesRef.current;
+      const nextCatCount = Math.min(
+        CATEGORY_STRIKE_LIMIT,
+        (prevMap[params.category] ?? 0) + 1
+      );
+      const nextMap: CategoryStrikeMap = {
+        ...prevMap,
+        [params.category]: nextCatCount,
+      };
+      categoryStrikesRef.current = nextMap;
+      setCategoryStrikes(nextMap);
+
+      // Sync legacy 5 attempt fields for Supabase backward compatibility
+      if (params.category === "head_pose") {
+        faceStrikeCountRef.current = nextCatCount;
+        setFaceStrikes(nextCatCount);
+        onFaceStrikeLoggedRef.current?.(
+          nextCatCount,
+          params.step1Code ?? "HEAD_TURNED"
+        );
+      } else if (params.category === "voice_context") {
+        audioStrikeCountRef.current = nextCatCount;
+        setAudioStrikes(nextCatCount);
+        onAudioStrikeLoggedRef.current?.(nextCatCount);
+      } else if (params.category === "background_change") {
+        locationStrikeCountRef.current = nextCatCount;
+        setLocationStrikes(nextCatCount);
+        onLocationStrikeLoggedRef.current?.(nextCatCount);
+      } else if (
+        params.category === "multiple_people" ||
+        params.category === "unauthorized_person"
+      ) {
+        const nextIdentityMax = Math.max(
+          nextMap.multiple_people,
+          nextMap.unauthorized_person
+        );
+        identityStrikeCountRef.current = nextIdentityMax;
+        setIdentityStrikes(nextIdentityMax);
+      } else if (
+        params.category === "screen_security" ||
+        params.category === "electronic_device"
+      ) {
+        const nextDeviceMax = Math.max(
+          nextMap.screen_security,
+          nextMap.electronic_device
+        );
+        deviceStrikeCountRef.current = nextDeviceMax;
+        setDeviceStrikes(nextDeviceMax);
+        onDeviceStrikeLoggedRef.current?.(nextDeviceMax);
+      }
+
+      onCategoryStrikeLoggedRef.current?.(
+        params.category,
+        nextCatCount,
+        nextMap
+      );
+
+      const categoryTitle = PROCTORING_CATEGORY_TITLES[params.category];
+      const isTerminated = nextCatCount >= CATEGORY_STRIKE_LIMIT;
+      const chanceSummary = formatChanceMessage(
+        nextCatCount,
+        CATEGORY_STRIKE_LIMIT
+      );
+      const fullDescription = `${categoryTitle}: ${params.detail} (${chanceSummary})`;
+
+      const entry: ViolationLogEntry = {
+        type: params.logTypeLabel,
+        reason: fullDescription,
+        timestamp: now,
+        strikeNumber: nextCatCount,
+      };
+      violationLogRef.current = [...violationLogRef.current, entry];
+      setViolationLog(violationLogRef.current);
+
+      const snapshotDataUrl = captureSnapshot();
+      const highestSingleCategoryStrike = computeHighestCategoryStrike(nextMap);
+
+      // Open the Centered Square Violation Card (<ViolationOverlayCard />) wrapped in internal mutation guard
+      openViolationCard({
+        id: generateId("vcard"),
+        category: params.category,
+        categoryTitle,
+        detail: params.detail,
+        violationType: params.violationType,
+        strikeNumber: nextCatCount,
+        maxStrikes: CATEGORY_STRIKE_LIMIT,
+        isTerminated,
+        timestamp: now,
+        requiresFullscreenRestore: params.requiresFullscreenRestore,
+      });
+
+      setRecentAlert(`${categoryTitle} — ${chanceSummary}`);
+      if (recentAlertTimerRef.current !== null) {
+        window.clearTimeout(recentAlertTimerRef.current);
+      }
+      recentAlertTimerRef.current = window.setTimeout(() => {
+        recentAlertTimerRef.current = null;
+        setRecentAlert(null);
+      }, 6000);
+
+      if (isTerminated) {
+        const finalLog = [...violationLogRef.current];
+        // Shut down camera/mic/AI loops but keep the centered square ViolationOverlayCard open in its Terminated state!
+        shutdownAllResources(true);
+        onMaxStrikesReachedRef.current?.({
+          reason: `Terminated: ${categoryTitle} (3/3) — ${params.detail}`,
+          terminatedCategory: params.category,
+          terminatedCategoryTitle: categoryTitle,
+          strikes: CATEGORY_STRIKE_LIMIT,
+          faceStrikes: faceStrikeCountRef.current,
+          audioStrikes: audioStrikeCountRef.current,
+          deviceStrikes: deviceStrikeCountRef.current,
+          locationStrikes: locationStrikeCountRef.current,
+          identityStrikes: identityStrikeCountRef.current,
+          categoryStrikes: nextMap,
+          violationLog: finalLog,
+        });
+      }
+
+      await persistViolationResilient({
+        attemptId,
+        examId,
+        studentId,
+        studentName,
+        type: params.violationType,
+        severity: isTerminated ? "critical" : "high",
+        description: fullDescription,
+        snapshotDataUrl: snapshotDataUrl || undefined,
+        incrementStrike: true,
+        extraAttemptFields: {
+          faceStrikes: faceStrikeCountRef.current,
+          audioStrikes: audioStrikeCountRef.current,
+          deviceStrikes: deviceStrikeCountRef.current,
+          locationStrikes: locationStrikeCountRef.current,
+          identityStrikes: identityStrikeCountRef.current,
+          strikes: highestSingleCategoryStrike,
+          categoryStrikes: nextMap,
+          ...(isTerminated
+            ? {
+                terminated: true,
+                terminatedCategory: params.category,
+                terminatedCategoryTitle: categoryTitle,
+              }
+            : {}),
+        },
+      });
+    },
+    [
+      attemptId,
+      captureSnapshot,
+      computeHighestCategoryStrike,
+      enabled,
+      examId,
+      formatChanceMessage,
+      openViolationCard,
+      persistViolationResilient,
+      shutdownAllResources,
+      studentId,
+      studentName,
+    ]
+  );
+
+  // Category 1: Head Posture Violation (head_pose: 0/3 -> 1/3 -> 2/3 -> 3/3)
   const recordFaceViolationStrike = React.useCallback(
     async (telemetry: GazeTelemetry) => {
       if (!enabled || maxStrikeTriggeredRef.current || hasAnyOverlayOpen()) {
@@ -1122,123 +1469,26 @@ export function useProctoring(options: UseProctoringOptions) {
           ? GAZE_STRIKE_COOLDOWN_MS
           : PER_VIOLATION_STRIKE_COOLDOWN_MS;
       const lastStrikeForType =
-        strikeCooldownByTypeRef.current[violationType] ?? 0;
+        strikeCooldownByTypeRef.current.head_pose ?? 0;
       if (now - lastStrikeForType < cooldownMs) {
         return;
       }
-      strikeCooldownByTypeRef.current[violationType] = now;
+      strikeCooldownByTypeRef.current.head_pose = now;
       setPreWarningCategory("no_face", null);
       setPreWarningCategory("gaze_away", null);
 
-      const nextFaceStrikes = faceStrikeCountRef.current + 1;
-      faceStrikeCountRef.current = nextFaceStrikes;
-      setFaceStrikes(nextFaceStrikes);
-
-      const maxChances = THREE_CHANCE_MAX;
-      const remainingChances = Math.max(0, maxChances - nextFaceStrikes);
-      const chanceSummary = formatChanceMessage(nextFaceStrikes, maxChances);
-      const fullDescription =
-        nextFaceStrikes >= maxChances
-          ? `${telemetry.reason} (${chanceSummary})`
-          : `${telemetry.reason} — ${chanceSummary}`;
-
-      const entry: ViolationLogEntry = {
-        type: code,
-        reason: fullDescription,
-        timestamp: now,
-        strikeNumber: nextFaceStrikes,
-      };
-      violationLogRef.current = [...violationLogRef.current, entry];
-      setViolationLog(violationLogRef.current);
-      onFaceStrikeLoggedRef.current?.(nextFaceStrikes, code);
-
-      const snapshotDataUrl = captureSnapshot();
-      const totalStrikesUsed = Math.max(
-        computeMaxStrikesUsed(),
-        nextFaceStrikes
-      );
-
-      if (
-        nextFaceStrikes >= maxChances ||
-        nextFaceStrikes >= effectiveMaxStrikes
-      ) {
-        const finalLog = [...violationLogRef.current];
-        shutdownAllResources();
-        onMaxStrikesReachedRef.current?.({
-          reason: `3/3 chances exhausted — exam auto-submitted (${telemetry.reason})`,
-          strikes: totalStrikesUsed,
-          faceStrikes: faceStrikeCountRef.current,
-          audioStrikes: audioStrikeCountRef.current,
-          deviceStrikes: deviceStrikeCountRef.current,
-          locationStrikes: locationStrikeCountRef.current,
-          identityStrikes: identityStrikeCountRef.current,
-          violationLog: finalLog,
-        });
-      } else {
-        setFaceAlert({
-          type: violationType === "gaze_away" ? "gaze_away" : "no_face",
-          message: `${telemetry.reason} — ${chanceSummary}`,
-          detail: telemetry.reason,
-          strikeNumber: nextFaceStrikes,
-          maxChances,
-          remainingChances,
-          timestamp: now,
-        });
-        if (faceAlertTimerRef.current !== null) {
-          window.clearTimeout(faceAlertTimerRef.current);
-        }
-        faceAlertTimerRef.current = window.setTimeout(() => {
-          faceAlertTimerRef.current = null;
-          setFaceAlert(null);
-        }, 9000);
-
-        setRecentAlert(`${telemetry.reason} — ${chanceSummary}`);
-        if (recentAlertTimerRef.current !== null) {
-          window.clearTimeout(recentAlertTimerRef.current);
-        }
-        recentAlertTimerRef.current = window.setTimeout(() => {
-          recentAlertTimerRef.current = null;
-          setRecentAlert(null);
-        }, 6000);
-      }
-
-      await persistViolationResilient({
-        attemptId,
-        examId,
-        studentId,
-        studentName,
-        type: violationType,
-        severity: nextFaceStrikes >= maxChances ? "critical" : "high",
-        description: fullDescription,
-        snapshotDataUrl: snapshotDataUrl || undefined,
-        incrementStrike: true,
-        extraAttemptFields: {
-          faceStrikes: nextFaceStrikes,
-          strikes: totalStrikesUsed,
-        },
+      await commitCategoryStrike({
+        category: "head_pose",
+        violationType,
+        detail: telemetry.reason,
+        logTypeLabel: code,
+        step1Code: code,
       });
     },
-    [
-      attemptId,
-      captureSnapshot,
-      computeMaxStrikesUsed,
-      effectiveMaxStrikes,
-      enabled,
-      examId,
-      formatChanceMessage,
-      hasAnyOverlayOpen,
-      persistViolationResilient,
-      setPreWarningCategory,
-      shutdownAllResources,
-      studentId,
-      studentName,
-    ]
+    [commitCategoryStrike, enabled, hasAnyOverlayOpen, setPreWarningCategory]
   );
 
-  // Step 2: Question-Word-Only Voice Guard Violation Handler (Zero General/VAD Noise Strikes)
-  // - Triggers ONLY when spoken words/phrases match the currently active question or its MCQ options
-  // - 6-second cooldown per strike
-  // - Non-blocking red warning banner only (never interrupts exam question solving unless max strikes reached)
+  // Category 5: Voice Context Violation (voice_context: 0/3 -> 1/3 -> 2/3 -> 3/3)
   const recordAudioViolationStrike = React.useCallback(
     async (match: SpeechMatchResult & { transcript: string }) => {
       if (!enabled || maxStrikeTriggeredRef.current || hasAnyOverlayOpen()) {
@@ -1251,10 +1501,6 @@ export function useProctoring(options: UseProctoringOptions) {
       }
       lastSpokenStrikeAtRef.current = now;
 
-      const nextAudioStrikes = audioStrikeCountRef.current + 1;
-      audioStrikeCountRef.current = nextAudioStrikes;
-      setAudioStrikes(nextAudioStrikes);
-
       const reason: SpeechMatchReason = match.reason ?? "question";
       const matchedTerm = (
         match.matchedWord ||
@@ -1265,22 +1511,24 @@ export function useProctoring(options: UseProctoringOptions) {
       const heardToken = (match.spokenToken || match.transcript).trim();
       const shortSnippet = (match.transcript || heardToken).slice(0, 120).trim();
 
-      const bannerMessage = `Context voice detected: "${matchedTerm}" (heard: "${heardToken}") — speaking exam words is prohibited`;
-      const description = `Spoken exam word detected: "${matchedTerm}" (transcript: "${shortSnippet}")`;
-
       const currentQ = activeQuestionRef.current;
       const currentQSignature = currentQ
         ? `${currentQ.text}\u0000${currentQ.options.join("\u0001")}`
         : "";
 
+      const nextVoiceCount = Math.min(
+        CATEGORY_STRIKE_LIMIT,
+        (categoryStrikesRef.current.voice_context ?? 0) + 1
+      );
+
       setSpokenAlert({
-        message: bannerMessage,
+        message: `Spoken exam word detected: "${matchedTerm}"`,
         matchedPhrase: matchedTerm,
         spokenToken: heardToken,
         matchLayer: match.matchLayer ?? null,
         matchedWords: match.matchedWords,
         reason,
-        strikeNumber: nextAudioStrikes,
+        strikeNumber: nextVoiceCount,
         timestamp: now,
         questionSignature: currentQSignature,
       });
@@ -1292,85 +1540,17 @@ export function useProctoring(options: UseProctoringOptions) {
         setSpokenAlert(null);
       }, 10000);
 
-      setRecentAlert(bannerMessage);
-      if (recentAlertTimerRef.current !== null) {
-        window.clearTimeout(recentAlertTimerRef.current);
-      }
-      recentAlertTimerRef.current = window.setTimeout(() => {
-        recentAlertTimerRef.current = null;
-        setRecentAlert(null);
-      }, 6000);
-
-      const entry: ViolationLogEntry = {
-        type: "SPOKEN_QUESTION_DETECTED",
-        reason: description,
-        timestamp: now,
-        strikeNumber: nextAudioStrikes,
-      };
-      violationLogRef.current = [...violationLogRef.current, entry];
-      setViolationLog(violationLogRef.current);
-      onAudioStrikeLoggedRef.current?.(nextAudioStrikes);
-
-      const snapshotDataUrl = captureSnapshot();
-      const totalStrikesUsed = Math.max(
-        computeMaxStrikesUsed(),
-        nextAudioStrikes
-      );
-
-      if (
-        nextAudioStrikes >= effectiveMaxStrikes ||
-        totalStrikesUsed >= effectiveMaxStrikes
-      ) {
-        const finalLog = [...violationLogRef.current];
-        const total = totalStrikesUsed;
-        shutdownAllResources();
-        onMaxStrikesReachedRef.current?.({
-          reason: `Exceeded ${effectiveMaxStrikes} spoken exam content violations (${description})`,
-          strikes: total,
-          faceStrikes: faceStrikeCountRef.current,
-          audioStrikes: audioStrikeCountRef.current,
-          deviceStrikes: deviceStrikeCountRef.current,
-          locationStrikes: locationStrikeCountRef.current,
-          identityStrikes: identityStrikeCountRef.current,
-          violationLog: finalLog,
-        });
-      }
-
-      await persistViolationResilient({
-        attemptId,
-        examId,
-        studentId,
-        studentName,
-        type: "spoken_question_detected",
-        severity:
-          nextAudioStrikes >= effectiveMaxStrikes ? "critical" : "high",
-        description,
-        snapshotDataUrl: snapshotDataUrl || undefined,
-        incrementStrike: true,
-        extraAttemptFields: {
-          audioStrikes: nextAudioStrikes,
-          strikes: totalStrikesUsed,
-        },
+      await commitCategoryStrike({
+        category: "voice_context",
+        violationType: "spoken_question_detected",
+        detail: `Spoken exam word: "${matchedTerm}" (heard: "${shortSnippet}")`,
+        logTypeLabel: "SPOKEN_QUESTION_DETECTED",
       });
     },
-    [
-      attemptId,
-      captureSnapshot,
-      computeMaxStrikesUsed,
-      effectiveMaxStrikes,
-      enabled,
-      examId,
-      hasAnyOverlayOpen,
-      persistViolationResilient,
-      shutdownAllResources,
-      studentId,
-      studentName,
-    ]
+    [commitCategoryStrike, enabled, hasAnyOverlayOpen]
   );
 
-  // Rule 5 + Layer 1/2/3/4: Unified Screen Shield & Prohibited Electronic Device 3-Chance Strike Handler
-  // - Strictly caps Electronic Device / Screen Shield at 3 chances (Strike 1/3, Strike 2/3, Strike 3/3)
-  // - Non-blocking red warning banner on Strikes 1/3 and 2/3; auto-submits on Strike 3/3
+  // Category 6 (screen_security) & Category 7 (electronic_device): Strictly Separated 3/3 Categories
   const recordScreenShieldViolation = React.useCallback(
     async (params: {
       type:
@@ -1379,168 +1559,58 @@ export function useProctoring(options: UseProctoringOptions) {
         | "electronic_device_detected"
         | "tampering_detected"
         | "shortcut_blocked"
+        | "tab_switch"
+        | "window_blur"
+        | "lost_focus"
         | "phone_detected"
         | "book_detected"
         | "device_detected";
       bannerMessage: string;
       description: string;
       cooldownMs?: number;
+      requiresFullscreenRestore?: boolean;
     }) => {
-      if (!enabled || maxStrikeTriggeredRef.current) {
+      if (!enabled || maxStrikeTriggeredRef.current || hasAnyOverlayOpen()) {
         return;
       }
+
+      const isElectronicDevice =
+        params.type === "mobile_phone_detected" ||
+        params.type === "electronic_device_detected" ||
+        params.type === "phone_detected" ||
+        params.type === "device_detected";
+
+      const targetCategory: ProctoringCategoryKey = isElectronicDevice
+        ? "electronic_device"
+        : "screen_security";
 
       const now = Date.now();
       const cooldown =
         params.cooldownMs ??
-        (params.type === "mobile_phone_detected" ||
-        params.type === "electronic_device_detected" ||
-        params.type === "phone_detected"
+        (isElectronicDevice
           ? PHONE_STRIKE_COOLDOWN_MS
           : SCREEN_SHIELD_COOLDOWN_MS);
 
-      const lastAt = strikeCooldownByTypeRef.current[params.type] ?? 0;
+      const cooldownKey = `${targetCategory}:${params.type}`;
+      const lastAt = strikeCooldownByTypeRef.current[cooldownKey] ?? 0;
       if (now - lastAt < cooldown) {
         return;
       }
-      strikeCooldownByTypeRef.current[params.type] = now;
+      strikeCooldownByTypeRef.current[cooldownKey] = now;
 
-      try {
-        console.debug("[ScreenShield]", {
-          event: "strike",
-          reason: params.description,
-          type: params.type,
-        });
-      } catch {
-        // Ignore console debug error
-      }
-
-      if (
-        params.type === "mobile_phone_detected" ||
-        params.type === "electronic_device_detected" ||
-        params.type === "phone_detected"
-      ) {
+      if (isElectronicDevice) {
         setPreWarningCategory("mobile_phone", null);
       }
 
-      const nextDeviceStrikes = deviceStrikeCountRef.current + 1;
-      deviceStrikeCountRef.current = nextDeviceStrikes;
-      setDeviceStrikes(nextDeviceStrikes);
-
-      const maxChances = THREE_CHANCE_MAX;
-      const remainingChances = Math.max(0, maxChances - nextDeviceStrikes);
-      const chanceSummary = formatChanceMessage(nextDeviceStrikes, maxChances);
-      const formattedBanner = `${params.bannerMessage} — ${chanceSummary}`;
-      const formattedDescription =
-        nextDeviceStrikes >= maxChances
-          ? `${params.description} (${chanceSummary})`
-          : `${params.description} — ${chanceSummary}`;
-
-      const alertType: ScreenShieldAlertState["type"] =
-        params.type === "mobile_phone_detected" ||
-        params.type === "phone_detected"
-          ? "mobile_phone_detected"
-          : params.type === "electronic_device_detected" ||
-              params.type === "device_detected"
-            ? "electronic_device_detected"
-            : params.type === "tampering_detected"
-              ? "tampering_detected"
-              : params.type === "shortcut_blocked"
-                ? "shortcut_blocked"
-                : "screenshot_attempt";
-
-      setScreenShieldAlert({
-        type: alertType,
-        message: formattedBanner,
-        detail: formattedDescription,
-        strikeNumber: nextDeviceStrikes,
-        maxChances,
-        remainingChances,
-        timestamp: now,
-      });
-      if (screenShieldAlertTimerRef.current !== null) {
-        window.clearTimeout(screenShieldAlertTimerRef.current);
-      }
-      screenShieldAlertTimerRef.current = window.setTimeout(() => {
-        screenShieldAlertTimerRef.current = null;
-        setScreenShieldAlert(null);
-      }, 10000);
-
-      setRecentAlert(formattedBanner);
-      if (recentAlertTimerRef.current !== null) {
-        window.clearTimeout(recentAlertTimerRef.current);
-      }
-      recentAlertTimerRef.current = window.setTimeout(() => {
-        recentAlertTimerRef.current = null;
-        setRecentAlert(null);
-      }, 6000);
-
-      const entry: ViolationLogEntry = {
-        type: params.type.toUpperCase(),
-        reason: formattedDescription,
-        timestamp: now,
-        strikeNumber: nextDeviceStrikes,
-      };
-      violationLogRef.current = [...violationLogRef.current, entry];
-      setViolationLog(violationLogRef.current);
-      onDeviceStrikeLoggedRef.current?.(nextDeviceStrikes);
-
-      const snapshotDataUrl = captureSnapshot();
-      const totalStrikesUsed = Math.max(
-        computeMaxStrikesUsed(),
-        nextDeviceStrikes
-      );
-
-      if (nextDeviceStrikes >= maxChances) {
-        const finalLog = [...violationLogRef.current];
-        shutdownAllResources();
-        onMaxStrikesReachedRef.current?.({
-          reason: `3/3 chances exhausted — exam auto-submitted (${params.description})`,
-          strikes: totalStrikesUsed,
-          faceStrikes: faceStrikeCountRef.current,
-          audioStrikes: audioStrikeCountRef.current,
-          deviceStrikes: deviceStrikeCountRef.current,
-          locationStrikes: locationStrikeCountRef.current,
-          identityStrikes: identityStrikeCountRef.current,
-          violationLog: finalLog,
-        });
-      }
-
-      await persistViolationResilient({
-        attemptId,
-        examId,
-        studentId,
-        studentName,
-        type: params.type,
-        severity:
-          params.type === "mobile_phone_detected" ||
-          params.type === "electronic_device_detected" ||
-          params.type === "tampering_detected" ||
-          nextDeviceStrikes >= maxChances
-            ? "critical"
-            : "high",
-        description: formattedDescription,
-        snapshotDataUrl: snapshotDataUrl || undefined,
-        incrementStrike: true,
-        extraAttemptFields: {
-          deviceStrikes: nextDeviceStrikes,
-          strikes: totalStrikesUsed,
-        },
+      await commitCategoryStrike({
+        category: targetCategory,
+        violationType: params.type,
+        detail: params.description,
+        logTypeLabel: params.type.toUpperCase(),
+        requiresFullscreenRestore: params.requiresFullscreenRestore,
       });
     },
-    [
-      attemptId,
-      captureSnapshot,
-      computeMaxStrikesUsed,
-      enabled,
-      examId,
-      formatChanceMessage,
-      persistViolationResilient,
-      setPreWarningCategory,
-      shutdownAllResources,
-      studentId,
-      studentName,
-    ]
+    [commitCategoryStrike, enabled, hasAnyOverlayOpen, setPreWarningCategory]
   );
 
   const recordScreenShieldViolationRef = React.useRef(
@@ -1564,9 +1634,7 @@ export function useProctoring(options: UseProctoringOptions) {
     [triggerBlackout]
   );
 
-  // Rule 2 & Rule 4: Sudden Multiple People (<1s) & Unauthorized Person / Face Mismatch (<1s, 3 Chances)
-  // - Strictly caps at 3 chances (Strike 1/3, Strike 2/3, Strike 3/3)
-  // - Non-blocking red warning banner on Strikes 1/3 and 2/3; auto-submits on Strike 3/3
+  // Category 2 (multiple_people) & Category 3 (unauthorized_person): Strictly Separated 3/3 Categories
   const recordIdentityViolationStrike = React.useCallback(
     async (
       reason: "multiple_people" | "identity_mismatch",
@@ -1580,141 +1648,47 @@ export function useProctoring(options: UseProctoringOptions) {
         return;
       }
 
-      const cooldownKey =
-        reason === "multiple_people" ? "multiple_faces" : "face_mismatch";
+      const targetCategory: ProctoringCategoryKey =
+        reason === "multiple_people"
+          ? "multiple_people"
+          : "unauthorized_person";
       const cooldownMs =
         reason === "multiple_people"
           ? MULTI_PERSON_STRIKE_COOLDOWN_MS
           : IDENTITY_STRIKE_COOLDOWN_MS;
       const now = Date.now();
-      const lastIdStrike = strikeCooldownByTypeRef.current[cooldownKey] ?? 0;
+      const lastIdStrike = strikeCooldownByTypeRef.current[targetCategory] ?? 0;
       if (now - lastIdStrike < cooldownMs) {
         return;
       }
-      strikeCooldownByTypeRef.current[cooldownKey] = now;
+      strikeCooldownByTypeRef.current[targetCategory] = now;
       setPreWarningCategory(
         reason === "multiple_people" ? "multiple_faces" : "face_mismatch",
         null
       );
 
-      const nextIdentityStrikes = identityStrikeCountRef.current + 1;
-      identityStrikeCountRef.current = nextIdentityStrikes;
-      setIdentityStrikes(nextIdentityStrikes);
       setIdentityGuardStatus(
         reason === "multiple_people" ? "multiple_people" : "mismatch"
       );
 
-      const maxChances = THREE_CHANCE_MAX;
-      const remainingChances = Math.max(0, maxChances - nextIdentityStrikes);
-      const chanceSummary = formatChanceMessage(nextIdentityStrikes, maxChances);
-
-      const title =
-        reason === "multiple_people"
-          ? "Multiple people detected in frame"
-          : "Unauthorized person detected — face does not match registered student";
-      const fullDescription =
-        nextIdentityStrikes >= maxChances
-          ? `${title} (${detail}) — ${chanceSummary}`
-          : `${title} — ${chanceSummary}`;
-
-      const entry: ViolationLogEntry = {
-        type:
+      await commitCategoryStrike({
+        category: targetCategory,
+        violationType:
+          reason === "multiple_people" ? "multiple_faces" : "face_mismatch",
+        detail,
+        logTypeLabel:
           reason === "multiple_people"
             ? "MULTIPLE_PEOPLE_DETECTED"
             : "FACE_MISMATCH",
-        reason: fullDescription,
-        timestamp: now,
-        strikeNumber: nextIdentityStrikes,
-      };
-      violationLogRef.current = [...violationLogRef.current, entry];
-      setViolationLog(violationLogRef.current);
-
-      const snapshotDataUrl = captureSnapshot();
-      const totalStrikesUsed = Math.max(
-        computeMaxStrikesUsed(),
-        nextIdentityStrikes
-      );
-
-      if (nextIdentityStrikes >= maxChances) {
-        const finalLog = [...violationLogRef.current];
-        shutdownAllResources();
-        onMaxStrikesReachedRef.current?.({
-          reason: `3/3 chances exhausted — exam auto-submitted (${title})`,
-          strikes: totalStrikesUsed,
-          faceStrikes: faceStrikeCountRef.current,
-          audioStrikes: audioStrikeCountRef.current,
-          deviceStrikes: deviceStrikeCountRef.current,
-          locationStrikes: locationStrikeCountRef.current,
-          identityStrikes: identityStrikeCountRef.current,
-          violationLog: finalLog,
-        });
-      } else {
-        setFaceAlert({
-          type:
-            reason === "multiple_people" ? "multiple_faces" : "face_mismatch",
-          message: `${title} — ${chanceSummary}`,
-          detail,
-          strikeNumber: nextIdentityStrikes,
-          maxChances,
-          remainingChances,
-          timestamp: now,
-        });
-        if (faceAlertTimerRef.current !== null) {
-          window.clearTimeout(faceAlertTimerRef.current);
-        }
-        faceAlertTimerRef.current = window.setTimeout(() => {
-          faceAlertTimerRef.current = null;
-          setFaceAlert(null);
-        }, 10000);
-
-        setRecentAlert(`${title} — ${chanceSummary}`);
-        if (recentAlertTimerRef.current !== null) {
-          window.clearTimeout(recentAlertTimerRef.current);
-        }
-        recentAlertTimerRef.current = window.setTimeout(() => {
-          recentAlertTimerRef.current = null;
-          setRecentAlert(null);
-        }, 6000);
-      }
-
-      await persistViolationResilient({
-        attemptId,
-        examId,
-        studentId,
-        studentName,
-        type: reason === "multiple_people" ? "multiple_faces" : "face_mismatch",
-        severity: nextIdentityStrikes >= maxChances ? "critical" : "high",
-        description: fullDescription,
-        snapshotDataUrl: snapshotDataUrl || undefined,
-        incrementStrike: true,
-        extraAttemptFields: {
-          identityStrikes: nextIdentityStrikes,
-          strikes: totalStrikesUsed,
-        },
       });
     },
-    [
-      attemptId,
-      captureSnapshot,
-      computeMaxStrikesUsed,
-      enabled,
-      examId,
-      formatChanceMessage,
-      hasAnyOverlayOpen,
-      persistViolationResilient,
-      setPreWarningCategory,
-      shutdownAllResources,
-      studentId,
-      studentName,
-    ]
+    [commitCategoryStrike, enabled, hasAnyOverlayOpen, setPreWarningCategory]
   );
 
-  // Rule 3: Intelligent Background Change Strike Handler (1s Detection -> 3s Reminder -> Strike 1/3, 2/3, 3/3)
-  // - Strictly capped at 3 chances (THREE_CHANCE_MAX = 3) with 12-second cooldown
-  // - Non-blocking red banner on Strikes 1/3 and 2/3; auto-submits on Strike 3/3
+  // Category 4: Background Change Violation (background_change: 0/3 -> 1/3 -> 2/3 -> 3/3)
   const recordLocationViolationStrike = React.useCallback(
     async (params: { detail: string }) => {
-      if (!enabled || maxStrikeTriggeredRef.current) {
+      if (!enabled || maxStrikeTriggeredRef.current || hasAnyOverlayOpen()) {
         return;
       }
 
@@ -1727,103 +1701,19 @@ export function useProctoring(options: UseProctoringOptions) {
       publishBackgroundCountdown(null);
       setPreWarningCategory("location_shift", null);
 
-      const nextLocationStrikes = locationStrikeCountRef.current + 1;
-      locationStrikeCountRef.current = nextLocationStrikes;
-      setLocationStrikes(nextLocationStrikes);
-
-      const maxChances = THREE_CHANCE_MAX;
-      const remainingChances = Math.max(0, maxChances - nextLocationStrikes);
-      const chanceSummary = formatChanceMessage(nextLocationStrikes, maxChances);
-      const formattedDescription =
-        nextLocationStrikes >= maxChances
-          ? `${params.detail} (${chanceSummary})`
-          : `${params.detail} — ${chanceSummary}`;
-
-      const entry: ViolationLogEntry = {
-        type: "ENVIRONMENT_SCENE_CHANGED",
-        reason: formattedDescription,
-        timestamp: now,
-        strikeNumber: nextLocationStrikes,
-      };
-      violationLogRef.current = [...violationLogRef.current, entry];
-      setViolationLog(violationLogRef.current);
-      onLocationStrikeLoggedRef.current?.(nextLocationStrikes);
-
-      const snapshotDataUrl = captureSnapshot();
-      const totalStrikesUsed = Math.max(
-        computeMaxStrikesUsed(),
-        nextLocationStrikes
-      );
-
-      if (nextLocationStrikes >= maxChances) {
-        const finalLog = [...violationLogRef.current];
-        shutdownAllResources();
-        onMaxStrikesReachedRef.current?.({
-          reason: `3/3 chances exhausted — exam auto-submitted (${params.detail})`,
-          strikes: totalStrikesUsed,
-          faceStrikes: faceStrikeCountRef.current,
-          audioStrikes: audioStrikeCountRef.current,
-          deviceStrikes: deviceStrikeCountRef.current,
-          locationStrikes: locationStrikeCountRef.current,
-          identityStrikes: identityStrikeCountRef.current,
-          violationLog: finalLog,
-        });
-      } else {
-        setLocationAlert({
-          message: `Background change violation — ${chanceSummary}`,
-          detail: params.detail,
-          strikeNumber: nextLocationStrikes,
-          maxChances,
-          remainingChances,
-          timestamp: now,
-        });
-        if (locationAlertTimerRef.current !== null) {
-          window.clearTimeout(locationAlertTimerRef.current);
-        }
-        locationAlertTimerRef.current = window.setTimeout(() => {
-          locationAlertTimerRef.current = null;
-          setLocationAlert(null);
-        }, 12000);
-
-        setRecentAlert(`Background change violation — ${chanceSummary}`);
-        if (recentAlertTimerRef.current !== null) {
-          window.clearTimeout(recentAlertTimerRef.current);
-        }
-        recentAlertTimerRef.current = window.setTimeout(() => {
-          recentAlertTimerRef.current = null;
-          setRecentAlert(null);
-        }, 6000);
-      }
-
-      await persistViolationResilient({
-        attemptId,
-        examId,
-        studentId,
-        studentName,
-        type: "location_changed",
-        severity: nextLocationStrikes >= maxChances ? "critical" : "high",
-        description: formattedDescription,
-        snapshotDataUrl: snapshotDataUrl || undefined,
-        incrementStrike: true,
-        extraAttemptFields: {
-          locationStrikes: nextLocationStrikes,
-          strikes: totalStrikesUsed,
-        },
+      await commitCategoryStrike({
+        category: "background_change",
+        violationType: "location_changed",
+        detail: params.detail,
+        logTypeLabel: "ENVIRONMENT_SCENE_CHANGED",
       });
     },
     [
-      attemptId,
-      captureSnapshot,
-      computeMaxStrikesUsed,
+      commitCategoryStrike,
       enabled,
-      examId,
-      formatChanceMessage,
-      persistViolationResilient,
+      hasAnyOverlayOpen,
       publishBackgroundCountdown,
       setPreWarningCategory,
-      shutdownAllResources,
-      studentId,
-      studentName,
     ]
   );
 
@@ -2194,20 +2084,27 @@ export function useProctoring(options: UseProctoringOptions) {
       detectedItem: string
     ) => {
       switch (category) {
-        case "mobile_phone":
-          return "Mobile Phone";
+        case "mobile_phone_front":
+          return detectedItem || "Mobile phone (front screen) detected";
+        case "mobile_phone_back":
+          return (
+            detectedItem ||
+            "Mobile phone (backside/camera module) detected"
+          );
+        case "earbuds_or_headphones":
+          return detectedItem || "Wireless earbuds / headphones detected";
         case "smartwatch":
-          return "Smartwatch";
+          return detectedItem || "Smartwatch detected on wrist";
         case "camera":
-          return "Camera";
+          return detectedItem || "External camera device detected";
         case "tablet":
-          return "Tablet";
-        case "laptop":
-          return "Secondary Laptop / Monitor";
-        case "earbuds_or_smart_glasses":
-          return "Smart Glasses / Earbuds";
+          return detectedItem || "Tablet device detected";
+        case "secondary_laptop":
+          return detectedItem || "Secondary laptop / monitor detected";
+        case "smart_glasses":
+          return detectedItem || "Electronic smart glasses detected";
         default:
-          return detectedItem || "Electronic Device";
+          return detectedItem || "Electronic device detected";
       }
     };
 
@@ -2239,7 +2136,7 @@ export function useProctoring(options: UseProctoringOptions) {
         } catch {
           // Ignore abort error
         }
-      }, 5000);
+      }, 6500);
 
       try {
         const res = await fetch("/api/proctoring/verify-device", {
@@ -2249,6 +2146,7 @@ export function useProctoring(options: UseProctoringOptions) {
             imageBase64: stage1.verificationFrameBase64,
             cropBase64: stage1.verificationCropBase64 ?? undefined,
             candidateLabel: stage1.candidateLabel,
+            triggerChannel: stage1.verificationTriggerReason ?? undefined,
             boundingBox: stage1.candidateBox ?? undefined,
           }),
           signal: abortCtrl.signal,
@@ -2275,40 +2173,53 @@ export function useProctoring(options: UseProctoringOptions) {
           (result.detectedItem || "non-electronic object").trim();
         const deviceCategory = (result.deviceCategory || "none").trim();
 
-        if (!isProhibited || deviceCategory === "none" || confidence < 0.72) {
+        // Part 3.3 Strike Confirmation Rule:
+        // - earbuds_or_headphones requires confidence >= 0.78
+        // - mobile_phone_front / mobile_phone_back / smartwatch / camera / tablet / secondary_laptop / smart_glasses requires confidence >= 0.72
+        const requiredConfidence =
+          deviceCategory === "earbuds_or_headphones" ? 0.78 : 0.72;
+
+        if (
+          !isProhibited ||
+          deviceCategory === "none" ||
+          confidence < requiredConfidence
+        ) {
           console.debug(
-            "[DeviceGuard] Ignored non-electronic:",
+            "[DeviceGuard] Ignored non-electronic or low-confidence item:",
             detectedItem,
             result
           );
-          suppressNonElectronicBox(
-            tracker,
-            stage1.candidateBox,
-            detectedItem,
-            Date.now()
-          );
+          if (stage1.verificationTriggerReason !== "channel_c_sweep") {
+            suppressNonElectronicBox(
+              tracker,
+              stage1.candidateBox,
+              detectedItem,
+              Date.now()
+            );
+          }
           setPreWarningCategory("mobile_phone", null);
           return;
         }
 
-        // Confirmed prohibited electronic device (confidence >= 0.72)
+        // Confirmed prohibited electronic device
         resetDeviceCandidateStreak(tracker);
         setPreWarningCategory("mobile_phone", null);
 
-        const friendlyName = formatDeviceFriendlyName(
+        const friendlyDetail = formatDeviceFriendlyName(
           deviceCategory,
           detectedItem
         );
         const confPct = Math.round(confidence * 100);
         const violationType =
-          deviceCategory === "mobile_phone"
+          deviceCategory === "mobile_phone_front" ||
+          deviceCategory === "mobile_phone_back"
             ? "mobile_phone_detected"
             : "electronic_device_detected";
 
         await recordScreenShieldViolationRef.current({
           type: violationType,
-          bannerMessage: `Prohibited electronic device detected: ${friendlyName}`,
-          description: `Prohibited electronic device confirmed: ${deviceCategory} (${detectedItem}, ${confPct}%)`,
+          bannerMessage: friendlyDetail,
+          description: `${friendlyDetail} (${confPct}% confidence)`,
           cooldownMs: PHONE_STRIKE_COOLDOWN_MS,
         });
       } catch {
@@ -2324,7 +2235,7 @@ export function useProctoring(options: UseProctoringOptions) {
           await recordScreenShieldViolationRef.current({
             type: "mobile_phone_detected",
             bannerMessage:
-              "Prohibited electronic device detected: Mobile Phone",
+              "Mobile phone detected in camera view",
             description: stage1.offlineStrikeDescription,
             cooldownMs: PHONE_STRIKE_COOLDOWN_MS,
           });
@@ -2625,7 +2536,9 @@ export function useProctoring(options: UseProctoringOptions) {
           video,
           tracker,
           monoMs,
-          nowMs
+          nowMs,
+          gazeTelemetryRef.current.primaryLandmarks,
+          gazeTelemetryRef.current.faceCount >= 1
         );
 
         if (stage1.shouldVerifyWithAi && stage1.verificationFrameBase64) {
@@ -3352,19 +3265,14 @@ export function useProctoring(options: UseProctoringOptions) {
             setPreWarningCategory("tab_switch", null);
             if (!document.hidden || maxStrikeTriggeredRef.current) return;
             lastFocusViolationAtRef.current = Date.now();
-            void logBrowserEvent({
+            void recordScreenShieldViolationRef.current({
               type: "tab_switch",
-              severity: "high",
+              bannerMessage:
+                "Switched browser tab or minimized application for > 2 seconds",
               description:
                 "Switched browser tab or minimized application for > 2 seconds",
               cooldownMs: PER_VIOLATION_STRIKE_COOLDOWN_MS,
-              overlay: {
-                type: "tab_switch",
-                title: "Tab Switch Detected",
-                message:
-                  "Leaving the exam tab is prohibited and has been logged for your proctor.",
-                requiresFullscreenRestore: fullscreenSupported,
-              },
+              requiresFullscreenRestore: fullscreenSupported,
             });
           }, TAB_SWITCH_GRACE_MS);
         }
@@ -3426,18 +3334,14 @@ export function useProctoring(options: UseProctoringOptions) {
         }
         setPreWarningCategory("window_blur", null);
         lastFocusViolationAtRef.current = Date.now();
-        void logBrowserEvent({
+        void recordScreenShieldViolationRef.current({
           type: "window_blur",
-          severity: "high",
+          bannerMessage:
+            "Exam window lost focus continuously for over 3.5 seconds",
           description:
             "Exam window lost focus continuously for over 3.5 seconds",
           cooldownMs: PER_VIOLATION_STRIKE_COOLDOWN_MS,
-          overlay: {
-            type: "window_blur",
-            title: "Window Focus Lost",
-            message: "Keep the examination window active and focused.",
-            requiresFullscreenRestore: fullscreenSupported,
-          },
+          requiresFullscreenRestore: fullscreenSupported,
         });
       }, WINDOW_BLUR_GRACE_MS);
     };
@@ -3531,6 +3435,32 @@ export function useProctoring(options: UseProctoringOptions) {
     speechControllerRef.current?.clearBuffer();
     speechControllerRef.current?.resume();
   }, [publishBackgroundCountdown]);
+
+  const acknowledgeViolationCard = React.useCallback(async () => {
+    const currentCard = activeViolationCardRef.current;
+    if (
+      currentCard?.requiresFullscreenRestore &&
+      fullscreenSupported &&
+      typeof document !== "undefined" &&
+      !document.fullscreenElement
+    ) {
+      try {
+        await document.documentElement.requestFullscreen();
+      } catch {
+        // Proceed with dismissing card even if browser denies fullscreen
+      }
+    }
+    markInternalOverlayMutation();
+    activeViolationCardRef.current = null;
+    setActiveViolationCard(null);
+    if (!currentCard?.isTerminated) {
+      applySharedContinueReset();
+    }
+  }, [
+    applySharedContinueReset,
+    fullscreenSupported,
+    markInternalOverlayMutation,
+  ]);
 
   const continueFromFaceViolation = React.useCallback(() => {
     faceOverlayRef.current = null;
@@ -3696,6 +3626,9 @@ export function useProctoring(options: UseProctoringOptions) {
     contextKeywordCount,
     spokenAlert: visibleSpokenAlert,
     dismissSpokenAlert,
+    categoryStrikes,
+    activeViolationCard,
+    acknowledgeViolationCard,
     faceStrikes: Math.max(initialFaceStrikes, faceStrikes),
     audioStrikes: Math.max(initialAudioStrikes, audioStrikes),
     deviceStrikes: Math.max(initialDeviceStrikes, deviceStrikes),
@@ -3710,7 +3643,8 @@ export function useProctoring(options: UseProctoringOptions) {
     identityOverlay,
     browserOverlay,
     isBlurred: Boolean(
-      faceOverlay ||
+      activeViolationCard ||
+        faceOverlay ||
         audioOverlay ||
         deviceOverlay ||
         identityOverlay ||

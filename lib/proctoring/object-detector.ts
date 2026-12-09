@@ -1,5 +1,6 @@
 import type {
   Detection,
+  NormalizedLandmark,
   ObjectDetector,
 } from "@mediapipe/tasks-vision";
 import { isMobileBrowser } from "@/lib/proctoring/media";
@@ -24,25 +25,29 @@ export const DEVICE_SCORE_THRESHOLD = 0.60;
 export const DEVICE_SCAN_INTERVAL_MS = 500;
 export const DEVICE_CONSECUTIVE_REQUIRED = 3;
 
-// Part 1: Two-Stage Intelligent Electronic-Device Guard Constants
-export const PHONE_SCAN_INTERVAL_MS = 800; // 800ms staggered local scan cadence
+// Part 3: Three-Channel High-Precision Electronic-Device & Earbud Guard Constants
+export const PHONE_SCAN_INTERVAL_MS = 900; // 900ms staggered local scan cadence
 export const PHONE_STAGGER_OFFSET_MS = 400; // Offset +400ms from Face/Location ticks
-export const PHONE_MODEL_SCORE_THRESHOLD = 0.25; // Model-level threshold so dark phone backs/smartwatches are spotted
+export const PHONE_MODEL_SCORE_THRESHOLD = 0.22; // Model-level threshold (0.22) so phone backsides, smartwatches, and small gadgets are caught
 export const PHONE_HIGH_CONFIDENCE_SCORE = 0.55;
-export const PHONE_MEDIUM_CONFIDENCE_SCORE = 0.28; // cell phone >= 0.28
-export const PHONE_REMOTE_BACK_MIN_SCORE = 0.35; // remote >= 0.35 (candidate only -> verified by AI)
-export const DEVICE_CLOCK_WATCH_MIN_SCORE = 0.30; // clock >= 0.30 (COCO maps smartwatches to clock -> verified by AI)
-export const DEVICE_LAPTOP_TV_MIN_SCORE = 0.40; // laptop/tv >= 0.40 inside foreground -> verified by AI
+export const PHONE_MEDIUM_CONFIDENCE_SCORE = 0.22; // cell phone >= 0.22
+export const PHONE_REMOTE_BACK_MIN_SCORE = 0.26; // remote >= 0.26 (phone backsides frequently trigger COCO 'remote')
+export const DEVICE_CLOCK_WATCH_MIN_SCORE = 0.24; // clock >= 0.24 (COCO maps smartwatches to 'clock')
+export const DEVICE_LAPTOP_TV_MIN_SCORE = 0.34; // laptop/tv >= 0.34 inside foreground
 export const OFFLINE_FALLBACK_CELL_PHONE_SCORE = 0.80; // Offline-only fallback threshold (>= 0.80 for 2 consecutive ticks)
 export const OFFLINE_FALLBACK_CONSECUTIVE_TICKS = 2;
-export const PERIODIC_WRIST_SWEEP_INTERVAL_MS = 25_000; // 25s periodic smartwatch/camera sweep when foreground motion changes
-export const DEVICE_VERIFY_COOLDOWN_MS = 4_500; // 4.5-second minimum cooldown between /api/proctoring/verify-device calls
+export const INITIAL_EARBUD_SWEEP_DELAY_MS = 3_000; // Channel C1: Automatic initial earbud & hidden-device check 3s after exam start
+export const PERIODIC_HIDDEN_DEVICE_SWEEP_MS = 14_000; // Channel C2: Smart low-frequency sweep every 14s while student is visible
+export const FOREGROUND_MOTION_SURGE_THRESHOLD = 0.030; // Channel B: Foreground torso/hand/head-side motion surge threshold
+export const FOREGROUND_MOTION_SETTLE_MS = 400; // Channel B: ~400ms settle window after motion surge before capturing crisp composite
+export const DEVICE_VERIFY_COOLDOWN_MS = 5_000; // 5-second minimum cooldown between /api/proctoring/verify-device calls
 export const NON_ELECTRONIC_SUPPRESS_DURATION_MS = 15_000; // 15-second suppression for AI-rejected non-electronic boxes (e.g., stapler)
 export const PHONE_CONSECUTIVE_REQUIRED = 1;
-export const PHONE_STRIKE_COOLDOWN_MS = 12_000; // 12-second cooldown between electronic device strikes
+export const PHONE_STRIKE_COOLDOWN_MS = 10_000; // 10-second cooldown between electronic device strikes
 export const PHONE_MAX_INFERENCE_MS = 350; // Auto-downgrade lite2 -> lite0 if frame inference exceeds 350ms
 export const PHONE_CANVAS_MAX_DIM = 384; // Dynamic aspect-ratio offscreen canvas capped at 384px longest edge
-export const PHONE_VERIFY_IMAGE_MAX_DIM = 320; // Compact 320px JPEG (0.55 quality) for fast AI verification
+export const COMPOSITE_CANVAS_WIDTH = 640; // 640x480 4-panel multi-view composite canvas
+export const COMPOSITE_CANVAS_HEIGHT = 480;
 
 export type LocalCandidateCategory =
   | "cell phone"
@@ -50,6 +55,11 @@ export type LocalCandidateCategory =
   | "clock"
   | "laptop"
   | "tv";
+
+export type DeviceTriggerChannel =
+  | "channel_a_detector"
+  | "channel_b_motion"
+  | "channel_c_sweep";
 
 export interface NormalizedBox {
   x: number; // 0..1 left
@@ -89,21 +99,25 @@ export interface PhoneGuardTracker {
   startedAtMs: number;
   tickCount: number;
   canvas: HTMLCanvasElement | null;
-  cropCanvas: HTMLCanvasElement | null;
+  compositeCanvas: HTMLCanvasElement | null;
   motionCanvas: HTMLCanvasElement | null;
   candidateStreak: number;
   offlineHighCellStreak: number;
   emptyStreak: number;
   stationaryTracks: StationaryTrackEntry[];
   suppressedBoxes: SuppressedBoxEntry[];
-  lastWristSweepAtMs: number;
+  initialEarbudSweepDone: boolean;
+  lastPeriodicSweepAtMs: number;
   lastForegroundLumaGrid: Float32Array | null;
+  motionSurgeStartedAtMs: number | null;
+  lastMotionTriggeredAtMs: number;
+  activeMotionBox: NormalizedBox | null;
 }
 
 export interface Stage1DeviceCandidateResult {
   detectedCandidate: boolean;
   shouldVerifyWithAi: boolean;
-  verificationTriggerReason: "active_candidate" | "periodic_wrist_sweep" | null;
+  verificationTriggerReason: DeviceTriggerChannel | null;
   candidateLabel: string;
   candidateBox: NormalizedBox | null;
   score: number;
@@ -168,6 +182,12 @@ const HELD_UP_SCREEN_DEVICES: Record<
   laptop: { label: "Secondary Laptop", violationType: "device_detected" },
 };
 
+// Ear landmarks in MediaPipe 478-point FaceMesh:
+// Image-left ear (anatomical right ear of user facing camera): 234, 127, 93, 132
+// Image-right ear (anatomical left ear of user facing camera): 454, 356, 323, 361
+const LEFT_EAR_LANDMARK_INDICES = [234, 127, 93, 132, 58, 172];
+const RIGHT_EAR_LANDMARK_INDICES = [454, 356, 323, 361, 288, 397];
+
 export function computeNormalizedBoxIoU(
   a: NormalizedBox,
   b: NormalizedBox
@@ -188,43 +208,28 @@ export function computeNormalizedBoxIoU(
   return unionArea > 0 ? interArea / unionArea : 0;
 }
 
-/**
- * Checks whether a box sits in the outer room background (outside the central-lower
- * student torso & hand region where a student holds a phone or wears a watch).
- */
 function isOuterBackgroundZone(box: NormalizedBox): boolean {
   const cx = box.x + box.w / 2;
   const cy = box.y + box.h / 2;
-  return cx < 0.14 || cx > 0.86 || cy < 0.22;
+  return cx < 0.12 || cx > 0.88 || cy < 0.18;
 }
 
-/**
- * Plausible Geometry Filter:
- * - Box area must be between 0.4% (0.004, accommodates smartwatches/earbuds) and 60% (0.60) of the frame
- * - Aspect ratio (pixelW / pixelH) between 0.22 and 3.8
- */
 function passesPlausibleCandidateGeometry(
   box: NormalizedBox,
   frameWidth: number,
   frameHeight: number
 ): boolean {
   const areaRatio = box.w * box.h;
-  if (areaRatio < 0.004 || areaRatio > 0.60) {
+  if (areaRatio < 0.003 || areaRatio > 0.65) {
     return false;
   }
   const pixelW = box.w * Math.max(1, frameWidth);
   const pixelH = box.h * Math.max(1, frameHeight);
   if (pixelH <= 1 || pixelW <= 1) return false;
   const aspectRatio = pixelW / pixelH;
-  return aspectRatio >= 0.22 && aspectRatio <= 3.8;
+  return aspectRatio >= 0.20 && aspectRatio <= 4.2;
 }
 
-/**
- * Static Room-Object Exclusion:
- * Ignores stationary room objects (wall clocks, TVs on a distant wall, AC remotes on shelves,
- * or switchboards) that sit motionless at the same coordinates (IoU >= 0.80) outside the
- * student's foreground hand/torso area.
- */
 function isExcludedStaticRoomObject(
   tracker: PhoneGuardTracker,
   box: NormalizedBox,
@@ -274,10 +279,6 @@ function isExcludedStaticRoomObject(
   return immediatelyStatic;
 }
 
-/**
- * Checks if a candidate bounding box overlaps an area recently verified by AI
- * as a harmless non-electronic object (e.g., stapler, pen, mug) within the last 15 seconds.
- */
 function isSuppressedNonElectronicBox(
   tracker: PhoneGuardTracker,
   box: NormalizedBox,
@@ -294,10 +295,6 @@ function isSuppressedNonElectronicBox(
   return false;
 }
 
-/**
- * Registers a bounding box verified by `/api/proctoring/verify-device` as a non-electronic
- * item (e.g., stapler) so the same region is suppressed for 15 seconds and candidate streaks reset.
- */
 export function suppressNonElectronicBox(
   tracker: PhoneGuardTracker | null,
   box: NormalizedBox | null,
@@ -329,7 +326,7 @@ export function resetDeviceCandidateStreak(
 
 export function createPhoneGuardTracker(): PhoneGuardTracker {
   let canvas: HTMLCanvasElement | null = null;
-  let cropCanvas: HTMLCanvasElement | null = null;
+  let compositeCanvas: HTMLCanvasElement | null = null;
   let motionCanvas: HTMLCanvasElement | null = null;
   if (typeof document !== "undefined") {
     canvas = document.createElement("canvas");
@@ -337,28 +334,34 @@ export function createPhoneGuardTracker(): PhoneGuardTracker {
     canvas.height = 288;
     canvas.getContext("2d", { willReadFrequently: true });
 
-    cropCanvas = document.createElement("canvas");
-    cropCanvas.width = 224;
-    cropCanvas.height = 224;
+    compositeCanvas = document.createElement("canvas");
+    compositeCanvas.width = COMPOSITE_CANVAS_WIDTH;
+    compositeCanvas.height = COMPOSITE_CANVAS_HEIGHT;
+    compositeCanvas.getContext("2d", { willReadFrequently: true });
 
     motionCanvas = document.createElement("canvas");
-    motionCanvas.width = 24;
-    motionCanvas.height = 18;
+    motionCanvas.width = 32;
+    motionCanvas.height = 24;
     motionCanvas.getContext("2d", { willReadFrequently: true });
   }
+  const now = Date.now();
   return {
-    startedAtMs: Date.now(),
+    startedAtMs: now,
     tickCount: 0,
     canvas,
-    cropCanvas,
+    compositeCanvas,
     motionCanvas,
     candidateStreak: 0,
     offlineHighCellStreak: 0,
     emptyStreak: 0,
     stationaryTracks: [],
     suppressedBoxes: [],
-    lastWristSweepAtMs: Date.now(),
+    initialEarbudSweepDone: false,
+    lastPeriodicSweepAtMs: now,
     lastForegroundLumaGrid: null,
+    motionSurgeStartedAtMs: null,
+    lastMotionTriggeredAtMs: 0,
+    activeMotionBox: null,
   };
 }
 
@@ -366,46 +369,64 @@ export function disposePhoneGuardTracker(
   tracker: PhoneGuardTracker | null
 ): void {
   if (!tracker) return;
-  for (const c of [tracker.canvas, tracker.cropCanvas, tracker.motionCanvas]) {
+  for (const c of [
+    tracker.canvas,
+    tracker.compositeCanvas,
+    tracker.motionCanvas,
+  ]) {
     if (c) {
       c.width = 0;
       c.height = 0;
     }
   }
   tracker.canvas = null;
-  tracker.cropCanvas = null;
+  tracker.compositeCanvas = null;
   tracker.motionCanvas = null;
   tracker.stationaryTracks = [];
   tracker.suppressedBoxes = [];
   tracker.lastForegroundLumaGrid = null;
+  tracker.activeMotionBox = null;
 }
 
 /**
- * Computes whether the student's foreground hand/wrist zone (x: 10%–90%, y: 25%–100%)
- * had meaningful motion since the last periodic 25s sweep.
+ * Channel B: Foreground Hand/Object/Head-Side Motion & Settle Detector.
+ * Computes frame-to-frame motion on a 32x24 grid across the foreground torso, hand,
+ * and left/right head-side region (x: 0.06..0.94, y: 0.16..0.98).
+ * When a motion surge (meanAbsDiff >= 0.030) occurs and then settles for ~400ms,
+ * returns true along with a tight bounding box around the active motion zone.
  */
-function hasForegroundWristMotionChanged(
+function evaluateForegroundMotionChannel(
   video: HTMLVideoElement,
-  tracker: PhoneGuardTracker
-): boolean {
+  tracker: PhoneGuardTracker,
+  nowMs: number
+): { shouldTriggerMotionChannel: boolean; motionBox: NormalizedBox | null } {
   const mCanvas = tracker.motionCanvas;
-  if (!mCanvas) return false;
+  if (!mCanvas) {
+    return { shouldTriggerMotionChannel: false, motionBox: null };
+  }
   const ctx = mCanvas.getContext("2d", { willReadFrequently: true });
-  if (!ctx) return false;
+  if (!ctx) {
+    return { shouldTriggerMotionChannel: false, motionBox: null };
+  }
 
   const vw = video.videoWidth;
   const vh = video.videoHeight;
-  const gridW = 24;
-  const gridH = 18;
+  const gridW = 32;
+  const gridH = 24;
   if (mCanvas.width !== gridW) mCanvas.width = gridW;
   if (mCanvas.height !== gridH) mCanvas.height = gridH;
 
+  const roiX = 0.06;
+  const roiY = 0.16;
+  const roiW = 0.88;
+  const roiH = 0.82;
+
   ctx.drawImage(
     video,
-    Math.round(vw * 0.10),
-    Math.round(vh * 0.25),
-    Math.round(vw * 0.80),
-    Math.round(vh * 0.75),
+    Math.round(vw * roiX),
+    Math.round(vh * roiY),
+    Math.round(vw * roiW),
+    Math.round(vh * roiH),
     0,
     0,
     gridW,
@@ -423,116 +444,312 @@ function hasForegroundWristMotionChanged(
   tracker.lastForegroundLumaGrid = currentLuma;
 
   if (!prevLuma || prevLuma.length !== currentLuma.length) {
-    return true;
+    return { shouldTriggerMotionChannel: false, motionBox: null };
   }
 
   let diffSum = 0;
-  for (let i = 0; i < currentLuma.length; i += 1) {
-    diffSum += Math.abs(currentLuma[i] - prevLuma[i]);
+  let minCellX = gridW;
+  let maxCellX = 0;
+  let minCellY = gridH;
+  let maxCellY = 0;
+  let activeCells = 0;
+
+  for (let gy = 0; gy < gridH; gy += 1) {
+    for (let gx = 0; gx < gridW; gx += 1) {
+      const idx = gy * gridW + gx;
+      const cellDiff = Math.abs(currentLuma[idx] - prevLuma[idx]);
+      diffSum += cellDiff;
+      if (cellDiff >= 0.055) {
+        activeCells += 1;
+        if (gx < minCellX) minCellX = gx;
+        if (gx > maxCellX) maxCellX = gx;
+        if (gy < minCellY) minCellY = gy;
+        if (gy > maxCellY) maxCellY = gy;
+      }
+    }
   }
+
   const meanAbsDiff = diffSum / currentLuma.length;
-  return meanAbsDiff >= 0.032;
+
+  if (meanAbsDiff >= FOREGROUND_MOTION_SURGE_THRESHOLD && activeCells >= 6) {
+    if (tracker.motionSurgeStartedAtMs === null) {
+      tracker.motionSurgeStartedAtMs = nowMs;
+    }
+    const normX = roiX + (minCellX / gridW) * roiW;
+    const normY = roiY + (minCellY / gridH) * roiH;
+    const normW = Math.max(0.22, ((maxCellX - minCellX + 1) / gridW) * roiW);
+    const normH = Math.max(0.22, ((maxCellY - minCellY + 1) / gridH) * roiH);
+    tracker.activeMotionBox = {
+      x: Math.max(0, Math.min(0.78, normX)),
+      y: Math.max(0.15, Math.min(0.78, normY)),
+      w: Math.min(1 - Math.max(0, Math.min(0.78, normX)), normW),
+      h: Math.min(1 - Math.max(0.15, Math.min(0.78, normY)), normH),
+    };
+  }
+
+  // Trigger once motion surge has lasted or settled for >= 400ms
+  if (
+    tracker.motionSurgeStartedAtMs !== null &&
+    nowMs - tracker.motionSurgeStartedAtMs >= FOREGROUND_MOTION_SETTLE_MS &&
+    nowMs - tracker.lastMotionTriggeredAtMs >= DEVICE_VERIFY_COOLDOWN_MS
+  ) {
+    tracker.motionSurgeStartedAtMs = null;
+    tracker.lastMotionTriggeredAtMs = nowMs;
+    const box = tracker.activeMotionBox ?? {
+      x: 0.16,
+      y: 0.35,
+      w: 0.68,
+      h: 0.60,
+    };
+    return {
+      shouldTriggerMotionChannel: true,
+      motionBox: box,
+    };
+  }
+
+  // Expire stale motion surge after 4 seconds if not triggered
+  if (
+    tracker.motionSurgeStartedAtMs !== null &&
+    nowMs - tracker.motionSurgeStartedAtMs > 4000
+  ) {
+    tracker.motionSurgeStartedAtMs = null;
+  }
+
+  return { shouldTriggerMotionChannel: false, motionBox: null };
 }
 
 /**
- * Captures a compact 320px-max-edge JPEG (quality 0.55, ~10-16KB) of the full webcam frame
- * preserving exact portrait or landscape aspect ratio, plus an optional zoomed 224x224 crop
- * around the candidate bounding box so Gemini Vision can clearly distinguish a stapler from a phone.
+ * Computes a 2.5x–3x zoomed normalized crop box around an ear using live FaceLandmarker landmarks,
+ * with generous padding around the ear canal, tragus, lobe, and upper neck so wireless earbuds/AirPods
+ * and wired earphones are captured in crisp detail.
  */
-function captureVerificationImages(
+function computeEarCropBoxFromLandmarks(
+  landmarks: NormalizedLandmark[] | null | undefined,
+  side: "left" | "right"
+): NormalizedBox {
+  const indices =
+    side === "left" ? LEFT_EAR_LANDMARK_INDICES : RIGHT_EAR_LANDMARK_INDICES;
+
+  if (landmarks && landmarks.length >= 460) {
+    let minX = 1;
+    let maxX = 0;
+    let minY = 1;
+    let maxY = 0;
+    let validCount = 0;
+
+    for (const idx of indices) {
+      const pt = landmarks[idx];
+      if (pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)) {
+        validCount += 1;
+        if (pt.x < minX) minX = pt.x;
+        if (pt.x > maxX) maxX = pt.x;
+        if (pt.y < minY) minY = pt.y;
+        if (pt.y > maxY) maxY = pt.y;
+      }
+    }
+
+    if (validCount >= 3) {
+      // Calculate face width from cheek-to-cheek (234 to 454) to scale ear crop proportionally (2.5x-3x zoom)
+      const leftCheek = landmarks[234];
+      const rightCheek = landmarks[454];
+      const faceSpanX =
+        leftCheek && rightCheek
+          ? Math.max(0.14, Math.abs(rightCheek.x - leftCheek.x))
+          : 0.24;
+
+      const centerX = (minX + maxX) / 2;
+      const centerY = (minY + maxY) / 2;
+      // Offset outward slightly from temple/cheek landmarks to center directly over the ear pinna & lobe
+      const outwardShiftX =
+        side === "left" ? -faceSpanX * 0.14 : faceSpanX * 0.14;
+      const downwardShiftY = faceSpanX * 0.06; // Include earlobe & upper neck for earbud stems/wires
+
+      const cropW = Math.max(0.14, Math.min(0.28, faceSpanX * 0.72));
+      const cropH = Math.max(0.14, Math.min(0.28, cropW * 0.85));
+
+      const x = Math.max(
+        0,
+        Math.min(1 - cropW, centerX + outwardShiftX - cropW / 2)
+      );
+      const y = Math.max(
+        0,
+        Math.min(1 - cropH, centerY + downwardShiftY - cropH / 2)
+      );
+
+      return { x, y, w: cropW, h: cropH };
+    }
+  }
+
+  // Fallback anatomical ear regions when landmarks are temporarily unavailable
+  return side === "left"
+    ? { x: 0.24, y: 0.24, w: 0.20, h: 0.22 }
+    : { x: 0.56, y: 0.24, w: 0.20, h: 0.22 };
+}
+
+function drawPanelBadge(
+  ctx: CanvasRenderingContext2D,
+  label: string,
+  x: number,
+  y: number
+): void {
+  ctx.save();
+  ctx.font = "bold 11px sans-serif";
+  const textWidth = ctx.measureText(label).width;
+  ctx.fillStyle = "rgba(2, 6, 23, 0.78)";
+  ctx.fillRect(x + 4, y + 4, textWidth + 10, 18);
+  ctx.fillStyle = "#f8fafc";
+  ctx.fillText(label, x + 9, y + 17);
+  ctx.restore();
+}
+
+/**
+ * Part 3.2: Builds a single 640x480 Multi-View Composite Snapshot (JPEG quality 0.75)
+ * right before calling `/api/proctoring/verify-device`:
+ * - Left Panel (440x480): Main webcam frame with subtle contrast/brightness boost, labeled "MAIN"
+ * - Top-Right (200x160): 2.5x–3x zoomed crop of the LEFT EAR, labeled "LEFT EAR"
+ * - Middle-Right (200x160): 2.5x–3x zoomed crop of the RIGHT EAR, labeled "RIGHT EAR"
+ * - Bottom-Right (200x160): Tightly zoomed crop (+25% padding) around the candidate box or foreground hand/chest area, labeled "OBJECT/HAND"
+ */
+export function buildMultiViewCompositeSnapshot(
   video: HTMLVideoElement,
   tracker: PhoneGuardTracker,
+  primaryLandmarks: NormalizedLandmark[] | null | undefined,
   candidateBox: NormalizedBox | null
-): { frameBase64: string | null; cropBase64: string | null } {
+): string | null {
   const vw = video.videoWidth;
   const vh = video.videoHeight;
-  if (vw <= 0 || vh <= 0) {
-    return { frameBase64: null, cropBase64: null };
+  if (vw <= 0 || vh <= 0) return null;
+
+  if (!tracker.compositeCanvas && typeof document !== "undefined") {
+    tracker.compositeCanvas = document.createElement("canvas");
+  }
+  const canvas = tracker.compositeCanvas;
+  if (!canvas) return null;
+
+  if (canvas.width !== COMPOSITE_CANVAS_WIDTH) {
+    canvas.width = COMPOSITE_CANVAS_WIDTH;
+  }
+  if (canvas.height !== COMPOSITE_CANVAS_HEIGHT) {
+    canvas.height = COMPOSITE_CANVAS_HEIGHT;
   }
 
-  let frameBase64: string | null = null;
-  let cropBase64: string | null = null;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return null;
 
-  const canvas = tracker.canvas;
-  if (canvas) {
-    const scale = Math.min(1, PHONE_VERIFY_IMAGE_MAX_DIM / Math.max(vw, vh));
-    const targetW = Math.max(64, Math.round(vw * scale));
-    const targetH = Math.max(64, Math.round(vh * scale));
-    if (canvas.width !== targetW) canvas.width = targetW;
-    if (canvas.height !== targetH) canvas.height = targetH;
+  ctx.save();
+  ctx.fillStyle = "#020617";
+  ctx.fillRect(0, 0, COMPOSITE_CANVAS_WIDTH, COMPOSITE_CANVAS_HEIGHT);
 
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
-    if (ctx) {
-      ctx.save();
-      ctx.filter = "none";
-      ctx.drawImage(video, 0, 0, vw, vh, 0, 0, targetW, targetH);
-      ctx.restore();
-      try {
-        frameBase64 = canvas.toDataURL("image/jpeg", 0.55);
-      } catch {
-        frameBase64 = null;
-      }
-    }
+  // 1. Left Panel (440x480): Main Webcam Frame with subtle contrast/brightness boost
+  ctx.save();
+  ctx.filter = "contrast(1.12) brightness(1.05)";
+  ctx.drawImage(video, 0, 0, vw, vh, 0, 0, 440, 480);
+  ctx.restore();
+  drawPanelBadge(ctx, "MAIN", 0, 0);
+
+  // 2. Top-Right Panel (200x160): 2.5x-3x zoomed LEFT EAR crop
+  const leftEarBox = computeEarCropBoxFromLandmarks(primaryLandmarks, "left");
+  ctx.save();
+  ctx.filter = "contrast(1.14) brightness(1.06)";
+  ctx.drawImage(
+    video,
+    Math.round(leftEarBox.x * vw),
+    Math.round(leftEarBox.y * vh),
+    Math.max(16, Math.round(leftEarBox.w * vw)),
+    Math.max(16, Math.round(leftEarBox.h * vh)),
+    440,
+    0,
+    200,
+    160
+  );
+  ctx.restore();
+  drawPanelBadge(ctx, "LEFT EAR", 440, 0);
+
+  // 3. Middle-Right Panel (200x160): 2.5x-3x zoomed RIGHT EAR crop
+  const rightEarBox = computeEarCropBoxFromLandmarks(primaryLandmarks, "right");
+  ctx.save();
+  ctx.filter = "contrast(1.14) brightness(1.06)";
+  ctx.drawImage(
+    video,
+    Math.round(rightEarBox.x * vw),
+    Math.round(rightEarBox.y * vh),
+    Math.max(16, Math.round(rightEarBox.w * vw)),
+    Math.max(16, Math.round(rightEarBox.h * vh)),
+    440,
+    160,
+    200,
+    160
+  );
+  ctx.restore();
+  drawPanelBadge(ctx, "RIGHT EAR", 440, 160);
+
+  // 4. Bottom-Right Panel (200x160): Tightly zoomed OBJECT/HAND crop (+25% padding)
+  const targetBox = candidateBox ??
+    tracker.activeMotionBox ?? {
+      x: 0.18,
+      y: 0.36,
+      w: 0.64,
+      h: 0.58,
+    };
+  const padW = targetBox.w * 0.25;
+  const padH = targetBox.h * 0.25;
+  const objX0 = Math.max(0, targetBox.x - padW / 2);
+  const objY0 = Math.max(0, targetBox.y - padH / 2);
+  const objX1 = Math.min(1, targetBox.x + targetBox.w + padW / 2);
+  const objY1 = Math.min(1, targetBox.y + targetBox.h + padH / 2);
+
+  ctx.save();
+  ctx.filter = "contrast(1.15) brightness(1.06)";
+  ctx.drawImage(
+    video,
+    Math.round(objX0 * vw),
+    Math.round(objY0 * vh),
+    Math.max(16, Math.round((objX1 - objX0) * vw)),
+    Math.max(16, Math.round((objY1 - objY0) * vh)),
+    440,
+    320,
+    200,
+    160
+  );
+  ctx.restore();
+  drawPanelBadge(ctx, "OBJECT/HAND", 440, 320);
+
+  // Divider lines between panels so Gemini Vision clearly separates the 4 views
+  ctx.strokeStyle = "rgba(148, 163, 184, 0.45)";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(440, 0);
+  ctx.lineTo(440, 480);
+  ctx.moveTo(440, 160);
+  ctx.lineTo(640, 160);
+  ctx.moveTo(440, 320);
+  ctx.lineTo(640, 320);
+  ctx.stroke();
+
+  ctx.restore();
+
+  try {
+    return canvas.toDataURL("image/jpeg", 0.75);
+  } catch {
+    return null;
   }
-
-  if (candidateBox && tracker.cropCanvas) {
-    const cropCanvas = tracker.cropCanvas;
-    const pad = 0.06;
-    const x0 = Math.max(0, candidateBox.x - pad);
-    const y0 = Math.max(0, candidateBox.y - pad);
-    const x1 = Math.min(1, candidateBox.x + candidateBox.w + pad);
-    const y1 = Math.min(1, candidateBox.y + candidateBox.h + pad);
-    const sw = Math.max(16, Math.round((x1 - x0) * vw));
-    const sh = Math.max(16, Math.round((y1 - y0) * vh));
-
-    const cropMax = 224;
-    const cropScale = Math.min(1, cropMax / Math.max(sw, sh));
-    const cw = Math.max(48, Math.round(sw * cropScale));
-    const ch = Math.max(48, Math.round(sh * cropScale));
-    if (cropCanvas.width !== cw) cropCanvas.width = cw;
-    if (cropCanvas.height !== ch) cropCanvas.height = ch;
-
-    const cctx = cropCanvas.getContext("2d");
-    if (cctx) {
-      cctx.clearRect(0, 0, cw, ch);
-      cctx.drawImage(
-        video,
-        Math.round(x0 * vw),
-        Math.round(y0 * vh),
-        sw,
-        sh,
-        0,
-        0,
-        cw,
-        ch
-      );
-      try {
-        cropBase64 = cropCanvas.toDataURL("image/jpeg", 0.55);
-      } catch {
-        cropBase64 = null;
-      }
-    }
-  }
-
-  return { frameBase64, cropBase64 };
 }
 
 /**
- * Stage 1 Local Candidate Spotter (Part 7):
- * - Dynamically sizes the reused offscreen canvas from `video.videoWidth` and `video.videoHeight`
- *   (capped at 384px on the longest edge) so portrait mobile cameras and landscape laptop cameras
- *   both preserve exact aspect ratios.
- * - Never fires a direct Red Strike on raw COCO labels (so staplers, pens, mugs, and books produce 0 strikes).
- * - Triggers Stage 2 AI Verification (`/api/proctoring/verify-device`) on the VERY FIRST TICK
- *   a non-static, non-suppressed foreground candidate (`cell phone >= 0.28`, `remote >= 0.35`,
- *   `clock >= 0.30`, `laptop/tv >= 0.40`) is spotted (or every 25s when foreground motion changes).
+ * Stage 1 Three-Channel Candidate & Earbud Spotter:
+ * - Channel A: Fast local `ObjectDetector` non-static foreground candidate (`scoreThreshold: 0.22`).
+ * - Channel B: Foreground Hand/Object/Head-Side motion surge (`meanAbsDiff >= 0.030`) that settles for ~400ms.
+ * - Channel C: Automatic Earbud & Hidden-Device Sweep 3 seconds after exam start and every 14 seconds thereafter while student is visible.
+ * Whenever any channel triggers, builds the 640x480 4-panel Multi-View Composite Snapshot (`MAIN`, `LEFT EAR`, `RIGHT EAR`, `OBJECT/HAND`).
  */
 export function evaluateStage1ElectronicCandidateFrame(
   detector: ObjectDetector,
   video: HTMLVideoElement,
   tracker: PhoneGuardTracker,
   timestampMs: number,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  primaryLandmarks?: NormalizedLandmark[] | null,
+  studentVisible: boolean = true
 ): Stage1DeviceCandidateResult {
   const currentPass: "full_frame" | "hand_zone_crop" =
     tracker.tickCount % 2 === 0 ? "full_frame" : "hand_zone_crop";
@@ -573,11 +790,10 @@ export function evaluateStage1ElectronicCandidateFrame(
   const canvas = tracker.canvas;
   let rawDetections: Detection[] = [];
 
-  // Crop bounds in normalized full-frame space
   const cropX0 = isEvenTick ? 0 : 0.08;
-  const cropY0 = isEvenTick ? 0 : 0.20;
+  const cropY0 = isEvenTick ? 0 : 0.18;
   const cropW = isEvenTick ? 1.0 : 0.84;
-  const cropH = isEvenTick ? 1.0 : 0.80;
+  const cropH = isEvenTick ? 1.0 : 0.82;
 
   const srcW = Math.max(1, Math.round(vw * cropW));
   const srcH = Math.max(1, Math.round(vh * cropH));
@@ -596,7 +812,7 @@ export function evaluateStage1ElectronicCandidateFrame(
     if (ctx) {
       ctx.save();
       ctx.clearRect(0, 0, canvasW, canvasH);
-      ctx.filter = isEvenTick ? "none" : "contrast(1.22) brightness(1.08)";
+      ctx.filter = isEvenTick ? "none" : "contrast(1.20) brightness(1.07)";
       ctx.drawImage(
         video,
         Math.round(vw * cropX0),
@@ -628,6 +844,9 @@ export function evaluateStage1ElectronicCandidateFrame(
     void downgradeToEfficientDetLite0();
   }
 
+  // Always update Channel B foreground motion state on each scan tick
+  const motionEval = evaluateForegroundMotionChannel(video, tracker, nowMs);
+
   const validCandidates: ElectronicCandidateDetection[] = [];
 
   for (const det of rawDetections) {
@@ -656,9 +875,9 @@ export function evaluateStage1ElectronicCandidateFrame(
     const centerX = normBox.x + normBox.w / 2;
     const centerY = normBox.y + normBox.h / 2;
     const inActiveForeground =
-      centerX >= 0.08 &&
-      centerX <= 0.92 &&
-      centerY >= 0.14 &&
+      centerX >= 0.06 &&
+      centerX <= 0.94 &&
+      centerY >= 0.12 &&
       centerY <= 1.00;
 
     for (const cat of det.categories ?? []) {
@@ -692,9 +911,8 @@ export function evaluateStage1ElectronicCandidateFrame(
         name === "clock" &&
         score >= DEVICE_CLOCK_WATCH_MIN_SCORE &&
         inActiveForeground &&
-        normBox.w * normBox.h <= 0.18
+        normBox.w * normBox.h <= 0.20
       ) {
-        // COCO maps smartwatches on wrists to "clock"
         validCandidates.push({
           category: "clock",
           score,
@@ -733,6 +951,7 @@ export function evaluateStage1ElectronicCandidateFrame(
 
   const best = validCandidates[0] ?? null;
 
+  // CHANNEL A: Fast Local ObjectDetector Candidate (Immediate)
   if (best) {
     tracker.emptyStreak = 0;
     tracker.candidateStreak += 1;
@@ -746,81 +965,116 @@ export function evaluateStage1ElectronicCandidateFrame(
       tracker.offlineHighCellStreak = 0;
     }
 
-    // Trigger Stage 2 AI verification immediately on the VERY FIRST TICK (requiredTicks = 1)
-    // a non-static, non-suppressed candidate is spotted
-    const shouldVerifyWithAi = tracker.candidateStreak >= 1;
-
-    let verificationFrameBase64: string | null = null;
-    let verificationCropBase64: string | null = null;
-    if (shouldVerifyWithAi) {
-      const imgs = captureVerificationImages(video, tracker, best.box);
-      verificationFrameBase64 = imgs.frameBase64;
-      verificationCropBase64 = imgs.cropBase64;
-    }
+    const compositeBase64 = buildMultiViewCompositeSnapshot(
+      video,
+      tracker,
+      primaryLandmarks,
+      best.box
+    );
 
     const confidencePercent = Math.round(best.score * 100);
     const shouldOfflineFallbackStrike =
       tracker.offlineHighCellStreak >= OFFLINE_FALLBACK_CONSECUTIVE_TICKS;
 
-    console.debug("[PhoneGuard]", {
-      pass: currentPass,
-      candidate: {
-        category: best.category,
-        kind: best.kind,
-        score: Number(best.score.toFixed(2)),
-      },
-      streak: {
-        candidateStreak: tracker.candidateStreak,
-        offlineHighCellStreak: tracker.offlineHighCellStreak,
-        shouldVerifyWithAi,
-      },
-    });
-
     return {
       detectedCandidate: true,
-      shouldVerifyWithAi,
-      verificationTriggerReason: shouldVerifyWithAi ? "active_candidate" : null,
+      shouldVerifyWithAi: Boolean(compositeBase64),
+      verificationTriggerReason: "channel_a_detector",
       candidateLabel: best.category,
       candidateBox: best.box,
       score: best.score,
       confidencePercent,
       pass: currentPass,
-      verificationFrameBase64,
-      verificationCropBase64,
+      verificationFrameBase64: compositeBase64,
+      verificationCropBase64: null,
       shouldOfflineFallbackStrike,
       offlineStrikeDescription: `Mobile phone detected in camera view (offline local consensus: ${confidencePercent}%)`,
     };
   }
 
-  // No local candidate on this tick
+  // No local ObjectDetector candidate on this tick
   tracker.emptyStreak += 1;
   tracker.offlineHighCellStreak = 0;
   if (tracker.emptyStreak >= 2) {
     tracker.candidateStreak = 0;
   }
 
-  // Periodic 25-second Wrist/Handheld Electronic Sweep (catches smartwatches & cameras missed by COCO)
-  if (nowMs - tracker.lastWristSweepAtMs >= PERIODIC_WRIST_SWEEP_INTERVAL_MS) {
-    tracker.lastWristSweepAtMs = nowMs;
-    const motionChanged = hasForegroundWristMotionChanged(video, tracker);
-    if (motionChanged) {
-      const imgs = captureVerificationImages(video, tracker, {
-        x: 0.12,
-        y: 0.25,
-        w: 0.76,
-        h: 0.72,
-      });
-      if (imgs.frameBase64) {
+  // CHANNEL C1: Initial Earbud & Hidden-Device Sweep 3 seconds after exam start
+  if (
+    !tracker.initialEarbudSweepDone &&
+    studentVisible &&
+    nowMs - tracker.startedAtMs >= INITIAL_EARBUD_SWEEP_DELAY_MS
+  ) {
+    tracker.initialEarbudSweepDone = true;
+    tracker.lastPeriodicSweepAtMs = nowMs;
+    const defaultBox: NormalizedBox = { x: 0.16, y: 0.28, w: 0.68, h: 0.64 };
+    const compositeBase64 = buildMultiViewCompositeSnapshot(
+      video,
+      tracker,
+      primaryLandmarks,
+      defaultBox
+    );
+    if (compositeBase64) {
+      return {
+        ...emptyResult,
+        shouldVerifyWithAi: true,
+        verificationTriggerReason: "channel_c_sweep",
+        candidateLabel: "initial_3s_earbud_and_device_sweep",
+        candidateBox: defaultBox,
+        verificationFrameBase64: compositeBase64,
+      };
+    }
+  }
+
+  // CHANNEL B: Foreground Hand/Object/Head-Side Motion settled (~400ms after motion surge)
+  if (motionEval.shouldTriggerMotionChannel && motionEval.motionBox) {
+    if (!isSuppressedNonElectronicBox(tracker, motionEval.motionBox, nowMs)) {
+      const compositeBase64 = buildMultiViewCompositeSnapshot(
+        video,
+        tracker,
+        primaryLandmarks,
+        motionEval.motionBox
+      );
+      if (compositeBase64) {
         return {
           ...emptyResult,
           shouldVerifyWithAi: true,
-          verificationTriggerReason: "periodic_wrist_sweep",
-          candidateLabel: "periodic_wrist_handheld_sweep",
-          candidateBox: { x: 0.12, y: 0.25, w: 0.76, h: 0.72 },
-          verificationFrameBase64: imgs.frameBase64,
-          verificationCropBase64: imgs.cropBase64,
+          verificationTriggerReason: "channel_b_motion",
+          candidateLabel: "foreground_hand_or_head_motion",
+          candidateBox: motionEval.motionBox,
+          verificationFrameBase64: compositeBase64,
         };
       }
+    }
+  }
+
+  // CHANNEL C2: Periodic 14-second Earbud & Hidden-Device Sweep while student is visible
+  if (
+    studentVisible &&
+    nowMs - tracker.lastPeriodicSweepAtMs >= PERIODIC_HIDDEN_DEVICE_SWEEP_MS
+  ) {
+    tracker.lastPeriodicSweepAtMs = nowMs;
+    const sweepBox: NormalizedBox = tracker.activeMotionBox ?? {
+      x: 0.16,
+      y: 0.30,
+      w: 0.68,
+      h: 0.62,
+    };
+    const compositeBase64 = buildMultiViewCompositeSnapshot(
+      video,
+      tracker,
+      primaryLandmarks,
+      sweepBox
+    );
+    if (compositeBase64) {
+      return {
+        ...emptyResult,
+        shouldVerifyWithAi: true,
+        verificationTriggerReason: "channel_c_sweep",
+        candidateLabel: "periodic_14s_earbud_and_device_sweep",
+        candidateBox: sweepBox,
+        verificationFrameBase64: compositeBase64,
+      };
     }
   }
 
@@ -961,7 +1215,7 @@ async function createDetectorInstance(
     },
     runningMode: "VIDEO",
     scoreThreshold: PHONE_MODEL_SCORE_THRESHOLD,
-    categoryAllowlist: ["cell phone", "remote", "laptop", "tv", "clock"],
+    categoryAllowlist: ["cell phone", "remote", "clock", "laptop", "tv"],
     maxResults: 8,
   });
 }
@@ -1001,13 +1255,6 @@ async function downgradeToEfficientDetLite0(): Promise<void> {
   }
 }
 
-/**
- * Device-Aware Model Loading (Part 1.1):
- * - On Mobile (`isMobileBrowser() === true`): Loads lightweight `efficientdet_lite0` directly
- *   (avoiding `lite2` on mobile WebGL to prevent OOM or WebGL context loss) with GPU -> CPU fallback.
- * - On Desktop (`!isMobileBrowser()`): Loads higher-recall `efficientdet_lite2` (float16) on GPU
- *   with automatic fallback to CPU and `efficientdet_lite0`.
- */
 export async function loadObjectDetector(
   onProgress?: (msg: string) => void
 ): Promise<ObjectDetector> {

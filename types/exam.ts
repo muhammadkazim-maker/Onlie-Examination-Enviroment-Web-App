@@ -54,6 +54,7 @@ export interface ViolationLogEntry {
   reason: string;
   timestamp: number;
   strikeNumber: number;
+  category?: string;
 }
 
 export function isAttemptTerminated(
@@ -170,6 +171,8 @@ export interface ExamAttempt {
   deviceStrikes?: number;
   locationStrikes?: number;
   identityStrikes?: number;
+  categoryStrikes?: Record<string, number>;
+  terminatedCategory?: string | null;
   baselineLocation?: BaselineLocation | null;
   currentQuestionIndex?: number;
   markedForReview?: string[];
@@ -202,6 +205,7 @@ export type ViolationType =
   | "location_changed"
   | "tab_switch"
   | "window_blur"
+  | "lost_focus"
   | "fullscreen_exit"
   | "shortcut_blocked"
   | "face_mismatch"
@@ -250,6 +254,7 @@ export const VIOLATION_LABELS: Record<ViolationType, string> = {
   location_changed: "Location / Environment Changed",
   tab_switch: "Tab / App Switched",
   window_blur: "Window Focus Lost",
+  lost_focus: "Window Focus Lost",
   fullscreen_exit: "Exited Fullscreen Mode",
   shortcut_blocked: "Restricted Shortcut Attempted",
   face_mismatch: "Identity Mismatch Detected",

@@ -34,7 +34,14 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useLiveKitPublisher } from "@/hooks/use-livekit-publisher";
-import { useProctoring } from "@/hooks/use-proctoring";
+import {
+  useProctoring,
+  CATEGORY_STRIKE_LIMIT,
+  PROCTORING_CATEGORY_TITLES,
+  type ActiveViolationCardState,
+  type CategoryStrikeMap,
+  type ProctoringCategoryKey,
+} from "@/hooks/use-proctoring";
 import {
   dismissTeacherWarning,
   finalizeAttempt,
@@ -84,6 +91,7 @@ interface LocalExamBackup {
   deviceStrikes: number;
   locationStrikes: number;
   identityStrikes: number;
+  categoryStrikes?: Partial<CategoryStrikeMap>;
   updatedAt: number;
 }
 
@@ -147,6 +155,10 @@ function readLocalBackup(
           parsed.identityStrikes >= 0
             ? parsed.identityStrikes
             : 0,
+        categoryStrikes:
+          parsed.categoryStrikes && typeof parsed.categoryStrikes === "object"
+            ? parsed.categoryStrikes
+            : undefined,
         updatedAt:
           typeof parsed.updatedAt === "number" ? parsed.updatedAt : Date.now(),
       };
@@ -855,25 +867,139 @@ const BackgroundReminderCountdownBadge = React.memo(
   }
 );
 
+const ViolationOverlayCard = React.memo(function ViolationOverlayCard({
+  card,
+  onAcknowledge,
+  onViewSubmission,
+}: {
+  card: ActiveViolationCardState | null;
+  onAcknowledge: () => void;
+  onViewSubmission: () => void;
+}) {
+  if (!card) return null;
+
+  const isTerminated = card.isTerminated || card.strikeNumber >= card.maxStrikes;
+  const strikeStatusText =
+    card.strikeNumber <= 1
+      ? `Strike 1 of ${card.maxStrikes} — 2 chances remaining for this violation`
+      : card.strikeNumber === 2
+        ? `Strike 2 of ${card.maxStrikes} — Final warning (1 chance remaining)`
+        : `Strike ${card.maxStrikes} of ${card.maxStrikes} — Exam Terminated`;
+
+  return (
+    <div
+      data-sentinel-violation-card="true"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="sentinel-violation-card-title"
+      style={{
+        position: "fixed",
+        inset: 0,
+        zIndex: 99990,
+        backdropFilter: "blur(14px)",
+        WebkitBackdropFilter: "blur(14px)",
+        background: "rgba(2, 6, 23, 0.68)",
+      }}
+      className="flex items-center justify-center p-4 select-none"
+    >
+      <div className="aspect-square w-[330px] h-[330px] sm:w-[390px] sm:h-[390px] rounded-2xl border-2 border-red-500/80 bg-slate-900/95 p-5 sm:p-6 text-center text-white shadow-[0_0_55px_rgba(239,68,68,0.38)] flex flex-col items-center justify-between">
+        {/* 1. Prominent Violation Sign */}
+        <div className="flex flex-col items-center gap-2">
+          <div className="flex h-14 w-14 sm:h-16 sm:w-16 items-center justify-center rounded-full bg-red-500/20 text-red-400 ring-2 ring-red-500/60 shadow-[0_0_24px_rgba(239,68,68,0.4)]">
+            {isTerminated ? (
+              <ShieldAlert className="h-8 w-8 sm:h-9 sm:w-9 text-red-400" />
+            ) : (
+              <AlertTriangle className="h-8 w-8 sm:h-9 sm:w-9 text-red-400" />
+            )}
+          </div>
+
+          {/* 2. Violation Category Title */}
+          <h2
+            id="sentinel-violation-card-title"
+            className="text-base sm:text-lg font-extrabold tracking-tight text-white leading-snug"
+          >
+            {card.categoryTitle}
+          </h2>
+        </div>
+
+        {/* 3. Exact Violation Details */}
+        <div className="w-full rounded-xl border border-red-500/35 bg-slate-950/85 px-3 py-2.5 text-xs sm:text-sm font-medium text-slate-200 leading-snug line-clamp-3">
+          {card.detail}
+        </div>
+
+        {/* 4. Per-Category Strike Meter (X of 3) */}
+        <div className="w-full space-y-2">
+          <div className="grid grid-cols-3 gap-2 px-2">
+            {[1, 2, 3].map((slot) => {
+              const filled = slot <= card.strikeNumber;
+              return (
+                <div
+                  key={slot}
+                  className={`h-2.5 rounded-full transition-colors ${
+                    filled
+                      ? "bg-red-500 shadow-[0_0_12px_rgba(239,68,68,0.75)]"
+                      : "bg-slate-700/80"
+                  }`}
+                />
+              );
+            })}
+          </div>
+          <p
+            className={`text-[11px] sm:text-xs font-bold ${
+              isTerminated ? "text-red-400" : "text-amber-300"
+            }`}
+          >
+            {strikeStatusText}
+          </p>
+        </div>
+
+        {/* 5. Action Footer */}
+        <div className="w-full pt-1">
+          {isTerminated ? (
+            <div className="space-y-2">
+              <p className="text-[11px] leading-tight text-red-200/90">
+                Maximum 3/3 violations reached in this category. Your answers
+                have been saved and the exam has ended.
+              </p>
+              <Button
+                type="button"
+                size="lg"
+                onClick={onViewSubmission}
+                className="min-h-[42px] w-full bg-red-600 font-bold text-white hover:bg-red-500 shadow-lg cursor-pointer"
+              >
+                View Submission / Exit Exam
+              </Button>
+            </div>
+          ) : (
+            <Button
+              type="button"
+              size="lg"
+              onClick={onAcknowledge}
+              className="min-h-[44px] w-full bg-red-600 font-bold text-white hover:bg-red-500 shadow-lg cursor-pointer"
+            >
+              Acknowledge &amp; Resume Exam
+            </Button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+});
+
 const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
   visionStatus,
-  activeFaceStrikes,
+  categoryStrikes,
   micStatus,
   speechSupported,
   speechGuardStatus,
   contextKeywordCount,
   hasSpokenAlert,
-  activeAudioStrikes,
   deviceDetectorStatus,
   hasScreenShieldAlert,
-  activeDeviceStrikes,
   locationStatus,
   hasLocationAlert,
-  activeLocationStrikes,
   identityGuardStatus,
   liveFaceCount,
-  activeIdentityStrikes,
-  effectiveMaxStrikes,
   subscribeMicLevel,
   subscribeIdentityMatch,
   startedAtMs,
@@ -886,23 +1012,18 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
   onReArmAudioGuard,
 }: {
   visionStatus: "loading" | "active" | "error";
-  activeFaceStrikes: number;
+  categoryStrikes: CategoryStrikeMap;
   micStatus: string;
   speechSupported: boolean;
   speechGuardStatus: string;
   contextKeywordCount: number;
   hasSpokenAlert: boolean;
-  activeAudioStrikes: number;
   deviceDetectorStatus: "loading" | "active" | "error";
   hasScreenShieldAlert: boolean;
-  activeDeviceStrikes: number;
   locationStatus: "calibrating" | "locked";
   hasLocationAlert: boolean;
-  activeLocationStrikes: number;
   identityGuardStatus: "verified" | "multiple_people" | "mismatch" | "unverified";
   liveFaceCount: number;
-  activeIdentityStrikes: number;
-  effectiveMaxStrikes: number;
   subscribeMicLevel: (cb: (level: number) => void) => () => void;
   subscribeIdentityMatch: (cb: (pct: number) => void) => () => void;
   startedAtMs: number;
@@ -914,6 +1035,14 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
   onTimerExpire: () => void;
   onReArmAudioGuard?: () => void;
 }) {
+  const headStrikes = categoryStrikes.head_pose ?? 0;
+  const multiPeopleStrikes = categoryStrikes.multiple_people ?? 0;
+  const unauthPersonStrikes = categoryStrikes.unauthorized_person ?? 0;
+  const bgStrikes = categoryStrikes.background_change ?? 0;
+  const voiceStrikes = categoryStrikes.voice_context ?? 0;
+  const screenStrikes = categoryStrikes.screen_security ?? 0;
+  const deviceStrikes = categoryStrikes.electronic_device ?? 0;
+
   return (
     <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 md:flex-wrap md:justify-end md:overflow-visible md:pb-0">
       <Badge
@@ -922,9 +1051,9 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
             ? "destructive"
             : visionStatus === "loading"
               ? "secondary"
-              : activeFaceStrikes >= 2
+              : headStrikes >= 2
                 ? "destructive"
-                : activeFaceStrikes > 0
+                : headStrikes > 0
                   ? "warning"
                   : "success"
         }
@@ -940,12 +1069,12 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
           <span>AI Proctoring Error</span>
         ) : visionStatus === "loading" ? (
           <span>
-            AI Loading... | Face: {activeFaceStrikes}/3
+            AI Loading... | Head: {headStrikes}/{CATEGORY_STRIKE_LIMIT}
           </span>
         ) : (
           <span>
-            <span className="hidden lg:inline">AI Proctoring Active | </span>
-            Face: {activeFaceStrikes}/3
+            <span className="hidden lg:inline">Head Pose | </span>
+            Head: {headStrikes}/{CATEGORY_STRIKE_LIMIT}
           </span>
         )}
       </Badge>
@@ -954,9 +1083,9 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
         variant={
           micStatus !== "active" || hasSpokenAlert
             ? "destructive"
-            : activeAudioStrikes >= effectiveMaxStrikes - 1
+            : voiceStrikes >= 2
               ? "destructive"
-              : activeAudioStrikes > 0 || speechGuardStatus === "error"
+              : voiceStrikes > 0 || speechGuardStatus === "error"
                 ? "warning"
                 : "success"
         }
@@ -982,12 +1111,10 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
               !speechSupported ||
               speechGuardStatus === "unsupported" ||
               speechGuardStatus === "mic_active_fallback"
-                ? "Audio Guard: Listening (AI Audio) |"
-                : speechGuardStatus === "error"
-                  ? "Audio Guard: Mic Blocked / Inactive (Enable Mic) |"
-                  : "Audio Guard: Listening (Live Speech) |"}
+                ? "AI Audio |"
+                : "Live Speech |"}
             </span>
-            Audio: {activeAudioStrikes}/{effectiveMaxStrikes}
+            Voice: {voiceStrikes}/{CATEGORY_STRIKE_LIMIT}
             <HeaderMicLevelBar subscribeMicLevel={subscribeMicLevel} />
           </span>
         )}
@@ -995,17 +1122,15 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
 
       <Badge
         variant={
-          hasScreenShieldAlert
+          deviceDetectorStatus === "error"
             ? "destructive"
-            : deviceDetectorStatus === "error"
-              ? "destructive"
-              : deviceDetectorStatus === "loading"
-                ? "secondary"
-                : activeDeviceStrikes >= 2
-                  ? "destructive"
-                  : activeDeviceStrikes > 0
-                    ? "warning"
-                    : "success"
+            : deviceDetectorStatus === "loading"
+              ? "secondary"
+              : deviceStrikes >= 2
+                ? "destructive"
+                : deviceStrikes > 0
+                  ? "warning"
+                  : "success"
         }
         className="shrink-0 gap-1.5 whitespace-nowrap"
       >
@@ -1015,8 +1140,23 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
           <Smartphone className="h-3 w-3" />
         )}
         <span>
-          <span className="hidden sm:inline">Screen Shield: Active | </span>
-          Device: {activeDeviceStrikes}/3
+          Device: {deviceStrikes}/{CATEGORY_STRIKE_LIMIT}
+        </span>
+      </Badge>
+
+      <Badge
+        variant={
+          hasScreenShieldAlert || screenStrikes >= 2
+            ? "destructive"
+            : screenStrikes > 0
+              ? "warning"
+              : "success"
+        }
+        className="shrink-0 gap-1.5 whitespace-nowrap"
+      >
+        <Lock className="h-3 w-3" />
+        <span>
+          Screen: {screenStrikes}/{CATEGORY_STRIKE_LIMIT}
         </span>
       </Badge>
 
@@ -1024,9 +1164,9 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
         variant={
           hasLocationAlert
             ? "destructive"
-            : activeLocationStrikes >= 2
+            : bgStrikes >= 2
               ? "destructive"
-              : activeLocationStrikes > 0
+              : bgStrikes > 0
                 ? "warning"
                 : "success"
         }
@@ -1038,54 +1178,45 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
           <MapPin className="h-3 w-3" />
         )}
         <span>
-          <span className="hidden sm:inline">
-            {locationStatus === "calibrating"
-              ? "Location Guard: Calibrating... | "
-              : "Location Guard: Active | "}
-          </span>
-          Location: {activeLocationStrikes}/3
+          BG: {bgStrikes}/{CATEGORY_STRIKE_LIMIT}
         </span>
       </Badge>
 
       <Badge
         variant={
           identityGuardStatus === "multiple_people" ||
-          identityGuardStatus === "mismatch" ||
-          activeIdentityStrikes >= 2
+          multiPeopleStrikes >= 2
             ? "destructive"
-            : activeIdentityStrikes > 0
+            : multiPeopleStrikes > 0
               ? "warning"
               : "success"
         }
         className="shrink-0 gap-1.5 whitespace-nowrap"
       >
-        {identityGuardStatus === "multiple_people" ? (
-          <Users className="h-3 w-3" />
-        ) : (
-          <UserCheck className="h-3 w-3" />
-        )}
+        <Users className="h-3 w-3" />
         <span>
-          Faces: {liveFaceCount} |{" "}
-          {identityGuardStatus === "multiple_people" ? (
-            "MULTIPLE PEOPLE!"
-          ) : identityGuardStatus === "mismatch" ? (
-            <>
-              Identity: Mismatch (
-              <IdentityMatchPercentText
-                subscribeIdentityMatch={subscribeIdentityMatch}
-              />
-              )
-            </>
-          ) : (
-            <>
-              Identity: Verified (
-              <IdentityMatchPercentText
-                subscribeIdentityMatch={subscribeIdentityMatch}
-              />
-              )
-            </>
-          )}{" "}
-          | Strikes: {activeIdentityStrikes}/3
+          Faces: {liveFaceCount} | People: {multiPeopleStrikes}/
+          {CATEGORY_STRIKE_LIMIT}
+        </span>
+      </Badge>
+
+      <Badge
+        variant={
+          identityGuardStatus === "mismatch" || unauthPersonStrikes >= 2
+            ? "destructive"
+            : unauthPersonStrikes > 0
+              ? "warning"
+              : "success"
+        }
+        className="shrink-0 gap-1.5 whitespace-nowrap"
+      >
+        <UserCheck className="h-3 w-3" />
+        <span>
+          ID (
+          <IdentityMatchPercentText
+            subscribeIdentityMatch={subscribeIdentityMatch}
+          />
+          ): {unauthPersonStrikes}/{CATEGORY_STRIKE_LIMIT}
         </span>
       </Badge>
 
@@ -1528,6 +1659,8 @@ export function SecureExamRoom({
     lastAttemptError?: string | null;
   } | null>(null);
   const [retryingQueue, setRetryingQueue] = React.useState(false);
+  const [terminatedCardDismissed, setTerminatedCardDismissed] =
+    React.useState(false);
   const [finalResult, setFinalResult] = React.useState<{
     status: AttemptStatus;
     score: number;
@@ -1541,6 +1674,9 @@ export function SecureExamRoom({
     deviceStrikes?: number;
     locationStrikes?: number;
     identityStrikes?: number;
+    categoryStrikes?: CategoryStrikeMap;
+    terminatedCategory?: ProctoringCategoryKey | null;
+    terminatedCategoryTitle?: string | null;
     violationLog?: ViolationLogEntry[];
     saveWarning?: string | null;
   } | null>(null);
@@ -1554,7 +1690,15 @@ export function SecureExamRoom({
   const pendingProgressDirtyRef = React.useRef<boolean>(false);
   const containerRef = React.useRef<HTMLDivElement | null>(null);
 
-  const strikesRef = React.useRef({
+  const strikesRef = React.useRef<{
+    strikes: number;
+    faceStrikes: number;
+    audioStrikes: number;
+    deviceStrikes: number;
+    locationStrikes: number;
+    identityStrikes: number;
+    categoryStrikes?: Partial<CategoryStrikeMap>;
+  }>({
     strikes: Math.max(
       initialAttempt.strikes ?? initialAttempt.strikeCount ?? 0,
       initialLocalBackup?.strikes ?? 0
@@ -1579,6 +1723,9 @@ export function SecureExamRoom({
       initialAttempt.identityStrikes ?? 0,
       initialLocalBackup?.identityStrikes ?? 0
     ),
+    categoryStrikes:
+      initialLocalBackup?.categoryStrikes ??
+      (initialAttempt.categoryStrikes as Partial<CategoryStrikeMap> | undefined),
   });
 
   React.useEffect(() => {
@@ -1635,6 +1782,7 @@ export function SecureExamRoom({
         deviceStrikes: strikesRef.current.deviceStrikes,
         locationStrikes: strikesRef.current.locationStrikes,
         identityStrikes: strikesRef.current.identityStrikes,
+        categoryStrikes: strikesRef.current.categoryStrikes,
         updatedAt: Date.now(),
       };
 
@@ -1918,6 +2066,9 @@ export function SecureExamRoom({
         deviceStrikes?: number;
         locationStrikes?: number;
         identityStrikes?: number;
+        categoryStrikes?: CategoryStrikeMap;
+        terminatedCategory?: ProctoringCategoryKey | null;
+        terminatedCategoryTitle?: string | null;
         violationLog?: ViolationLogEntry[];
       }
     ) => {
@@ -1968,6 +2119,9 @@ export function SecureExamRoom({
             extra?.locationStrikes ?? strikesRef.current.locationStrikes,
           identityStrikes:
             extra?.identityStrikes ?? strikesRef.current.identityStrikes,
+          categoryStrikes: extra?.categoryStrikes,
+          terminatedCategory: extra?.terminatedCategory,
+          terminatedCategoryTitle: extra?.terminatedCategoryTitle,
           violationLog: extra?.violationLog,
           saveWarning: null,
         });
@@ -2024,6 +2178,9 @@ export function SecureExamRoom({
             deviceStrikes: extra?.deviceStrikes,
             locationStrikes: extra?.locationStrikes,
             identityStrikes: extra?.identityStrikes,
+            categoryStrikes: extra?.categoryStrikes,
+            terminatedCategory: extra?.terminatedCategory,
+            terminatedCategoryTitle: extra?.terminatedCategoryTitle,
             violationLog: extra?.violationLog,
             saveWarning:
               "Connection unstable — termination record saved locally and queued for sync.",
@@ -2198,7 +2355,7 @@ export function SecureExamRoom({
     return () => window.clearInterval(timer);
   }, [attempt.id, finalResult, flushProgressToDb, pendingSync]);
 
-  const effectiveMaxStrikes = exam.maxStrikes > 0 ? exam.maxStrikes : 3;
+  const effectiveMaxStrikes = CATEGORY_STRIKE_LIMIT;
 
   const activeQuestionForProctoring = React.useMemo(
     () =>
@@ -2208,14 +2365,14 @@ export function SecureExamRoom({
     [currentQuestion]
   );
 
-  // Unified AI Proctoring Hook (zero per-frame re-renders + unified scheduler)
+  // Unified AI Proctoring Hook (zero per-frame re-renders + strict per-category 3/3 engine)
   const proctoring = useProctoring({
     enabled: !finalResult && !pendingSync,
     examId: exam.id,
     attemptId: attempt.id,
     studentId: student.uid,
     studentName: student.name,
-    maxStrikes: effectiveMaxStrikes,
+    maxStrikes: CATEGORY_STRIKE_LIMIT,
     fullscreenSupported,
     stream,
     audioContext,
@@ -2240,11 +2397,17 @@ export function SecureExamRoom({
       attempt.identityStrikes ?? 0,
       initialLocalBackup?.identityStrikes ?? 0
     ),
+    initialCategoryStrikes:
+      initialLocalBackup?.categoryStrikes ??
+      (attempt.categoryStrikes as Partial<CategoryStrikeMap> | undefined),
     enrolledDescriptor: student.faceDescriptor ?? null,
     activeQuestion: activeQuestionForProctoring,
     onNetworkUnstable: () => setNetworkUnstable(true),
     onMaxStrikesReached: ({
       reason,
+      terminatedCategory,
+      terminatedCategoryTitle,
+      categoryStrikes,
       strikes,
       faceStrikes,
       audioStrikes,
@@ -2260,12 +2423,15 @@ export function SecureExamRoom({
         deviceStrikes,
         locationStrikes,
         identityStrikes,
+        categoryStrikes,
+        terminatedCategory,
+        terminatedCategoryTitle,
         violationLog,
       });
     },
   });
 
-  // Keep latest strike counters synced into localStorage immediately
+  // Keep latest per-category strike counters synced into localStorage immediately
   React.useEffect(() => {
     const face = Math.max(attempt.faceStrikes ?? 0, proctoring.faceStrikes);
     const audio = Math.max(attempt.audioStrikes ?? 0, proctoring.audioStrikes);
@@ -2278,21 +2444,18 @@ export function SecureExamRoom({
       attempt.identityStrikes ?? 0,
       proctoring.identityStrikes
     );
-    const total = Math.max(
-      attempt.strikes ?? attempt.strikeCount ?? 0,
-      face,
-      audio,
-      device,
-      location,
-      identity
+    const highestInSingleCategory = Math.max(
+      0,
+      ...Object.values(proctoring.categoryStrikes)
     );
     strikesRef.current = {
-      strikes: total,
+      strikes: highestInSingleCategory,
       faceStrikes: face,
       audioStrikes: audio,
       deviceStrikes: device,
       locationStrikes: location,
       identityStrikes: identity,
+      categoryStrikes: proctoring.categoryStrikes,
     };
     if (!finalResult && !pendingSync) {
       scheduleLocalSnapshot(
@@ -2308,11 +2471,10 @@ export function SecureExamRoom({
     attempt.faceStrikes,
     attempt.identityStrikes,
     attempt.locationStrikes,
-    attempt.strikeCount,
-    attempt.strikes,
     finalResult,
     pendingSync,
     proctoring.audioStrikes,
+    proctoring.categoryStrikes,
     proctoring.deviceStrikes,
     proctoring.faceStrikes,
     proctoring.identityStrikes,
@@ -2321,8 +2483,8 @@ export function SecureExamRoom({
   ]);
 
   React.useEffect(() => {
-    shutdownProctoringRef.current = proctoring.shutdownAllResources;
-  }, [proctoring.shutdownAllResources]);
+    shutdownProctoringRef.current = () => proctoring.shutdownAllResources(true);
+  }, [proctoring]);
 
   // LiveKit WebRTC Stream Publisher (non-blocking if unavailable or disconnected)
   const livekit = useLiveKitPublisher({
@@ -2402,6 +2564,11 @@ export function SecureExamRoom({
     setConfirmSubmitOpen(true);
   }, []);
 
+  const handleViewTerminatedSubmission = React.useCallback(() => {
+    setTerminatedCardDismissed(true);
+    proctoring.acknowledgeViolationCard();
+  }, [proctoring]);
+
   const optionOrdersByQuestionId = React.useMemo(() => {
     const map: Record<string, number[]> = {};
     for (const q of orderedQuestions) {
@@ -2414,6 +2581,13 @@ export function SecureExamRoom({
   if (pendingSync && !finalResult) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 px-4 py-10 dark:bg-slate-950">
+        {proctoring.activeViolationCard && !terminatedCardDismissed && (
+          <ViolationOverlayCard
+            card={proctoring.activeViolationCard}
+            onAcknowledge={proctoring.acknowledgeViolationCard}
+            onViewSubmission={handleViewTerminatedSubmission}
+          />
+        )}
         <Card className="w-full max-w-lg text-center shadow-xl border-amber-300 dark:border-amber-800">
           <CardHeader className="space-y-3">
             <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-amber-100 text-amber-600 dark:bg-amber-950/60 dark:text-amber-400">
@@ -2479,33 +2653,25 @@ export function SecureExamRoom({
 
   if (finalResult) {
     const wasTerminated = isAttemptTerminated(finalResult.status);
-    const totalFaceStrikes =
-      finalResult.faceStrikes ??
-      Math.max(attempt.faceStrikes ?? 0, proctoring.faceStrikes);
-    const totalAudioStrikes =
-      finalResult.audioStrikes ??
-      Math.max(attempt.audioStrikes ?? 0, proctoring.audioStrikes);
-    const totalDeviceStrikes =
-      finalResult.deviceStrikes ??
-      Math.max(attempt.deviceStrikes ?? 0, proctoring.deviceStrikes);
-    const totalLocationStrikes =
-      finalResult.locationStrikes ??
-      Math.max(attempt.locationStrikes ?? 0, proctoring.locationStrikes);
-    const totalIdentityStrikes =
-      finalResult.identityStrikes ??
-      Math.max(attempt.identityStrikes ?? 0, proctoring.identityStrikes);
-    const totalLoggedStrikes =
-      finalResult.strikes ??
-      Math.max(
-        totalFaceStrikes,
-        totalAudioStrikes,
-        totalDeviceStrikes,
-        totalLocationStrikes,
-        totalIdentityStrikes
-      );
+    const finalCategories: CategoryStrikeMap =
+      finalResult.categoryStrikes ?? proctoring.categoryStrikes;
+    const terminatedCatTitle =
+      finalResult.terminatedCategoryTitle ??
+      (finalResult.terminatedCategory
+        ? PROCTORING_CATEGORY_TITLES[finalResult.terminatedCategory]
+        : null);
 
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 px-4 py-10 dark:bg-slate-950 transition-all duration-200 ease-out">
+        {/* Keep centered square ViolationOverlayCard open on Strike 3/3 until student clicks View Submission / Exit Exam */}
+        {proctoring.activeViolationCard && !terminatedCardDismissed && (
+          <ViolationOverlayCard
+            card={proctoring.activeViolationCard}
+            onAcknowledge={proctoring.acknowledgeViolationCard}
+            onViewSubmission={handleViewTerminatedSubmission}
+          />
+        )}
+
         <Card className="w-full max-w-lg text-center shadow-xl">
           <CardHeader className="space-y-3">
             <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-slate-100 dark:bg-slate-800">
@@ -2526,7 +2692,7 @@ export function SecureExamRoom({
               className="mx-auto"
             >
               {wasTerminated
-                ? "Auto-Terminated (Proctoring Violations)"
+                ? `Auto-Terminated (${terminatedCatTitle || "3/3 Category Violation"})`
                 : finalResult.passed
                   ? "Exam Passed"
                   : "Exam Submitted"}
@@ -2535,12 +2701,12 @@ export function SecureExamRoom({
             {wasTerminated ? (
               <div className="rounded-xl border border-red-300 bg-red-50 p-3.5 text-left text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">
                 <p className="font-bold">
-                  Exam Auto-Terminated After {totalLoggedStrikes}/
-                  {effectiveMaxStrikes} Proctoring Violations
+                  Exam Auto-Terminated — Strike 3 of 3 Reached in{" "}
+                  {terminatedCatTitle || "Proctoring Category"}
                 </p>
                 <p className="mt-1">
                   {finalResult.reason ||
-                    "Exceeded maximum allowed proctoring strikes."}
+                    "Reached 3 out of 3 strikes in a single violation category."}
                 </p>
               </div>
             ) : (
@@ -2571,33 +2737,45 @@ export function SecureExamRoom({
                 </p>
               </div>
               <div>
-                <p className="text-xs text-slate-500">Face Strikes</p>
+                <p className="text-xs text-slate-500">Head Posture</p>
                 <p className="mt-1 text-xl font-bold text-slate-900 dark:text-white">
-                  {totalFaceStrikes}/{effectiveMaxStrikes}
+                  {finalCategories.head_pose}/3
                 </p>
               </div>
               <div>
-                <p className="text-xs text-slate-500">Audio Strikes</p>
+                <p className="text-xs text-slate-500">Multiple People</p>
                 <p className="mt-1 text-xl font-bold text-slate-900 dark:text-white">
-                  {totalAudioStrikes}/{effectiveMaxStrikes}
+                  {finalCategories.multiple_people}/3
                 </p>
               </div>
               <div>
-                <p className="text-xs text-slate-500">Device Strikes</p>
+                <p className="text-xs text-slate-500">Identity Guard</p>
                 <p className="mt-1 text-xl font-bold text-slate-900 dark:text-white">
-                  {totalDeviceStrikes}/{effectiveMaxStrikes}
+                  {finalCategories.unauthorized_person}/3
                 </p>
               </div>
               <div>
-                <p className="text-xs text-slate-500">Location Strikes</p>
+                <p className="text-xs text-slate-500">Background</p>
                 <p className="mt-1 text-xl font-bold text-slate-900 dark:text-white">
-                  {totalLocationStrikes}/{effectiveMaxStrikes}
+                  {finalCategories.background_change}/3
                 </p>
               </div>
               <div>
-                <p className="text-xs text-slate-500">Identity Strikes</p>
+                <p className="text-xs text-slate-500">Voice Guard</p>
                 <p className="mt-1 text-xl font-bold text-slate-900 dark:text-white">
-                  {totalIdentityStrikes}/{effectiveMaxStrikes}
+                  {finalCategories.voice_context}/3
+                </p>
+              </div>
+              <div>
+                <p className="text-xs text-slate-500">Screen Security</p>
+                <p className="mt-1 text-xl font-bold text-slate-900 dark:text-white">
+                  {finalCategories.screen_security}/3
+                </p>
+              </div>
+              <div>
+                <p className="text-xs text-slate-500">Electronic Device</p>
+                <p className="mt-1 text-xl font-bold text-slate-900 dark:text-white">
+                  {finalCategories.electronic_device}/3
                 </p>
               </div>
             </div>
@@ -2605,12 +2783,12 @@ export function SecureExamRoom({
             {finalResult.violationLog && finalResult.violationLog.length > 0 && (
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-left text-xs dark:border-slate-800 dark:bg-slate-950/60">
                 <p className="font-semibold text-slate-700 dark:text-slate-200">
-                  Recorded Violations
+                  Recorded Violations (Per-Category 3/3 Limit)
                 </p>
                 <ul className="mt-1.5 space-y-1 text-slate-600 dark:text-slate-400">
                   {finalResult.violationLog.map((v, i) => (
                     <li key={`${v.timestamp}-${i}`}>
-                      • Strike {v.strikeNumber}: {v.reason}
+                      • Strike {v.strikeNumber}/3: {v.reason}
                     </li>
                   ))}
                 </ul>
@@ -2656,25 +2834,9 @@ export function SecureExamRoom({
   }
 
   const answeredCount = Object.keys(answers).length;
-  const activeFaceStrikes = Math.max(
-    attempt.faceStrikes ?? 0,
-    proctoring.faceStrikes
-  );
-  const activeAudioStrikes = Math.max(
-    attempt.audioStrikes ?? 0,
-    proctoring.audioStrikes
-  );
-  const activeDeviceStrikes = Math.max(
-    attempt.deviceStrikes ?? 0,
-    proctoring.deviceStrikes
-  );
-  const activeLocationStrikes = Math.max(
-    attempt.locationStrikes ?? 0,
-    proctoring.locationStrikes
-  );
   const activeIdentityStrikes = Math.max(
-    attempt.identityStrikes ?? 0,
-    proctoring.identityStrikes
+    proctoring.categoryStrikes.multiple_people,
+    proctoring.categoryStrikes.unauthorized_person
   );
   const optionOrderForCurrent =
     (currentQuestion && optionOrdersByQuestionId[currentQuestion.id]) || [];
@@ -2705,235 +2867,54 @@ export function SecureExamRoom({
         onTamperingDetected={proctoring.reportTamperingViolation}
       />
 
-      {/* Step 1: Smooth Face Violation Overlay */}
-      {proctoring.faceOverlay && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm transition-all duration-200 ease-out">
-          <Card className="w-full max-w-md border-amber-500/70 bg-slate-900/95 text-white shadow-2xl transition-all duration-200 ease-out">
+      {/* Centered Square Violation Card with Full-Screen Blurred Backdrop (Strikes 1/3, 2/3, 3/3) */}
+      <ViolationOverlayCard
+        card={proctoring.activeViolationCard}
+        onAcknowledge={proctoring.acknowledgeViolationCard}
+        onViewSubmission={handleViewTerminatedSubmission}
+      />
+
+      {/* Fullscreen Restore Alert Overlay (non-strike prompt when fullscreen is exited) */}
+      {!proctoring.activeViolationCard && proctoring.browserOverlay && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm transition-all duration-200 ease-out">
+          <Card className="w-full max-w-md border-indigo-500/60 bg-slate-900/95 text-white shadow-2xl transition-all duration-200 ease-out">
             <CardHeader className="text-center space-y-3">
-              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-red-500/20 text-red-400 ring-1 ring-red-500/40">
-                <ShieldAlert className="h-8 w-8" />
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-500/20 text-amber-400">
+                <AlertTriangle className="h-8 w-8" />
               </div>
-              <Badge variant="destructive" className="mx-auto px-3 py-1">
-                Face Violation {proctoring.faceOverlay.strikeNumber} of{" "}
-                {proctoring.faceOverlay.maxStrikes}
+              <Badge variant="warning" className="mx-auto">
+                Environment Alert
               </Badge>
               <CardTitle className="text-xl text-white">
-                {proctoring.faceOverlay.title}
+                {proctoring.browserOverlay.title}
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-4 text-center">
-              <p className="text-sm leading-relaxed text-slate-200">
-                {proctoring.faceOverlay.message}
+              <p className="text-sm leading-relaxed text-slate-300">
+                {proctoring.browserOverlay.message}
               </p>
-
-              <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3 text-xs text-slate-300">
-                Reason:{" "}
-                <span className="font-semibold text-amber-300">
-                  {proctoring.faceOverlay.detail}
-                </span>
-              </div>
-
               <Button
                 type="button"
                 size="lg"
-                onClick={proctoring.continueFromFaceViolation}
+                onClick={proctoring.dismissBrowserOverlay}
                 className="min-h-[44px] w-full bg-indigo-600 text-white hover:bg-indigo-500 transition-all duration-200"
               >
-                <Eye className="h-4 w-4" />
-                Continue Exam
-              </Button>
-            </CardContent>
-          </Card>
-        </div>
-      )}
-
-      {/* Step 2: Smooth Audio Violation Overlay */}
-      {!proctoring.faceOverlay && proctoring.audioOverlay && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm transition-all duration-200 ease-out">
-          <Card className="w-full max-w-md border-amber-500/70 bg-slate-900/95 text-white shadow-2xl transition-all duration-200 ease-out">
-            <CardHeader className="text-center space-y-3">
-              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-red-500/20 text-red-400 ring-1 ring-red-500/40">
-                <Mic className="h-8 w-8" />
-              </div>
-              <Badge variant="destructive" className="mx-auto px-3 py-1">
-                Audio Violation {proctoring.audioOverlay.strikeNumber} of{" "}
-                {proctoring.audioOverlay.maxStrikes}
-              </Badge>
-              <CardTitle className="text-xl text-white">
-                {proctoring.audioOverlay.title}
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4 text-center">
-              <p className="text-sm leading-relaxed text-slate-200">
-                {proctoring.audioOverlay.message}
-              </p>
-
-              <div className="rounded-xl border border-red-500/40 bg-red-950/50 p-3 text-xs text-slate-200 space-y-1.5">
-                <div>
-                  Detected:{" "}
-                  <span className="font-semibold text-amber-300">
-                    {proctoring.audioOverlay.detail}
-                  </span>
-                </div>
-                {proctoring.audioOverlay.matchedPhrase && (
-                  <div className="rounded-lg bg-red-900/60 px-2.5 py-1.5 font-mono text-[11px] text-red-100 border border-red-500/30">
-                    Matched speech: &ldquo;{proctoring.audioOverlay.matchedPhrase}&rdquo;
-                  </div>
+                {proctoring.browserOverlay.requiresFullscreenRestore ? (
+                  <>
+                    <Maximize2 className="h-4 w-4" />
+                    Re-enter Fullscreen &amp; Continue
+                  </>
+                ) : (
+                  <>
+                    <Eye className="h-4 w-4" />
+                    Continue Exam
+                  </>
                 )}
-              </div>
-
-              <Button
-                type="button"
-                size="lg"
-                onClick={proctoring.continueFromAudioViolation}
-                className="min-h-[44px] w-full bg-indigo-600 text-white hover:bg-indigo-500 transition-all duration-200"
-              >
-                <Mic className="h-4 w-4" />
-                Continue Exam
               </Button>
             </CardContent>
           </Card>
         </div>
       )}
-
-      {/* Step 3 Feature A: Prohibited Device Overlay */}
-      {!proctoring.faceOverlay &&
-        !proctoring.audioOverlay &&
-        proctoring.deviceOverlay && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm transition-all duration-200 ease-out">
-            <Card className="w-full max-w-md border-amber-500/70 bg-slate-900/95 text-white shadow-2xl transition-all duration-200 ease-out">
-              <CardHeader className="text-center space-y-3">
-                <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-red-500/20 text-red-400 ring-1 ring-red-500/40">
-                  <Smartphone className="h-8 w-8" />
-                </div>
-                <Badge variant="destructive" className="mx-auto px-3 py-1">
-                  Device Violation {proctoring.deviceOverlay.strikeNumber} of{" "}
-                  {proctoring.deviceOverlay.maxStrikes}
-                </Badge>
-                <CardTitle className="text-xl text-white">
-                  {proctoring.deviceOverlay.title}
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-4 text-center">
-                <p className="text-sm leading-relaxed text-slate-200">
-                  {proctoring.deviceOverlay.message}
-                </p>
-
-                <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3 text-xs text-slate-300">
-                  Detected:{" "}
-                  <span className="font-semibold text-amber-300">
-                    {proctoring.deviceOverlay.detail}
-                  </span>
-                </div>
-
-                <Button
-                  type="button"
-                  size="lg"
-                  onClick={proctoring.continueFromDeviceViolation}
-                  className="min-h-[44px] w-full bg-indigo-600 text-white hover:bg-indigo-500 transition-all duration-200"
-                >
-                  <Smartphone className="h-4 w-4" />
-                  Continue Exam
-                </Button>
-              </CardContent>
-            </Card>
-          </div>
-        )}
-
-      {/* Step 4 Identity & Crowd Violation Overlay */}
-      {!proctoring.faceOverlay &&
-        !proctoring.audioOverlay &&
-        !proctoring.deviceOverlay &&
-        proctoring.identityOverlay && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm transition-all duration-200 ease-out">
-            <Card className="w-full max-w-md border-amber-500/70 bg-slate-900/95 text-white shadow-2xl transition-all duration-200 ease-out">
-              <CardHeader className="text-center space-y-3">
-                <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-red-500/20 text-red-400 ring-1 ring-red-500/40">
-                  {proctoring.identityOverlay.reason === "multiple_people" ? (
-                    <Users className="h-8 w-8" />
-                  ) : (
-                    <ShieldAlert className="h-8 w-8" />
-                  )}
-                </div>
-                <Badge variant="destructive" className="mx-auto px-3 py-1">
-                  Identity Violation {proctoring.identityOverlay.strikeNumber}{" "}
-                  of {proctoring.identityOverlay.maxStrikes}
-                </Badge>
-                <CardTitle className="text-xl text-white">
-                  {proctoring.identityOverlay.title}
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-4 text-center">
-                <p className="text-sm leading-relaxed text-slate-200">
-                  {proctoring.identityOverlay.message}
-                </p>
-
-                <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3 text-xs text-slate-300">
-                  Detail:{" "}
-                  <span className="font-semibold text-amber-300">
-                    {proctoring.identityOverlay.detail}
-                  </span>
-                </div>
-
-                <Button
-                  type="button"
-                  size="lg"
-                  onClick={proctoring.continueFromIdentityViolation}
-                  className="min-h-[44px] w-full bg-indigo-600 text-white hover:bg-indigo-500 transition-all duration-200"
-                >
-                  <UserCheck className="h-4 w-4" />
-                  Continue Exam
-                </Button>
-              </CardContent>
-            </Card>
-          </div>
-        )}
-
-      {/* Browser / Fullscreen Alert Overlay */}
-      {!proctoring.faceOverlay &&
-        !proctoring.audioOverlay &&
-        !proctoring.deviceOverlay &&
-        !proctoring.identityOverlay &&
-        proctoring.browserOverlay && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm transition-all duration-200 ease-out">
-            <Card className="w-full max-w-md border-indigo-500/60 bg-slate-900/95 text-white shadow-2xl transition-all duration-200 ease-out">
-              <CardHeader className="text-center space-y-3">
-                <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-500/20 text-amber-400">
-                  <AlertTriangle className="h-8 w-8" />
-                </div>
-                <Badge variant="warning" className="mx-auto">
-                  Environment Alert
-                </Badge>
-                <CardTitle className="text-xl text-white">
-                  {proctoring.browserOverlay.title}
-                </CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-4 text-center">
-                <p className="text-sm leading-relaxed text-slate-300">
-                  {proctoring.browserOverlay.message}
-                </p>
-                <Button
-                  type="button"
-                  size="lg"
-                  onClick={proctoring.dismissBrowserOverlay}
-                  className="min-h-[44px] w-full bg-indigo-600 text-white hover:bg-indigo-500 transition-all duration-200"
-                >
-                  {proctoring.browserOverlay.requiresFullscreenRestore ? (
-                    <>
-                      <Maximize2 className="h-4 w-4" />
-                      Re-enter Fullscreen &amp; Continue
-                    </>
-                  ) : (
-                    <>
-                      <Eye className="h-4 w-4" />
-                      Continue Exam
-                    </>
-                  )}
-                </Button>
-              </CardContent>
-            </Card>
-          </div>
-        )}
 
       {/* Non-blocking In-App Submit Confirmation Modal (avoids window.confirm fullscreen exit) */}
       {confirmSubmitOpen && (
@@ -3058,23 +3039,18 @@ export function SecureExamRoom({
 
           <ProctoringStatusBar
             visionStatus={proctoring.visionStatus}
-            activeFaceStrikes={activeFaceStrikes}
+            categoryStrikes={proctoring.categoryStrikes}
             micStatus={proctoring.micStatus}
             speechSupported={proctoring.speechSupported}
             speechGuardStatus={proctoring.speechGuardStatus}
             contextKeywordCount={proctoring.contextKeywordCount}
             hasSpokenAlert={Boolean(proctoring.spokenAlert)}
-            activeAudioStrikes={activeAudioStrikes}
             deviceDetectorStatus={proctoring.deviceDetectorStatus}
             hasScreenShieldAlert={Boolean(proctoring.screenShieldAlert)}
-            activeDeviceStrikes={activeDeviceStrikes}
             locationStatus={proctoring.locationStatus}
             hasLocationAlert={Boolean(proctoring.locationAlert)}
-            activeLocationStrikes={activeLocationStrikes}
             identityGuardStatus={proctoring.identityGuardStatus}
             liveFaceCount={proctoring.liveFaceCount}
-            activeIdentityStrikes={activeIdentityStrikes}
-            effectiveMaxStrikes={effectiveMaxStrikes}
             subscribeMicLevel={proctoring.subscribeMicLevel}
             subscribeIdentityMatch={proctoring.subscribeIdentityMatch}
             startedAtMs={startedAtMs}
@@ -3114,7 +3090,7 @@ export function SecureExamRoom({
         </div>
       )}
 
-      {/* Stage 1 (Non-Strike) Yellow Pre-Warning Toast Banner */}
+      {/* Stage 1 (Non-Strike) Yellow Pre-Warning Toast Banner (e.g. 3s Background Change Reminder) */}
       {proctoring.yellowPreWarning && !proctoring.isBlurred && (
         <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
           <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-amber-400 bg-amber-100/95 px-4 py-2.5 text-xs font-semibold text-amber-950 shadow-sm sm:text-sm dark:border-amber-600/80 dark:bg-amber-950/85 dark:text-amber-100">
@@ -3133,138 +3109,6 @@ export function SecureExamRoom({
                 Pre-Warning • 0 Strikes Logged
               </span>
             )}
-          </div>
-        </div>
-      )}
-
-      {/* Non-Blocking Red Warning Banner for Head Turn/Pitch (>1s), Multiple People (<1s), and Unauthorized Person (<1s, 3 Chances) */}
-      {proctoring.faceAlert && (
-        <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500 bg-red-600 px-4 py-3 text-xs sm:text-sm font-bold text-white shadow-lg">
-            <span className="flex items-center gap-2.5">
-              {proctoring.faceAlert.type === "multiple_faces" ? (
-                <Users className="h-5 w-5 shrink-0 animate-pulse" />
-              ) : (
-                <AlertTriangle className="h-5 w-5 shrink-0 animate-pulse" />
-              )}
-              <span>{proctoring.faceAlert.message}</span>
-            </span>
-            <div className="flex items-center gap-2 shrink-0">
-              <span className="rounded-lg bg-red-800/80 px-2.5 py-1 font-mono text-xs">
-                Strike {proctoring.faceAlert.strikeNumber}/
-                {proctoring.faceAlert.maxChances} (
-                {proctoring.faceAlert.remainingChances} left)
-              </span>
-              <button
-                type="button"
-                onClick={proctoring.dismissFaceAlert}
-                className="rounded-lg bg-white/15 px-2 py-1 text-xs font-semibold hover:bg-white/25"
-              >
-                Dismiss
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Immediate Red Warning Alert Banner on Screenshot / Screen Capture / AI Electronic Device (3 Chances) / Tampering */}
-      {proctoring.screenShieldAlert && (
-        <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500 bg-red-600 px-4 py-3 text-xs sm:text-sm font-bold text-white shadow-lg">
-            <span className="flex items-center gap-2.5">
-              <Smartphone className="h-5 w-5 shrink-0 animate-pulse" />
-              <span>{proctoring.screenShieldAlert.message}</span>
-            </span>
-            <div className="flex items-center gap-2 shrink-0">
-              <span className="rounded-lg bg-red-800/80 px-2.5 py-1 font-mono text-xs">
-                Device Strike {proctoring.screenShieldAlert.strikeNumber}/
-                {proctoring.screenShieldAlert.maxChances} (
-                {proctoring.screenShieldAlert.remainingChances} left)
-              </span>
-              <button
-                type="button"
-                onClick={proctoring.dismissScreenShieldAlert}
-                className="rounded-lg bg-white/15 px-2 py-1 text-xs font-semibold hover:bg-white/25"
-              >
-                Dismiss
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Immediate Red Warning Alert Banner on Identity Mismatch */}
-      {proctoring.identityGuardStatus === "mismatch" && !proctoring.faceAlert && (
-        <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
-          <div className="flex items-center justify-between gap-3 rounded-xl border border-red-500 bg-red-600 px-4 py-3 text-xs sm:text-sm font-bold text-white shadow-lg">
-            <span className="flex items-center gap-2.5">
-              <AlertTriangle className="h-5 w-5 shrink-0 animate-bounce" />
-              <span>
-                UNAUTHORIZED PERSON DETECTED: Live face does not match registered student (
-                <IdentityMatchPercentText
-                  subscribeIdentityMatch={proctoring.subscribeIdentityMatch}
-                />{" "}
-                match). Violation recorded &amp; sent to Proctor War Room!
-              </span>
-            </span>
-            <span className="shrink-0 rounded-lg bg-red-800/80 px-2.5 py-1 font-mono text-xs">
-              Strike {activeIdentityStrikes}/3
-            </span>
-          </div>
-        </div>
-      )}
-
-      {/* Immediate Red Warning Alert Banner on Spoken Exam Content / Voice Assistant */}
-      {proctoring.spokenAlert && (
-        <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500 bg-red-600 px-4 py-3 text-xs sm:text-sm font-bold text-white shadow-lg">
-            <span className="flex items-center gap-2.5">
-              <Mic className="h-5 w-5 shrink-0 animate-pulse" />
-              <span>{proctoring.spokenAlert.message}</span>
-            </span>
-            <div className="flex items-center gap-2 shrink-0">
-              <span className="rounded-lg bg-red-800/80 px-2.5 py-1 font-mono text-xs">
-                Audio Strike {activeAudioStrikes}/{effectiveMaxStrikes}
-              </span>
-              <button
-                type="button"
-                onClick={proctoring.dismissSpokenAlert}
-                className="rounded-lg bg-white/15 px-2 py-1 text-xs font-semibold hover:bg-white/25"
-              >
-                Dismiss
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Immediate Red Warning Alert Banner on Background Change / Relocation (3 Chances) */}
-      {proctoring.locationAlert && (
-        <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500 bg-red-600 px-4 py-3 text-xs sm:text-sm font-bold text-white shadow-lg">
-            <span className="flex items-center gap-2.5">
-              <MapPin className="h-5 w-5 shrink-0 animate-pulse" />
-              <span>
-                {proctoring.locationAlert.message} —{" "}
-                <span className="font-normal text-red-100">
-                  {proctoring.locationAlert.detail}
-                </span>
-              </span>
-            </span>
-            <div className="flex items-center gap-2 shrink-0">
-              <span className="rounded-lg bg-red-800/80 px-2.5 py-1 font-mono text-xs">
-                Location Strike {proctoring.locationAlert.strikeNumber}/
-                {proctoring.locationAlert.maxChances} (
-                {proctoring.locationAlert.remainingChances} left)
-              </span>
-              <button
-                type="button"
-                onClick={proctoring.dismissLocationAlert}
-                className="rounded-lg bg-white/15 px-2 py-1 text-xs font-semibold hover:bg-white/25"
-              >
-                Dismiss
-              </button>
-            </div>
           </div>
         </div>
       )}
