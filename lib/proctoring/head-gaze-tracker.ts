@@ -19,41 +19,53 @@ export type Step1ViolationCode = "FACE_MISSING" | "HEAD_TURNED";
 
 export type HeadPoseDirection = "left" | "right" | "up" | "down" | null;
 
-// Fast Adaptive Cadence & 3-Tick Sub-0.5s Confirmation Constants
-export const FACE_DESKTOP_INTERVAL_MS = 120; // ~8.3 FPS -> 3 ticks = ~360ms (< 0.5s)
-export const FACE_MOBILE_INTERVAL_MS = 150; // ~6.7 FPS -> 3 ticks = ~450ms (< 0.5s)
+// Fast Adaptive Cadence & Confirmation Constants
+export const FACE_DESKTOP_INTERVAL_MS = 110; // 100ms-120ms desktop cadence (~9.1 FPS -> 3 ticks = ~330ms)
+export const FACE_MOBILE_INTERVAL_MS = 140; // 140ms mobile cadence (~7.1 FPS -> 3 ticks = ~420ms)
 export const FACE_MOBILE_SLOW_INTERVAL_MS = 180; // Step up only if inference > 70ms on low-end phone
 export const FACE_INFERENCE_SLOW_THRESHOLD_MS = 70;
-export const FACE_VIOLATION_CONSECUTIVE_TICKS = 3; // Strictly 3 consecutive ticks (< 0.5s)
+export const FACE_VIOLATION_CONSECUTIVE_TICKS = 3; // 3 consecutive ticks for Head Pose & Multiple People
+export const HEAD_POSE_YAW_HOLD_MS = 280; // Sudden Left/Right violation: 3 consecutive ticks AND >= 280ms elapsed
+export const HEAD_POSE_PITCH_HOLD_MS = 320; // Sudden Up/Down violation: 3 consecutive ticks AND >= 320ms elapsed
+export const HEAD_POSE_HOLD_MS = HEAD_POSE_YAW_HOLD_MS;
 
-// Camera-Mount Zero Calibration (First 6 Clean Frontal Frames)
-export const HEAD_POSE_CALIBRATION_FRAMES = 6;
-export const MAX_CAMERA_PITCH_OFFSET_DEG = 10; // Clamped strictly to ±10° max
-export const MAX_CAMERA_YAW_OFFSET_DEG = 5; // Clamped strictly to ±5° max
+// Neutral Seating Calibration (First 8 Clean Frames) & Split EMA Smoothing
+export const HEAD_POSE_CALIBRATION_FRAMES = 8;
+export const MAX_CAMERA_PITCH_OFFSET_DEG = 12; // baselinePitch clamped to ±12°
+export const MAX_CAMERA_YAW_OFFSET_DEG = 8; // baselineYaw clamped to ±8°
+export const HEAD_POSE_YAW_EMA_ALPHA = 0.75; // Fast yaw response (alpha = 0.75) without 300ms ramp-up lag
+export const HEAD_POSE_PITCH_EMA_ALPHA = 0.68; // Fast pitch response (alpha = 0.68) for real deep tilts
+export const HEAD_POSE_EMA_ALPHA = HEAD_POSE_YAW_EMA_ALPHA;
 
-// Intelligent 3D Head Movement Thresholds (100% blind to hair/forehead coverage)
-export const HEAD_YAW_DIRECT_TURN_DEG = 15.0; // Rule A1: |yawDelta| >= 15°
-export const HEAD_YAW_CHEEK_COMBO_DEG = 12.5; // Rule A2: |yawDelta| >= 12.5° && cheekAsymmetry >= 0.24
-export const HEAD_CHEEK_ASYMMETRY_THRESHOLD = 0.24;
-export const HEAD_PITCH_UP_THRESHOLD_DEG = 12.0; // Rule B: pitchUpDelta >= 12° (chin raised)
-export const HEAD_PITCH_DOWN_THRESHOLD_DEG = 14.5; // Rule C: pitchDownDelta >= 14.5° (looking down away from screen)
+// Comfortable Natural Reading Zone & Relaxed Up/Down Relief
+export const HEAD_YAW_DIRECT_TURN_DEG = 25.0; // Clear LEFT/RIGHT turn: |smoothedYaw| >= 25°
+export const HEAD_YAW_CHEEK_COMBO_DEG = 22.0; // Or |smoothedYaw| >= 22° AND cheekAsymmetry >= 0.34
+export const HEAD_CHEEK_ASYMMETRY_THRESHOLD = 0.34;
+export const HEAD_PITCH_UP_THRESHOLD_DEG = 30.0; // Relaxed UPWARD relief: smoothedPitchUp >= 30° (< 30° ignored)
+export const HEAD_PITCH_DOWN_THRESHOLD_DEG = 33.0; // Relaxed DOWNWARD relief: smoothedPitchDown >= 33° (< 33° ignored)
 
-// Straight-Ahead Quality Gate for Identity Verification (Priority Step 2)
-export const IDENTITY_GATE_MAX_YAW_DEG = 13.0;
-export const IDENTITY_GATE_MAX_PITCH_UP_DEG = 10.0;
-export const IDENTITY_GATE_MAX_PITCH_DOWN_DEG = 12.0;
-export const IDENTITY_GATE_MAX_ROLL_DEG = 14.0;
+// Clean Frontal Gate for AI Identity Verification (|yaw| <= 20° and |pitch| <= 20°)
+export const IDENTITY_GATE_MAX_YAW_DEG = 20.0;
+export const IDENTITY_GATE_MAX_PITCH_UP_DEG = 20.0;
+export const IDENTITY_GATE_MAX_PITCH_DOWN_DEG = 20.0;
+export const IDENTITY_GATE_MAX_ROLL_DEG = 20.0;
 export const IDENTITY_GATE_MAX_CENTER_MOTION = 0.045;
 
-// Multi-Person Real-Human Face Filter Constants (Part 4)
-export const MULTI_FACE_DUPLICATE_IOU_THRESHOLD = 0.32;
-export const MULTI_FACE_MIN_AREA_RATIO = 0.10;
+// Multi-Person Real-Human Face Filter Constants (Part 2.3)
+export const MULTI_FACE_DUPLICATE_IOU_THRESHOLD = 0.30; // Duplicate-box IoU > 0.30 rejection
+export const MULTI_FACE_MIN_AREA_RATIO = 0.12; // Tiny-box < 12% primary face area rejection
 
 export interface HeadPoseBaseline {
   cameraYawOffsetDeg: number;
   cameraPitchOffsetDeg: number;
   sampleCount: number;
   locked: boolean;
+}
+
+export interface HeadPoseEmaState {
+  initialized: boolean;
+  smoothedYaw: number;
+  smoothedPitch: number;
 }
 
 export interface FacePoseQualityGate {
@@ -67,6 +79,10 @@ export interface FacePoseQualityGate {
   pitchDelta: number;
   pitchUpDelta: number;
   pitchDownDelta: number;
+  smoothedYaw: number;
+  smoothedPitch: number;
+  smoothedPitchUp: number;
+  smoothedPitchDown: number;
   cheekAsymmetry: number;
   rawYawDeg: number;
   rawPitchDeg: number;
@@ -94,6 +110,10 @@ export interface GazeTelemetry {
   rollDeg?: number;
   yawDelta?: number;
   pitchDelta?: number;
+  smoothedYaw?: number;
+  smoothedPitch?: number;
+  smoothedPitchUp?: number;
+  smoothedPitchDown?: number;
   cheekAsymmetry?: number;
   used3DMatrix?: boolean;
   headPoseDirection?: HeadPoseDirection;
@@ -132,6 +152,14 @@ export function createInitialHeadPoseBaseline(): HeadPoseBaseline {
     cameraPitchOffsetDeg: 0,
     sampleCount: 0,
     locked: false,
+  };
+}
+
+export function createInitialHeadPoseEmaState(): HeadPoseEmaState {
+  return {
+    initialized: false,
+    smoothedYaw: 0,
+    smoothedPitch: 0,
   };
 }
 
@@ -312,10 +340,12 @@ export function extractEulerAnglesFromMatrix(
 
   // Cross-verify pitch sign against aspect-corrected 3D nose-vs-eye/ear geometry
   // so UP is guaranteed positive (+) and DOWN is guaranteed negative (-).
-  if (landmarks && Math.abs(pitchDeg) >= 8) {
+  if (landmarks && Math.abs(pitchDeg) >= 7) {
     const forehead = toAspectPoint(landmarks[10], videoWidth, videoHeight);
     const chin = toAspectPoint(landmarks[152], videoWidth, videoHeight);
     const noseTip = toAspectPoint(landmarks[1], videoWidth, videoHeight);
+    const leftEye = toAspectPoint(landmarks[33], videoWidth, videoHeight);
+    const rightEye = toAspectPoint(landmarks[263], videoWidth, videoHeight);
     const leftEar = toAspectPoint(landmarks[234], videoWidth, videoHeight);
     const rightEar = toAspectPoint(landmarks[454], videoWidth, videoHeight);
 
@@ -328,6 +358,9 @@ export function extractEulerAnglesFromMatrix(
         const earMidY = (leftEar.py + rightEar.py) * 0.5;
         earNosePitchDeg =
           ((earMidY - noseTip.py) / fhChinDy + 0.065) * 95;
+      } else if (noseTip && leftEye && rightEye) {
+        const eyeMidY = (leftEye.py + rightEye.py) * 0.5;
+        earNosePitchDeg = ((eyeMidY - noseTip.py) / fhChinDy + 0.24) * 95;
       }
       const refSignSignal = zTiltDeg * 0.65 + earNosePitchDeg * 0.35;
       if (
@@ -340,7 +373,7 @@ export function extractEulerAnglesFromMatrix(
   }
 
   // Cross-verify yaw sign against aspect-corrected left/right eye-to-nose horizontal order
-  if (landmarks && Math.abs(yawDeg) >= 8) {
+  if (landmarks && Math.abs(yawDeg) >= 7) {
     const noseTip = toAspectPoint(landmarks[1], videoWidth, videoHeight);
     const leftCheek = toAspectPoint(landmarks[234], videoWidth, videoHeight);
     const rightCheek = toAspectPoint(landmarks[454], videoWidth, videoHeight);
@@ -441,8 +474,6 @@ export function computeCheekExposureAsymmetry(
   const cheekAsymmetry = Number(
     (Math.abs(dLeft - dRight) / Math.max(1, dLeft + dRight)).toFixed(4)
   );
-  // In raw camera coordinates, when nose moves closer to the left edge of the face (dLeft < dRight),
-  // the right cheek is wider/exposed -> head turned left in image coordinates
   const dominantSide: "left" | "right" = dLeft < dRight ? "left" : "right";
   return { cheekAsymmetry, dominantSide };
 }
@@ -453,7 +484,8 @@ export function evaluateFacePoseQualityGate(
   videoHeight = 480,
   matrixData?: number[] | Float32Array | null,
   baseline?: HeadPoseBaseline | null,
-  prevFaceCenter?: { x: number; y: number } | null
+  prevFaceCenter?: { x: number; y: number } | null,
+  emaState?: HeadPoseEmaState | null
 ): FacePoseQualityGate {
   const safeW =
     Number.isFinite(videoWidth) && videoWidth > 64 ? videoWidth : 640;
@@ -488,6 +520,10 @@ export function evaluateFacePoseQualityGate(
       pitchDelta: 90,
       pitchUpDelta: 90,
       pitchDownDelta: 90,
+      smoothedYaw: 90,
+      smoothedPitch: 90,
+      smoothedPitchUp: 90,
+      smoothedPitchDown: 90,
       cheekAsymmetry: 1,
       rawYawDeg: 90,
       rawPitchDeg: 90,
@@ -526,10 +562,10 @@ export function evaluateFacePoseQualityGate(
     maxX > 0.98 ||
     minY < 0.02 ||
     maxY > 0.98 ||
-    noseTip.x < 0.09 ||
-    noseTip.x > 0.91 ||
-    noseTip.y < 0.07 ||
-    noseTip.y > 0.93;
+    noseTip.x < 0.08 ||
+    noseTip.x > 0.92 ||
+    noseTip.y < 0.06 ||
+    noseTip.y > 0.94;
 
   const matrixAngles = extractEulerAnglesFromMatrix(
     matrixData,
@@ -542,7 +578,7 @@ export function evaluateFacePoseQualityGate(
     matrixAngles ??
     computeAspectCorrectedFallbackAngles(landmarks, safeW, safeH);
 
-  // Camera-mount zero calibration offsets (yaw clamped ±5° max, pitch clamped ±10° max)
+  // Neutral Seating Calibration (Part 2.1: baselinePitch clamped ±12°, baselineYaw clamped ±8°)
   const hasLockedBaseline = Boolean(baseline && baseline.locked);
   const camYawOffset = hasLockedBaseline
     ? clampCameraYawOffset(baseline!.cameraYawOffsetDeg)
@@ -557,6 +593,35 @@ export function evaluateFacePoseQualityGate(
   const pitchDownDelta = Math.max(0, -pitchDelta);
   const rollDeg = rawAngles.rollDeg;
 
+  // Split EMA Smoothing (yaw alpha = 0.75, pitch alpha = 0.68) to eliminate single-frame jitter without sluggishness
+  let smoothedYaw = yawDelta;
+  let smoothedPitch = pitchDelta;
+  if (emaState) {
+    if (!emaState.initialized) {
+      emaState.smoothedYaw = yawDelta;
+      emaState.smoothedPitch = pitchDelta;
+      emaState.initialized = true;
+    } else {
+      emaState.smoothedYaw = Number(
+        (
+          HEAD_POSE_YAW_EMA_ALPHA * yawDelta +
+          (1 - HEAD_POSE_YAW_EMA_ALPHA) * emaState.smoothedYaw
+        ).toFixed(2)
+      );
+      emaState.smoothedPitch = Number(
+        (
+          HEAD_POSE_PITCH_EMA_ALPHA * pitchDelta +
+          (1 - HEAD_POSE_PITCH_EMA_ALPHA) * emaState.smoothedPitch
+        ).toFixed(2)
+      );
+    }
+    smoothedYaw = emaState.smoothedYaw;
+    smoothedPitch = emaState.smoothedPitch;
+  }
+
+  const smoothedPitchUp = Number(Math.max(0, smoothedPitch).toFixed(2));
+  const smoothedPitchDown = Number(Math.max(0, -smoothedPitch).toFixed(2));
+
   const { cheekAsymmetry } = computeCheekExposureAsymmetry(
     landmarks,
     safeW,
@@ -565,12 +630,11 @@ export function evaluateFacePoseQualityGate(
 
   const tooSmall = faceBoxWidth < 0.065 || faceBoxHeight < 0.085;
 
-  // Straight-Ahead Quality Gate for Identity (Priority Step 2):
-  // |yawDelta| <= 13°, pitchUpDelta <= 10°, pitchDownDelta <= 12°, |roll| <= 14°,
-  // not clipped, and not mid-saccade motion blur (center movement < 0.045).
-  const frontalYawOk = Math.abs(yawDelta) <= IDENTITY_GATE_MAX_YAW_DEG;
-  const frontalPitchUpOk = pitchUpDelta <= IDENTITY_GATE_MAX_PITCH_UP_DEG;
-  const frontalPitchDownOk = pitchDownDelta <= IDENTITY_GATE_MAX_PITCH_DOWN_DEG;
+  // Clean Frontal Gate for AI Identity Verification (Part 1.4: |yawDelta| <= 20°, |pitchDelta| <= 18°)
+  const frontalYawOk = Math.abs(smoothedYaw) <= IDENTITY_GATE_MAX_YAW_DEG;
+  const frontalPitchUpOk = smoothedPitchUp <= IDENTITY_GATE_MAX_PITCH_UP_DEG;
+  const frontalPitchDownOk =
+    smoothedPitchDown <= IDENTITY_GATE_MAX_PITCH_DOWN_DEG;
   const frontalRollOk = Math.abs(rollDeg) <= IDENTITY_GATE_MAX_ROLL_DEG;
   const motionOk = centerMotionDelta < IDENTITY_GATE_MAX_CENTER_MOTION;
 
@@ -583,6 +647,13 @@ export function evaluateFacePoseQualityGate(
     frontalRollOk &&
     motionOk;
 
+  // Strict centered frontal gate for initial 256x256 reference face capture at exam start
+  const isStrictFrontalForIdentity =
+    isFrontalForIdentity &&
+    Math.abs(smoothedYaw) <= 14 &&
+    Math.abs(smoothedPitch) <= 14 &&
+    centerMotionDelta < 0.025;
+
   let skipReason: string | null = null;
   if (isClipped) {
     skipReason = "Face clipped at frame edge";
@@ -591,26 +662,30 @@ export function evaluateFacePoseQualityGate(
   } else if (!motionOk) {
     skipReason = `Face motion (${centerMotionDelta}) exceeds ${IDENTITY_GATE_MAX_CENTER_MOTION}`;
   } else if (!frontalYawOk) {
-    skipReason = `YawDelta (${yawDelta}°) exceeds ±${IDENTITY_GATE_MAX_YAW_DEG}° straight-ahead gate`;
+    skipReason = `Yaw (${smoothedYaw}°) exceeds ±${IDENTITY_GATE_MAX_YAW_DEG}° frontal gate`;
   } else if (!frontalPitchUpOk) {
-    skipReason = `PitchUpDelta (${pitchUpDelta}°) exceeds ${IDENTITY_GATE_MAX_PITCH_UP_DEG}° straight-ahead gate`;
+    skipReason = `PitchUp (${smoothedPitchUp}°) exceeds ${IDENTITY_GATE_MAX_PITCH_UP_DEG}° frontal gate`;
   } else if (!frontalPitchDownOk) {
-    skipReason = `PitchDownDelta (${pitchDownDelta}°) exceeds ${IDENTITY_GATE_MAX_PITCH_DOWN_DEG}° straight-ahead gate`;
+    skipReason = `PitchDown (${smoothedPitchDown}°) exceeds ${IDENTITY_GATE_MAX_PITCH_DOWN_DEG}° frontal gate`;
   } else if (!frontalRollOk) {
-    skipReason = `Roll (${rollDeg}°) exceeds ±${IDENTITY_GATE_MAX_ROLL_DEG}° straight-ahead gate`;
+    skipReason = `Roll (${rollDeg}°) exceeds ±${IDENTITY_GATE_MAX_ROLL_DEG}° frontal gate`;
   }
 
   return {
     isFrontalAndValid: isFrontalForIdentity,
     isFrontalForIdentity,
-    isStrictFrontalForIdentity: isFrontalForIdentity,
-    yawDeg: yawDelta,
-    pitchDeg: pitchDelta,
+    isStrictFrontalForIdentity,
+    yawDeg: smoothedYaw,
+    pitchDeg: smoothedPitch,
     rollDeg,
     yawDelta,
     pitchDelta,
     pitchUpDelta: Number(pitchUpDelta.toFixed(2)),
     pitchDownDelta: Number(pitchDownDelta.toFixed(2)),
+    smoothedYaw,
+    smoothedPitch,
+    smoothedPitchUp,
+    smoothedPitchDown,
     cheekAsymmetry,
     rawYawDeg: rawAngles.yawDeg,
     rawPitchDeg: rawAngles.pitchDeg,
@@ -631,15 +706,14 @@ export function evaluateLandmarksForFrame(
   videoHeight = 480,
   matrixData?: number[] | Float32Array | null,
   baseline?: HeadPoseBaseline | null,
-  prevFaceCenter?: { x: number; y: number } | null
+  prevFaceCenter?: { x: number; y: number } | null,
+  emaState?: HeadPoseEmaState | null
 ): GazeTelemetry {
   const noseTip = landmarks[1];
   const leftEye = landmarks[33];
   const rightEye = landmarks[263];
   const leftCheek = landmarks[234];
   const rightCheek = landmarks[454];
-  const forehead = landmarks[10];
-  const chin = landmarks[152];
 
   if (!noseTip || !leftCheek || !rightCheek || !leftEye || !rightEye) {
     return {
@@ -659,10 +733,11 @@ export function evaluateLandmarksForFrame(
     videoHeight,
     matrixData,
     baseline,
-    prevFaceCenter
+    prevFaceCenter,
+    emaState
   );
 
-  const noseOutHorizontally = noseTip.x < 0.07 || noseTip.x > 0.93;
+  const noseOutHorizontally = noseTip.x < 0.06 || noseTip.x > 0.94;
   const noseOutVertically = noseTip.y < 0.05 || noseTip.y > 0.95;
   const bothEyesCutOff =
     isNearFrameBorder(leftEye) && isNearFrameBorder(rightEye);
@@ -675,11 +750,15 @@ export function evaluateLandmarksForFrame(
       reason: "Your face moved out of the camera frame",
       noseRatio: 0.5,
       yawOffset: 0,
-      yawDeg: poseGate.yawDeg,
-      pitchDeg: poseGate.pitchDeg,
+      yawDeg: poseGate.smoothedYaw,
+      pitchDeg: poseGate.smoothedPitch,
       rollDeg: poseGate.rollDeg,
       yawDelta: poseGate.yawDelta,
       pitchDelta: poseGate.pitchDelta,
+      smoothedYaw: poseGate.smoothedYaw,
+      smoothedPitch: poseGate.smoothedPitch,
+      smoothedPitchUp: poseGate.smoothedPitchUp,
+      smoothedPitchDown: poseGate.smoothedPitchDown,
       cheekAsymmetry: poseGate.cheekAsymmetry,
       used3DMatrix: poseGate.used3DMatrix,
       headPoseDirection: null,
@@ -697,15 +776,19 @@ export function evaluateLandmarksForFrame(
       violationCode: "HEAD_TURNED",
       reason:
         dir === "left"
-          ? "Head turned left — side profile/cheek detected"
-          : "Head turned right — side profile/cheek detected",
+          ? "Head turned left away from screen"
+          : "Head turned right away from screen",
       noseRatio: 0.5,
       yawOffset: 0.5,
-      yawDeg: poseGate.yawDeg,
-      pitchDeg: poseGate.pitchDeg,
+      yawDeg: poseGate.smoothedYaw,
+      pitchDeg: poseGate.smoothedPitch,
       rollDeg: poseGate.rollDeg,
       yawDelta: poseGate.yawDelta,
       pitchDelta: poseGate.pitchDelta,
+      smoothedYaw: poseGate.smoothedYaw,
+      smoothedPitch: poseGate.smoothedPitch,
+      smoothedPitchUp: poseGate.smoothedPitchUp,
+      smoothedPitchDown: poseGate.smoothedPitchDown,
       cheekAsymmetry: poseGate.cheekAsymmetry,
       used3DMatrix: poseGate.used3DMatrix,
       headPoseDirection: dir,
@@ -718,67 +801,60 @@ export function evaluateLandmarksForFrame(
   const roundedRatio = Number(noseRatio.toFixed(3));
   const yawOffset = Number((noseRatio - 0.5).toFixed(3));
 
-  // Part 2.2: Exact Intelligent Direction Rules (Zero Hair Heuristics)
-  // Rule A — Slight Left or Right Turn (Cheek / Side-Profile Visibility):
-  //   |yawDelta| >= 15° OR (|yawDelta| >= 12.5° && cheekAsymmetry >= 0.24)
-  const absYawDelta = Math.abs(poseGate.yawDelta);
+  // Comfortable Natural Reading Zone & Relaxed Up/Down Relief:
+  // - Up/Down Safe Zone (IGNORED): smoothedPitchUp < 30° and smoothedPitchDown < 33°
+  // - Left/Right Safe Zone (IGNORED): |smoothedYaw| < 25° (and not >= 22° with cheekAsymmetry >= 0.34)
+  const absSmoothedYaw = Math.abs(poseGate.smoothedYaw);
   const hasYawTurn =
-    absYawDelta >= HEAD_YAW_DIRECT_TURN_DEG ||
-    (absYawDelta >= HEAD_YAW_CHEEK_COMBO_DEG &&
+    absSmoothedYaw >= HEAD_YAW_DIRECT_TURN_DEG ||
+    (absSmoothedYaw >= HEAD_YAW_CHEEK_COMBO_DEG &&
       poseGate.cheekAsymmetry >= HEAD_CHEEK_ASYMMETRY_THRESHOLD);
-  const turnedLeft = hasYawTurn && poseGate.yawDelta < 0;
-  const turnedRight = hasYawTurn && poseGate.yawDelta > 0;
+  const turnedLeft = hasYawTurn && poseGate.smoothedYaw < 0;
+  const turnedRight = hasYawTurn && poseGate.smoothedYaw > 0;
 
-  // Rule B — Moving Face UP (Below Chin Exposed):
-  //   pitchUpDelta >= 12°, cross-verified by nose tip rising toward eye line in 3D geometry
-  const eyeMidPy = ((leftEye.y + rightEye.y) * 0.5) * videoHeight;
-  const nosePy = noseTip.y * videoHeight;
-  const faceHeightPx = Math.max(
-    18,
-    Math.abs(((chin?.y ?? 0.7) - (forehead?.y ?? 0.3)) * videoHeight)
-  );
-  const noseToEyeRatio = (nosePy - eyeMidPy) / faceHeightPx;
-  const tiltedUp =
-    poseGate.pitchUpDelta >= HEAD_PITCH_UP_THRESHOLD_DEG &&
-    noseToEyeRatio <= 0.32;
+  // Clear UPWARD Tilt Violation: smoothedPitchUp >= 30°
+  const tiltedUp = poseGate.smoothedPitchUp >= HEAD_PITCH_UP_THRESHOLD_DEG;
 
-  // Rule C — Moving Face DOWN (Top of Head Tilted Down — 100% Immune to Hair Length):
-  //   pitchDownDelta >= 14.5° (pure 3D geometric pitch, zero hair/forehead pixel checks)
-  const tiltedDown = poseGate.pitchDownDelta >= HEAD_PITCH_DOWN_THRESHOLD_DEG;
+  // Clear DOWNWARD Tilt Violation: smoothedPitchDown >= 33° (100% blind to hair length)
+  const tiltedDown =
+    poseGate.smoothedPitchDown >= HEAD_PITCH_DOWN_THRESHOLD_DEG;
 
   if (turnedLeft || turnedRight || tiltedUp || tiltedDown) {
     let headPoseDirection: HeadPoseDirection = "left";
-    let reason = "Head turned left — side profile/cheek detected";
+    let reason = "Head turned left away from screen";
 
     const yawExcess = hasYawTurn
-      ? Math.max(0.1, absYawDelta - HEAD_YAW_CHEEK_COMBO_DEG)
+      ? Math.max(0.1, absSmoothedYaw - HEAD_YAW_CHEEK_COMBO_DEG)
       : 0;
     const pitchExcess = tiltedUp
-      ? Math.max(0.1, poseGate.pitchUpDelta - HEAD_PITCH_UP_THRESHOLD_DEG)
+      ? Math.max(0.1, poseGate.smoothedPitchUp - HEAD_PITCH_UP_THRESHOLD_DEG)
       : tiltedDown
-        ? Math.max(0.1, poseGate.pitchDownDelta - HEAD_PITCH_DOWN_THRESHOLD_DEG)
+        ? Math.max(
+            0.1,
+            poseGate.smoothedPitchDown - HEAD_PITCH_DOWN_THRESHOLD_DEG
+          )
         : 0;
 
     if ((tiltedUp || tiltedDown) && pitchExcess >= yawExcess) {
       if (tiltedUp) {
         headPoseDirection = "up";
-        reason = "Head tilted upward — chin raised away from screen";
+        reason = "Head tilted sharply upward";
       } else {
         headPoseDirection = "down";
-        reason = "Head tilted downward — looking away from screen";
+        reason = "Head tilted sharply downward";
       }
     } else if (turnedRight) {
       headPoseDirection = "right";
-      reason = "Head turned right — side profile/cheek detected";
+      reason = "Head turned right away from screen";
     } else if (turnedLeft) {
       headPoseDirection = "left";
-      reason = "Head turned left — side profile/cheek detected";
+      reason = "Head turned left away from screen";
     } else if (tiltedUp) {
       headPoseDirection = "up";
-      reason = "Head tilted upward — chin raised away from screen";
+      reason = "Head tilted sharply upward";
     } else if (tiltedDown) {
       headPoseDirection = "down";
-      reason = "Head tilted downward — looking away from screen";
+      reason = "Head tilted sharply downward";
     }
 
     return {
@@ -788,11 +864,15 @@ export function evaluateLandmarksForFrame(
       reason,
       noseRatio: roundedRatio,
       yawOffset,
-      yawDeg: poseGate.yawDeg,
-      pitchDeg: poseGate.pitchDeg,
+      yawDeg: poseGate.smoothedYaw,
+      pitchDeg: poseGate.smoothedPitch,
       rollDeg: poseGate.rollDeg,
       yawDelta: poseGate.yawDelta,
       pitchDelta: poseGate.pitchDelta,
+      smoothedYaw: poseGate.smoothedYaw,
+      smoothedPitch: poseGate.smoothedPitch,
+      smoothedPitchUp: poseGate.smoothedPitchUp,
+      smoothedPitchDown: poseGate.smoothedPitchDown,
       cheekAsymmetry: poseGate.cheekAsymmetry,
       used3DMatrix: poseGate.used3DMatrix,
       headPoseDirection,
@@ -807,11 +887,15 @@ export function evaluateLandmarksForFrame(
     reason: "Centered & attentive",
     noseRatio: roundedRatio,
     yawOffset,
-    yawDeg: poseGate.yawDeg,
-    pitchDeg: poseGate.pitchDeg,
+    yawDeg: poseGate.smoothedYaw,
+    pitchDeg: poseGate.smoothedPitch,
     rollDeg: poseGate.rollDeg,
     yawDelta: poseGate.yawDelta,
     pitchDelta: poseGate.pitchDelta,
+    smoothedYaw: poseGate.smoothedYaw,
+    smoothedPitch: poseGate.smoothedPitch,
+    smoothedPitchUp: poseGate.smoothedPitchUp,
+    smoothedPitchDown: poseGate.smoothedPitchDown,
     cheekAsymmetry: poseGate.cheekAsymmetry,
     used3DMatrix: poseGate.used3DMatrix,
     headPoseDirection: null,
@@ -820,11 +904,9 @@ export function evaluateLandmarksForFrame(
 }
 
 /**
- * Signal 1 — Aspect-Corrected 3D Anatomical Geometry Vector (20 Normalized Ratios):
- * Converts all landmarks to true aspect-ratio coordinates:
- *   px = lm.x * videoWidth, py = lm.y * videoHeight, pz = lm.z * videoWidth
- * De-rotates landmarks into the canonical face-local 3D coordinate frame and normalizes
- * all structural distances by the student's 3D inter-ocular distance.
+ * Computes a 20-ratio aspect-corrected 3D anatomical geometry vector normalized by
+ * 3D inter-ocular distance. Used strictly as a quiet local anomaly hint to trigger
+ * server-side AI verification — NEVER used to fire a direct unauthorized_person strike.
  */
 export function computeMediaPipeGeometryDescriptor(
   landmarks: NormalizedLandmark[],
@@ -910,7 +992,6 @@ export function computeMediaPipeGeometryDescriptor(
     return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
   };
 
-  // Scale-invariant 3D inter-ocular distance reference
   const interOcularOuter = Math.max(8, dist3d(33, 263));
   const interOcularInner = Math.max(4, dist3d(133, 362));
 
@@ -934,28 +1015,27 @@ export function computeMediaPipeGeometryDescriptor(
       ? Math.abs(nosePt.z - rightCheekPt.z) / interOcularOuter
       : 0.45;
 
-  // 20 structural craniofacial ratios normalized by 3D inter-ocular scale
   return [
-    interOcularOuter / cheekWidth, // 0: inter-ocular width vs face width
-    interOcularInner / interOcularOuter, // 1: inner-eye to outer-eye ratio
-    noseBridgeLen / interOcularOuter, // 2: eye-to-nose-bridge length
-    alarNoseWidth / interOcularOuter, // 3: nose width vs inter-ocular width
-    alarNoseWidth / noseBridgeLen, // 4: nasal width-to-bridge index
-    dist3d(2, 13) / interOcularOuter, // 5: nose-tip to upper-lip philtrum ratio
-    dist3d(2, 13) / noseToChin, // 6: philtrum to lower-face height
-    (dist3d(33, 61) + dist3d(263, 291)) / (2 * interOcularOuter), // 7: eye-center to mouth-center height
-    cheekWidth / interOcularOuter, // 8: bizygomatic cheekbone width
-    jawWidth / interOcularOuter, // 9: bigonial jaw width
-    jawWidth / cheekWidth, // 10: cheekbone-to-jaw-width taper
-    lowerJawWidth / cheekWidth, // 11: lower-jaw-to-cheekbone taper
-    dist3d(61, 291) / interOcularOuter, // 12: mouth width vs inter-ocular
-    dist3d(61, 291) / jawWidth, // 13: mouth-to-jaw width ratio
-    (dist3d(159, 105) + dist3d(386, 334)) / (2 * interOcularOuter), // 14: brow-arch to eye-center height
-    (dist3d(33, 133) + dist3d(263, 362)) / (2 * interOcularOuter), // 15: palpebral fissure (eye opening) width
-    noseToChin / interOcularOuter, // 16: lower-face height vs inter-ocular
-    faceHeight / cheekWidth, // 17: craniofacial height-to-width index
-    leftDepthRatio, // 18: left cheek-to-nose 3D depth ratio
-    rightDepthRatio, // 19: right cheek-to-nose 3D depth ratio
+    interOcularOuter / cheekWidth,
+    interOcularInner / interOcularOuter,
+    noseBridgeLen / interOcularOuter,
+    alarNoseWidth / interOcularOuter,
+    alarNoseWidth / noseBridgeLen,
+    dist3d(2, 13) / interOcularOuter,
+    dist3d(2, 13) / noseToChin,
+    (dist3d(33, 61) + dist3d(263, 291)) / (2 * interOcularOuter),
+    cheekWidth / interOcularOuter,
+    jawWidth / interOcularOuter,
+    jawWidth / cheekWidth,
+    lowerJawWidth / cheekWidth,
+    dist3d(61, 291) / interOcularOuter,
+    dist3d(61, 291) / jawWidth,
+    (dist3d(159, 105) + dist3d(386, 334)) / (2 * interOcularOuter),
+    (dist3d(33, 133) + dist3d(263, 362)) / (2 * interOcularOuter),
+    noseToChin / interOcularOuter,
+    faceHeight / cheekWidth,
+    leftDepthRatio,
+    rightDepthRatio,
   ];
 }
 
@@ -976,262 +1056,233 @@ export function averageNumericVectors(vectors: number[][]): number[] {
   return sums.map((s) => s / validCount);
 }
 
-export function computeCosineSimilarity(a: number[], b: number[]): number {
-  const len = Math.min(a.length, b.length);
-  if (len === 0 || a.length !== b.length) return 0;
-  let dot = 0;
-  let normA = 0;
-  let normB = 0;
-  for (let i = 0; i < len; i += 1) {
-    const av = a[i] ?? 0;
-    const bv = b[i] ?? 0;
-    dot += av * bv;
-    normA += av * av;
-    normB += bv * bv;
-  }
-  const denom = Math.sqrt(normA) * Math.sqrt(normB);
-  if (denom <= 1e-8) return 0;
-  return Math.max(-1, Math.min(1, dot / denom));
-}
-
-export function compareGeometryDescriptors(a: number[], b: number[]): number {
-  const len = Math.min(a.length, b.length);
+/**
+ * Computes the normalized relative 3D landmark divergence distance between a live
+ * 20-ratio 3D geometry vector and the enrolled baseline vector.
+ * - Typical same-person variation (expressions/glasses/tilt): 0.015 .. 0.065
+ * - Strong sustained divergence hinting a possible person swap: >= 0.085
+ */
+export function computeNormalized3DLandmarkAnomalyDistance(
+  liveGeom: number[],
+  baselineGeom: number[]
+): number {
+  const len = Math.min(liveGeom.length, baselineGeom.length);
   if (len === 0) return 0;
 
   let weightedRelDiffSum = 0;
-  let weightedSqDiffSum = 0;
   let weightSum = 0;
-
   const weights = [
     1.7, 1.5, 1.4, 1.8, 1.7, 1.5, 1.4, 1.6, 1.5, 1.6,
     1.8, 1.7, 1.4, 1.4, 1.6, 1.5, 1.4, 1.7, 1.4, 1.4,
   ];
 
   for (let i = 0; i < len; i += 1) {
-    const av = a[i] ?? 0;
-    const bv = b[i] ?? 0;
-    const denom = Math.max(0.04, (Math.abs(av) + Math.abs(bv)) * 0.5);
+    const av = liveGeom[i] ?? 0;
+    const bv = baselineGeom[i] ?? 0;
+    const denom = Math.max(0.05, (Math.abs(av) + Math.abs(bv)) * 0.5);
     const relDiff = Math.abs(av - bv) / denom;
     const w = weights[i] ?? 1.0;
     weightedRelDiffSum += relDiff * w;
-    weightedSqDiffSum += relDiff * relDiff * w;
     weightSum += w;
   }
 
-  const meanRelDiff = weightSum > 0 ? weightedRelDiffSum / weightSum : 1;
-  const rmsRelDiff =
-    weightSum > 0 ? Math.sqrt(weightedSqDiffSum / weightSum) : 1;
-  const effectiveDiff = meanRelDiff * 0.5 + rmsRelDiff * 0.5;
-
-  let relScore: number;
-  if (effectiveDiff <= 0.042) {
-    relScore = 0.99 - (effectiveDiff / 0.042) * 0.21;
-  } else {
-    relScore = 0.78 - (effectiveDiff - 0.042) * 8.2;
-  }
-  const clampedRel = Math.max(0, Math.min(1, relScore));
-
-  // Combine calibrated relative-ratio score with normalized cosine similarity
-  const rawCos = computeCosineSimilarity(a, b);
-  const calibratedCos = Math.max(0, Math.min(1, (rawCos - 0.965) / 0.035));
-  const combined = clampedRel * 0.72 + calibratedCos * 0.28;
-
-  return Math.max(0, Math.min(1, Number(combined.toFixed(4))));
+  return weightSum > 0
+    ? Number((weightedRelDiffSum / weightSum).toFixed(4))
+    : 0;
 }
 
 /**
- * Signal 2 — Aligned, Lighting-Normalized Inner-Face Appearance Descriptor (32x32 Canvas):
- * - Rotates and scale-aligns the live face strictly by the two eye centers (removing head roll
- *   and distance scaling).
- * - Crops ONLY the inner identity core (eyebrows, eyes, nose bridge, nose, upper cheek/lip —
- *   strictly EXCLUDING hair, ears, neck, clothes, and room background).
- * - Returns a combined descriptor containing:
- *   1. Zero-mean, unit-variance normalized grayscale blocks ((px - mean) / std)
- *   2. Sobel edge-orientation & normalized gradient vector on the 32x32 aligned crop
+ * Gently adapts the baseline 3D geometry vector toward a confirmed-same-person
+ * live geometry vector (`blendAlpha` default 0.18) so posture/lighting shifts
+ * never repeatedly trigger AI anomaly checks.
  */
-export function computeFaceAppearanceSignature(
+export function blendGeometryBaseline(
+  baselineGeom: number[],
+  confirmedLiveGeom: number[],
+  blendAlpha = 0.18
+): number[] {
+  const len = Math.min(baselineGeom.length, confirmedLiveGeom.length);
+  if (len === 0) return baselineGeom;
+  const out = new Array<number>(len);
+  for (let i = 0; i < len; i += 1) {
+    const b = baselineGeom[i] ?? 0;
+    const l = confirmedLiveGeom[i] ?? b;
+    out[i] = Number(((1 - blendAlpha) * b + blendAlpha * l).toFixed(5));
+  }
+  return out;
+}
+
+/**
+ * Computes the square crop rectangle in source video pixel coordinates with ~35% padding
+ * around the detected face bounding box so eyes, nose, mouth, jaw, and face shape are clearly visible.
+ */
+function computePaddedFaceCropRect(
+  landmarks: NormalizedLandmark[],
+  videoWidth: number,
+  videoHeight: number,
+  paddingRatio = 0.35
+): { sx: number; sy: number; sSize: number } {
+  let minX = 1;
+  let maxX = 0;
+  let minY = 1;
+  let maxY = 0;
+
+  for (let i = 0; i < landmarks.length; i += 1) {
+    const pt = landmarks[i];
+    if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
+    if (pt.x < minX) minX = pt.x;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.y > maxY) maxY = pt.y;
+  }
+
+  if (maxX <= minX || maxY <= minY) {
+    const fallbackSize = Math.min(videoWidth, videoHeight) * 0.65;
+    return {
+      sx: Math.max(0, (videoWidth - fallbackSize) * 0.5),
+      sy: Math.max(0, (videoHeight - fallbackSize) * 0.5),
+      sSize: fallbackSize,
+    };
+  }
+
+  const boxW = (maxX - minX) * videoWidth;
+  const boxH = (maxY - minY) * videoHeight;
+  const centerX = ((minX + maxX) * 0.5) * videoWidth;
+  // Shift center slightly upward by 4% of boxH so forehead/hairline & chin are well-balanced
+  const centerY = ((minY + maxY) * 0.5) * videoHeight - boxH * 0.04;
+
+  const baseSize = Math.max(boxW, boxH);
+  const paddedSize = Math.min(
+    Math.min(videoWidth, videoHeight),
+    Math.max(96, baseSize * (1 + paddingRatio * 2))
+  );
+
+  const sx = Math.max(
+    0,
+    Math.min(videoWidth - paddedSize, centerX - paddedSize * 0.5)
+  );
+  const sy = Math.max(
+    0,
+    Math.min(videoHeight - paddedSize, centerY - paddedSize * 0.5)
+  );
+
+  return { sx, sy, sSize: paddedSize };
+}
+
+/**
+ * Part 1.2: Crops a clean 256x256 JPEG (quality 0.78) of the student's head & face
+ * with ~35% padding around the face bounding box so eyes, nose, mouth, jaw, and
+ * overall facial structure are clearly visible.
+ */
+export function captureCroppedFace256DataUrl(
   video: HTMLVideoElement,
   landmarks: NormalizedLandmark[],
-  reusableCanvas?: HTMLCanvasElement | null
-): number[] {
+  reusableCanvas?: HTMLCanvasElement | null,
+  quality = 0.78
+): string | null {
   if (
     typeof document === "undefined" ||
     video.readyState < 2 ||
     video.videoWidth <= 0 ||
     video.videoHeight <= 0
   ) {
-    return [];
+    return null;
   }
 
-  const leftEyeOuter = landmarks[33];
-  const leftEyeInner = landmarks[133];
-  const rightEyeOuter = landmarks[263];
-  const rightEyeInner = landmarks[362];
-
-  if (!leftEyeOuter || !rightEyeOuter) return [];
-
-  const vw = video.videoWidth;
-  const vh = video.videoHeight;
-
-  const lx =
-    ((leftEyeOuter.x + (leftEyeInner?.x ?? leftEyeOuter.x)) * 0.5) * vw;
-  const ly =
-    ((leftEyeOuter.y + (leftEyeInner?.y ?? leftEyeOuter.y)) * 0.5) * vh;
-  const rx =
-    ((rightEyeOuter.x + (rightEyeInner?.x ?? rightEyeOuter.x)) * 0.5) * vw;
-  const ry =
-    ((rightEyeOuter.y + (rightEyeInner?.y ?? rightEyeOuter.y)) * 0.5) * vh;
-
-  const eyeDx = rx - lx;
-  const eyeDy = ry - ly;
-  const eyeDistPx = Math.hypot(eyeDx, eyeDy);
-  if (eyeDistPx < 18) return [];
-
-  const eyeMidX = (lx + rx) * 0.5;
-  const eyeMidY = (ly + ry) * 0.5;
-  const rollAngle = Math.atan2(eyeDy, eyeDx);
-
-  const SAMPLE_SIZE = 32;
-  // Place left and right eye centers at (9.5, 10.5) and (22.5, 10.5) inside the 32x32 crop
-  // (target inter-ocular span = 13.0px):
-  // - Y from 0..32 covers ONLY eyebrows (y~4..8), eyes (y~10.5), nose (y~12..22), and upper lip (y~24..30)
-  // - X from 0..32 covers ONLY inner cheeks between outer eye corners ±0.35*eyeDist
-  // -> 100% excludes hair above forehead, ears, lower jaw/neck, and background!
-  const TARGET_EYE_SPAN = 13.0;
-  const TARGET_EYE_MID_X = 16.0;
-  const TARGET_EYE_MID_Y = 10.5;
-  const scale = TARGET_EYE_SPAN / eyeDistPx;
-
+  const SIZE = 256;
   const canvas = reusableCanvas ?? document.createElement("canvas");
-  if (canvas.width !== SAMPLE_SIZE) canvas.width = SAMPLE_SIZE;
-  if (canvas.height !== SAMPLE_SIZE) canvas.height = SAMPLE_SIZE;
+  if (canvas.width !== SIZE) canvas.width = SIZE;
+  if (canvas.height !== SIZE) canvas.height = SIZE;
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
-  if (!ctx) return [];
+  if (!ctx) return null;
 
   try {
-    ctx.save();
-    ctx.clearRect(0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
-    ctx.translate(TARGET_EYE_MID_X, TARGET_EYE_MID_Y);
-    ctx.scale(scale, scale);
-    ctx.rotate(-rollAngle);
-    ctx.translate(-eyeMidX, -eyeMidY);
-    ctx.drawImage(video, 0, 0);
-    ctx.restore();
-
-    const img = ctx.getImageData(0, 0, SAMPLE_SIZE, SAMPLE_SIZE).data;
-    const totalPixels = SAMPLE_SIZE * SAMPLE_SIZE;
-    const gray = new Float32Array(totalPixels);
-
-    let sumLum = 0;
-    for (let i = 0; i < totalPixels; i += 1) {
-      const p = i * 4;
-      const lum =
-        0.299 * (img[p] ?? 0) +
-        0.587 * (img[p + 1] ?? 0) +
-        0.114 * (img[p + 2] ?? 0);
-      gray[i] = lum;
-      sumLum += lum;
-    }
-
-    const meanLum = sumLum / totalPixels;
-    let varLum = 0;
-    for (let i = 0; i < totalPixels; i += 1) {
-      const d = gray[i] - meanLum;
-      varLum += d * d;
-    }
-    const stdLum = Math.max(6.0, Math.sqrt(varLum / totalPixels));
-
-    // Part A: 8x8 downsampled zero-mean, unit-variance normalized grayscale vector (64-D)
-    const BLOCK_GRID = 8;
-    const BLOCK_STEP = SAMPLE_SIZE / BLOCK_GRID; // 4x4 pixels per block
-    const zNormBlocks = new Array<number>(BLOCK_GRID * BLOCK_GRID).fill(0);
-
-    for (let by = 0; by < BLOCK_GRID; by += 1) {
-      for (let bx = 0; bx < BLOCK_GRID; bx += 1) {
-        let blockSum = 0;
-        for (let dy = 0; dy < BLOCK_STEP; dy += 1) {
-          const y = by * BLOCK_STEP + dy;
-          const rowOff = y * SAMPLE_SIZE;
-          for (let dx = 0; dx < BLOCK_STEP; dx += 1) {
-            const x = bx * BLOCK_STEP + dx;
-            blockSum += (gray[rowOff + x] - meanLum) / stdLum;
-          }
-        }
-        zNormBlocks[by * BLOCK_GRID + bx] =
-          blockSum / (BLOCK_STEP * BLOCK_STEP);
-      }
-    }
-
-    // Part B: 4x4 spatial grid of 4-bin Sobel edge-orientation & gradient energy (64-D)
-    const EDGE_GRID = 4;
-    const EDGE_STEP = SAMPLE_SIZE / EDGE_GRID; // 8x8 pixels per cell
-    const edgeBins = new Array<number>(EDGE_GRID * EDGE_GRID * 4).fill(0);
-
-    for (let y = 1; y < SAMPLE_SIZE - 1; y += 1) {
-      const cy = Math.min(EDGE_GRID - 1, Math.floor(y / EDGE_STEP));
-      const rowAbove = (y - 1) * SAMPLE_SIZE;
-      const rowCurr = y * SAMPLE_SIZE;
-      const rowBelow = (y + 1) * SAMPLE_SIZE;
-
-      for (let x = 1; x < SAMPLE_SIZE - 1; x += 1) {
-        const cxCell = Math.min(EDGE_GRID - 1, Math.floor(x / EDGE_STEP));
-        const tl = gray[rowAbove + x - 1];
-        const tc = gray[rowAbove + x];
-        const tr = gray[rowAbove + x + 1];
-        const ml = gray[rowCurr + x - 1];
-        const mr = gray[rowCurr + x + 1];
-        const bl = gray[rowBelow + x - 1];
-        const bc = gray[rowBelow + x];
-        const br = gray[rowBelow + x + 1];
-
-        const gx = (-tl - 2 * ml - bl + tr + 2 * mr + br) / stdLum;
-        const gy = (-tl - 2 * tc - tr + bl + 2 * bc + br) / stdLum;
-
-        const cellOffset = (cy * EDGE_GRID + cxCell) * 4;
-        edgeBins[cellOffset] += Math.abs(gx); // Horizontal gradient energy
-        edgeBins[cellOffset + 1] += Math.abs(gy); // Vertical gradient energy
-        edgeBins[cellOffset + 2] += Math.abs(gx + gy) * 0.7071; // Diagonal +45°
-        edgeBins[cellOffset + 3] += Math.abs(gx - gy) * 0.7071; // Diagonal -45°
-      }
-    }
-
-    let edgeNorm = 0;
-    for (let i = 0; i < edgeBins.length; i += 1) {
-      edgeNorm += edgeBins[i] * edgeBins[i];
-    }
-    const edgeScale = Math.max(1e-4, Math.sqrt(edgeNorm / edgeBins.length));
-    for (let i = 0; i < edgeBins.length; i += 1) {
-      edgeBins[i] /= edgeScale;
-    }
-
-    return [...zNormBlocks, ...edgeBins];
+    const { sx, sy, sSize } = computePaddedFaceCropRect(
+      landmarks,
+      video.videoWidth,
+      video.videoHeight,
+      0.35
+    );
+    ctx.clearRect(0, 0, SIZE, SIZE);
+    ctx.drawImage(video, sx, sy, sSize, sSize, 0, 0, SIZE, SIZE);
+    return canvas.toDataURL("image/jpeg", quality);
   } catch {
-    return [];
+    return null;
   }
 }
 
-export function compareAppearanceSignatures(a: number[], b: number[]): number {
-  const len = Math.min(a.length, b.length);
-  if (len === 0 || a.length !== b.length) return 1;
-
-  const cosSim = computeCosineSimilarity(a, b);
-  let absDiffSum = 0;
-  for (let i = 0; i < len; i += 1) {
-    absDiffSum += Math.abs((a[i] ?? 0) - (b[i] ?? 0));
+/**
+ * Part 1.3: Builds the compact 512x256 side-by-side JPEG (quality 0.72, ~18-25 KB):
+ * - Left Half (256x256, labeled "REGISTERED STUDENT"): Enrolled start-of-exam face photo.
+ * - Right Half (256x256, labeled "LIVE CANDIDATE"): Live cropped face from webcam.
+ */
+export function buildSideBySideIdentityCompositeDataUrl(
+  referenceImageElement: HTMLImageElement | HTMLCanvasElement,
+  video: HTMLVideoElement,
+  liveLandmarks: NormalizedLandmark[],
+  reusableCompositeCanvas?: HTMLCanvasElement | null,
+  quality = 0.72
+): string | null {
+  if (
+    typeof document === "undefined" ||
+    video.readyState < 2 ||
+    video.videoWidth <= 0 ||
+    video.videoHeight <= 0
+  ) {
+    return null;
   }
-  const meanAbsDiff = absDiffSum / len;
 
-  // Calibrated mapping for 128-D (64-D z-norm inner-face + 64-D Sobel orientation):
-  // - Same student across lighting/expression changes: cosSim >= 0.76 -> 0.75..0.98
-  // - Different person: cosSim < 0.65 -> drops below 0.58 immediately
-  const cosScore = Math.max(0, Math.min(1, (cosSim - 0.30) / 0.68));
-  const diffScore =
-    meanAbsDiff <= 0.38
-      ? 0.98 - (meanAbsDiff / 0.38) * 0.23
-      : 0.75 - (meanAbsDiff - 0.38) * 1.25;
+  const WIDTH = 512;
+  const HEIGHT = 256;
+  const HALF = 256;
 
-  const combined = cosScore * 0.62 + Math.max(0, Math.min(1, diffScore)) * 0.38;
-  return Math.max(0, Math.min(1, Number(combined.toFixed(4))));
+  const canvas = reusableCompositeCanvas ?? document.createElement("canvas");
+  if (canvas.width !== WIDTH) canvas.width = WIDTH;
+  if (canvas.height !== HEIGHT) canvas.height = HEIGHT;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return null;
+
+  try {
+    ctx.fillStyle = "#0f172a";
+    ctx.fillRect(0, 0, WIDTH, HEIGHT);
+
+    // Left Half (0..256): Registered Student reference face
+    ctx.drawImage(referenceImageElement, 0, 0, HALF, HEIGHT);
+
+    // Right Half (256..512): Live cropped face with ~35% padding
+    const { sx, sy, sSize } = computePaddedFaceCropRect(
+      liveLandmarks,
+      video.videoWidth,
+      video.videoHeight,
+      0.35
+    );
+    ctx.drawImage(video, sx, sy, sSize, sSize, HALF, 0, HALF, HEIGHT);
+
+    // Center divider line
+    ctx.strokeStyle = "#38bdf8";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(HALF, 0);
+    ctx.lineTo(HALF, HEIGHT);
+    ctx.stroke();
+
+    // Top label banners
+    ctx.fillStyle = "rgba(2, 6, 23, 0.78)";
+    ctx.fillRect(0, 0, HALF - 1, 24);
+    ctx.fillRect(HALF + 1, 0, HALF - 1, 24);
+
+    ctx.font = "bold 11px sans-serif";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#34d399";
+    ctx.fillText("REGISTERED STUDENT", 10, 12);
+
+    ctx.fillStyle = "#38bdf8";
+    ctx.fillText("LIVE CANDIDATE", HALF + 10, 12);
+
+    return canvas.toDataURL("image/jpeg", quality);
+  } catch {
+    return null;
+  }
 }
 
 interface LandmarkBox {
@@ -1243,7 +1294,7 @@ interface LandmarkBox {
 }
 
 /**
- * Part 4.1: Strict Real-Human Face Filter (Eliminates Posters, Shadows & Ghost Boxes):
+ * Strict Real-Human Face Filter (Eliminates Posters, Shadows & Ghost Boxes):
  * 1. Verifies key eye, nose, mouth, forehead, and chin landmarks exist inside frame.
  * 2. Verifies plausible anatomical human proportions (eyes above nose, nose above mouth,
  *    mouth above chin, and nose horizontally between outer cheeks).
@@ -1284,7 +1335,6 @@ function computeValidatedHumanLandmarkBox(
   const minCheekX = Math.min(leftCheek.x, rightCheek.x);
   const maxCheekX = Math.max(leftCheek.x, rightCheek.x);
 
-  // Reject impossible/inverted shadow or background texture shapes
   if (
     forehead.y >= chin.y ||
     eyeMidY >= mouthMidY ||
@@ -1344,7 +1394,8 @@ export function analyzeHeadAndGaze(
   video: HTMLVideoElement,
   timestampMs: number,
   baseline?: HeadPoseBaseline | null,
-  prevFaceCenter?: { x: number; y: number } | null
+  prevFaceCenter?: { x: number; y: number } | null,
+  emaState?: HeadPoseEmaState | null
 ): GazeTelemetry {
   if (
     video.readyState < 2 ||
@@ -1376,6 +1427,9 @@ export function analyzeHeadAndGaze(
   const rawFaceCount = allLandmarks.length;
 
   if (rawFaceCount === 0) {
+    if (emaState) {
+      emaState.initialized = false;
+    }
     return {
       faceCount: 0,
       rawFaceCount: 0,
@@ -1410,6 +1464,9 @@ export function analyzeHeadAndGaze(
   }
 
   if (candidatesWithBox.length === 0) {
+    if (emaState) {
+      emaState.initialized = false;
+    }
     return {
       faceCount: 0,
       rawFaceCount,
@@ -1429,7 +1486,7 @@ export function analyzeHeadAndGaze(
   const primary = candidatesWithBox[0]!;
   const primaryArea = Math.max(1e-5, primary.box.area);
 
-  // Part 4: Duplicate-Box Rejection (IoU > 0.32) & Tiny Background Artifact Rejection (< 10% primary area)
+  // Duplicate-Box Rejection (IoU > 0.30) & Tiny Background Artifact Rejection (< 12% primary area)
   const distinctValidFaces: typeof candidatesWithBox = [primary];
   for (let i = 1; i < candidatesWithBox.length; i += 1) {
     const candidate = candidatesWithBox[i]!;
@@ -1456,7 +1513,8 @@ export function analyzeHeadAndGaze(
       video.videoHeight,
       primary.matrixData,
       baseline,
-      prevFaceCenter
+      prevFaceCenter,
+      emaState
     ),
     faceCount: significantFaceCount,
     rawFaceCount,
