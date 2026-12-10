@@ -51,6 +51,7 @@ import {
   syncAttemptProgress,
 } from "@/lib/firebase-db";
 import { isMobileBrowser } from "@/lib/proctoring/media";
+import type { GazeTelemetry } from "@/lib/proctoring/head-gaze-tracker";
 import {
   clearOfflineQueue,
   enqueueOfflineMutation,
@@ -458,11 +459,13 @@ const ExamTimer = React.memo(function ExamTimer({
 
 const ExamVideoPreview = React.memo(function ExamVideoPreview({
   videoRef,
-  gazeOk,
+  subscribeGazeTelemetry,
 }: {
   videoRef: React.RefObject<HTMLVideoElement | null>;
-  gazeOk: boolean;
+  subscribeGazeTelemetry: (cb: (telemetry: GazeTelemetry) => void) => () => void;
 }) {
+  const dotRef = React.useRef<HTMLSpanElement | null>(null);
+
   React.useEffect(() => {
     const resumeIfPaused = () => {
       if (typeof document !== "undefined" && document.hidden) return;
@@ -481,6 +484,17 @@ const ExamVideoPreview = React.memo(function ExamVideoPreview({
     };
   }, [videoRef]);
 
+  React.useEffect(() => {
+    return subscribeGazeTelemetry((telemetry) => {
+      if (!dotRef.current) return;
+      dotRef.current.className = `absolute right-1 top-1 h-2 w-2 rounded-full ${
+        telemetry.status === "ok"
+          ? "bg-emerald-400"
+          : "bg-red-500 animate-ping"
+      }`;
+    });
+  }, [subscribeGazeTelemetry]);
+
   return (
     <div className="relative h-10 w-13 shrink-0 overflow-hidden rounded-lg border border-slate-300 bg-slate-950 sm:h-11 sm:w-14 dark:border-slate-700">
       <video
@@ -494,9 +508,8 @@ const ExamVideoPreview = React.memo(function ExamVideoPreview({
         className="h-full w-full -scale-x-100 object-cover"
       />
       <span
-        className={`absolute right-1 top-1 h-2 w-2 rounded-full ${
-          gazeOk ? "bg-emerald-400" : "bg-red-500 animate-ping"
-        }`}
+        ref={dotRef}
+        className="absolute right-1 top-1 h-2 w-2 rounded-full bg-emerald-400"
       />
     </div>
   );
@@ -1064,7 +1077,7 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
   locationStatus,
   hasLocationAlert,
   identityGuardStatus,
-  liveFaceCount,
+  subscribeGazeTelemetry,
   subscribeMicLevel,
   subscribeIdentityMatch,
   startedAtMs,
@@ -1088,7 +1101,7 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
   locationStatus: "calibrating" | "locked";
   hasLocationAlert: boolean;
   identityGuardStatus: "verified" | "multiple_people" | "mismatch" | "unverified";
-  liveFaceCount: number;
+  subscribeGazeTelemetry: (cb: (telemetry: GazeTelemetry) => void) => () => void;
   subscribeMicLevel: (cb: (level: number) => void) => () => void;
   subscribeIdentityMatch: (cb: (pct: number) => void) => () => void;
   startedAtMs: number;
@@ -1100,6 +1113,16 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
   onTimerExpire: () => void;
   onReArmAudioGuard?: () => void;
 }) {
+  const faceCountRef = React.useRef<HTMLSpanElement | null>(null);
+
+  React.useEffect(() => {
+    return subscribeGazeTelemetry((telemetry) => {
+      if (faceCountRef.current) {
+        faceCountRef.current.textContent = String(telemetry.faceCount);
+      }
+    });
+  }, [subscribeGazeTelemetry]);
+
   const headStrikes = categoryStrikes.head_pose ?? 0;
   const multiPeopleStrikes = categoryStrikes.multiple_people ?? 0;
   const unauthPersonStrikes = categoryStrikes.unauthorized_person ?? 0;
@@ -1260,7 +1283,7 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
       >
         <Users className="h-3 w-3" />
         <span>
-          Faces: {liveFaceCount} | People: {multiPeopleStrikes}/
+          Faces: <span ref={faceCountRef}>1</span> | People: {multiPeopleStrikes}/
           {CATEGORY_STRIKE_LIMIT}
         </span>
       </Badge>
@@ -1303,27 +1326,44 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
 const ProctoringTelemetrySidebar = React.memo(
   function ProctoringTelemetrySidebar({
     livekitStatus,
-    gazeStatus,
-    gazeReason,
     identityGuardStatus,
-    liveFaceCount,
     activeIdentityStrikes,
     effectiveMaxStrikes,
+    subscribeGazeTelemetry,
     subscribeMicLevel,
     subscribeIdentityMatch,
     fallbackNotices,
   }: {
     livekitStatus: string;
-    gazeStatus: string;
-    gazeReason: string;
     identityGuardStatus: "verified" | "multiple_people" | "mismatch" | "unverified";
-    liveFaceCount: number;
     activeIdentityStrikes: number;
     effectiveMaxStrikes: number;
+    subscribeGazeTelemetry: (
+      cb: (telemetry: GazeTelemetry) => void
+    ) => () => void;
     subscribeMicLevel: (cb: (level: number) => void) => () => void;
     subscribeIdentityMatch: (cb: (pct: number) => void) => () => void;
     fallbackNotices: string[];
   }) {
+    const gazeReasonRef = React.useRef<HTMLSpanElement | null>(null);
+    const faceCountRef = React.useRef<HTMLSpanElement | null>(null);
+
+    React.useEffect(() => {
+      return subscribeGazeTelemetry((telemetry) => {
+        if (gazeReasonRef.current) {
+          gazeReasonRef.current.textContent = telemetry.reason;
+          gazeReasonRef.current.className = `font-semibold ${
+            telemetry.status === "ok"
+              ? "text-emerald-600 dark:text-emerald-400"
+              : "text-amber-600 dark:text-amber-400"
+          }`;
+        }
+        if (faceCountRef.current) {
+          faceCountRef.current.textContent = String(telemetry.faceCount);
+        }
+      });
+    }, [subscribeGazeTelemetry]);
+
     return (
       <Card>
         <CardHeader className="pb-3">
@@ -1348,13 +1388,10 @@ const ProctoringTelemetrySidebar = React.memo(
               Head &amp; Gaze
             </span>
             <span
-              className={`font-semibold ${
-                gazeStatus === "ok"
-                  ? "text-emerald-600 dark:text-emerald-400"
-                  : "text-amber-600 dark:text-amber-400"
-              }`}
+              ref={gazeReasonRef}
+              className="font-semibold text-emerald-600 dark:text-emerald-400"
             >
-              {gazeReason}
+              Centered &amp; attentive
             </span>
           </div>
 
@@ -1377,7 +1414,7 @@ const ProctoringTelemetrySidebar = React.memo(
               </span>
             </div>
             <p className="font-mono text-[11px] font-bold">
-              Faces: {liveFaceCount} |{" "}
+              Faces: <span ref={faceCountRef}>1</span> |{" "}
               {identityGuardStatus === "multiple_people" ? (
                 "MULTIPLE PEOPLE!"
               ) : identityGuardStatus === "mismatch" ? (
@@ -3057,7 +3094,7 @@ export function SecureExamRoom({
             <div className="flex items-center gap-2.5 min-w-0">
               <ExamVideoPreview
                 videoRef={videoRef}
-                gazeOk={proctoring.gazeTelemetry.status === "ok"}
+                subscribeGazeTelemetry={proctoring.subscribeGazeTelemetry}
               />
               <div className="min-w-0">
                 <p className="truncate text-xs font-bold text-slate-900 dark:text-white sm:text-sm">
@@ -3115,7 +3152,7 @@ export function SecureExamRoom({
             locationStatus={proctoring.locationStatus}
             hasLocationAlert={Boolean(proctoring.locationAlert)}
             identityGuardStatus={proctoring.identityGuardStatus}
-            liveFaceCount={proctoring.liveFaceCount}
+            subscribeGazeTelemetry={proctoring.subscribeGazeTelemetry}
             subscribeMicLevel={proctoring.subscribeMicLevel}
             subscribeIdentityMatch={proctoring.subscribeIdentityMatch}
             startedAtMs={startedAtMs}
@@ -3307,12 +3344,10 @@ export function SecureExamRoom({
         <aside className="hidden space-y-4 lg:col-span-4 lg:block">
           <ProctoringTelemetrySidebar
             livekitStatus={livekit.status}
-            gazeStatus={proctoring.gazeTelemetry.status}
-            gazeReason={proctoring.gazeTelemetry.reason}
             identityGuardStatus={proctoring.identityGuardStatus}
-            liveFaceCount={proctoring.liveFaceCount}
             activeIdentityStrikes={activeIdentityStrikes}
             effectiveMaxStrikes={effectiveMaxStrikes}
+            subscribeGazeTelemetry={proctoring.subscribeGazeTelemetry}
             subscribeMicLevel={proctoring.subscribeMicLevel}
             subscribeIdentityMatch={proctoring.subscribeIdentityMatch}
             fallbackNotices={proctoring.fallbackNotices}

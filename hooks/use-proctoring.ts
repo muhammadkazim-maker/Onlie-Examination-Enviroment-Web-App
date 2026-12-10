@@ -17,6 +17,7 @@ import {
   type MicStreamStatus,
 } from "@/lib/proctoring/audio-monitor";
 import {
+  captureVideoFrameBlobDataUrl,
   captureVideoFrameDataUrl,
   compareFaceDescriptors,
   extractFastFaceDescriptor,
@@ -43,7 +44,11 @@ import {
   FACE_VIOLATION_CONSECUTIVE_TICKS,
   HEAD_POSE_CALIBRATION_FRAMES,
   HEAD_POSE_PITCH_HOLD_MS,
-  HEAD_POSE_YAW_HOLD_MS,
+  HEAD_POSE_YAW_CLEAR_HOLD_MS,
+  HEAD_POSE_YAW_CLEAR_TICKS,
+  HEAD_POSE_YAW_SLIGHT_HOLD_MS,
+  HEAD_POSE_YAW_SLIGHT_TICKS,
+  HEAD_YAW_CLEAR_FAST_DEG,
   loadHeadGazeTracker,
   type GazeTelemetry,
   type HeadPoseBaseline,
@@ -99,6 +104,8 @@ import {
   getActiveObjectDetector,
   loadObjectDetector,
   PHONE_SCAN_INTERVAL_MS,
+  PHONE_SLOW_INFERENCE_THRESHOLD_MS,
+  PHONE_SLOW_SCAN_INTERVAL_MS,
   PHONE_STRIKE_COOLDOWN_MS,
   resetDeviceCandidateStreak,
   suppressNonElectronicBox,
@@ -389,7 +396,7 @@ export function useProctoring(options: UseProctoringOptions) {
     "Loading AI FaceLandmarker..."
   );
   const [fallbackNotices, setFallbackNotices] = React.useState<string[]>([]);
-  const [gazeTelemetry, setGazeTelemetry] = React.useState<GazeTelemetry>({
+  const [gazeTelemetry] = React.useState<GazeTelemetry>({
     faceCount: 1,
     status: "ok",
     violationCode: null,
@@ -539,13 +546,16 @@ export function useProctoring(options: UseProctoringOptions) {
   const [identityStrikes, setIdentityStrikes] = React.useState(
     initialIdentityStrikes
   );
-  const [liveFaceCount, setLiveFaceCount] = React.useState(1);
+  const [liveFaceCount] = React.useState(1);
   const [identityGuardStatus, setIdentityGuardStatus] =
     React.useState<IdentityGuardStatus>("verified");
   const identityMatchPercentRef = React.useRef<number>(100);
   const identityMatchListenersRef = React.useRef<Set<(pct: number) => void>>(
     new Set()
   );
+  const gazeTelemetryListenersRef = React.useRef<
+    Set<(telemetry: GazeTelemetry) => void>
+  >(new Set());
 
   const [faceOverlay, setFaceOverlay] =
     React.useState<FaceViolationOverlayState | null>(null);
@@ -898,6 +908,24 @@ export function useProctoring(options: UseProctoringOptions) {
       listener(identityMatchPercentRef.current);
       return () => {
         identityMatchListenersRef.current.delete(listener);
+      };
+    },
+    []
+  );
+
+  const publishGazeTelemetry = React.useCallback(
+    (nextTelemetry: GazeTelemetry) => {
+      gazeTelemetryListenersRef.current.forEach((cb) => cb(nextTelemetry));
+    },
+    []
+  );
+
+  const subscribeGazeTelemetry = React.useCallback(
+    (listener: (telemetry: GazeTelemetry) => void) => {
+      gazeTelemetryListenersRef.current.add(listener);
+      listener(gazeTelemetryRef.current);
+      return () => {
+        gazeTelemetryListenersRef.current.delete(listener);
       };
     },
     []
@@ -1305,6 +1333,27 @@ export function useProctoring(options: UseProctoringOptions) {
     return null;
   }, [videoRef]);
 
+  const captureSnapshotAsync = React.useCallback(async () => {
+    if (
+      videoRef.current &&
+      videoRef.current.readyState >= 2 &&
+      videoRef.current.videoWidth > 0 &&
+      typeof document !== "undefined"
+    ) {
+      if (!snapshotCanvasRef.current) {
+        snapshotCanvasRef.current = document.createElement("canvas");
+      }
+      // Async canvas.toBlob evidence snapshot: max 320px width, JPEG quality 0.5 (~10-20 KB)
+      return captureVideoFrameBlobDataUrl(
+        videoRef.current,
+        320,
+        0.5,
+        snapshotCanvasRef.current
+      );
+    }
+    return null;
+  }, [videoRef]);
+
   const computeHighestCategoryStrike = React.useCallback(
     (map: CategoryStrikeMap = categoryStrikesRef.current) => {
       return Math.max(
@@ -1348,6 +1397,7 @@ export function useProctoring(options: UseProctoringOptions) {
         setRecentAlert(null);
       }, 5000);
 
+      const snapshotDataUrl = await captureSnapshotAsync();
       await persistViolationResilient({
         attemptId,
         examId,
@@ -1356,13 +1406,13 @@ export function useProctoring(options: UseProctoringOptions) {
         type: params.type,
         severity: params.severity,
         description: params.description,
-        snapshotDataUrl: captureSnapshot(),
+        snapshotDataUrl,
         incrementStrike: false,
       });
     },
     [
       attemptId,
-      captureSnapshot,
+      captureSnapshotAsync,
       enabled,
       examId,
       persistViolationResilient,
@@ -1506,11 +1556,10 @@ export function useProctoring(options: UseProctoringOptions) {
         setRecentAlert(null);
       }, 6000);
 
-      // Capture 320px JPEG (quality 0.5) snapshot BEFORE shutting down camera on 3/3 termination,
-      // then persist asynchronously in the background with zero UI blocking
-      const snapshotDataUrl = captureSnapshot();
-
       if (isTerminated) {
+        // On 3/3 termination, capture async toBlob snapshot before stopping camera tracks
+        const snapshotDataUrl =
+          (await captureSnapshotAsync()) ?? captureSnapshot();
         const finalLog = [...violationLogRef.current];
         // Shut down camera/mic/AI loops but keep the centered square ViolationOverlayCard open in its Terminated state!
         shutdownAllResources(true);
@@ -1527,39 +1576,65 @@ export function useProctoring(options: UseProctoringOptions) {
           categoryStrikes: nextMap,
           violationLog: finalLog,
         });
+
+        void persistViolationResilient({
+          attemptId,
+          examId,
+          studentId,
+          studentName,
+          type: params.violationType,
+          severity: "critical",
+          description: fullDescription,
+          snapshotDataUrl: snapshotDataUrl || undefined,
+          incrementStrike: true,
+          extraAttemptFields: {
+            faceStrikes: faceStrikeCountRef.current,
+            audioStrikes: audioStrikeCountRef.current,
+            deviceStrikes: deviceStrikeCountRef.current,
+            locationStrikes: locationStrikeCountRef.current,
+            identityStrikes: identityStrikeCountRef.current,
+            strikes: highestSingleCategoryStrike,
+            categoryStrikes: nextMap,
+            terminated: true,
+            terminatedCategory: params.category,
+            terminatedCategoryTitle: categoryTitle,
+          },
+        });
+        return;
       }
 
-      void persistViolationResilient({
-        attemptId,
-        examId,
-        studentId,
-        studentName,
-        type: params.violationType,
-        severity: isTerminated ? "critical" : "high",
-        description: fullDescription,
-        snapshotDataUrl: snapshotDataUrl || undefined,
-        incrementStrike: true,
-        extraAttemptFields: {
-          faceStrikes: faceStrikeCountRef.current,
-          audioStrikes: audioStrikeCountRef.current,
-          deviceStrikes: deviceStrikeCountRef.current,
-          locationStrikes: locationStrikeCountRef.current,
-          identityStrikes: identityStrikeCountRef.current,
-          strikes: highestSingleCategoryStrike,
-          categoryStrikes: nextMap,
-          ...(isTerminated
-            ? {
-                terminated: true,
-                terminatedCategory: params.category,
-                terminatedCategoryTitle: categoryTitle,
-              }
-            : {}),
-        },
-      });
+      // Defer non-terminal 320px JPEG compression inside setTimeout(..., 40) using async canvas.toBlob
+      // so the ViolationOverlayCard renders on the very next paint frame with zero main-thread stall
+      window.setTimeout(() => {
+        void (async () => {
+          const snapshotDataUrl = await captureSnapshotAsync();
+          await persistViolationResilient({
+            attemptId,
+            examId,
+            studentId,
+            studentName,
+            type: params.violationType,
+            severity: "high",
+            description: fullDescription,
+            snapshotDataUrl: snapshotDataUrl || undefined,
+            incrementStrike: true,
+            extraAttemptFields: {
+              faceStrikes: faceStrikeCountRef.current,
+              audioStrikes: audioStrikeCountRef.current,
+              deviceStrikes: deviceStrikeCountRef.current,
+              locationStrikes: locationStrikeCountRef.current,
+              identityStrikes: identityStrikeCountRef.current,
+              strikes: highestSingleCategoryStrike,
+              categoryStrikes: nextMap,
+            },
+          });
+        })();
+      }, 40);
     },
     [
       attemptId,
       captureSnapshot,
+      captureSnapshotAsync,
       computeHighestCategoryStrike,
       enabled,
       examId,
@@ -2189,6 +2264,10 @@ export function useProctoring(options: UseProctoringOptions) {
     let lastPhoneMonoMs = 0;
     let lastLocationSampleAt = 0;
     let lastPhoneScanAt = 0;
+    let lastFaceCostMs = 0;
+    let lastObjCostMs = 0;
+    let adaptivePhoneScanIntervalMs = PHONE_SCAN_INTERVAL_MS;
+    let ranFaceLastTick = false;
     let videoReadySinceMs: number | null = null;
     let allCalibrationFrames: LocationFrameData[] = [];
     const isMobileDevice = isMobileBrowser();
@@ -3061,6 +3140,7 @@ export function useProctoring(options: UseProctoringOptions) {
       }
 
       isTickRunningRef.current = true;
+      let nextTickDelayMs = adaptiveFaceIntervalMs;
       try {
         const nowMs = Date.now();
         const nowPerf =
@@ -3071,6 +3151,8 @@ export function useProctoring(options: UseProctoringOptions) {
         if (overlayOpen) {
           violationStartTimeRef.current = null;
           consecutiveOkFramesRef.current = 0;
+          yawViolationStreakRef.current = 0;
+          yawViolationStartRef.current = null;
           headPoseConsecutiveTicksRef.current = 0;
           headPoseHoldStartPerfRef.current = null;
           multiPersonConsecutiveTicksRef.current = 0;
@@ -3105,9 +3187,71 @@ export function useProctoring(options: UseProctoringOptions) {
         const pastGrace = elapsedSinceStart >= STARTUP_GRACE_MS;
 
         // ============================================================================
-        // STEP A: Shared High-Speed FaceLandmarker Pass
+        // STRICTLY STAGGERED FRAME-BUDGETED SCHEDULER:
+        // - Never run FaceLandmarker, ObjectDetector, and LocationGuard inside the same tick!
+        // - Prioritize FaceLandmarker whenever a head-turn or multi-person streak is active
+        //   so slight Left/Right turns fire in ~0.20s–0.30s without delay.
+        // - On alternate ticks when no face streak is active:
+        //   - Run LocationGuard (64x48 getImageData) every 400ms
+        //   - Run ObjectDetector (efficientdet_lite0) every 1400ms (auto-throttled to 2500ms if > 35ms)
+        // ============================================================================
+        const hasActiveFaceStreak =
+          yawViolationStreakRef.current > 0 ||
+          headPoseConsecutiveTicksRef.current > 0 ||
+          multiPersonConsecutiveTicksRef.current > 0;
+        const locationDue =
+          !inContinueCooldown &&
+          nowMs - lastLocationSampleAt >= LOCATION_BG_CHECK_INTERVAL_MS;
+        const phoneDue =
+          pastGrace &&
+          !inContinueCooldown &&
+          nowMs - lastPhoneScanAt >= adaptivePhoneScanIntervalMs;
+
+        let stepCostMs = 0;
+
+        if (ranFaceLastTick && !hasActiveFaceStreak && locationDue) {
+          const t0 =
+            typeof performance !== "undefined" ? performance.now() : Date.now();
+          lastLocationSampleAt = nowMs;
+          runLocationSubTick(video, nowMs, nowPerf);
+          stepCostMs =
+            (typeof performance !== "undefined"
+              ? performance.now()
+              : Date.now()) - t0;
+          ranFaceLastTick = false;
+          nextTickDelayMs = Math.max(
+            adaptiveFaceIntervalMs,
+            Math.min(220, Math.round(stepCostMs * 1.6))
+          );
+          return;
+        }
+
+        if (ranFaceLastTick && !hasActiveFaceStreak && phoneDue) {
+          const t0 =
+            typeof performance !== "undefined" ? performance.now() : Date.now();
+          lastPhoneScanAt = nowMs;
+          runPhoneSubTick(video, nowMs);
+          lastObjCostMs =
+            (typeof performance !== "undefined"
+              ? performance.now()
+              : Date.now()) - t0;
+          stepCostMs = lastObjCostMs;
+          ranFaceLastTick = false;
+          adaptivePhoneScanIntervalMs =
+            lastObjCostMs > PHONE_SLOW_INFERENCE_THRESHOLD_MS
+              ? PHONE_SLOW_SCAN_INTERVAL_MS
+              : PHONE_SCAN_INTERVAL_MS;
+          nextTickDelayMs = Math.max(
+            adaptiveFaceIntervalMs,
+            Math.min(220, Math.round(stepCostMs * 1.6))
+          );
+          return;
+        }
+
+        // ============================================================================
+        // STEP A: Shared High-Speed FaceLandmarker Fast Lane (90ms Desktop / 120ms Mobile)
         //   - Part 1: Zero-False-Positive AI Side-by-Side Identity Verification
-        //   - Part 2: Natural-Reading 3D Head Movement Guard (EMA alpha=0.45, 0.9s hold)
+        //   - Part 2: Ultra-Fast Slight Left/Right Head Movement Guard (2-frame micro-filter 0.85)
         //   - Multiple People: 3 consecutive ticks (< 0.5s)
         // ============================================================================
         if (
@@ -3116,6 +3260,8 @@ export function useProctoring(options: UseProctoringOptions) {
           landmarkerRef.current
         ) {
           faceAnalysisInFlightRef.current = true;
+          const faceT0 =
+            typeof performance !== "undefined" ? performance.now() : Date.now();
           try {
             const monotonicMs = Math.max(
               lastFaceMonoMs + 1,
@@ -3134,15 +3280,26 @@ export function useProctoring(options: UseProctoringOptions) {
             const prev = gazeTelemetryRef.current;
             gazeTelemetryRef.current = telemetry;
 
-            // Adapt mobile cadence between 150ms and 180ms if single inference > 70ms on low-end phones
-            const tickInferenceMs = telemetry.inferenceDurationMs ?? 0;
+            // Measure FaceLandmarker cost and dynamically breathe only if CPU device > 35ms
+            const tickInferenceMs =
+              telemetry.inferenceDurationMs ??
+              (typeof performance !== "undefined"
+                ? performance.now() - faceT0
+                : 0);
+            lastFaceCostMs = tickInferenceMs;
+            stepCostMs = tickInferenceMs;
+            ranFaceLastTick = true;
+
             if (isMobileDevice) {
               adaptiveFaceIntervalMs =
                 tickInferenceMs > FACE_INFERENCE_SLOW_THRESHOLD_MS
                   ? FACE_MOBILE_SLOW_INTERVAL_MS
                   : FACE_MOBILE_INTERVAL_MS;
             } else {
-              adaptiveFaceIntervalMs = FACE_DESKTOP_INTERVAL_MS;
+              adaptiveFaceIntervalMs =
+                tickInferenceMs > FACE_INFERENCE_SLOW_THRESHOLD_MS
+                  ? 125
+                  : FACE_DESKTOP_INTERVAL_MS;
             }
 
             if (telemetry.faceCount === 1 && telemetry.poseGate) {
@@ -3178,7 +3335,7 @@ export function useProctoring(options: UseProctoringOptions) {
               faceAbsenceStartedPerfRef.current = null;
             }
 
-            // Tight Neutral Straight-Ahead Calibration (First 6 Clean Frontal Frames: yaw ±5° max, pitch ±12° max, cheekBalance ±0.06 max)
+            // Tight Neutral Straight-Ahead Calibration (First 6 Clean Frontal Frames: yaw ±5° max, pitch ±12° max, cheekBalance ±0.05 max)
             if (
               !headPoseBaselineRef.current.locked &&
               telemetry.faceCount === 1 &&
@@ -3215,7 +3372,7 @@ export function useProctoring(options: UseProctoringOptions) {
                   locked: true,
                 };
                 console.debug(
-                  "[YawGuard] Tight neutral straight-ahead baseline locked (yaw ±5° max, cheekBalance ±0.06 max, pitch ±12° max):",
+                  "[YawGuard] Tight neutral straight-ahead baseline locked (yaw ±5° max, cheekBalance ±0.05 max, pitch ±12° max):",
                   headPoseBaselineRef.current
                 );
               }
@@ -3226,8 +3383,7 @@ export function useProctoring(options: UseProctoringOptions) {
               prev.reason !== telemetry.reason ||
               prev.faceCount !== telemetry.faceCount
             ) {
-              setGazeTelemetry(telemetry);
-              setLiveFaceCount(telemetry.faceCount);
+              publishGazeTelemetry(telemetry);
             }
 
             const isFrontalForIdentity =
@@ -3464,8 +3620,10 @@ export function useProctoring(options: UseProctoringOptions) {
               }
 
               // ----------------------------------------------------------------------
-              // CHECK 3: Dual-Verified Super-Sensitive Left/Right Yaw Guard (3 ticks + >=320ms)
-              //          + Untouched Relaxed Up/Down Pitch Guard (3 ticks + >=320ms)
+              // CHECK 3: Ultra-Fast Slight/Clear Left/Right Yaw Guard (~0.20s - 0.30s)
+              //          - Clear Turn (|yawDelta| >= 17.0°): 2 ticks AND >= 150ms
+              //          - Slight Turn (12.0° - 16.9° dual-verified): 3 ticks AND >= 220ms
+              //          + Untouched Relaxed Up/Down Pitch Guard (30° up / 33° down, 3 ticks + >=320ms)
               //          + Missing Face Timer (2.0s warning -> 4.5s strike)
               // ----------------------------------------------------------------------
               if (!inContinueCooldown && pastGrace) {
@@ -3480,7 +3638,7 @@ export function useProctoring(options: UseProctoringOptions) {
                     telemetry.headPoseDirection === "right";
 
                   if (isYawTurnActive) {
-                    // Ignore unstable frames blurred by extreme motion jump (> 18% frame teleport in one tick)
+                    // Ignore unstable frames blurred by extreme motion jump (> 16% frame teleport in one tick)
                     if (!telemetry.isUnstableMotionJump) {
                       if (yawViolationStartRef.current === null) {
                         yawViolationStartRef.current = nowPerf;
@@ -3489,11 +3647,21 @@ export function useProctoring(options: UseProctoringOptions) {
 
                       const yawHoldElapsedMs =
                         nowPerf - yawViolationStartRef.current;
+                      const absYawDelta = Math.abs(
+                        telemetry.smoothedYaw ?? telemetry.yawDeg ?? 0
+                      );
+                      const isClearYawTurn =
+                        absYawDelta >= HEAD_YAW_CLEAR_FAST_DEG;
+                      const requiredYawTicks = isClearYawTurn
+                        ? HEAD_POSE_YAW_CLEAR_TICKS
+                        : HEAD_POSE_YAW_SLIGHT_TICKS;
+                      const requiredYawHoldMs = isClearYawTurn
+                        ? HEAD_POSE_YAW_CLEAR_HOLD_MS
+                        : HEAD_POSE_YAW_SLIGHT_HOLD_MS;
 
                       if (
-                        yawViolationStreakRef.current >=
-                          FACE_VIOLATION_CONSECUTIVE_TICKS &&
-                        yawHoldElapsedMs >= HEAD_POSE_YAW_HOLD_MS
+                        yawViolationStreakRef.current >= requiredYawTicks &&
+                        yawHoldElapsedMs >= requiredYawHoldMs
                       ) {
                         yawViolationStartRef.current = null;
                         yawViolationStreakRef.current = 0;
@@ -3605,7 +3773,15 @@ export function useProctoring(options: UseProctoringOptions) {
               currentPitchHoldMs
             );
 
-            // Throttled [YawGuard] & [FaceEngine] diagnostic logs for DevTools verification
+            // Throttled [Perf & Yaw], [YawGuard] & [FaceEngine] diagnostic logs for DevTools verification
+            logThrottledDebug("[Perf & Yaw]", 750, {
+              faceCostMs: Math.round(lastFaceCostMs * 10) / 10,
+              objCostMs: Math.round(lastObjCostMs * 10) / 10,
+              yawDelta: telemetry.smoothedYaw ?? telemetry.yawDeg ?? 0,
+              cheekDelta: telemetry.cheekDelta ?? 0,
+              streak: yawViolationStreakRef.current,
+              holdMs: currentYawHoldMs,
+            });
             logThrottledDebug("[YawGuard]", 750, {
               smoothedYaw: telemetry.smoothedYaw ?? telemetry.yawDeg ?? 0,
               cheekDelta: telemetry.cheekDelta ?? 0,
@@ -3636,25 +3812,13 @@ export function useProctoring(options: UseProctoringOptions) {
           }
         }
 
-        if (inContinueCooldown) {
-          return;
-        }
-
-        // ============================================================================
-        // STEP B: Fast 250ms Location Guard (< 1ms CPU) + Fast 350ms Electronic Device Guard
-        // ============================================================================
-        if (nowMs - lastLocationSampleAt >= LOCATION_BG_CHECK_INTERVAL_MS) {
-          lastLocationSampleAt = nowMs;
-          runLocationSubTick(video, nowMs, nowPerf);
-        }
-
-        if (pastGrace && nowMs - lastPhoneScanAt >= PHONE_SCAN_INTERVAL_MS) {
-          lastPhoneScanAt = nowMs;
-          runPhoneSubTick(video, nowMs);
-        }
+        nextTickDelayMs = Math.max(
+          adaptiveFaceIntervalMs,
+          Math.min(220, Math.round(stepCostMs * 1.6))
+        );
       } finally {
         isTickRunningRef.current = false;
-        scheduleNextTick(adaptiveFaceIntervalMs);
+        scheduleNextTick(nextTickDelayMs);
       }
     };
 
@@ -3703,6 +3867,7 @@ export function useProctoring(options: UseProctoringOptions) {
     examId,
     hasAnyOverlayOpen,
     publishBackgroundBanner,
+    publishGazeTelemetry,
     publishIdentityMatchPercent,
     recordFaceViolationStrike,
     recordIdentityViolationStrike,
@@ -4382,6 +4547,7 @@ export function useProctoring(options: UseProctoringOptions) {
     modelStatus,
     fallbackNotices,
     gazeTelemetry,
+    subscribeGazeTelemetry,
     subscribeMicLevel,
     micStatus,
     micWarning,

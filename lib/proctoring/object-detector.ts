@@ -8,7 +8,7 @@ import type { ViolationType } from "@/types/exam";
 
 let detectorInstance: ObjectDetector | null = null;
 let detectorPromise: Promise<ObjectDetector> | null = null;
-let activeModelVariant: "lite2" | "lite0" = "lite2";
+let activeModelVariant: "lite2" | "lite0" = "lite0";
 let fallbackDowngradeInFlight = false;
 
 const PRIMARY_CDN_WASM_DIR =
@@ -16,17 +16,17 @@ const PRIMARY_CDN_WASM_DIR =
 const FALLBACK_CDN_WASM_DIR =
   "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
 
-const EFFICIENTDET_LITE2_MODEL_URL =
-  "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite2/float16/1/efficientdet_lite2.tflite";
 const EFFICIENTDET_LITE0_MODEL_URL =
   "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite";
 
 export const DEVICE_SCORE_THRESHOLD = 0.60;
-export const DEVICE_SCAN_INTERVAL_MS = 500;
+export const DEVICE_SCAN_INTERVAL_MS = 1400;
 export const DEVICE_CONSECUTIVE_REQUIRED = 3;
 
-// Part 1.2: Fast Dual-Path Electronic-Device & Earbud Guard Constants (< 1s detection)
-export const PHONE_SCAN_INTERVAL_MS = 350; // Fast 350ms staggered local scan cadence
+// Staggered 60fps-Safe Dual-Path Electronic-Device & Earbud Guard Constants
+export const PHONE_SCAN_INTERVAL_MS = 1400; // Staggered 1400ms local efficientdet_lite0 scan cadence (never runs on FaceLandmarker tick)
+export const PHONE_SLOW_SCAN_INTERVAL_MS = 2500; // Auto-throttle to 2500ms if any single ObjectDetector call takes > 35ms
+export const PHONE_SLOW_INFERENCE_THRESHOLD_MS = 35;
 export const PHONE_STAGGER_OFFSET_MS = 175;
 export const PHONE_MODEL_SCORE_THRESHOLD = 0.22; // Model-level threshold (0.22) so phones, backsides, smartwatches, and gadgets are caught
 export const PHONE_INSTANT_LOCAL_STRIKE_SCORE = 0.62; // Path A: high-confidence held cell phone (>= 0.62 for 2 rapid 350ms ticks -> ~0.7s instant strike)
@@ -1327,53 +1327,24 @@ export async function loadObjectDetector(
     const mobile = isMobileBrowser();
 
     try {
+      onProgress?.(
+        mobile
+          ? "Loading Mobile AI Device Spotter (efficientdet_lite0)..."
+          : "Loading Fast AI Device Spotter (efficientdet_lite0)..."
+      );
       let instance: ObjectDetector;
-      if (mobile) {
-        onProgress?.("Loading Mobile AI Device Spotter (efficientdet_lite0)...");
-        try {
-          instance = await createDetectorInstance(
-            EFFICIENTDET_LITE0_MODEL_URL,
-            "GPU"
-          );
-          activeModelVariant = "lite0";
-        } catch {
-          instance = await createDetectorInstance(
-            EFFICIENTDET_LITE0_MODEL_URL,
-            "CPU"
-          );
-          activeModelVariant = "lite0";
-        }
-      } else {
-        onProgress?.("Loading AI Device Spotter (efficientdet_lite2)...");
-        try {
-          instance = await createDetectorInstance(
-            EFFICIENTDET_LITE2_MODEL_URL,
-            "GPU"
-          );
-          activeModelVariant = "lite2";
-        } catch {
-          try {
-            instance = await createDetectorInstance(
-              EFFICIENTDET_LITE2_MODEL_URL,
-              "CPU"
-            );
-            activeModelVariant = "lite2";
-          } catch {
-            try {
-              instance = await createDetectorInstance(
-                EFFICIENTDET_LITE0_MODEL_URL,
-                "GPU"
-              );
-              activeModelVariant = "lite0";
-            } catch {
-              instance = await createDetectorInstance(
-                EFFICIENTDET_LITE0_MODEL_URL,
-                "CPU"
-              );
-              activeModelVariant = "lite0";
-            }
-          }
-        }
+      try {
+        instance = await createDetectorInstance(
+          EFFICIENTDET_LITE0_MODEL_URL,
+          "GPU"
+        );
+        activeModelVariant = "lite0";
+      } catch {
+        instance = await createDetectorInstance(
+          EFFICIENTDET_LITE0_MODEL_URL,
+          "CPU"
+        );
+        activeModelVariant = "lite0";
       }
 
       detectorInstance = instance;
@@ -1401,7 +1372,7 @@ export function closeObjectDetector(): void {
     detectorInstance = null;
   }
   detectorPromise = null;
-  activeModelVariant = "lite2";
+  activeModelVariant = "lite0";
   fallbackDowngradeInFlight = false;
 }
 

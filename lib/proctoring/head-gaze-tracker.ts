@@ -19,31 +19,36 @@ export type Step1ViolationCode = "FACE_MISSING" | "HEAD_TURNED";
 
 export type HeadPoseDirection = "left" | "right" | "up" | "down" | null;
 
-// Fast Adaptive Cadence & Confirmation Constants
-export const FACE_DESKTOP_INTERVAL_MS = 110; // 100ms-120ms desktop cadence (~9.1 FPS -> 3 ticks = ~330ms)
-export const FACE_MOBILE_INTERVAL_MS = 140; // 140ms mobile cadence (~7.1 FPS -> 3 ticks = ~420ms)
-export const FACE_MOBILE_SLOW_INTERVAL_MS = 180; // Step up only if inference > 70ms on low-end phone
-export const FACE_INFERENCE_SLOW_THRESHOLD_MS = 70;
-export const FACE_VIOLATION_CONSECUTIVE_TICKS = 3; // 3 consecutive ticks for Head Pose & Multiple People
-export const HEAD_POSE_YAW_HOLD_MS = 320; // Sudden Left/Right violation: 3 consecutive ticks AND >= 320ms continuous turn
+// Fast Adaptive Cadence & Ultra-Fast Confirmation Constants
+export const FACE_DESKTOP_INTERVAL_MS = 90; // 85ms-100ms desktop cadence (~11.1 FPS)
+export const FACE_MOBILE_INTERVAL_MS = 120; // 120ms mobile cadence (~8.3 FPS)
+export const FACE_MOBILE_SLOW_INTERVAL_MS = 160; // Step up only if inference > 35ms on slow CPU device
+export const FACE_INFERENCE_SLOW_THRESHOLD_MS = 35;
+export const FACE_VIOLATION_CONSECUTIVE_TICKS = 3; // 3 consecutive ticks for Slight Yaw, Up/Down Pitch & Multiple People
+export const HEAD_POSE_YAW_CLEAR_TICKS = 2; // Clear Turn (|yawDelta| >= 17.0°): 2 consecutive ticks AND >= 150ms
+export const HEAD_POSE_YAW_CLEAR_HOLD_MS = 150;
+export const HEAD_POSE_YAW_SLIGHT_TICKS = 3; // Slight Turn (12.0°–16.9° dual-verified): 3 consecutive ticks AND >= 220ms
+export const HEAD_POSE_YAW_SLIGHT_HOLD_MS = 220;
+export const HEAD_POSE_YAW_HOLD_MS = HEAD_POSE_YAW_SLIGHT_HOLD_MS;
 export const HEAD_POSE_PITCH_HOLD_MS = 320; // Up/Down violation: 3 consecutive ticks AND >= 320ms elapsed (UNTOUCHED)
 export const HEAD_POSE_HOLD_MS = HEAD_POSE_YAW_HOLD_MS;
 
-// Tight Neutral Straight-Ahead Calibration (First 6 Clean Frontal Frames) & Split EMA Smoothing
+// Tight Neutral Straight-Ahead Calibration (First 6 Clean Frontal Frames) & 2-Frame Micro-Filter
 export const HEAD_POSE_CALIBRATION_FRAMES = 6;
 export const MAX_CAMERA_PITCH_OFFSET_DEG = 12; // baselinePitch clamped to ±12° (UNTOUCHED)
 export const MAX_CAMERA_YAW_OFFSET_DEG = 5; // baselineCameraYaw clamped strictly to ±5° max
-export const MAX_CHEEK_BALANCE_OFFSET = 0.06; // baselineCheekBalance clamped strictly to ±0.06 max
-export const HEAD_POSE_YAW_EMA_ALPHA = 0.8; // Fast responsive yaw EMA smoothing (alpha = 0.80)
+export const MAX_CHEEK_BALANCE_OFFSET = 0.05; // baselineCheekBalance clamped strictly to ±0.05 max
+export const HEAD_POSE_YAW_EMA_ALPHA = 0.85; // 2-frame yaw micro-filter (0.85 * current + 0.15 * prev)
 export const HEAD_POSE_PITCH_EMA_ALPHA = 0.68; // Pitch EMA smoothing (alpha = 0.68 — UNTOUCHED)
 export const HEAD_POSE_EMA_ALPHA = HEAD_POSE_YAW_EMA_ALPHA;
 
-// Dual-Signal Super-Sensitive Left/Right Thresholds + Untouched Up/Down Pitch Thresholds
-export const HEAD_YAW_DIRECT_TURN_DEG = 19.5; // Condition A: Clear Direct Turn (|smoothedYaw| >= 19.5°)
-export const HEAD_YAW_CHEEK_COMBO_DEG = 15.5; // Condition B: Super-Sensitive Dual-Verified Turn (|smoothedYaw| >= 15.5°)
-export const HEAD_CHEEK_DELTA_THRESHOLD = 0.16; // Condition B: AND |cheekDelta| >= 0.16 in the exact same turn direction
+// Super-Sensitive Slight Left/Right Thresholds + Untouched Up/Down Pitch Thresholds
+export const HEAD_YAW_CLEAR_FAST_DEG = 17.0; // Clear Turn fast lane (2 ticks + >= 150ms)
+export const HEAD_YAW_DIRECT_TURN_DEG = 16.0; // Rule B: Clear Direct Turn (|yawDelta| >= 16.0°)
+export const HEAD_YAW_CHEEK_COMBO_DEG = 12.0; // Rule A: Slight Turn Dual-Verified (|yawDelta| >= 12.0°)
+export const HEAD_CHEEK_DELTA_THRESHOLD = 0.125; // Rule A: AND |cheekDelta| >= 0.125 in the exact same turn direction
 export const HEAD_CHEEK_ASYMMETRY_THRESHOLD = HEAD_CHEEK_DELTA_THRESHOLD;
-export const HEAD_YAW_MAX_MOTION_JUMP = 0.18; // Ignore unstable frames blurred by > 18% frame teleport in one tick
+export const HEAD_YAW_MAX_MOTION_JUMP = 0.16; // Ignore corrupted/unstable frames (single-frame face-center teleport > 16%)
 export const HEAD_PITCH_UP_THRESHOLD_DEG = 30.0; // Relaxed UPWARD relief: smoothedPitchUp >= 30° (UNTOUCHED)
 export const HEAD_PITCH_DOWN_THRESHOLD_DEG = 33.0; // Relaxed DOWNWARD relief: smoothedPitchDown >= 33° (UNTOUCHED)
 
@@ -218,7 +223,7 @@ export async function loadHeadGazeTracker(
             delegate,
           },
           runningMode: "VIDEO",
-          numFaces: 4,
+          numFaces: 3,
           outputFaceBlendshapes: false,
           outputFacialTransformationMatrixes: true,
           minFaceDetectionConfidence: 0.6,
@@ -851,12 +856,11 @@ export function evaluateLandmarksForFrame(
   const roundedRatio = Number(noseRatio.toFixed(3));
   const yawOffset = Number((noseRatio - 0.5).toFixed(3));
 
-  // PART 1: Dual-Verified Super-Sensitive Left/Right Detection (Zero False Positives When Straight)
-  // - Normal Reading / Eye Scanning (SAFE — 0 Strikes): |smoothedYaw| < 15.5° (or < 19.5° without dual cheek confirmation)
-  // - Condition A (Clear Direct Turn): |smoothedYaw| >= 19.5°
-  // - Condition B (Super-Sensitive Dual-Verified Turn): |smoothedYaw| >= 15.5° AND |cheekDelta| >= 0.16
-  //   AND both signals agree on the exact same direction (left or right).
-  // - Ignore Unstable Frames: skip turn trigger if blurred by extreme motion jump (> 18% frame teleport in one tick).
+  // PART 2.2: Super-Sensitive Slight Left/Right Detection (Zero False Positives When Straight)
+  // - Safe Straight-Ahead Reading Zone (0 False Violations): |yawDelta| < 11.5° and |cheekDelta| < 0.12 -> 0 strikes
+  // - Rule A (Slight Turn — Dual-Verified): |smoothedYaw| >= 12.0° AND |cheekDelta| >= 0.125 AND both signals agree on direction
+  // - Rule B (Clear Direct Turn): |smoothedYaw| >= 16.0° in either direction
+  // - Ignore Corrupted/Unstable Frames: skip turn trigger if single-frame face-center teleport > 16%
   const absSmoothedYaw = Math.abs(poseGate.smoothedYaw);
   const absCheekDelta = Math.abs(poseGate.cheekDelta);
   const sameTurnDirection =
@@ -864,15 +868,15 @@ export function evaluateLandmarksForFrame(
     poseGate.cheekDelta !== 0 &&
     Math.sign(poseGate.smoothedYaw) === Math.sign(poseGate.cheekDelta);
 
-  const conditionADirectTurn = absSmoothedYaw >= HEAD_YAW_DIRECT_TURN_DEG;
-  const conditionBDualVerifiedTurn =
+  const ruleASlightTurnDualVerified =
     absSmoothedYaw >= HEAD_YAW_CHEEK_COMBO_DEG &&
     absCheekDelta >= HEAD_CHEEK_DELTA_THRESHOLD &&
     sameTurnDirection;
+  const ruleBClearDirectTurn = absSmoothedYaw >= HEAD_YAW_DIRECT_TURN_DEG;
 
   const hasYawTurn =
     !poseGate.isUnstableMotionJump &&
-    (conditionADirectTurn || conditionBDualVerifiedTurn);
+    (ruleASlightTurnDualVerified || ruleBClearDirectTurn);
 
   const turnedLeft = hasYawTurn && poseGate.smoothedYaw < 0;
   const turnedRight = hasYawTurn && poseGate.smoothedYaw > 0;

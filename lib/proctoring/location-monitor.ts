@@ -4,7 +4,7 @@ export const LOCATION_BLOCK_COLS = 8; // 8x6 grid = 48 blocks of 8x8 pixels
 export const LOCATION_BLOCK_ROWS = 6;
 export const LOCATION_BLOCK_SIZE = 8;
 
-export const LOCATION_BG_CHECK_INTERVAL_MS = 250; // Fast 250ms cadence (< 1ms CPU)
+export const LOCATION_BG_CHECK_INTERVAL_MS = 400; // Staggered 400ms cadence on alternate ticks from FaceLandmarker (< 1ms CPU)
 export const LOCATION_BASELINE_STABLE_FRAMES_REQUIRED = 6; // ~1.5s auto-exposure settle
 export const LOCATION_NOISE_FLOOR_FRAMES_REQUIRED = 4; // ~1.0s stationary sensor noise calibration
 export const LOCATION_BASELINE_MAX_WAIT_MS = 6_000;

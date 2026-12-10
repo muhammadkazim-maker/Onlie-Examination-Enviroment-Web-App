@@ -127,6 +127,76 @@ export function captureVideoFrameDataUrl(
   );
 }
 
+/**
+ * Non-blocking async evidence snapshot encoder using `canvas.toBlob(..., "image/jpeg", quality)`
+ * (with `toDataURL` fallback only if `toBlob` is unsupported) so JPEG compression never blocks the 60fps UI thread.
+ */
+export function captureVideoFrameBlobDataUrl(
+  video: HTMLVideoElement,
+  maxWidth = 320,
+  quality = 0.5,
+  reusableCanvas?: HTMLCanvasElement | null
+): Promise<string | null> {
+  return new Promise((resolve) => {
+    try {
+      if (
+        !video ||
+        video.readyState < 2 ||
+        video.videoWidth <= 0 ||
+        video.videoHeight <= 0 ||
+        typeof document === "undefined"
+      ) {
+        resolve(null);
+        return;
+      }
+
+      const width = video.videoWidth || 480;
+      const height = video.videoHeight || 360;
+      const scale = Math.min(1, maxWidth / width);
+      const canvas = reusableCanvas ?? document.createElement("canvas");
+      const targetW = Math.max(1, Math.round(width * scale));
+      const targetH = Math.max(1, Math.round(height * scale));
+      if (canvas.width !== targetW) canvas.width = targetW;
+      if (canvas.height !== targetH) canvas.height = targetH;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        resolve(null);
+        return;
+      }
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+      if (typeof canvas.toBlob === "function") {
+        canvas.toBlob(
+          (blob) => {
+            if (!blob) {
+              try {
+                resolve(canvas.toDataURL("image/jpeg", quality));
+              } catch {
+                resolve(null);
+              }
+              return;
+            }
+            const reader = new FileReader();
+            reader.onloadend = () => {
+              resolve(typeof reader.result === "string" ? reader.result : null);
+            };
+            reader.onerror = () => {
+              resolve(null);
+            };
+            reader.readAsDataURL(blob);
+          },
+          "image/jpeg",
+          quality
+        );
+      } else {
+        resolve(canvas.toDataURL("image/jpeg", quality));
+      }
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
 export interface FaceExtractionResult {
   descriptor: number[];
   confidence: number;

@@ -55,9 +55,9 @@ export async function requestCameraStream(): Promise<MediaStream> {
     {
       video: {
         facingMode: "user",
-        width: { ideal: 640 },
-        height: { ideal: 480 },
-        frameRate: { ideal: 24, max: 30 },
+        width: { ideal: 480, max: 640 },
+        height: { ideal: 360, max: 480 },
+        frameRate: { ideal: 20, max: 24 },
       },
       audio: false,
     },
