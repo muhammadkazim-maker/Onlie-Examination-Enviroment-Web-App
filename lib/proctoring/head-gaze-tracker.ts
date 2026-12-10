@@ -25,24 +25,27 @@ export const FACE_MOBILE_INTERVAL_MS = 140; // 140ms mobile cadence (~7.1 FPS ->
 export const FACE_MOBILE_SLOW_INTERVAL_MS = 180; // Step up only if inference > 70ms on low-end phone
 export const FACE_INFERENCE_SLOW_THRESHOLD_MS = 70;
 export const FACE_VIOLATION_CONSECUTIVE_TICKS = 3; // 3 consecutive ticks for Head Pose & Multiple People
-export const HEAD_POSE_YAW_HOLD_MS = 280; // Sudden Left/Right violation: 3 consecutive ticks AND >= 280ms elapsed
-export const HEAD_POSE_PITCH_HOLD_MS = 320; // Sudden Up/Down violation: 3 consecutive ticks AND >= 320ms elapsed
+export const HEAD_POSE_YAW_HOLD_MS = 320; // Sudden Left/Right violation: 3 consecutive ticks AND >= 320ms continuous turn
+export const HEAD_POSE_PITCH_HOLD_MS = 320; // Up/Down violation: 3 consecutive ticks AND >= 320ms elapsed (UNTOUCHED)
 export const HEAD_POSE_HOLD_MS = HEAD_POSE_YAW_HOLD_MS;
 
-// Neutral Seating Calibration (First 8 Clean Frames) & Split EMA Smoothing
-export const HEAD_POSE_CALIBRATION_FRAMES = 8;
-export const MAX_CAMERA_PITCH_OFFSET_DEG = 12; // baselinePitch clamped to ±12°
-export const MAX_CAMERA_YAW_OFFSET_DEG = 8; // baselineYaw clamped to ±8°
-export const HEAD_POSE_YAW_EMA_ALPHA = 0.75; // Fast yaw response (alpha = 0.75) without 300ms ramp-up lag
-export const HEAD_POSE_PITCH_EMA_ALPHA = 0.68; // Fast pitch response (alpha = 0.68) for real deep tilts
+// Tight Neutral Straight-Ahead Calibration (First 6 Clean Frontal Frames) & Split EMA Smoothing
+export const HEAD_POSE_CALIBRATION_FRAMES = 6;
+export const MAX_CAMERA_PITCH_OFFSET_DEG = 12; // baselinePitch clamped to ±12° (UNTOUCHED)
+export const MAX_CAMERA_YAW_OFFSET_DEG = 5; // baselineCameraYaw clamped strictly to ±5° max
+export const MAX_CHEEK_BALANCE_OFFSET = 0.06; // baselineCheekBalance clamped strictly to ±0.06 max
+export const HEAD_POSE_YAW_EMA_ALPHA = 0.8; // Fast responsive yaw EMA smoothing (alpha = 0.80)
+export const HEAD_POSE_PITCH_EMA_ALPHA = 0.68; // Pitch EMA smoothing (alpha = 0.68 — UNTOUCHED)
 export const HEAD_POSE_EMA_ALPHA = HEAD_POSE_YAW_EMA_ALPHA;
 
-// Comfortable Natural Reading Zone & Relaxed Up/Down Relief
-export const HEAD_YAW_DIRECT_TURN_DEG = 25.0; // Clear LEFT/RIGHT turn: |smoothedYaw| >= 25°
-export const HEAD_YAW_CHEEK_COMBO_DEG = 22.0; // Or |smoothedYaw| >= 22° AND cheekAsymmetry >= 0.34
-export const HEAD_CHEEK_ASYMMETRY_THRESHOLD = 0.34;
-export const HEAD_PITCH_UP_THRESHOLD_DEG = 30.0; // Relaxed UPWARD relief: smoothedPitchUp >= 30° (< 30° ignored)
-export const HEAD_PITCH_DOWN_THRESHOLD_DEG = 33.0; // Relaxed DOWNWARD relief: smoothedPitchDown >= 33° (< 33° ignored)
+// Dual-Signal Super-Sensitive Left/Right Thresholds + Untouched Up/Down Pitch Thresholds
+export const HEAD_YAW_DIRECT_TURN_DEG = 19.5; // Condition A: Clear Direct Turn (|smoothedYaw| >= 19.5°)
+export const HEAD_YAW_CHEEK_COMBO_DEG = 15.5; // Condition B: Super-Sensitive Dual-Verified Turn (|smoothedYaw| >= 15.5°)
+export const HEAD_CHEEK_DELTA_THRESHOLD = 0.16; // Condition B: AND |cheekDelta| >= 0.16 in the exact same turn direction
+export const HEAD_CHEEK_ASYMMETRY_THRESHOLD = HEAD_CHEEK_DELTA_THRESHOLD;
+export const HEAD_YAW_MAX_MOTION_JUMP = 0.18; // Ignore unstable frames blurred by > 18% frame teleport in one tick
+export const HEAD_PITCH_UP_THRESHOLD_DEG = 30.0; // Relaxed UPWARD relief: smoothedPitchUp >= 30° (UNTOUCHED)
+export const HEAD_PITCH_DOWN_THRESHOLD_DEG = 33.0; // Relaxed DOWNWARD relief: smoothedPitchDown >= 33° (UNTOUCHED)
 
 // Clean Frontal Gate for AI Identity Verification (|yaw| <= 20° and |pitch| <= 20°)
 export const IDENTITY_GATE_MAX_YAW_DEG = 20.0;
@@ -58,6 +61,7 @@ export const MULTI_FACE_MIN_AREA_RATIO = 0.12; // Tiny-box < 12% primary face ar
 export interface HeadPoseBaseline {
   cameraYawOffsetDeg: number;
   cameraPitchOffsetDeg: number;
+  baselineCheekBalance: number;
   sampleCount: number;
   locked: boolean;
 }
@@ -84,6 +88,8 @@ export interface FacePoseQualityGate {
   smoothedPitchUp: number;
   smoothedPitchDown: number;
   cheekAsymmetry: number;
+  cheekBalance: number;
+  cheekDelta: number;
   rawYawDeg: number;
   rawPitchDeg: number;
   used3DMatrix: boolean;
@@ -92,6 +98,7 @@ export interface FacePoseQualityGate {
   faceCenterX: number;
   faceCenterY: number;
   centerMotionDelta: number;
+  isUnstableMotionJump: boolean;
   isClipped: boolean;
   skipReason: string | null;
 }
@@ -115,6 +122,9 @@ export interface GazeTelemetry {
   smoothedPitchUp?: number;
   smoothedPitchDown?: number;
   cheekAsymmetry?: number;
+  cheekBalance?: number;
+  cheekDelta?: number;
+  isUnstableMotionJump?: boolean;
   used3DMatrix?: boolean;
   headPoseDirection?: HeadPoseDirection;
   poseGate?: FacePoseQualityGate;
@@ -129,6 +139,16 @@ export function clampCameraYawOffset(deg: number): number {
       -MAX_CAMERA_YAW_OFFSET_DEG,
       Math.min(MAX_CAMERA_YAW_OFFSET_DEG, deg)
     ).toFixed(2)
+  );
+}
+
+export function clampCheekBalanceOffset(val: number): number {
+  if (!Number.isFinite(val)) return 0;
+  return Number(
+    Math.max(
+      -MAX_CHEEK_BALANCE_OFFSET,
+      Math.min(MAX_CHEEK_BALANCE_OFFSET, val)
+    ).toFixed(4)
   );
 }
 
@@ -150,6 +170,7 @@ export function createInitialHeadPoseBaseline(): HeadPoseBaseline {
   return {
     cameraYawOffsetDeg: 0,
     cameraPitchOffsetDeg: 0,
+    baselineCheekBalance: 0,
     sampleCount: 0,
     locked: false,
   };
@@ -372,19 +393,20 @@ export function extractEulerAnglesFromMatrix(
     }
   }
 
-  // Cross-verify yaw sign against aspect-corrected left/right eye-to-nose horizontal order
-  if (landmarks && Math.abs(yawDeg) >= 7) {
+  // Cross-verify yaw sign against aspect-corrected signed cheekBalance = (dRight - dLeft) / max(1, dRight + dLeft)
+  // so yawDeg and cheekBalance always share the exact same sign for left (< 0) vs right (> 0).
+  if (landmarks && Math.abs(yawDeg) >= 5.5) {
     const noseTip = toAspectPoint(landmarks[1], videoWidth, videoHeight);
     const leftCheek = toAspectPoint(landmarks[234], videoWidth, videoHeight);
     const rightCheek = toAspectPoint(landmarks[454], videoWidth, videoHeight);
     if (noseTip && leftCheek && rightCheek) {
-      const minCheekX = Math.min(leftCheek.px, rightCheek.px);
-      const maxCheekX = Math.max(leftCheek.px, rightCheek.px);
-      const span = Math.max(8, maxCheekX - minCheekX);
-      const noseRel = (noseTip.px - minCheekX) / span - 0.5;
+      const dLeft = dist2DAspect(noseTip, leftCheek);
+      const dRight = dist2DAspect(noseTip, rightCheek);
+      const signedCheekBalance =
+        (dRight - dLeft) / Math.max(1, dLeft + dRight);
       if (
-        Math.abs(noseRel) >= 0.09 &&
-        Math.sign(noseRel) !== Math.sign(yawDeg)
+        Math.abs(signedCheekBalance) >= 0.065 &&
+        Math.sign(signedCheekBalance) !== Math.sign(yawDeg)
       ) {
         yawDeg = -yawDeg;
       }
@@ -423,16 +445,21 @@ function computeAspectCorrectedFallbackAngles(
   const rollDeg =
     (Math.atan2(eyeDy, Math.max(1e-3, Math.abs(eyeDx))) * 180) / Math.PI;
 
-  const minEyeX = Math.min(leftEye.px, rightEye.px);
-  const maxEyeX = Math.max(leftEye.px, rightEye.px);
-  const eyeSpan = Math.max(8, maxEyeX - minEyeX);
-  const eyeNoseSym = (noseTip.px - minEyeX) / eyeSpan;
-  const yawFromSym = (eyeNoseSym - 0.5) * 78;
+  const dLeft = dist2DAspect(noseTip, leftEar);
+  const dRight = dist2DAspect(noseTip, rightEar);
+  const signedCheekBalance = (dRight - dLeft) / Math.max(1, dLeft + dRight);
+  const yawFromCheek = signedCheekBalance * 72;
 
   const earDx = Math.max(8, Math.abs(rightEar.px - leftEar.px));
   const earDz = rightEar.pz - leftEar.pz;
-  const yawFromZ = (Math.atan2(earDz, earDx) * 180) / Math.PI;
-  const yawDeg = yawFromSym * 0.55 + yawFromZ * 0.45;
+  let yawFromZ = (Math.atan2(earDz, earDx) * 180) / Math.PI;
+  if (
+    Math.abs(signedCheekBalance) >= 0.065 &&
+    Math.sign(yawFromZ) !== Math.sign(signedCheekBalance)
+  ) {
+    yawFromZ = -yawFromZ;
+  }
+  const yawDeg = yawFromCheek * 0.6 + yawFromZ * 0.4;
 
   const earMidY = (leftEar.py + rightEar.py) * 0.5;
   const faceHeight = Math.max(16, Math.abs(chin.py - forehead.py));
@@ -451,31 +478,37 @@ function computeAspectCorrectedFallbackAngles(
 }
 
 /**
- * Computes the aspect-corrected Cheek-Exposure Asymmetry Ratio:
- *   dLeft  = dist2D(noseTip[1], leftCheekEdge[234]) in pixel-aspect space
- *   dRight = dist2D(noseTip[1], rightCheekEdge[454]) in pixel-aspect space
- *   cheekAsymmetry = |dLeft - dRight| / max(1, dLeft + dRight)
+ * Computes the aspect-corrected Signed Cheek Balance & Cheek-Exposure Asymmetry Ratio:
+ *   px = lm.x * videoWidth, py = lm.y * videoHeight
+ *   dLeft  = dist2D(noseTip[1], leftCheekEdge[234])
+ *   dRight = dist2D(noseTip[1], rightCheekEdge[454])
+ *   cheekBalance = (dRight - dLeft) / Math.max(1, dRight + dLeft)
+ *   cheekAsymmetry = |cheekBalance|
  */
 export function computeCheekExposureAsymmetry(
   landmarks: NormalizedLandmark[],
   videoWidth = 640,
   videoHeight = 480
-): { cheekAsymmetry: number; dominantSide: "left" | "right" } {
+): {
+  cheekBalance: number;
+  cheekAsymmetry: number;
+  dominantSide: "left" | "right";
+} {
   const noseTip = toAspectPoint(landmarks[1], videoWidth, videoHeight);
   const leftCheek = toAspectPoint(landmarks[234], videoWidth, videoHeight);
   const rightCheek = toAspectPoint(landmarks[454], videoWidth, videoHeight);
 
   if (!noseTip || !leftCheek || !rightCheek) {
-    return { cheekAsymmetry: 0, dominantSide: "left" };
+    return { cheekBalance: 0, cheekAsymmetry: 0, dominantSide: "left" };
   }
 
   const dLeft = dist2DAspect(noseTip, leftCheek);
   const dRight = dist2DAspect(noseTip, rightCheek);
-  const cheekAsymmetry = Number(
-    (Math.abs(dLeft - dRight) / Math.max(1, dLeft + dRight)).toFixed(4)
-  );
-  const dominantSide: "left" | "right" = dLeft < dRight ? "left" : "right";
-  return { cheekAsymmetry, dominantSide };
+  const rawBalance = (dRight - dLeft) / Math.max(1, dLeft + dRight);
+  const cheekBalance = Number(rawBalance.toFixed(4));
+  const cheekAsymmetry = Number(Math.abs(rawBalance).toFixed(4));
+  const dominantSide: "left" | "right" = cheekBalance < 0 ? "left" : "right";
+  return { cheekBalance, cheekAsymmetry, dominantSide };
 }
 
 export function evaluateFacePoseQualityGate(
@@ -525,6 +558,8 @@ export function evaluateFacePoseQualityGate(
       smoothedPitchUp: 90,
       smoothedPitchDown: 90,
       cheekAsymmetry: 1,
+      cheekBalance: 0,
+      cheekDelta: 0,
       rawYawDeg: 90,
       rawPitchDeg: 90,
       used3DMatrix: false,
@@ -533,6 +568,7 @@ export function evaluateFacePoseQualityGate(
       faceCenterX: 0.5,
       faceCenterY: 0.5,
       centerMotionDelta: 0,
+      isUnstableMotionJump: false,
       isClipped: true,
       skipReason: "Incomplete facial landmarks",
     };
@@ -556,6 +592,7 @@ export function evaluateFacePoseQualityGate(
         ).toFixed(4)
       )
     : 0;
+  const isUnstableMotionJump = centerMotionDelta > HEAD_YAW_MAX_MOTION_JUMP;
 
   const isClipped =
     minX < 0.02 ||
@@ -578,13 +615,16 @@ export function evaluateFacePoseQualityGate(
     matrixAngles ??
     computeAspectCorrectedFallbackAngles(landmarks, safeW, safeH);
 
-  // Neutral Seating Calibration (Part 2.1: baselinePitch clamped ±12°, baselineYaw clamped ±8°)
+  // Tight Neutral Straight-Ahead Calibration (First 6 Clean Frontal Frames: yaw ±5° max, pitch ±12° max, cheekBalance ±0.06 max)
   const hasLockedBaseline = Boolean(baseline && baseline.locked);
   const camYawOffset = hasLockedBaseline
     ? clampCameraYawOffset(baseline!.cameraYawOffsetDeg)
     : 0;
   const camPitchOffset = hasLockedBaseline
     ? clampCameraPitchOffset(baseline!.cameraPitchOffsetDeg)
+    : 0;
+  const baseCheekBalance = hasLockedBaseline
+    ? clampCheekBalanceOffset(baseline!.baselineCheekBalance)
     : 0;
 
   const yawDelta = Number((rawAngles.yawDeg - camYawOffset).toFixed(2));
@@ -593,7 +633,7 @@ export function evaluateFacePoseQualityGate(
   const pitchDownDelta = Math.max(0, -pitchDelta);
   const rollDeg = rawAngles.rollDeg;
 
-  // Split EMA Smoothing (yaw alpha = 0.75, pitch alpha = 0.68) to eliminate single-frame jitter without sluggishness
+  // Split EMA Smoothing (yaw alpha = 0.80, pitch alpha = 0.68) to eliminate single-frame jitter with almost zero lag
   let smoothedYaw = yawDelta;
   let smoothedPitch = pitchDelta;
   if (emaState) {
@@ -622,15 +662,16 @@ export function evaluateFacePoseQualityGate(
   const smoothedPitchUp = Number(Math.max(0, smoothedPitch).toFixed(2));
   const smoothedPitchDown = Number(Math.max(0, -smoothedPitch).toFixed(2));
 
-  const { cheekAsymmetry } = computeCheekExposureAsymmetry(
+  const { cheekBalance } = computeCheekExposureAsymmetry(
     landmarks,
     safeW,
     safeH
   );
+  const cheekDelta = Number((cheekBalance - baseCheekBalance).toFixed(4));
 
   const tooSmall = faceBoxWidth < 0.065 || faceBoxHeight < 0.085;
 
-  // Clean Frontal Gate for AI Identity Verification (Part 1.4: |yawDelta| <= 20°, |pitchDelta| <= 18°)
+  // Clean Frontal Gate for AI Identity Verification (|yaw| <= 20° and |pitch| <= 20°)
   const frontalYawOk = Math.abs(smoothedYaw) <= IDENTITY_GATE_MAX_YAW_DEG;
   const frontalPitchUpOk = smoothedPitchUp <= IDENTITY_GATE_MAX_PITCH_UP_DEG;
   const frontalPitchDownOk =
@@ -686,7 +727,9 @@ export function evaluateFacePoseQualityGate(
     smoothedPitch,
     smoothedPitchUp,
     smoothedPitchDown,
-    cheekAsymmetry,
+    cheekAsymmetry: Number(Math.abs(cheekDelta).toFixed(4)),
+    cheekBalance,
+    cheekDelta,
     rawYawDeg: rawAngles.yawDeg,
     rawPitchDeg: rawAngles.pitchDeg,
     used3DMatrix,
@@ -695,6 +738,7 @@ export function evaluateFacePoseQualityGate(
     faceCenterX: Number(faceCenterX.toFixed(4)),
     faceCenterY: Number(faceCenterY.toFixed(4)),
     centerMotionDelta,
+    isUnstableMotionJump,
     isClipped,
     skipReason,
   };
@@ -760,6 +804,9 @@ export function evaluateLandmarksForFrame(
       smoothedPitchUp: poseGate.smoothedPitchUp,
       smoothedPitchDown: poseGate.smoothedPitchDown,
       cheekAsymmetry: poseGate.cheekAsymmetry,
+      cheekBalance: poseGate.cheekBalance,
+      cheekDelta: poseGate.cheekDelta,
+      isUnstableMotionJump: poseGate.isUnstableMotionJump,
       used3DMatrix: poseGate.used3DMatrix,
       headPoseDirection: null,
       poseGate,
@@ -767,7 +814,7 @@ export function evaluateLandmarksForFrame(
   }
 
   const cheekSpanNorm = Math.abs(rightCheek.x - leftCheek.x);
-  if (cheekSpanNorm < 0.018) {
+  if (cheekSpanNorm < 0.018 && !poseGate.isUnstableMotionJump) {
     const dir: HeadPoseDirection =
       noseTip.x < (leftCheek.x + rightCheek.x) * 0.5 ? "left" : "right";
     return {
@@ -776,8 +823,8 @@ export function evaluateLandmarksForFrame(
       violationCode: "HEAD_TURNED",
       reason:
         dir === "left"
-          ? "Head turned left away from screen"
-          : "Head turned right away from screen",
+          ? "Head Turned Left — Keep facing the screen"
+          : "Head Turned Right — Keep facing the screen",
       noseRatio: 0.5,
       yawOffset: 0.5,
       yawDeg: poseGate.smoothedYaw,
@@ -790,6 +837,9 @@ export function evaluateLandmarksForFrame(
       smoothedPitchUp: poseGate.smoothedPitchUp,
       smoothedPitchDown: poseGate.smoothedPitchDown,
       cheekAsymmetry: poseGate.cheekAsymmetry,
+      cheekBalance: poseGate.cheekBalance,
+      cheekDelta: poseGate.cheekDelta,
+      isUnstableMotionJump: poseGate.isUnstableMotionJump,
       used3DMatrix: poseGate.used3DMatrix,
       headPoseDirection: dir,
       poseGate,
@@ -801,27 +851,42 @@ export function evaluateLandmarksForFrame(
   const roundedRatio = Number(noseRatio.toFixed(3));
   const yawOffset = Number((noseRatio - 0.5).toFixed(3));
 
-  // Comfortable Natural Reading Zone & Relaxed Up/Down Relief:
-  // - Up/Down Safe Zone (IGNORED): smoothedPitchUp < 30° and smoothedPitchDown < 33°
-  // - Left/Right Safe Zone (IGNORED): |smoothedYaw| < 25° (and not >= 22° with cheekAsymmetry >= 0.34)
+  // PART 1: Dual-Verified Super-Sensitive Left/Right Detection (Zero False Positives When Straight)
+  // - Normal Reading / Eye Scanning (SAFE — 0 Strikes): |smoothedYaw| < 15.5° (or < 19.5° without dual cheek confirmation)
+  // - Condition A (Clear Direct Turn): |smoothedYaw| >= 19.5°
+  // - Condition B (Super-Sensitive Dual-Verified Turn): |smoothedYaw| >= 15.5° AND |cheekDelta| >= 0.16
+  //   AND both signals agree on the exact same direction (left or right).
+  // - Ignore Unstable Frames: skip turn trigger if blurred by extreme motion jump (> 18% frame teleport in one tick).
   const absSmoothedYaw = Math.abs(poseGate.smoothedYaw);
+  const absCheekDelta = Math.abs(poseGate.cheekDelta);
+  const sameTurnDirection =
+    poseGate.smoothedYaw !== 0 &&
+    poseGate.cheekDelta !== 0 &&
+    Math.sign(poseGate.smoothedYaw) === Math.sign(poseGate.cheekDelta);
+
+  const conditionADirectTurn = absSmoothedYaw >= HEAD_YAW_DIRECT_TURN_DEG;
+  const conditionBDualVerifiedTurn =
+    absSmoothedYaw >= HEAD_YAW_CHEEK_COMBO_DEG &&
+    absCheekDelta >= HEAD_CHEEK_DELTA_THRESHOLD &&
+    sameTurnDirection;
+
   const hasYawTurn =
-    absSmoothedYaw >= HEAD_YAW_DIRECT_TURN_DEG ||
-    (absSmoothedYaw >= HEAD_YAW_CHEEK_COMBO_DEG &&
-      poseGate.cheekAsymmetry >= HEAD_CHEEK_ASYMMETRY_THRESHOLD);
+    !poseGate.isUnstableMotionJump &&
+    (conditionADirectTurn || conditionBDualVerifiedTurn);
+
   const turnedLeft = hasYawTurn && poseGate.smoothedYaw < 0;
   const turnedRight = hasYawTurn && poseGate.smoothedYaw > 0;
 
-  // Clear UPWARD Tilt Violation: smoothedPitchUp >= 30°
+  // Clear UPWARD Tilt Violation: smoothedPitchUp >= 30° (UNTOUCHED)
   const tiltedUp = poseGate.smoothedPitchUp >= HEAD_PITCH_UP_THRESHOLD_DEG;
 
-  // Clear DOWNWARD Tilt Violation: smoothedPitchDown >= 33° (100% blind to hair length)
+  // Clear DOWNWARD Tilt Violation: smoothedPitchDown >= 33° (UNTOUCHED)
   const tiltedDown =
     poseGate.smoothedPitchDown >= HEAD_PITCH_DOWN_THRESHOLD_DEG;
 
   if (turnedLeft || turnedRight || tiltedUp || tiltedDown) {
     let headPoseDirection: HeadPoseDirection = "left";
-    let reason = "Head turned left away from screen";
+    let reason = "Head Turned Left — Keep facing the screen";
 
     const yawExcess = hasYawTurn
       ? Math.max(0.1, absSmoothedYaw - HEAD_YAW_CHEEK_COMBO_DEG)
@@ -845,10 +910,10 @@ export function evaluateLandmarksForFrame(
       }
     } else if (turnedRight) {
       headPoseDirection = "right";
-      reason = "Head turned right away from screen";
+      reason = "Head Turned Right — Keep facing the screen";
     } else if (turnedLeft) {
       headPoseDirection = "left";
-      reason = "Head turned left away from screen";
+      reason = "Head Turned Left — Keep facing the screen";
     } else if (tiltedUp) {
       headPoseDirection = "up";
       reason = "Head tilted sharply upward";
@@ -874,6 +939,9 @@ export function evaluateLandmarksForFrame(
       smoothedPitchUp: poseGate.smoothedPitchUp,
       smoothedPitchDown: poseGate.smoothedPitchDown,
       cheekAsymmetry: poseGate.cheekAsymmetry,
+      cheekBalance: poseGate.cheekBalance,
+      cheekDelta: poseGate.cheekDelta,
+      isUnstableMotionJump: poseGate.isUnstableMotionJump,
       used3DMatrix: poseGate.used3DMatrix,
       headPoseDirection,
       poseGate,
@@ -897,6 +965,9 @@ export function evaluateLandmarksForFrame(
     smoothedPitchUp: poseGate.smoothedPitchUp,
     smoothedPitchDown: poseGate.smoothedPitchDown,
     cheekAsymmetry: poseGate.cheekAsymmetry,
+    cheekBalance: poseGate.cheekBalance,
+    cheekDelta: poseGate.cheekDelta,
+    isUnstableMotionJump: poseGate.isUnstableMotionJump,
     used3DMatrix: poseGate.used3DMatrix,
     headPoseDirection: null,
     poseGate,

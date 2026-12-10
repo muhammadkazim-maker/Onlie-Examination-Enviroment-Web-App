@@ -30,6 +30,7 @@ import {
   captureCroppedFace256DataUrl,
   clampCameraPitchOffset,
   clampCameraYawOffset,
+  clampCheekBalanceOffset,
   closeHeadGazeTracker,
   computeMediaPipeGeometryDescriptor,
   computeNormalized3DLandmarkAnomalyDistance,
@@ -348,7 +349,7 @@ const SCREEN_SHIELD_COOLDOWN_MS = 10_000; // 10s cooldown for screenshot / print
 const AUDIO_STRIKE_COOLDOWN_MS = 6_000; // Responsive 6-second cooldown between spoken context-word strikes (resets on question change)
 const SPOKEN_STARTUP_GRACE_MS = 1500; // Brief 1.5s startup settle for speech recognition
 const CONSECUTIVE_OK_RESET_FRAMES = 1; // Immediate reset when student returns to normal posture
-const CONTINUE_COOLDOWN_MS = 2000; // 2.0s settle grace after clicking Acknowledge & Resume Exam
+const CONTINUE_COOLDOWN_MS = 3000; // 3.0s settle grace after clicking Acknowledge & Resume Exam
 const STARTUP_GRACE_MS = 2500; // 2.5s startup calibration & grace period
 
 export function useProctoring(options: UseProctoringOptions) {
@@ -575,6 +576,8 @@ export function useProctoring(options: UseProctoringOptions) {
   const identityStrikeCountRef = React.useRef(initialIdentityStrikes);
   const multiPersonConsecutiveTicksRef = React.useRef<number>(0);
   const identityMismatchConsecutiveTicksRef = React.useRef<number>(0);
+  const yawViolationStreakRef = React.useRef<number>(0);
+  const yawViolationStartRef = React.useRef<number | null>(null);
   const headPoseConsecutiveTicksRef = React.useRef<number>(0);
   const headPoseHoldStartPerfRef = React.useRef<number | null>(null);
   const headPoseEmaRef = React.useRef<HeadPoseEmaState>(
@@ -647,7 +650,7 @@ export function useProctoring(options: UseProctoringOptions) {
   const referenceCropCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
   const identityCompositeCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
 
-  // Neutral seating camera-mount tilt calibration (clamped ±12° pitch, ±8° yaw over first 8 frontal frames)
+  // Tight neutral straight-ahead calibration (clamped ±5° yaw, ±12° pitch, ±0.06 cheekBalance over first 6 frontal frames)
   const headPoseBaselineRef = React.useRef<HeadPoseBaseline>(
     createInitialHeadPoseBaseline()
   );
@@ -655,6 +658,7 @@ export function useProctoring(options: UseProctoringOptions) {
     Array<{
       rawYawDeg: number;
       rawPitchDeg: number;
+      cheekBalance: number;
     }>
   >([]);
   const lastDiagLogAtRef = React.useRef<Record<string, number>>({});
@@ -1176,6 +1180,8 @@ export function useProctoring(options: UseProctoringOptions) {
       headPoseBaselineRef.current = createInitialHeadPoseBaseline();
       headPoseBaselineSamplesRef.current = [];
       headPoseEmaRef.current = createInitialHeadPoseEmaState();
+      yawViolationStreakRef.current = 0;
+      yawViolationStartRef.current = null;
       headPoseConsecutiveTicksRef.current = 0;
       headPoseHoldStartPerfRef.current = null;
       faceAbsenceStartedPerfRef.current = null;
@@ -1474,10 +1480,10 @@ export function useProctoring(options: UseProctoringOptions) {
       violationLogRef.current = [...violationLogRef.current, entry];
       setViolationLog(violationLogRef.current);
 
-      const snapshotDataUrl = captureSnapshot();
       const highestSingleCategoryStrike = computeHighestCategoryStrike(nextMap);
 
-      // Open the Centered Square Violation Card (<ViolationOverlayCard />) wrapped in internal mutation guard
+      // CRITICAL: Open the Centered Square Violation Card (<ViolationOverlayCard />) SYNCHRONOUSLY (< 16ms)
+      // BEFORE encoding the 320px JPEG snapshot or dispatching network upload to Supabase!
       openViolationCard({
         id: generateId("vcard"),
         category: params.category,
@@ -1500,6 +1506,10 @@ export function useProctoring(options: UseProctoringOptions) {
         setRecentAlert(null);
       }, 6000);
 
+      // Capture 320px JPEG (quality 0.5) snapshot BEFORE shutting down camera on 3/3 termination,
+      // then persist asynchronously in the background with zero UI blocking
+      const snapshotDataUrl = captureSnapshot();
+
       if (isTerminated) {
         const finalLog = [...violationLogRef.current];
         // Shut down camera/mic/AI loops but keep the centered square ViolationOverlayCard open in its Terminated state!
@@ -1519,7 +1529,7 @@ export function useProctoring(options: UseProctoringOptions) {
         });
       }
 
-      await persistViolationResilient({
+      void persistViolationResilient({
         attemptId,
         examId,
         studentId,
@@ -3168,13 +3178,13 @@ export function useProctoring(options: UseProctoringOptions) {
               faceAbsenceStartedPerfRef.current = null;
             }
 
-            // Neutral Seating Calibration (Part 2.1: First 8 Clean Frames, pitch ±12° max, yaw ±8° max)
+            // Tight Neutral Straight-Ahead Calibration (First 6 Clean Frontal Frames: yaw ±5° max, pitch ±12° max, cheekBalance ±0.06 max)
             if (
               !headPoseBaselineRef.current.locked &&
               telemetry.faceCount === 1 &&
               telemetry.poseGate &&
               !telemetry.poseGate.isClipped &&
-              Math.abs(telemetry.poseGate.rawYawDeg) <= 16 &&
+              Math.abs(telemetry.poseGate.rawYawDeg) <= 14 &&
               Math.abs(telemetry.poseGate.rawPitchDeg) <= 16 &&
               Math.abs(telemetry.poseGate.rollDeg) <= 16 &&
               telemetry.poseGate.centerMotionDelta < 0.035
@@ -3182,6 +3192,7 @@ export function useProctoring(options: UseProctoringOptions) {
               headPoseBaselineSamplesRef.current.push({
                 rawYawDeg: telemetry.poseGate.rawYawDeg,
                 rawPitchDeg: telemetry.poseGate.rawPitchDeg,
+                cheekBalance: telemetry.poseGate.cheekBalance,
               });
               if (
                 headPoseBaselineSamplesRef.current.length >=
@@ -3193,14 +3204,18 @@ export function useProctoring(options: UseProctoringOptions) {
                   samples.reduce((acc, s) => acc + s.rawYawDeg, 0) / n;
                 const avgPitch =
                   samples.reduce((acc, s) => acc + s.rawPitchDeg, 0) / n;
+                const avgCheekBalance =
+                  samples.reduce((acc, s) => acc + s.cheekBalance, 0) / n;
                 headPoseBaselineRef.current = {
                   cameraYawOffsetDeg: clampCameraYawOffset(avgYaw),
                   cameraPitchOffsetDeg: clampCameraPitchOffset(avgPitch),
+                  baselineCheekBalance:
+                    clampCheekBalanceOffset(avgCheekBalance),
                   sampleCount: n,
                   locked: true,
                 };
                 console.debug(
-                  "[FaceEngine] Neutral seating offset locked (yaw ±8° max, pitch ±12° max):",
+                  "[YawGuard] Tight neutral straight-ahead baseline locked (yaw ±5° max, cheekBalance ±0.06 max, pitch ±12° max):",
                   headPoseBaselineRef.current
                 );
               }
@@ -3268,6 +3283,8 @@ export function useProctoring(options: UseProctoringOptions) {
               pendingPostMultiPersonVerifyRef.current = true;
               identityMismatchConsecutiveTicksRef.current = 0;
               localIdentityAnomalyStartPerfRef.current = null;
+              yawViolationStreakRef.current = 0;
+              yawViolationStartRef.current = null;
               headPoseConsecutiveTicksRef.current = 0;
               headPoseHoldStartPerfRef.current = null;
               violationStartTimeRef.current = null;
@@ -3447,43 +3464,72 @@ export function useProctoring(options: UseProctoringOptions) {
               }
 
               // ----------------------------------------------------------------------
-              // CHECK 3: Sudden Left/Right (3 ticks + >=280ms) & Relaxed Up/Down (3 ticks + >=320ms)
-              //          3D Head Movement Guard + Missing Face Timer (2.0s warning -> 4.5s strike)
+              // CHECK 3: Dual-Verified Super-Sensitive Left/Right Yaw Guard (3 ticks + >=320ms)
+              //          + Untouched Relaxed Up/Down Pitch Guard (3 ticks + >=320ms)
+              //          + Missing Face Timer (2.0s warning -> 4.5s strike)
               // ----------------------------------------------------------------------
               if (!inContinueCooldown && pastGrace) {
                 if (telemetry.status === "head_turn") {
-                  // Sudden violation confirmation: 3 consecutive ticks AND >= 280ms (yaw) / >= 320ms (pitch)
                   consecutiveOkFramesRef.current = 0;
                   violationStartTimeRef.current = null;
                   activeFaceViolationModeRef.current = null;
                   setPreWarningCategory("no_face", null);
 
-                  if (headPoseHoldStartPerfRef.current === null) {
-                    headPoseHoldStartPerfRef.current = nowPerf;
-                  }
-                  headPoseConsecutiveTicksRef.current += 1;
-
-                  const headHoldElapsedMs =
-                    nowPerf - headPoseHoldStartPerfRef.current;
                   const isYawTurnActive =
                     telemetry.headPoseDirection === "left" ||
                     telemetry.headPoseDirection === "right";
-                  const requiredHoldMs = isYawTurnActive
-                    ? HEAD_POSE_YAW_HOLD_MS
-                    : HEAD_POSE_PITCH_HOLD_MS;
 
-                  if (
-                    headPoseConsecutiveTicksRef.current >=
-                      FACE_VIOLATION_CONSECUTIVE_TICKS &&
-                    headHoldElapsedMs >= requiredHoldMs
-                  ) {
-                    headPoseHoldStartPerfRef.current = null;
-                    headPoseConsecutiveTicksRef.current = 0;
-                    setPreWarningCategory("gaze_away", null);
-                    void recordFaceViolationStrike(telemetry);
+                  if (isYawTurnActive) {
+                    // Ignore unstable frames blurred by extreme motion jump (> 18% frame teleport in one tick)
+                    if (!telemetry.isUnstableMotionJump) {
+                      if (yawViolationStartRef.current === null) {
+                        yawViolationStartRef.current = nowPerf;
+                      }
+                      yawViolationStreakRef.current += 1;
+
+                      const yawHoldElapsedMs =
+                        nowPerf - yawViolationStartRef.current;
+
+                      if (
+                        yawViolationStreakRef.current >=
+                          FACE_VIOLATION_CONSECUTIVE_TICKS &&
+                        yawHoldElapsedMs >= HEAD_POSE_YAW_HOLD_MS
+                      ) {
+                        yawViolationStartRef.current = null;
+                        yawViolationStreakRef.current = 0;
+                        headPoseHoldStartPerfRef.current = null;
+                        headPoseConsecutiveTicksRef.current = 0;
+                        setPreWarningCategory("gaze_away", null);
+                        void recordFaceViolationStrike(telemetry);
+                      }
+                    }
+                  } else {
+                    // Up/Down Pitch Guard (30° up / 33° down, 3 ticks + >=320ms — UNTOUCHED)
+                    yawViolationStreakRef.current = 0;
+                    yawViolationStartRef.current = null;
+                    if (headPoseHoldStartPerfRef.current === null) {
+                      headPoseHoldStartPerfRef.current = nowPerf;
+                    }
+                    headPoseConsecutiveTicksRef.current += 1;
+
+                    const pitchHoldElapsedMs =
+                      nowPerf - headPoseHoldStartPerfRef.current;
+
+                    if (
+                      headPoseConsecutiveTicksRef.current >=
+                        FACE_VIOLATION_CONSECUTIVE_TICKS &&
+                      pitchHoldElapsedMs >= HEAD_POSE_PITCH_HOLD_MS
+                    ) {
+                      headPoseHoldStartPerfRef.current = null;
+                      headPoseConsecutiveTicksRef.current = 0;
+                      setPreWarningCategory("gaze_away", null);
+                      void recordFaceViolationStrike(telemetry);
+                    }
                   }
                 } else if (telemetry.status === "no_face") {
-                  // Brief glance / face loss resets head-turn hold immediately to 0
+                  // Missing face resets yaw & pitch counters immediately to 0
+                  yawViolationStreakRef.current = 0;
+                  yawViolationStartRef.current = null;
                   headPoseHoldStartPerfRef.current = null;
                   headPoseConsecutiveTicksRef.current = 0;
                   consecutiveOkFramesRef.current = 0;
@@ -3511,7 +3557,9 @@ export function useProctoring(options: UseProctoringOptions) {
                     );
                   }
                 } else {
-                  // Normal reading zone: immediately reset head-pose streak & hold timer to 0 with 0 strikes
+                  // Straight / normal reading zone: immediately reset yawViolationStreakRef & yawViolationStartRef to 0
+                  yawViolationStreakRef.current = 0;
+                  yawViolationStartRef.current = null;
                   headPoseHoldStartPerfRef.current = null;
                   headPoseConsecutiveTicksRef.current = 0;
                   consecutiveOkFramesRef.current += 1;
@@ -3526,6 +3574,8 @@ export function useProctoring(options: UseProctoringOptions) {
                   }
                 }
               } else if (inContinueCooldown || !pastGrace) {
+                yawViolationStreakRef.current = 0;
+                yawViolationStartRef.current = null;
                 headPoseHoldStartPerfRef.current = null;
                 headPoseConsecutiveTicksRef.current = 0;
                 violationStartTimeRef.current = null;
@@ -3536,21 +3586,42 @@ export function useProctoring(options: UseProctoringOptions) {
               }
             }
 
-            const currentHeadHoldMs =
+            const currentYawHoldMs =
+              yawViolationStartRef.current !== null
+                ? Math.max(
+                    0,
+                    Math.round(nowPerf - yawViolationStartRef.current)
+                  )
+                : 0;
+            const currentPitchHoldMs =
               headPoseHoldStartPerfRef.current !== null
                 ? Math.max(
                     0,
                     Math.round(nowPerf - headPoseHoldStartPerfRef.current)
                   )
                 : 0;
+            const currentHeadHoldMs = Math.max(
+              currentYawHoldMs,
+              currentPitchHoldMs
+            );
 
-            // Throttled [FaceEngine] diagnostic log for DevTools verification
+            // Throttled [YawGuard] & [FaceEngine] diagnostic logs for DevTools verification
+            logThrottledDebug("[YawGuard]", 750, {
+              smoothedYaw: telemetry.smoothedYaw ?? telemetry.yawDeg ?? 0,
+              cheekDelta: telemetry.cheekDelta ?? 0,
+              direction: telemetry.headPoseDirection ?? "straight",
+              streak: yawViolationStreakRef.current,
+              holdMs: currentYawHoldMs,
+            });
             logThrottledDebug("[FaceEngine]", 900, {
               smoothedYaw: telemetry.smoothedYaw ?? telemetry.yawDeg ?? 0,
               smoothedPitchUp: telemetry.smoothedPitchUp ?? 0,
               smoothedPitchDown: telemetry.smoothedPitchDown ?? 0,
               cheekAsymmetry: telemetry.cheekAsymmetry ?? 0,
-              headStreak: headPoseConsecutiveTicksRef.current,
+              headStreak: Math.max(
+                yawViolationStreakRef.current,
+                headPoseConsecutiveTicksRef.current
+              ),
               headHoldMs: currentHeadHoldMs,
               identityStatus: isIdentityVerifyInFlightRef.current
                 ? "verifying_ai"
@@ -4091,6 +4162,8 @@ export function useProctoring(options: UseProctoringOptions) {
     violationStartTimeRef.current = null;
     activeFaceViolationModeRef.current = null;
     consecutiveOkFramesRef.current = 0;
+    yawViolationStreakRef.current = 0;
+    yawViolationStartRef.current = null;
     headPoseConsecutiveTicksRef.current = 0;
     headPoseHoldStartPerfRef.current = null;
     localIdentityAnomalyStartPerfRef.current = null;
