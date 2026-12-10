@@ -98,6 +98,8 @@ import {
   closeObjectDetector,
   createDeviceConsecutiveTracker,
   createPhoneGuardTracker,
+  DEVICE_HIGH_CONFIDENCE_THRESHOLD,
+  DEVICE_MODERATE_CONFIDENCE_THRESHOLD,
   DEVICE_VERIFY_COOLDOWN_MS,
   disposePhoneGuardTracker,
   evaluateStage1ElectronicCandidateFrame,
@@ -2326,6 +2328,18 @@ export function useProctoring(options: UseProctoringOptions) {
             detectedItem ||
             "Mobile phone (backside/camera module) detected"
           );
+        case "mobile_phone_side":
+          return (
+            detectedItem ||
+            "Mobile phone (side profile / partially visible) detected"
+          );
+        case "wireless_earbud":
+          return (
+            detectedItem ||
+            "Wireless earbud / in-ear Bluetooth earpiece detected"
+          );
+        case "headphones":
+          return detectedItem || "Headphones / headset detected";
         case "earbuds_or_headphones":
           return detectedItem || "Wireless earbuds / headphones detected";
         case "smartwatch":
@@ -2388,7 +2402,7 @@ export function useProctoring(options: UseProctoringOptions) {
         } catch {
           // Ignore abort error
         }
-      }, 6500);
+      }, 4500);
 
       try {
         console.debug("[DeviceGuard] Sending 512x384 composite to verify-device:", {
@@ -2426,6 +2440,8 @@ export function useProctoring(options: UseProctoringOptions) {
         }
 
         const result = (await res.json()) as {
+          detected?: boolean;
+          deviceType?: string;
           isProhibitedElectronic?: boolean;
           deviceCategory?: string;
           detectedItem?: string;
@@ -2436,7 +2452,10 @@ export function useProctoring(options: UseProctoringOptions) {
 
         if (cancelled || maxStrikeTriggeredRef.current) return;
 
-        const isProhibited = Boolean(result.isProhibitedElectronic);
+        const isProhibited =
+          typeof result.detected === "boolean"
+            ? result.detected
+            : Boolean(result.isProhibitedElectronic);
         const rawConf =
           typeof result.confidence === "number"
             ? result.confidence
@@ -2450,25 +2469,29 @@ export function useProctoring(options: UseProctoringOptions) {
         const detectedItem = (
           result.detectedItem || "non-electronic object"
         ).trim();
-        const deviceCategory = (result.deviceCategory || "none").trim();
+        const deviceCategory = (
+          result.deviceType ||
+          result.deviceCategory ||
+          "none"
+        ).trim();
 
-        // Part 1.2 Strike Confirmation Rule:
-        // - earbuds_or_headphones requires confidence >= 0.68
-        // - mobile_phone_front / mobile_phone_back / smartwatch / camera / tablet / secondary_laptop / smart_glasses requires confidence >= 0.65
-        const requiredConfidence =
-          deviceCategory === "earbuds_or_headphones" ? 0.68 : 0.65;
-
+        // Strict Two-Tier Electronic Device Confirmation Policy:
+        // - Below 0.72 or non-electronic -> Ignore immediately & suppress box
+        // - 0.72..0.87 (moderate confidence) -> Require 2 consecutive positive frames (~800-1000ms total)
+        // - >= 0.88 (high visual certainty) -> Trigger violation immediately on 1st frame (<= 1s)
         if (
           !isProhibited ||
           deviceCategory === "none" ||
-          confidence < requiredConfidence
+          confidence < DEVICE_MODERATE_CONFIDENCE_THRESHOLD
         ) {
-          console.debug("[DeviceGuard] Non-electronic ignored:", detectedItem, {
+          console.debug("[DeviceGuard] Non-electronic or low-confidence ignored:", detectedItem, {
             deviceCategory,
             confidence,
             model: result.model,
             reason: result.reason,
           });
+          tracker.moderateConfirmStreak = 0;
+          tracker.pendingFollowupBox = null;
           if (stage1.verificationTriggerReason !== "channel_c_sweep") {
             suppressNonElectronicBox(
               tracker,
@@ -2481,11 +2504,47 @@ export function useProctoring(options: UseProctoringOptions) {
           return;
         }
 
-        // Confirmed prohibited electronic device
+        const verifiedAtMs = Date.now();
+
+        if (confidence < DEVICE_HIGH_CONFIDENCE_THRESHOLD) {
+          // Moderate confidence (0.72..0.87): require 2 consecutive positive frames (~800-1000ms total)
+          if (verifiedAtMs - tracker.lastModerateConfirmAtMs <= 2500) {
+            tracker.moderateConfirmStreak += 1;
+          } else {
+            tracker.moderateConfirmStreak = 1;
+          }
+          tracker.lastModerateConfirmAtMs = verifiedAtMs;
+
+          if (tracker.moderateConfirmStreak < 2) {
+            // Frame 1 of 2: arm immediate next-tick follow-up verification on the very next 420ms scan tick
+            tracker.pendingFollowupBox = stage1.candidateBox ?? {
+              x: 0.16,
+              y: 0.30,
+              w: 0.68,
+              h: 0.62,
+            };
+            console.debug(
+              "[DeviceGuard] Moderate confidence (0.72-0.87) Frame 1/2 recorded; scheduling immediate Frame 2 confirmation:",
+              {
+                deviceCategory,
+                detectedItem,
+                confidence,
+                reason: result.reason,
+              }
+            );
+            return;
+          }
+        }
+
+        // Confirmed prohibited electronic device (either confidence >= 0.88 on Frame 1, or 2 consecutive frames at 0.72..0.87)
         console.debug("[DeviceGuard] Confirmed prohibited electronic device:", {
           deviceCategory,
           detectedItem,
           confidence,
+          streak:
+            confidence >= DEVICE_HIGH_CONFIDENCE_THRESHOLD
+              ? 1
+              : tracker.moderateConfirmStreak,
           model: result.model,
         });
         resetDeviceCandidateStreak(tracker);
@@ -2498,7 +2557,8 @@ export function useProctoring(options: UseProctoringOptions) {
         const confPct = Math.round(confidence * 100);
         const violationType =
           deviceCategory === "mobile_phone_front" ||
-          deviceCategory === "mobile_phone_back"
+          deviceCategory === "mobile_phone_back" ||
+          deviceCategory === "mobile_phone_side"
             ? "mobile_phone_detected"
             : "electronic_device_detected";
 
@@ -3199,34 +3259,29 @@ export function useProctoring(options: UseProctoringOptions) {
           yawViolationStreakRef.current > 0 ||
           headPoseConsecutiveTicksRef.current > 0 ||
           multiPersonConsecutiveTicksRef.current > 0;
+        const hasPendingDeviceFollowup = Boolean(
+          phoneTrackerRef.current?.pendingFollowupBox
+        );
         const locationDue =
           !inContinueCooldown &&
           nowMs - lastLocationSampleAt >= LOCATION_BG_CHECK_INTERVAL_MS;
         const phoneDue =
           pastGrace &&
           !inContinueCooldown &&
-          nowMs - lastPhoneScanAt >= adaptivePhoneScanIntervalMs;
+          (hasPendingDeviceFollowup
+            ? nowMs - lastPhoneScanAt >= DEVICE_VERIFY_COOLDOWN_MS
+            : nowMs - lastPhoneScanAt >= adaptivePhoneScanIntervalMs);
 
         let stepCostMs = 0;
 
-        if (ranFaceLastTick && !hasActiveFaceStreak && locationDue) {
-          const t0 =
-            typeof performance !== "undefined" ? performance.now() : Date.now();
-          lastLocationSampleAt = nowMs;
-          runLocationSubTick(video, nowMs, nowPerf);
-          stepCostMs =
-            (typeof performance !== "undefined"
-              ? performance.now()
-              : Date.now()) - t0;
-          ranFaceLastTick = false;
-          nextTickDelayMs = Math.max(
-            adaptiveFaceIntervalMs,
-            Math.min(220, Math.round(stepCostMs * 1.6))
-          );
-          return;
-        }
-
-        if (ranFaceLastTick && !hasActiveFaceStreak && phoneDue) {
+        if (
+          ranFaceLastTick &&
+          !hasActiveFaceStreak &&
+          phoneDue &&
+          (hasPendingDeviceFollowup ||
+            !locationDue ||
+            lastPhoneScanAt <= lastLocationSampleAt)
+        ) {
           const t0 =
             typeof performance !== "undefined" ? performance.now() : Date.now();
           lastPhoneScanAt = nowMs;
@@ -3241,6 +3296,23 @@ export function useProctoring(options: UseProctoringOptions) {
             lastObjCostMs > PHONE_SLOW_INFERENCE_THRESHOLD_MS
               ? PHONE_SLOW_SCAN_INTERVAL_MS
               : PHONE_SCAN_INTERVAL_MS;
+          nextTickDelayMs = Math.max(
+            adaptiveFaceIntervalMs,
+            Math.min(220, Math.round(stepCostMs * 1.6))
+          );
+          return;
+        }
+
+        if (ranFaceLastTick && !hasActiveFaceStreak && locationDue) {
+          const t0 =
+            typeof performance !== "undefined" ? performance.now() : Date.now();
+          lastLocationSampleAt = nowMs;
+          runLocationSubTick(video, nowMs, nowPerf);
+          stepCostMs =
+            (typeof performance !== "undefined"
+              ? performance.now()
+              : Date.now()) - t0;
+          ranFaceLastTick = false;
           nextTickDelayMs = Math.max(
             adaptiveFaceIntervalMs,
             Math.min(220, Math.round(stepCostMs * 1.6))

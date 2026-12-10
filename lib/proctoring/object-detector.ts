@@ -20,29 +20,32 @@ const EFFICIENTDET_LITE0_MODEL_URL =
   "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite";
 
 export const DEVICE_SCORE_THRESHOLD = 0.60;
-export const DEVICE_SCAN_INTERVAL_MS = 1400;
-export const DEVICE_CONSECUTIVE_REQUIRED = 3;
+export const DEVICE_SCAN_INTERVAL_MS = 420;
+export const DEVICE_CONSECUTIVE_REQUIRED = 2;
 
-// Staggered 60fps-Safe Dual-Path Electronic-Device & Earbud Guard Constants
-export const PHONE_SCAN_INTERVAL_MS = 1400; // Staggered 1400ms local efficientdet_lite0 scan cadence (never runs on FaceLandmarker tick)
-export const PHONE_SLOW_SCAN_INTERVAL_MS = 2500; // Auto-throttle to 2500ms if any single ObjectDetector call takes > 35ms
+// Staggered 60fps-Safe Sub-1-Second Electronic-Device & Earbud Guard Constants
+export const PHONE_SCAN_INTERVAL_MS = 420; // Fast 420ms local efficientdet_lite0 scan cadence for <= 1s violation trigger
+export const PHONE_SLOW_SCAN_INTERVAL_MS = 650; // Auto-throttle to 650ms if any single ObjectDetector call takes > 35ms
 export const PHONE_SLOW_INFERENCE_THRESHOLD_MS = 35;
 export const PHONE_STAGGER_OFFSET_MS = 175;
-export const PHONE_MODEL_SCORE_THRESHOLD = 0.22; // Model-level threshold (0.22) so phones, backsides, smartwatches, and gadgets are caught
-export const PHONE_INSTANT_LOCAL_STRIKE_SCORE = 0.62; // Path A: high-confidence held cell phone (>= 0.62 for 2 rapid 350ms ticks -> ~0.7s instant strike)
+export const PHONE_MODEL_SCORE_THRESHOLD = 0.20; // Model-level threshold (0.20) so front/back/side phones, earbuds, smartwatches, and gadgets are caught
+export const PHONE_INSTANT_LOCAL_STRIKE_SCORE = 0.88; // Path A: ultra-high confidence local phone strike threshold (>= 0.88)
 export const PHONE_INSTANT_LOCAL_CONSECUTIVE_TICKS = 2;
-export const PHONE_HIGH_CONFIDENCE_SCORE = 0.62;
-export const PHONE_MEDIUM_CONFIDENCE_SCORE = 0.22; // cell phone 0.22..0.61 -> Path B immediate AI verification
-export const PHONE_REMOTE_BACK_MIN_SCORE = 0.25; // remote >= 0.25 (phone backsides frequently trigger COCO 'remote')
-export const DEVICE_CLOCK_WATCH_MIN_SCORE = 0.25; // clock >= 0.25 (COCO maps smartwatches to 'clock')
-export const DEVICE_LAPTOP_TV_MIN_SCORE = 0.30; // laptop/tv >= 0.30 inside foreground
-export const OFFLINE_FALLBACK_CELL_PHONE_SCORE = 0.72; // Offline fallback threshold if verify API unreachable
+export const PHONE_HIGH_CONFIDENCE_SCORE = 0.60;
+export const PHONE_MEDIUM_CONFIDENCE_SCORE = 0.20; // cell phone >= 0.20 -> immediate AI vision verification
+export const PHONE_REMOTE_BACK_MIN_SCORE = 0.22; // remote >= 0.22 (phone backsides & side profiles frequently trigger COCO 'remote')
+export const DEVICE_CLOCK_WATCH_MIN_SCORE = 0.22; // clock >= 0.22 (COCO maps smartwatches to 'clock')
+export const DEVICE_LAPTOP_TV_MIN_SCORE = 0.26; // laptop/tv >= 0.26 inside foreground
+export const DEVICE_AUX_CANDIDATE_MIN_SCORE = 0.24; // book/mouse/keyboard >= 0.24 inside hand/chest zone (angled/side phones & tablets)
+export const DEVICE_HIGH_CONFIDENCE_THRESHOLD = 0.88; // Immediate 1-frame violation trigger if AI confidence >= 0.88
+export const DEVICE_MODERATE_CONFIDENCE_THRESHOLD = 0.72; // Moderate confidence (0.72-0.87) requires 2 consecutive positive frames (~800-1000ms)
+export const OFFLINE_FALLBACK_CELL_PHONE_SCORE = 0.88; // Offline fallback threshold if verify API unreachable
 export const OFFLINE_FALLBACK_CONSECUTIVE_TICKS = 2;
-export const INITIAL_EARBUD_SWEEP_DELAY_MS = 2_000; // Channel C1: Automatic initial earbud & hidden-device sweep 2s after exam start
-export const PERIODIC_HIDDEN_DEVICE_SWEEP_MS = 10_000; // Channel C2: Automatic sweep every 10s while student is visible
-export const FOREGROUND_MOTION_SURGE_THRESHOLD = 0.028; // Channel B: Foreground chest/hand/ear motion surge threshold
-export const FOREGROUND_MOTION_SETTLE_MS = 250; // Channel B: 250ms settle window after motion surge
-export const DEVICE_VERIFY_COOLDOWN_MS = 2_500; // Fast 2.5s minimum cooldown between /api/proctoring/verify-device calls
+export const INITIAL_EARBUD_SWEEP_DELAY_MS = 1_500; // Channel C1: Automatic initial earbud & hidden-device sweep 1.5s after exam start
+export const PERIODIC_HIDDEN_DEVICE_SWEEP_MS = 4_500; // Channel C2: Automatic sweep every 4.5s while student is visible
+export const FOREGROUND_MOTION_SURGE_THRESHOLD = 0.022; // Channel B: Foreground chest/hand/ear motion surge threshold
+export const FOREGROUND_MOTION_SETTLE_MS = 160; // Channel B: Fast 160ms settle window after motion surge for <= 1s response
+export const DEVICE_VERIFY_COOLDOWN_MS = 380; // Fast 380ms minimum cooldown between /api/proctoring/verify-device calls (enables 2-frame ~840ms confirmation)
 export const NON_ELECTRONIC_SUPPRESS_DURATION_MS = 8_000; // 8-second suppression for AI-rejected stationary non-electronic boxes (IoU >= 0.75)
 export const STATIC_OUTER_BG_EXCLUDE_MS = 20_000; // Only ignore outer-edge static background items motionless (IoU >= 0.85) for > 20s
 export const PHONE_CONSECUTIVE_REQUIRED = 1;
@@ -57,12 +60,16 @@ export type LocalCandidateCategory =
   | "remote"
   | "clock"
   | "laptop"
-  | "tv";
+  | "tv"
+  | "book"
+  | "mouse"
+  | "keyboard";
 
 export type DeviceTriggerChannel =
   | "channel_a_detector"
   | "channel_b_motion"
-  | "channel_c_sweep";
+  | "channel_c_sweep"
+  | "channel_d_followup";
 
 export interface NormalizedBox {
   x: number; // 0..1 left
@@ -83,7 +90,8 @@ export interface ElectronicCandidateDetection {
     | "medium_cell_phone"
     | "foreground_remote"
     | "foreground_watch_clock"
-    | "foreground_screen";
+    | "foreground_screen"
+    | "foreground_aux_gadget";
 }
 
 interface StationaryTrackEntry {
@@ -109,6 +117,9 @@ export interface PhoneGuardTracker {
   candidateStreak: number;
   instantLocalPhoneStreak: number;
   offlineHighCellStreak: number;
+  moderateConfirmStreak: number;
+  lastModerateConfirmAtMs: number;
+  pendingFollowupBox: NormalizedBox | null;
   emptyStreak: number;
   stationaryTracks: StationaryTrackEntry[];
   suppressedBoxes: SuppressedBoxEntry[];
@@ -321,6 +332,8 @@ export function suppressNonElectronicBox(
   tracker.candidateStreak = 0;
   tracker.instantLocalPhoneStreak = 0;
   tracker.offlineHighCellStreak = 0;
+  tracker.moderateConfirmStreak = 0;
+  tracker.pendingFollowupBox = null;
   if (box) {
     tracker.suppressedBoxes = [
       ...tracker.suppressedBoxes.filter((s) => s.expiresAt > nowMs),
@@ -340,6 +353,8 @@ export function resetDeviceCandidateStreak(
   tracker.candidateStreak = 0;
   tracker.instantLocalPhoneStreak = 0;
   tracker.offlineHighCellStreak = 0;
+  tracker.moderateConfirmStreak = 0;
+  tracker.pendingFollowupBox = null;
 }
 
 export function createPhoneGuardTracker(): PhoneGuardTracker {
@@ -372,6 +387,9 @@ export function createPhoneGuardTracker(): PhoneGuardTracker {
     candidateStreak: 0,
     instantLocalPhoneStreak: 0,
     offlineHighCellStreak: 0,
+    moderateConfirmStreak: 0,
+    lastModerateConfirmAtMs: 0,
+    pendingFollowupBox: null,
     emptyStreak: 0,
     stationaryTracks: [],
     suppressedBoxes: [],
@@ -405,6 +423,7 @@ export function disposePhoneGuardTracker(
   tracker.suppressedBoxes = [];
   tracker.lastForegroundLumaGrid = null;
   tracker.activeMotionBox = null;
+  tracker.pendingFollowupBox = null;
 }
 
 /**
@@ -490,7 +509,7 @@ function evaluateForegroundMotionChannel(
 
   const meanAbsDiff = diffSum / currentLuma.length;
 
-  if (meanAbsDiff >= FOREGROUND_MOTION_SURGE_THRESHOLD && activeCells >= 6) {
+  if (meanAbsDiff >= FOREGROUND_MOTION_SURGE_THRESHOLD && activeCells >= 5) {
     if (tracker.motionSurgeStartedAtMs === null) {
       tracker.motionSurgeStartedAtMs = nowMs;
     }
@@ -506,11 +525,17 @@ function evaluateForegroundMotionChannel(
     };
   }
 
-  // Trigger once motion surge has lasted or settled for >= 400ms
+  const strongImmediateMotion =
+    meanAbsDiff >= 0.036 &&
+    activeCells >= 10 &&
+    nowMs - tracker.lastMotionTriggeredAtMs >= DEVICE_VERIFY_COOLDOWN_MS;
+
+  // Trigger immediately on strong hand/object appearance or after fast 160ms settle window
   if (
-    tracker.motionSurgeStartedAtMs !== null &&
-    nowMs - tracker.motionSurgeStartedAtMs >= FOREGROUND_MOTION_SETTLE_MS &&
-    nowMs - tracker.lastMotionTriggeredAtMs >= DEVICE_VERIFY_COOLDOWN_MS
+    strongImmediateMotion ||
+    (tracker.motionSurgeStartedAtMs !== null &&
+      nowMs - tracker.motionSurgeStartedAtMs >= FOREGROUND_MOTION_SETTLE_MS &&
+      nowMs - tracker.lastMotionTriggeredAtMs >= DEVICE_VERIFY_COOLDOWN_MS)
   ) {
     tracker.motionSurgeStartedAtMs = null;
     tracker.lastMotionTriggeredAtMs = nowMs;
@@ -526,10 +551,10 @@ function evaluateForegroundMotionChannel(
     };
   }
 
-  // Expire stale motion surge after 4 seconds if not triggered
+  // Expire stale motion surge after 3 seconds if not triggered
   if (
     tracker.motionSurgeStartedAtMs !== null &&
-    nowMs - tracker.motionSurgeStartedAtMs > 4000
+    nowMs - tracker.motionSurgeStartedAtMs > 3000
   ) {
     tracker.motionSurgeStartedAtMs = null;
   }
@@ -759,13 +784,11 @@ export function buildMultiViewCompositeSnapshot(
 }
 
 /**
- * Part 1.2 Dual-Path Sub-1-Second Electronic Device Detector:
- * - Path A (Instant Local Strike, ~0.7s): High-confidence "cell phone" (score >= 0.62) in active
- *   foreground with valid phone aspect ratio (0.28..3.2) for 2 rapid 350ms ticks -> instant strike!
- * - Path B (Immediate Sub-Second AI Vision Verification, ~0.5s-1.0s):
- *   1. Local ObjectDetector sees cell phone (0.22..0.61), remote (>= 0.25), clock (>= 0.25), laptop, or tv
- *   2. Foreground hand/object motion near chest/desk/ears settles for 250ms
- *   3. Automatic Earbud & Hidden-Device Sweep at 2s after exam start and every 10s while visible
+ * Sub-1-Second Electronic Device Pre-Check & Multi-View Verification Engine:
+ * - Runs every 420ms via local efficientdet_lite0 + foreground motion + automatic earbud/device sweeps.
+ * - Routes all candidates to fast Gemini vision verification (/api/proctoring/verify-device) so non-electronic
+ *   objects (cups, mugs, pens, pencils, notebooks, wallets) NEVER trigger false positives.
+ * - Supports Channel D immediate next-tick follow-up frame when Frame 1 returns moderate confidence (0.72-0.87).
  */
 export function evaluateStage1ElectronicCandidateFrame(
   detector: ObjectDetector,
@@ -803,6 +826,35 @@ export function evaluateStage1ElectronicCandidateFrame(
     video.videoHeight <= 0
   ) {
     return emptyResult;
+  }
+
+  // CHANNEL D: Immediate Consecutive-Frame Follow-Up when previous AI frame returned moderate confidence (0.72..0.87)
+  if (
+    tracker.pendingFollowupBox &&
+    nowMs - tracker.lastModerateConfirmAtMs <= 2200
+  ) {
+    const followupBox = tracker.pendingFollowupBox;
+    tracker.pendingFollowupBox = null;
+    const compositeBase64 = buildMultiViewCompositeSnapshot(
+      video,
+      tracker,
+      primaryLandmarks,
+      followupBox
+    );
+    if (compositeBase64) {
+      return {
+        ...emptyResult,
+        detectedCandidate: true,
+        shouldVerifyWithAi: true,
+        verificationTriggerReason: "channel_d_followup",
+        candidateLabel: "consecutive_frame_confirmation",
+        candidateBox: followupBox,
+        verificationFrameBase64: compositeBase64,
+      };
+    }
+  } else if (tracker.pendingFollowupBox) {
+    tracker.pendingFollowupBox = null;
+    tracker.moderateConfirmStreak = 0;
   }
 
   const vw = video.videoWidth;
@@ -968,6 +1020,21 @@ export function evaluateStage1ElectronicCandidateFrame(
           inActiveForeground,
           kind: "foreground_screen",
         });
+      } else if (
+        (name === "book" || name === "mouse" || name === "keyboard") &&
+        score >= DEVICE_AUX_CANDIDATE_MIN_SCORE &&
+        inActiveForeground &&
+        normBox.w * normBox.h <= 0.35
+      ) {
+        validCandidates.push({
+          category: name as "book" | "mouse" | "keyboard",
+          score,
+          pass: currentPass,
+          box: normBox,
+          aspectRatio,
+          inActiveForeground,
+          kind: "foreground_aux_gadget",
+        });
       }
     }
   }
@@ -975,67 +1042,54 @@ export function evaluateStage1ElectronicCandidateFrame(
   validCandidates.sort((a, b) => {
     const rank = (k: ElectronicCandidateDetection["kind"]) =>
       k === "high_cell_phone"
-        ? 4
+        ? 5
         : k === "medium_cell_phone"
-          ? 3
-          : k === "foreground_watch_clock"
-            ? 2
-            : 1;
+          ? 4
+          : k === "foreground_remote"
+            ? 3
+            : k === "foreground_watch_clock"
+              ? 2
+              : 1;
     const diff = rank(b.kind) - rank(a.kind);
     return diff !== 0 ? diff : b.score - a.score;
   });
 
   const best = validCandidates[0] ?? null;
 
-  // CHANNEL A: Fast Local ObjectDetector Candidate
+  // CHANNEL A: Fast Local ObjectDetector Candidate -> Always verify via Gemini Vision for zero false positives
   if (best) {
     tracker.emptyStreak = 0;
     tracker.candidateStreak += 1;
 
-    // Path A: Unmistakable high-confidence mobile phone in active foreground (aspect ratio 0.28..3.2)
-    // for 2 rapid 350ms ticks (~0.7s) -> immediate local strike without waiting for AI round-trip
-    const isValidPhoneAspect =
-      best.aspectRatio >= 0.28 && best.aspectRatio <= 3.2;
     if (
       best.category === "cell phone" &&
-      best.score >= PHONE_INSTANT_LOCAL_STRIKE_SCORE &&
+      best.score >= OFFLINE_FALLBACK_CELL_PHONE_SCORE &&
       best.inActiveForeground &&
-      isValidPhoneAspect
-    ) {
-      tracker.instantLocalPhoneStreak += 1;
-    } else {
-      tracker.instantLocalPhoneStreak = 0;
-    }
-
-    if (
-      best.category === "cell phone" &&
-      best.score >= OFFLINE_FALLBACK_CELL_PHONE_SCORE
+      best.aspectRatio >= 0.28 &&
+      best.aspectRatio <= 3.2
     ) {
       tracker.offlineHighCellStreak += 1;
     } else {
       tracker.offlineHighCellStreak = 0;
     }
+    tracker.instantLocalPhoneStreak = 0;
 
     const confidencePercent = Math.round(best.score * 100);
-    const shouldInstantLocalPhoneStrike =
-      tracker.instantLocalPhoneStreak >= PHONE_INSTANT_LOCAL_CONSECUTIVE_TICKS;
     const shouldOfflineFallbackStrike =
       tracker.offlineHighCellStreak >= OFFLINE_FALLBACK_CONSECUTIVE_TICKS;
 
-    const compositeBase64 = shouldInstantLocalPhoneStrike
-      ? null
-      : buildMultiViewCompositeSnapshot(
-          video,
-          tracker,
-          primaryLandmarks,
-          best.box
-        );
+    const compositeBase64 = buildMultiViewCompositeSnapshot(
+      video,
+      tracker,
+      primaryLandmarks,
+      best.box
+    );
 
     return {
       detectedCandidate: true,
-      shouldInstantLocalPhoneStrike,
+      shouldInstantLocalPhoneStrike: false,
       instantLocalStrikeDescription: `Mobile phone detected in active view (${confidencePercent}% local confidence)`,
-      shouldVerifyWithAi: !shouldInstantLocalPhoneStrike && Boolean(compositeBase64),
+      shouldVerifyWithAi: Boolean(compositeBase64),
       verificationTriggerReason: "channel_a_detector",
       candidateLabel: best.category,
       candidateBox: best.box,
@@ -1057,7 +1111,7 @@ export function evaluateStage1ElectronicCandidateFrame(
     tracker.candidateStreak = 0;
   }
 
-  // CHANNEL C1: Initial Earbud & Hidden-Device Sweep 2 seconds after exam start
+  // CHANNEL C1: Initial Earbud & Hidden-Device Sweep 1.5 seconds after exam start
   if (
     !tracker.initialEarbudSweepDone &&
     studentVisible &&
@@ -1077,14 +1131,14 @@ export function evaluateStage1ElectronicCandidateFrame(
         ...emptyResult,
         shouldVerifyWithAi: true,
         verificationTriggerReason: "channel_c_sweep",
-        candidateLabel: "initial_2s_earbud_and_device_sweep",
+        candidateLabel: "initial_earbud_and_device_sweep",
         candidateBox: defaultBox,
         verificationFrameBase64: compositeBase64,
       };
     }
   }
 
-  // CHANNEL B: Foreground Hand/Object/Ear Motion settled (250ms after motion surge)
+  // CHANNEL B: Foreground Hand/Object/Ear Motion settled (160ms after motion surge or immediate strong surge)
   if (motionEval.shouldTriggerMotionChannel && motionEval.motionBox) {
     if (!isSuppressedNonElectronicBox(tracker, motionEval.motionBox, nowMs)) {
       const compositeBase64 = buildMultiViewCompositeSnapshot(
@@ -1106,7 +1160,7 @@ export function evaluateStage1ElectronicCandidateFrame(
     }
   }
 
-  // CHANNEL C2: Periodic 10-second Earbud & Hidden-Device Sweep while student is visible
+  // CHANNEL C2: Periodic 4.5-second Earbud & Hidden-Device Sweep while student is visible
   if (
     studentVisible &&
     nowMs - tracker.lastPeriodicSweepAtMs >= PERIODIC_HIDDEN_DEVICE_SWEEP_MS
@@ -1129,7 +1183,7 @@ export function evaluateStage1ElectronicCandidateFrame(
         ...emptyResult,
         shouldVerifyWithAi: true,
         verificationTriggerReason: "channel_c_sweep",
-        candidateLabel: "periodic_10s_earbud_and_device_sweep",
+        candidateLabel: "periodic_earbud_and_device_sweep",
         candidateBox: sweepBox,
         verificationFrameBase64: compositeBase64,
       };
@@ -1273,7 +1327,16 @@ async function createDetectorInstance(
     },
     runningMode: "VIDEO",
     scoreThreshold: PHONE_MODEL_SCORE_THRESHOLD,
-    categoryAllowlist: ["cell phone", "remote", "clock", "laptop", "tv"],
+    categoryAllowlist: [
+      "cell phone",
+      "remote",
+      "clock",
+      "laptop",
+      "tv",
+      "book",
+      "mouse",
+      "keyboard",
+    ],
     maxResults: 8,
   });
 }
