@@ -95,13 +95,14 @@ import {
   type SpeechMonitorController,
 } from "@/lib/proctoring/speech-monitor";
 import {
+  buildMultiViewCompositeSnapshotAsync,
   closeObjectDetector,
   createDeviceConsecutiveTracker,
   createPhoneGuardTracker,
-  DEVICE_HIGH_CONFIDENCE_THRESHOLD,
-  DEVICE_MODERATE_CONFIDENCE_THRESHOLD,
+  DEVICE_AI_MIN_CONFIDENCE,
   DEVICE_VERIFY_COOLDOWN_MS,
   disposePhoneGuardTracker,
+  EARBUD_AI_MIN_CONFIDENCE,
   evaluateStage1ElectronicCandidateFrame,
   getActiveObjectDetector,
   loadObjectDetector,
@@ -473,6 +474,7 @@ export function useProctoring(options: UseProctoringOptions) {
   const isVerifyInFlightRef = React.useRef(false);
   const lastDeviceVerifyAtRef = React.useRef<number>(0);
   const deviceVerifyAbortRef = React.useRef<AbortController | null>(null);
+  const latestLocationGray64x48Ref = React.useRef<Float32Array | null>(null);
   const isAudioCheckInFlightRef = React.useRef(false);
   const lastMobileAudioClipAtRef = React.useRef<number>(0);
   const mobileAudioAbortRef = React.useRef<AbortController | null>(null);
@@ -2322,38 +2324,23 @@ export function useProctoring(options: UseProctoringOptions) {
     ) => {
       switch (category) {
         case "mobile_phone_front":
-          return detectedItem || "Mobile phone (front screen) detected";
+          return "Mobile Phone (Front Screen) Detected";
         case "mobile_phone_back":
-          return (
-            detectedItem ||
-            "Mobile phone (backside/camera module) detected"
-          );
-        case "mobile_phone_side":
-          return (
-            detectedItem ||
-            "Mobile phone (side profile / partially visible) detected"
-          );
-        case "wireless_earbud":
-          return (
-            detectedItem ||
-            "Wireless earbud / in-ear Bluetooth earpiece detected"
-          );
-        case "headphones":
-          return detectedItem || "Headphones / headset detected";
+          return "Mobile Phone (Backside) Detected";
         case "earbuds_or_headphones":
-          return detectedItem || "Wireless earbuds / headphones detected";
+          return "Wireless Earbuds / Headphones Detected";
         case "smartwatch":
-          return detectedItem || "Smartwatch detected on wrist";
+          return "Smartwatch Detected";
         case "camera":
-          return detectedItem || "External camera device detected";
+          return "Camera Detected";
         case "tablet":
-          return detectedItem || "Tablet device detected";
+          return "Tablet Detected";
         case "secondary_laptop":
-          return detectedItem || "Secondary laptop / monitor detected";
+          return "Secondary Laptop / Monitor Detected";
         case "smart_glasses":
-          return detectedItem || "Electronic smart glasses detected";
+          return "Smart Glasses Detected";
         default:
-          return detectedItem || "Electronic device detected";
+          return detectedItem || "Electronic Device Detected";
       }
     };
 
@@ -2375,14 +2362,11 @@ export function useProctoring(options: UseProctoringOptions) {
     };
 
     const verifyCandidateWithAi = async (
+      video: HTMLVideoElement,
       stage1: ReturnType<typeof evaluateStage1ElectronicCandidateFrame>,
       tracker: PhoneGuardTracker
     ) => {
-      if (
-        cancelled ||
-        isVerifyInFlightRef.current ||
-        !stage1.verificationFrameBase64
-      ) {
+      if (cancelled || isVerifyInFlightRef.current || hasAnyOverlayOpen()) {
         return;
       }
 
@@ -2402,10 +2386,27 @@ export function useProctoring(options: UseProctoringOptions) {
         } catch {
           // Ignore abort error
         }
-      }, 4500);
+      }, 4000);
 
       try {
-        console.debug("[DeviceGuard] Sending 512x384 composite to verify-device:", {
+        // Part 2: Build 512x384 4-panel composite asynchronously via canvas.toBlob (JPEG 0.70, zero 60fps UI blocking)
+        const compositeBase64 = await buildMultiViewCompositeSnapshotAsync(
+          video,
+          tracker,
+          gazeTelemetryRef.current.primaryLandmarks,
+          stage1.candidateBox
+        );
+
+        if (
+          !compositeBase64 ||
+          cancelled ||
+          maxStrikeTriggeredRef.current ||
+          hasAnyOverlayOpen()
+        ) {
+          return;
+        }
+
+        console.debug("[DeviceGuard] Sending async 512x384 composite to verify-device:", {
           channel: stage1.verificationTriggerReason,
           candidate: stage1.candidateLabel,
           localScore: Number(stage1.score.toFixed(2)),
@@ -2415,8 +2416,7 @@ export function useProctoring(options: UseProctoringOptions) {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            imageBase64: stage1.verificationFrameBase64,
-            cropBase64: stage1.verificationCropBase64 ?? undefined,
+            imageBase64: compositeBase64,
             candidateLabel: stage1.candidateLabel,
             triggerChannel: stage1.verificationTriggerReason ?? undefined,
             boundingBox: stage1.candidateBox ?? undefined,
@@ -2432,16 +2432,14 @@ export function useProctoring(options: UseProctoringOptions) {
             errPayload = `HTTP ${res.status}`;
           }
           console.warn(
-            "[DeviceGuard] /api/proctoring/verify-device error:",
+            "[DeviceGuard] Verify error:",
             res.status,
             errPayload.slice(0, 300)
           );
-          throw new Error(`HTTP ${res.status}: ${errPayload.slice(0, 150)}`);
+          return;
         }
 
         const result = (await res.json()) as {
-          detected?: boolean;
-          deviceType?: string;
           isProhibitedElectronic?: boolean;
           deviceCategory?: string;
           detectedItem?: string;
@@ -2450,48 +2448,48 @@ export function useProctoring(options: UseProctoringOptions) {
           model?: string;
         };
 
-        if (cancelled || maxStrikeTriggeredRef.current) return;
+        if (cancelled || maxStrikeTriggeredRef.current || hasAnyOverlayOpen()) {
+          return;
+        }
 
-        const isProhibited =
-          typeof result.detected === "boolean"
-            ? result.detected
-            : Boolean(result.isProhibitedElectronic);
+        const isProhibited = Boolean(result.isProhibitedElectronic);
         const rawConf =
           typeof result.confidence === "number"
             ? result.confidence
             : typeof result.confidence === "string"
               ? Number.parseFloat(result.confidence)
               : 0;
-        // Normalize confidence on client as well (handles 0..100 or 0..1)
+        // Normalize confidence on client as well (handles > 1 percentages and 0..1 floats)
         const confidence = Number.isFinite(rawConf)
           ? Math.max(0, Math.min(1, rawConf > 1 ? rawConf / 100 : rawConf))
           : 0;
         const detectedItem = (
           result.detectedItem || "non-electronic object"
         ).trim();
-        const deviceCategory = (
-          result.deviceType ||
-          result.deviceCategory ||
-          "none"
-        ).trim();
+        const deviceCategory = (result.deviceCategory || "none").trim();
 
-        // Strict Two-Tier Electronic Device Confirmation Policy:
-        // - Below 0.72 or non-electronic -> Ignore immediately & suppress box
-        // - 0.72..0.87 (moderate confidence) -> Require 2 consecutive positive frames (~800-1000ms total)
-        // - >= 0.88 (high visual certainty) -> Trigger violation immediately on 1st frame (<= 1s)
+        // Part 3.4 Strict Precision Gates:
+        // - earbuds_or_headphones requires confidence >= 0.76 (zero eyeglass/earring/hair false triggers)
+        // - mobile_phone_front / mobile_phone_back / smartwatch / camera / tablet / secondary_laptop / smart_glasses requires confidence >= 0.72
+        const requiredConfidence =
+          deviceCategory === "earbuds_or_headphones"
+            ? EARBUD_AI_MIN_CONFIDENCE
+            : DEVICE_AI_MIN_CONFIDENCE;
+
         if (
           !isProhibited ||
           deviceCategory === "none" ||
-          confidence < DEVICE_MODERATE_CONFIDENCE_THRESHOLD
+          confidence < requiredConfidence
         ) {
-          console.debug("[DeviceGuard] Non-electronic or low-confidence ignored:", detectedItem, {
+          // Enforce crisp 1.8s minimum cooldown after negative check & 10s stationary box suppression
+          lastDeviceVerifyAtRef.current = Date.now();
+          console.debug("[DeviceGuard] Non-electronic cleared:", {
+            detectedItem,
+            reason: result.reason,
             deviceCategory,
             confidence,
             model: result.model,
-            reason: result.reason,
           });
-          tracker.moderateConfirmStreak = 0;
-          tracker.pendingFollowupBox = null;
           if (stage1.verificationTriggerReason !== "channel_c_sweep") {
             suppressNonElectronicBox(
               tracker,
@@ -2504,92 +2502,41 @@ export function useProctoring(options: UseProctoringOptions) {
           return;
         }
 
-        const verifiedAtMs = Date.now();
-
-        if (confidence < DEVICE_HIGH_CONFIDENCE_THRESHOLD) {
-          // Moderate confidence (0.72..0.87): require 2 consecutive positive frames (~800-1000ms total)
-          if (verifiedAtMs - tracker.lastModerateConfirmAtMs <= 2500) {
-            tracker.moderateConfirmStreak += 1;
-          } else {
-            tracker.moderateConfirmStreak = 1;
-          }
-          tracker.lastModerateConfirmAtMs = verifiedAtMs;
-
-          if (tracker.moderateConfirmStreak < 2) {
-            // Frame 1 of 2: arm immediate next-tick follow-up verification on the very next 420ms scan tick
-            tracker.pendingFollowupBox = stage1.candidateBox ?? {
-              x: 0.16,
-              y: 0.30,
-              w: 0.68,
-              h: 0.62,
-            };
-            console.debug(
-              "[DeviceGuard] Moderate confidence (0.72-0.87) Frame 1/2 recorded; scheduling immediate Frame 2 confirmation:",
-              {
-                deviceCategory,
-                detectedItem,
-                confidence,
-                reason: result.reason,
-              }
-            );
-            return;
-          }
-        }
-
-        // Confirmed prohibited electronic device (either confidence >= 0.88 on Frame 1, or 2 consecutive frames at 0.72..0.87)
+        // Confirmed prohibited electronic device -> synchronous instant violation card (< 16ms)
         console.debug("[DeviceGuard] Confirmed prohibited electronic device:", {
           deviceCategory,
           detectedItem,
           confidence,
-          streak:
-            confidence >= DEVICE_HIGH_CONFIDENCE_THRESHOLD
-              ? 1
-              : tracker.moderateConfirmStreak,
           model: result.model,
         });
         resetDeviceCandidateStreak(tracker);
         setPreWarningCategory("mobile_phone", null);
 
-        const friendlyDetail = formatDeviceFriendlyName(
+        const friendlyTitle = formatDeviceFriendlyName(
           deviceCategory,
           detectedItem
         );
         const confPct = Math.round(confidence * 100);
+        const detailSummary =
+          detectedItem &&
+          detectedItem.toLowerCase() !== "non-electronic object"
+            ? `${friendlyTitle}: ${detectedItem} (${confPct}% confidence)`
+            : `${friendlyTitle} (${confPct}% confidence)`;
         const violationType =
           deviceCategory === "mobile_phone_front" ||
-          deviceCategory === "mobile_phone_back" ||
-          deviceCategory === "mobile_phone_side"
+          deviceCategory === "mobile_phone_back"
             ? "mobile_phone_detected"
             : "electronic_device_detected";
 
         await recordScreenShieldViolationRef.current({
           type: violationType,
-          bannerMessage: friendlyDetail,
-          description: `${friendlyDetail} (${confPct}% confidence)`,
+          bannerMessage: friendlyTitle,
+          description: detailSummary,
           cooldownMs: PHONE_STRIKE_COOLDOWN_MS,
         });
       } catch (err) {
-        if (!abortCtrl.signal.aborted) {
-          console.warn(
-            "[DeviceGuard] Verification request failed:",
-            err instanceof Error ? err.message : String(err)
-          );
-        }
-        // Offline fallback if API unreachable & local detector saw strong cell phone
-        if (
-          !cancelled &&
-          !maxStrikeTriggeredRef.current &&
-          stage1.shouldOfflineFallbackStrike
-        ) {
-          resetDeviceCandidateStreak(tracker);
-          setPreWarningCategory("mobile_phone", null);
-          await recordScreenShieldViolationRef.current({
-            type: "mobile_phone_detected",
-            bannerMessage: "Mobile phone detected in camera view",
-            description: stage1.offlineStrikeDescription,
-            cooldownMs: PHONE_STRIKE_COOLDOWN_MS,
-          });
-        }
+        // Zero false strikes on API timeout/error — never guess offline on "remote"
+        console.warn("[DeviceGuard] Verify error:", err);
       } finally {
         window.clearTimeout(timeoutId);
         if (deviceVerifyAbortRef.current === abortCtrl) {
@@ -2919,6 +2866,7 @@ export function useProctoring(options: UseProctoringOptions) {
             LOCATION_GRID_HEIGHT
           );
           if (!sampleFrame) return;
+          latestLocationGray64x48Ref.current = sampleFrame.gray;
 
           if (!locationPendingBaselineFrameRef.current) {
             allCalibrationFrames.push(sampleFrame);
@@ -3005,6 +2953,7 @@ export function useProctoring(options: UseProctoringOptions) {
           LOCATION_GRID_HEIGHT
         );
         if (!currentFrame) return;
+        latestLocationGray64x48Ref.current = currentFrame.gray;
 
         const gridEval = evaluateBlockGridBackground(
           locationBaselineRef.current,
@@ -3143,11 +3092,11 @@ export function useProctoring(options: UseProctoringOptions) {
           tracker,
           monoMs,
           nowMs,
-          gazeTelemetryRef.current.primaryLandmarks,
-          gazeTelemetryRef.current.faceCount >= 1
+          gazeTelemetryRef.current.faceCount >= 1,
+          latestLocationGray64x48Ref.current
         );
 
-        // Path A: Instant Local Strike for Unmistakable Front/Held Mobile Phone (~0.7s)
+        // Path A: Instant Local Strike for Unmistakable Held Mobile Phone (>= 0.70, 2 ticks, ~0.7s - 0.85s)
         if (stage1.shouldInstantLocalPhoneStrike) {
           console.debug(
             "[DeviceGuard] Path A instant local phone strike (< 1s):",
@@ -3161,16 +3110,16 @@ export function useProctoring(options: UseProctoringOptions) {
           setPreWarningCategory("mobile_phone", null);
           void recordScreenShieldViolationRef.current({
             type: "mobile_phone_detected",
-            bannerMessage: "Mobile phone detected in active view",
+            bannerMessage: "Mobile Phone Detected",
             description: stage1.instantLocalStrikeDescription,
             cooldownMs: PHONE_STRIKE_COOLDOWN_MS,
           });
           return;
         }
 
-        // Path B: Immediate Sub-Second AI Vision Verification
-        if (stage1.shouldVerifyWithAi && stage1.verificationFrameBase64) {
-          void verifyCandidateWithAi(stage1, tracker);
+        // Path B: Sub-1-Second AI Vision Verification (async 512x384 4-panel composite via canvas.toBlob)
+        if (stage1.shouldVerifyWithAi) {
+          void verifyCandidateWithAi(video, stage1, tracker);
         }
       } catch (err) {
         console.warn("[DeviceGuard] scan error:", err);
@@ -3259,18 +3208,13 @@ export function useProctoring(options: UseProctoringOptions) {
           yawViolationStreakRef.current > 0 ||
           headPoseConsecutiveTicksRef.current > 0 ||
           multiPersonConsecutiveTicksRef.current > 0;
-        const hasPendingDeviceFollowup = Boolean(
-          phoneTrackerRef.current?.pendingFollowupBox
-        );
         const locationDue =
           !inContinueCooldown &&
           nowMs - lastLocationSampleAt >= LOCATION_BG_CHECK_INTERVAL_MS;
         const phoneDue =
           pastGrace &&
           !inContinueCooldown &&
-          (hasPendingDeviceFollowup
-            ? nowMs - lastPhoneScanAt >= DEVICE_VERIFY_COOLDOWN_MS
-            : nowMs - lastPhoneScanAt >= adaptivePhoneScanIntervalMs);
+          nowMs - lastPhoneScanAt >= adaptivePhoneScanIntervalMs;
 
         let stepCostMs = 0;
 
@@ -3278,9 +3222,7 @@ export function useProctoring(options: UseProctoringOptions) {
           ranFaceLastTick &&
           !hasActiveFaceStreak &&
           phoneDue &&
-          (hasPendingDeviceFollowup ||
-            !locationDue ||
-            lastPhoneScanAt <= lastLocationSampleAt)
+          (!locationDue || lastPhoneScanAt <= lastLocationSampleAt)
         ) {
           const t0 =
             typeof performance !== "undefined" ? performance.now() : Date.now();
