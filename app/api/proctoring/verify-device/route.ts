@@ -110,9 +110,8 @@ INSPECT ALL 4 PANELS USING THESE STRICT VISUAL RULES:
    - Output concise, strict JSON only matching the schema.`;
 
 const MODEL_CANDIDATES = [
-  "gemini-3.5-flash-lite",
-  "gemini-4-hydrogen",
   "gemini-3.1-flash-lite",
+  "gemini-4-hydrogen",
 ] as const;
 
 function stripDataUrlPrefix(input: string): { mimeType: string; data: string } {
@@ -310,9 +309,7 @@ export async function POST(request: NextRequest) {
 
     for (const model of MODEL_CANDIDATES) {
       try {
-        const isFlashLite =
-          model === "gemini-3.5-flash-lite" ||
-          model === "gemini-3.1-flash-lite";
+        const isFlashLite = model === "gemini-3.1-flash-lite";
 
         const response = await ai.models.generateContent({
           model,

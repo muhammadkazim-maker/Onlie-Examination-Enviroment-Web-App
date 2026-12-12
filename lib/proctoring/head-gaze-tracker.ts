@@ -25,9 +25,9 @@ export const FACE_MOBILE_INTERVAL_MS = 120; // 120ms mobile cadence (~8.3 FPS)
 export const FACE_MOBILE_SLOW_INTERVAL_MS = 160; // Step up only if inference > 35ms on slow CPU device
 export const FACE_INFERENCE_SLOW_THRESHOLD_MS = 35;
 export const FACE_VIOLATION_CONSECUTIVE_TICKS = 3; // 3 consecutive ticks for Slight Yaw, Up/Down Pitch & Multiple People
-export const HEAD_POSE_YAW_CLEAR_TICKS = 2; // Clear Turn (|yawDelta| >= 17.0°): 2 consecutive ticks AND >= 150ms
+export const HEAD_POSE_YAW_CLEAR_TICKS = 2; // Clear Turn (|yawDelta| >= 16.0°): 2 consecutive ticks AND >= 150ms
 export const HEAD_POSE_YAW_CLEAR_HOLD_MS = 150;
-export const HEAD_POSE_YAW_SLIGHT_TICKS = 3; // Slight Turn (12.0°–16.9° dual-verified): 3 consecutive ticks AND >= 220ms
+export const HEAD_POSE_YAW_SLIGHT_TICKS = 3; // Slight Turn (12.0°–15.9° dual-verified): 3 consecutive ticks AND >= 220ms
 export const HEAD_POSE_YAW_SLIGHT_HOLD_MS = 220;
 export const HEAD_POSE_YAW_HOLD_MS = HEAD_POSE_YAW_SLIGHT_HOLD_MS;
 export const HEAD_POSE_PITCH_HOLD_MS = 320; // Up/Down violation: 3 consecutive ticks AND >= 320ms elapsed (UNTOUCHED)
@@ -43,7 +43,7 @@ export const HEAD_POSE_PITCH_EMA_ALPHA = 0.68; // Pitch EMA smoothing (alpha = 0
 export const HEAD_POSE_EMA_ALPHA = HEAD_POSE_YAW_EMA_ALPHA;
 
 // Super-Sensitive Slight Left/Right Thresholds + Untouched Up/Down Pitch Thresholds
-export const HEAD_YAW_CLEAR_FAST_DEG = 17.0; // Clear Turn fast lane (2 ticks + >= 150ms)
+export const HEAD_YAW_CLEAR_FAST_DEG = 16.0; // Clear Turn fast lane (|yawDelta| >= 16.0°, 2 ticks + >= 150ms)
 export const HEAD_YAW_DIRECT_TURN_DEG = 16.0; // Rule B: Clear Direct Turn (|yawDelta| >= 16.0°)
 export const HEAD_YAW_CHEEK_COMBO_DEG = 12.0; // Rule A: Slight Turn Dual-Verified (|yawDelta| >= 12.0°)
 export const HEAD_CHEEK_DELTA_THRESHOLD = 0.125; // Rule A: AND |cheekDelta| >= 0.125 in the exact same turn direction
@@ -256,6 +256,48 @@ export async function loadHeadGazeTracker(
     }
   })();
 
+  return landmarkerPromise;
+}
+
+export function getActiveHeadGazeTracker(): FaceLandmarker | null {
+  return landmarkerInstance;
+}
+
+export async function reloadHeadGazeTrackerCpuFallback(): Promise<FaceLandmarker> {
+  closeHeadGazeTracker();
+  landmarkerPromise = (async () => {
+    if (typeof window === "undefined") {
+      throw new Error("FaceLandmarker runs only in a client browser.");
+    }
+    try {
+      const { FilesetResolver, FaceLandmarker } = await import(
+        "@mediapipe/tasks-vision"
+      );
+      let vision;
+      try {
+        vision = await FilesetResolver.forVisionTasks(PRIMARY_CDN_WASM_DIR);
+      } catch {
+        vision = await FilesetResolver.forVisionTasks(FALLBACK_CDN_WASM_DIR);
+      }
+      landmarkerInstance = await FaceLandmarker.createFromOptions(vision, {
+        baseOptions: {
+          modelAssetPath: CDN_MODEL_ASSET,
+          delegate: "CPU",
+        },
+        runningMode: "VIDEO",
+        numFaces: 3,
+        outputFaceBlendshapes: false,
+        outputFacialTransformationMatrixes: true,
+        minFaceDetectionConfidence: 0.6,
+        minFacePresenceConfidence: 0.6,
+        minTrackingConfidence: 0.6,
+      });
+      return landmarkerInstance;
+    } catch (err) {
+      landmarkerPromise = null;
+      throw err;
+    }
+  })();
   return landmarkerPromise;
 }
 

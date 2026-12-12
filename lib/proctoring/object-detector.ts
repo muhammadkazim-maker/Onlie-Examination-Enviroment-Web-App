@@ -111,7 +111,9 @@ interface SuppressedBoxEntry {
 export interface PhoneGuardTracker {
   startedAtMs: number;
   tickCount: number;
-  // Single reused offscreen canvas ({ willReadFrequently: true }) for both detector & 512x384 composite
+  // Fixed-dimension 384x288 canvas for ObjectDetector (never resizes -> zero WebGL texture reallocation)
+  detectorCanvas: HTMLCanvasElement | null;
+  // Dedicated 512x384 offscreen canvas for async 4-panel composite JPEG toBlob
   workCanvas: HTMLCanvasElement | null;
   isCompositeEncoding: boolean;
   candidateStreak: number;
@@ -348,8 +350,14 @@ export function resetDeviceCandidateStreak(
 }
 
 export function createPhoneGuardTracker(): PhoneGuardTracker {
+  let detectorCanvas: HTMLCanvasElement | null = null;
   let workCanvas: HTMLCanvasElement | null = null;
   if (typeof document !== "undefined") {
+    detectorCanvas = document.createElement("canvas");
+    detectorCanvas.width = PHONE_CANVAS_MAX_DIM;
+    detectorCanvas.height = 288;
+    detectorCanvas.getContext("2d", { willReadFrequently: true });
+
     workCanvas = document.createElement("canvas");
     workCanvas.width = COMPOSITE_CANVAS_WIDTH;
     workCanvas.height = COMPOSITE_CANVAS_HEIGHT;
@@ -359,6 +367,7 @@ export function createPhoneGuardTracker(): PhoneGuardTracker {
   return {
     startedAtMs: now,
     tickCount: 0,
+    detectorCanvas,
     workCanvas,
     isCompositeEncoding: false,
     candidateStreak: 0,
@@ -380,10 +389,15 @@ export function disposePhoneGuardTracker(
   tracker: PhoneGuardTracker | null
 ): void {
   if (!tracker) return;
+  if (tracker.detectorCanvas) {
+    tracker.detectorCanvas.width = 0;
+    tracker.detectorCanvas.height = 0;
+  }
   if (tracker.workCanvas) {
     tracker.workCanvas.width = 0;
     tracker.workCanvas.height = 0;
   }
+  tracker.detectorCanvas = null;
   tracker.workCanvas = null;
   tracker.isCompositeEncoding = false;
   tracker.stationaryTracks = [];
@@ -812,21 +826,18 @@ export function evaluateStage1ElectronicCandidateFrame(
     nowMs
   );
 
-  // If the single reused offscreen canvas is currently mid-toBlob (~2-4ms), skip redraw this tick
-  if (tracker.isCompositeEncoding) {
-    return emptyResult;
-  }
-
   const vw = video.videoWidth;
   const vh = video.videoHeight;
   const isEvenTick = tracker.tickCount % 2 === 0;
   tracker.tickCount += 1;
 
-  if (!tracker.workCanvas && typeof document !== "undefined") {
-    tracker.workCanvas = document.createElement("canvas");
+  if (!tracker.detectorCanvas && typeof document !== "undefined") {
+    tracker.detectorCanvas = document.createElement("canvas");
+    tracker.detectorCanvas.width = PHONE_CANVAS_MAX_DIM;
+    tracker.detectorCanvas.height = 288;
   }
 
-  const canvas = tracker.workCanvas;
+  const canvas = tracker.detectorCanvas;
   let rawDetections: Detection[] = [];
 
   const cropX0 = isEvenTick ? 0 : 0.08;
@@ -836,9 +847,9 @@ export function evaluateStage1ElectronicCandidateFrame(
 
   const srcW = Math.max(1, Math.round(vw * cropW));
   const srcH = Math.max(1, Math.round(vh * cropH));
-  const scale = Math.min(1, PHONE_CANVAS_MAX_DIM / Math.max(srcW, srcH));
-  const canvasW = Math.max(64, Math.round(srcW * scale));
-  const canvasH = Math.max(64, Math.round(srcH * scale));
+  // Keep detector canvas dimensions constant (384x288) across ticks to prevent WebGL texture reallocations
+  const canvasW = PHONE_CANVAS_MAX_DIM;
+  const canvasH = 288;
 
   if (canvas) {
     if (canvas.width !== canvasW) canvas.width = canvasW;
@@ -1353,6 +1364,27 @@ export async function loadObjectDetector(
 
 export function getActiveObjectDetector(): ObjectDetector | null {
   return detectorInstance;
+}
+
+export async function reloadObjectDetectorCpuFallback(): Promise<ObjectDetector> {
+  closeObjectDetector();
+  detectorPromise = (async () => {
+    if (typeof window === "undefined") {
+      throw new Error("ObjectDetector runs only in a client browser.");
+    }
+    try {
+      const instance = await createDetectorInstance(
+        EFFICIENTDET_LITE0_MODEL_URL,
+        "CPU"
+      );
+      detectorInstance = instance;
+      return instance;
+    } catch (err) {
+      detectorPromise = null;
+      throw err;
+    }
+  })();
+  return detectorPromise;
 }
 
 export function closeObjectDetector(): void {

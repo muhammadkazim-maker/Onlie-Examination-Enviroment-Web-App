@@ -1983,9 +1983,12 @@ export function SecureExamRoom({
 
   // Attach approved camera stream to preview video
   React.useEffect(() => {
-    if (videoRef.current && stream) {
-      videoRef.current.srcObject = stream;
-      videoRef.current.play().catch(() => {});
+    const videoEl = videoRef.current;
+    if (videoEl && stream) {
+      if (videoEl.srcObject !== stream) {
+        videoEl.srcObject = stream;
+      }
+      videoEl.play().catch(() => {});
     }
   }, [stream]);
 
@@ -2012,28 +2015,44 @@ export function SecureExamRoom({
     }
   }, [audioContext, flushLocalSnapshotNow, stream]);
 
-  // Ensure hardware turns off & pending answers flush on real page unload / StrictMode-safe unmount
+  const cleanupHardwareRef = React.useRef(cleanupHardware);
+  React.useEffect(() => {
+    cleanupHardwareRef.current = cleanupHardware;
+  }, [cleanupHardware]);
+
+  const flushLocalSnapshotNowRef = React.useRef(flushLocalSnapshotNow);
+  React.useEffect(() => {
+    flushLocalSnapshotNowRef.current = flushLocalSnapshotNow;
+  }, [flushLocalSnapshotNow]);
+
+  // Ensure hardware turns off & pending answers flush ONLY on real page unload / genuine unmount
+  // (never during React 19 StrictMode simulated remounts or callback dependency updates)
+  const isRoomMountedRef = React.useRef(true);
   const hardwareUnmountTimerRef = React.useRef<number | null>(null);
   React.useEffect(() => {
+    isRoomMountedRef.current = true;
     if (hardwareUnmountTimerRef.current !== null) {
       window.clearTimeout(hardwareUnmountTimerRef.current);
       hardwareUnmountTimerRef.current = null;
     }
 
-    const onBeforeUnload = () => flushLocalSnapshotNow();
-    const onPageHide = () => cleanupHardware();
+    const onBeforeUnload = () => flushLocalSnapshotNowRef.current();
+    const onPageHide = () => cleanupHardwareRef.current();
     window.addEventListener("beforeunload", onBeforeUnload);
     window.addEventListener("pagehide", onPageHide);
 
     return () => {
+      isRoomMountedRef.current = false;
       window.removeEventListener("beforeunload", onBeforeUnload);
       window.removeEventListener("pagehide", onPageHide);
       hardwareUnmountTimerRef.current = window.setTimeout(() => {
         hardwareUnmountTimerRef.current = null;
-        cleanupHardware();
-      }, 80);
+        if (!isRoomMountedRef.current) {
+          cleanupHardwareRef.current();
+        }
+      }, 500);
     };
-  }, [cleanupHardware, flushLocalSnapshotNow]);
+  }, []);
 
   const flushPendingOfflineOperations = React.useCallback(async () => {
     if (retryingQueue) return;
