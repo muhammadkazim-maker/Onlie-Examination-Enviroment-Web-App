@@ -266,6 +266,7 @@ export interface ExamAttempt {
   markedForReview?: string[];
   questionOrder?: string[];
   optionOrders?: Record<string, number[]>;
+  optionOrderByQuestionId?: Record<string, string[]>;
   proctoringStatus?: ProctoringLiveState;
   liveFrameDataUrl?: string | null;
   liveFrameUpdatedAt?: number | null;

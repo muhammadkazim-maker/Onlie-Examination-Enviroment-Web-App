@@ -9,11 +9,15 @@ import {
   writeOfflineQueue,
   type QueuedMutation,
 } from "@/lib/resilient-network";
-import { generateId, shuffleArray, toEpochMs } from "@/lib/utils";
+import { generateId, toEpochMs } from "@/lib/utils";
 import {
   evaluateAttempt,
   normalizeQuestionToPortal,
 } from "@/lib/exam-grading";
+import {
+  buildAntiPatternSessionLayout,
+  enforceTwoPhaseOnSavedOrder,
+} from "@/lib/mcq-randomizer";
 import {
   isAttemptTerminated,
   type AttemptStatus,
@@ -118,6 +122,7 @@ interface AttemptAnswersMeta {
   markedForReview?: string[];
   questionOrder?: string[];
   optionOrders?: Record<string, number[]>;
+  optionOrderByQuestionId?: Record<string, string[]>;
   proctoringStatus?: ProctoringLiveState;
   liveFrameDataUrl?: string | null;
   liveFrameUpdatedAt?: number | null;
@@ -781,6 +786,7 @@ function mapAttemptRowToExamAttempt(row: AttemptRow): ExamAttempt {
     markedForReview: meta.markedForReview ?? [],
     questionOrder: meta.questionOrder,
     optionOrders: meta.optionOrders,
+    optionOrderByQuestionId: meta.optionOrderByQuestionId,
     proctoringStatus: defaultProctoringStatus,
     liveFrameDataUrl: meta.liveFrameDataUrl ?? null,
     liveFrameUpdatedAt: meta.liveFrameUpdatedAt ?? null,
@@ -1249,27 +1255,44 @@ export async function startOrResumeAttempt(params: {
         (a, b) => toEpochMs(b.startedAt) - toEpochMs(a.startedAt)
       )[0];
       if (existingInProgress) {
+        // Confirmed upgrade policy: re-partition any legacy interleaved active attempt
+        // strictly into Phase 1 (MCQs) -> Phase 2 (Written) while keeping all answers
+        // and existing option orders intact.
+        const rawOrder = existingInProgress.questionOrder;
+        const enforcedOrder = enforceTwoPhaseOnSavedOrder(exam.questions, rawOrder);
+        let mappedIndex = existingInProgress.currentQuestionIndex ?? 0;
+        if (
+          Array.isArray(rawOrder) &&
+          rawOrder.length > 0 &&
+          rawOrder.some((id, idx) => id !== enforcedOrder[idx])
+        ) {
+          const prevQid = rawOrder[mappedIndex];
+          if (prevQid) {
+            const newIdx = enforcedOrder.indexOf(prevQid);
+            if (newIdx >= 0) mappedIndex = newIdx;
+          }
+        }
+        const normalizedExisting: ExamAttempt = {
+          ...existingInProgress,
+          questionOrder: enforcedOrder,
+          currentQuestionIndex: mappedIndex,
+        };
         if (baselineLocation && !existingInProgress.baselineLocation) {
           void saveAttemptBaselineLocation(
             existingInProgress.id,
             baselineLocation
           ).catch(() => {});
-          return { ...existingInProgress, baselineLocation };
+          return { ...normalizedExisting, baselineLocation };
         }
-        return existingInProgress;
+        return normalizedExisting;
       }
     }
 
-    const questionIds = exam.questions.map((q) => q.id);
-    const questionOrder =
-      exam.shuffleQuestions !== false ? shuffleArray(questionIds) : questionIds;
-
-    const optionOrders: Record<string, number[]> = {};
-    for (const q of exam.questions) {
-      const indices = q.options.map((_, idx) => idx);
-      optionOrders[q.id] =
-        exam.shuffleOptions !== false ? shuffleArray(indices) : indices;
-    }
+    const layout = buildAntiPatternSessionLayout(exam.questions, {
+      shuffleQuestions: Boolean(exam.shuffleQuestions),
+      shuffleOptions: Boolean(exam.shuffleOptions),
+    });
+    const { questionOrder, optionOrders, optionOrderByQuestionId } = layout;
 
     const attemptId = generateId("att");
     const nowIso = new Date().toISOString();
@@ -1290,6 +1313,7 @@ export async function startOrResumeAttempt(params: {
       markedForReview: [],
       questionOrder,
       optionOrders,
+      optionOrderByQuestionId,
       proctoringStatus: "safe",
       liveFrameDataUrl: null,
       liveFrameUpdatedAt: null,

@@ -27,6 +27,10 @@ import {
   validateWrittenGradeInput,
 } from "@/lib/exam-grading";
 import {
+  enforceTwoPhaseOnSavedOrder,
+  resolveDisplayedOptionIndices,
+} from "@/lib/mcq-randomizer";
+import {
   finalizeAttemptResultLocal,
   loadPortalAttemptViolations,
   loadPortalExamById,
@@ -259,7 +263,14 @@ export default function StudentAttemptDetailsPage() {
     );
   };
 
-  const visibleQuestions = exam.questions.filter((q) => {
+  const orderedAttemptQuestions = enforceTwoPhaseOnSavedOrder(
+    exam.questions,
+    attempt.questionOrder
+  )
+    .map((id) => exam.questions.find((q) => q.id === id))
+    .filter((q): q is PortalQuestion => Boolean(q));
+
+  const visibleQuestions = orderedAttemptQuestions.filter((q) => {
     if (questionFilter === "all") return true;
     if (q.type !== "written") return false;
     const isGraded = attempt.writtenGrades[q.id]?.status === "graded";
@@ -521,8 +532,19 @@ export default function StudentAttemptDetailsPage() {
         </div>
 
         <div className="space-y-4">
-          {visibleQuestions.map((q) => {
-            const qIndex = exam.questions.findIndex((item) => item.id === q.id);
+          {visibleQuestions.map((q, visIdx) => {
+            const qIndex = orderedAttemptQuestions.findIndex((item) => item.id === q.id);
+            const prevQ = visIdx > 0 ? visibleQuestions[visIdx - 1] : null;
+            const showMcqHeader =
+              questionFilter === "all" && q.type !== "written" && visIdx === 0;
+            const showWrittenHeader =
+              questionFilter === "all" &&
+              q.type === "written" &&
+              (!prevQ || prevQ.type !== "written");
+            const hasBothInExam =
+              orderedAttemptQuestions.some((item) => item.type !== "written") &&
+              orderedAttemptQuestions.some((item) => item.type === "written");
+
             if (q.type === "mcq") {
               const selectedOptId = resolveSelectedOptionId(
                 q,
@@ -531,69 +553,87 @@ export default function StudentAttemptDetailsPage() {
               );
               const isUnanswered = !selectedOptId;
               const isCorrect = isMcqSelectionCorrect(q, selectedOptId);
+              // Confirmed Phase 1 choice: render exact student-seen shuffled option order and A-F letters
+              const displayedIndices = resolveDisplayedOptionIndices(
+                q,
+                attempt.optionOrderByQuestionId,
+                attempt.optionOrders
+              );
               return (
-                <div
-                  key={q.id}
-                  className="rounded-xl border border-slate-200/80 p-4 space-y-3 dark:border-slate-800"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-bold text-slate-500 tabular-nums">
-                        Q{qIndex + 1}
+                <React.Fragment key={q.id}>
+                  {showMcqHeader && (
+                    <div className="flex items-center justify-between gap-2 border-b border-indigo-100 pb-2 dark:border-indigo-900/50">
+                      <span className="inline-flex items-center rounded-lg border border-indigo-200/80 bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 dark:border-indigo-800/60 dark:bg-indigo-950/50 dark:text-indigo-200">
+                        {hasBothInExam
+                          ? "Phase 1 of 2 • Multiple Choice Questions (MCQs)"
+                          : "Phase 1 • Multiple Choice Questions (MCQs)"}
                       </span>
-                      <Badge variant="default">MCQ</Badge>
-                      {isUnanswered ? (
-                        <Badge variant="secondary">Unanswered</Badge>
-                      ) : isCorrect ? (
-                        <Badge variant="success">
-                          <CheckCircle2 className="h-3 w-3 mr-1" /> Correct
-                        </Badge>
-                      ) : (
-                        <Badge variant="destructive">
-                          <XCircle className="h-3 w-3 mr-1" /> Incorrect
-                        </Badge>
-                      )}
                     </div>
-                    <span className="text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-200">
-                      {isCorrect ? q.marks : 0} / {q.marks} marks
-                    </span>
+                  )}
+                  <div className="rounded-xl border border-slate-200/80 p-4 space-y-3 dark:border-slate-800">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-bold text-slate-500 tabular-nums">
+                          Q{qIndex + 1}
+                        </span>
+                        <Badge variant="default">MCQ</Badge>
+                        {isUnanswered ? (
+                          <Badge variant="secondary">Unanswered</Badge>
+                        ) : isCorrect ? (
+                          <Badge variant="success">
+                            <CheckCircle2 className="h-3 w-3 mr-1" /> Correct
+                          </Badge>
+                        ) : (
+                          <Badge variant="destructive">
+                            <XCircle className="h-3 w-3 mr-1" /> Incorrect
+                          </Badge>
+                        )}
+                      </div>
+                      <span className="text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-200">
+                        {isCorrect ? q.marks : 0} / {q.marks} marks
+                      </span>
+                    </div>
+                    <p className="text-sm font-medium text-slate-900 dark:text-white whitespace-pre-wrap">
+                      {q.text}
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                      {displayedIndices.map((origIdx, displayIdx) => {
+                        const opt = q.optionObjects[origIdx];
+                        if (!opt) return null;
+                        const picked = opt.id === selectedOptId;
+                        const key = opt.id === q.correctOptionId;
+                        return (
+                          <div
+                            key={opt.id}
+                            className={`rounded-lg border px-3 py-2 flex items-center justify-between gap-2 ${
+                              key
+                                ? "border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200"
+                                : picked && !key
+                                  ? "border-rose-300 bg-rose-50 text-rose-900 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200"
+                                  : "border-slate-200 text-slate-600 dark:border-slate-800 dark:text-slate-300"
+                            }`}
+                          >
+                            <span>
+                              <strong className="mr-1.5">
+                                {String.fromCharCode(65 + displayIdx)}.
+                              </strong>
+                              {opt.text}
+                            </span>
+                            <span className="text-[10px] font-semibold shrink-0">
+                              {picked && key
+                                ? "Selected · Key"
+                                : picked
+                                  ? "Selected"
+                                  : key
+                                    ? "Correct Key"
+                                    : ""}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
-                  <p className="text-sm font-medium text-slate-900 dark:text-white whitespace-pre-wrap">
-                    {q.text}
-                  </p>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                    {q.optionObjects.map((opt, optIdx) => {
-                      const picked = opt.id === selectedOptId;
-                      const key = opt.id === q.correctOptionId;
-                      return (
-                        <div
-                          key={opt.id}
-                          className={`rounded-lg border px-3 py-2 flex items-center justify-between gap-2 ${
-                            key
-                              ? "border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200"
-                              : picked && !key
-                                ? "border-rose-300 bg-rose-50 text-rose-900 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200"
-                                : "border-slate-200 text-slate-600 dark:border-slate-800 dark:text-slate-300"
-                          }`}
-                        >
-                          <span>
-                            <strong className="mr-1.5">{String.fromCharCode(65 + optIdx)}.</strong>
-                            {opt.text}
-                          </span>
-                          <span className="text-[10px] font-semibold shrink-0">
-                            {picked && key
-                              ? "Selected · Key"
-                              : picked
-                                ? "Selected"
-                                : key
-                                  ? "Correct Key"
-                                  : ""}
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
+                </React.Fragment>
               );
             }
 
@@ -604,8 +644,17 @@ export default function StudentAttemptDetailsPage() {
             const isEditing = activeGradeQId === q.id;
 
             return (
+              <React.Fragment key={q.id}>
+                {showWrittenHeader && (
+                  <div className="flex items-center justify-between gap-2 border-b border-amber-100 pb-2 pt-2 dark:border-amber-900/50">
+                    <span className="inline-flex items-center rounded-lg border border-amber-200/80 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/50 dark:text-amber-200">
+                      {hasBothInExam
+                        ? "Phase 2 of 2 • Written Response Questions"
+                        : "Phase 2 • Written Response Questions"}
+                    </span>
+                  </div>
+                )}
               <div
-                key={q.id}
                 className={`rounded-xl border p-4 space-y-3 ${
                   isGraded
                     ? "border-emerald-200 dark:border-emerald-900/60"
@@ -741,6 +790,7 @@ export default function StudentAttemptDetailsPage() {
                   </div>
                 )}
               </div>
+              </React.Fragment>
             );
           })}
         </div>

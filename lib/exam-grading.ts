@@ -403,6 +403,9 @@ export function deterministicShuffle<T>(items: T[], seedStr: string): T[] {
 
 /**
  * Generates stable per-attempt question order and MCQ option order arrays.
+ * STRICT TWO-PHASE RULE:
+ *  - Phase 1: All MCQs (shuffled independently when shuffleQuestions=true)
+ *  - Phase 2: All Written Questions (shuffled independently when shuffleQuestions=true)
  * Because MCQ answers are evaluated by stable optionId, shuffling never corrupts grading.
  */
 export function buildAttemptShuffleOrders(
@@ -414,14 +417,19 @@ export function buildAttemptShuffleOrders(
   questionOrder: string[];
   optionOrders: Record<string, number[]>;
 } {
-  const ids = questions.map((q) => q.id);
-  const questionOrder = shuffleQuestions
-    ? deterministicShuffle(ids, `${attemptSeed}_q`)
-    : ids;
+  const mcqIds = questions.filter((q) => q.type !== "written").map((q) => q.id);
+  const writtenIds = questions.filter((q) => q.type === "written").map((q) => q.id);
+  const orderedMcqIds = shuffleQuestions
+    ? deterministicShuffle(mcqIds, `${attemptSeed}_q_mcq`)
+    : mcqIds;
+  const orderedWrittenIds = shuffleQuestions
+    ? deterministicShuffle(writtenIds, `${attemptSeed}_q_written`)
+    : writtenIds;
+  const questionOrder = [...orderedMcqIds, ...orderedWrittenIds];
 
   const optionOrders: Record<string, number[]> = {};
   for (const q of questions) {
-    if (q.type !== "mcq") continue;
+    if (q.type === "written") continue;
     const indices = q.optionObjects.map((_, idx) => idx);
     optionOrders[q.id] = shuffleOptions
       ? deterministicShuffle(indices, `${attemptSeed}_opt_${q.id}`)

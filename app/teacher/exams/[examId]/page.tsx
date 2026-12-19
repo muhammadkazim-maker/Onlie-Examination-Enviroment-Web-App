@@ -24,6 +24,7 @@ import {
   formatDurationReadable,
   getGradingStatusLabel,
 } from "@/lib/exam-grading";
+import { partitionQuestionsTwoPhase } from "@/lib/mcq-randomizer";
 import {
   loadPortalExamById,
   readLocalDevStore,
@@ -676,8 +677,9 @@ export default function ExamDetailsPage() {
           </div>
         </div>
 
-        <div className="space-y-3">
-          {exam.questions.map((q, idx) => (
+        {(() => {
+          const examPhases = partitionQuestionsTwoPhase(exam.questions);
+          const renderQuestionCard = (q: PortalExam["questions"][number], displayNumber: number) => (
             <div
               key={q.id}
               className="rounded-xl border border-slate-200/80 p-4 space-y-2.5 dark:border-slate-800"
@@ -685,7 +687,7 @@ export default function ExamDetailsPage() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs font-bold text-slate-500 tabular-nums">
-                    Question {idx + 1}
+                    Question {displayNumber}
                   </span>
                   <Badge variant={q.type === "written" ? "warning" : "default"}>
                     {q.type === "written" ? "Written Response" : "MCQ"}
@@ -744,8 +746,45 @@ export default function ExamDetailsPage() {
                 </div>
               )}
             </div>
-          ))}
-        </div>
+          );
+
+          return (
+            <div className="space-y-6">
+              {examPhases.hasMcqs && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2 border-b border-indigo-100 pb-2 dark:border-indigo-900/50">
+                    <span className="inline-flex items-center rounded-lg border border-indigo-200/80 bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 dark:border-indigo-800/60 dark:bg-indigo-950/50 dark:text-indigo-200">
+                      {examPhases.isMixed
+                        ? "Phase 1 of 2 • Multiple Choice Questions (MCQs)"
+                        : "Phase 1 • Multiple Choice Questions (MCQs)"}
+                    </span>
+                    <span className="text-xs text-slate-500 tabular-nums">
+                      {examPhases.mcqs.length} question{examPhases.mcqs.length === 1 ? "" : "s"}
+                    </span>
+                  </div>
+                  {examPhases.mcqs.map((q, idx) => renderQuestionCard(q, idx + 1))}
+                </div>
+              )}
+              {examPhases.hasWritten && (
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2 border-b border-amber-100 pb-2 dark:border-amber-900/50">
+                    <span className="inline-flex items-center rounded-lg border border-amber-200/80 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/50 dark:text-amber-200">
+                      {examPhases.isMixed
+                        ? "Phase 2 of 2 • Written Response Questions"
+                        : "Phase 2 • Written Response Questions"}
+                    </span>
+                    <span className="text-xs text-slate-500 tabular-nums">
+                      {examPhases.written.length} question{examPhases.written.length === 1 ? "" : "s"}
+                    </span>
+                  </div>
+                  {examPhases.written.map((q, idx) =>
+                    renderQuestionCard(q, examPhases.mcqs.length + idx + 1)
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </section>
     </TeacherShell>
   );

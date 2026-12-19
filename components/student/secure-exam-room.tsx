@@ -49,11 +49,15 @@ import {
   syncAttemptProgress,
 } from "@/lib/firebase-db";
 import {
-  buildAttemptShuffleOrders,
   evaluateAttempt,
   getSecuritySettingsFromExam,
   normalizeQuestionToPortal,
 } from "@/lib/exam-grading";
+import {
+  buildAntiPatternSessionLayout,
+  enforceTwoPhaseOnSavedOrder,
+  resolveDisplayedOptionIndices,
+} from "@/lib/mcq-randomizer";
 import { isMobileBrowser } from "@/lib/proctoring/media";
 import type { GazeTelemetry } from "@/lib/proctoring/head-gaze-tracker";
 import {
@@ -100,6 +104,9 @@ interface LocalExamBackup {
   deviceStrikes: number;
   locationStrikes: number;
   identityStrikes: number;
+  questionOrder?: string[];
+  optionOrders?: Record<string, number[]>;
+  optionOrderByQuestionId?: Record<string, string[]>;
   categoryStrikes?: Partial<CategoryStrikeMap>;
   updatedAt: number;
 }
@@ -1435,6 +1442,8 @@ interface QuestionCardPanelProps {
   question: ExamQuestion;
   questionIndex: number;
   totalQuestions: number;
+  hasMcqs: boolean;
+  hasWritten: boolean;
   optionOrder: number[];
   selectedOptionIndex: number | undefined;
   writtenAnswer: string;
@@ -1448,6 +1457,8 @@ const QuestionCardPanel = React.memo(function QuestionCardPanel({
   question,
   questionIndex,
   totalQuestions,
+  hasMcqs,
+  hasWritten,
   optionOrder,
   selectedOptionIndex,
   writtenAnswer,
@@ -1457,9 +1468,28 @@ const QuestionCardPanel = React.memo(function QuestionCardPanel({
   onToggleMarkReview,
 }: QuestionCardPanelProps) {
   const isWritten = question.type === "written";
+  const isMixed = hasMcqs && hasWritten;
+  const phaseLabel = isWritten
+    ? isMixed
+      ? "Phase 2 of 2 • Written Response Questions"
+      : "Phase 2 • Written Response Questions"
+    : isMixed
+      ? "Phase 1 of 2 • Multiple Choice Questions (MCQs)"
+      : "Phase 1 • Multiple Choice Questions (MCQs)";
 
   return (
     <Card className="flex-1 transition-all duration-200 ease-out">
+      <div className="border-b border-slate-100 px-5 pt-4 pb-2.5 dark:border-slate-800 sm:px-6">
+        <span
+          className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold tracking-wide ${
+            isWritten
+              ? "bg-amber-50 text-amber-800 border border-amber-200/80 dark:bg-amber-950/50 dark:text-amber-200 dark:border-amber-800/60"
+              : "bg-indigo-50 text-indigo-700 border border-indigo-200/80 dark:bg-indigo-950/50 dark:text-indigo-200 dark:border-indigo-800/60"
+          }`}
+        >
+          {phaseLabel}
+        </span>
+      </div>
       <CardHeader className="flex flex-row items-center justify-between gap-2 border-b border-slate-100 pb-4 dark:border-slate-800">
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="default">
@@ -1584,40 +1614,81 @@ const QuestionPaletteCard = React.memo(function QuestionPaletteCard({
   onSelectIndex,
   onRequestSubmit,
 }: QuestionPaletteCardProps) {
+  const mcqEntries = React.useMemo(
+    () =>
+      questions
+        .map((q, idx) => ({ q, idx }))
+        .filter((entry) => entry.q.type !== "written"),
+    [questions]
+  );
+  const writtenEntries = React.useMemo(
+    () =>
+      questions
+        .map((q, idx) => ({ q, idx }))
+        .filter((entry) => entry.q.type === "written"),
+    [questions]
+  );
+
+  const renderPaletteButton = (q: ExamQuestion, idx: number) => {
+    const isCurrent = idx === currentIndex;
+    const isAnswered =
+      q.type === "written"
+        ? Boolean((writtenAnswers[q.id] ?? "").trim())
+        : answers[q.id] !== undefined;
+    const isMarked = markedForReview.includes(q.id);
+    return (
+      <button
+        key={q.id}
+        type="button"
+        onClick={() => onSelectIndex(idx)}
+        className={`min-h-[44px] rounded-xl text-xs font-bold transition-all duration-200 ease-out active:scale-95 cursor-pointer ${
+          isCurrent
+            ? "bg-indigo-600 text-white ring-2 ring-indigo-300 dark:ring-indigo-700"
+            : isMarked
+              ? "border border-amber-300 bg-amber-100 text-amber-800 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-300"
+              : isAnswered
+                ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
+        }`}
+      >
+        {idx + 1}
+      </button>
+    );
+  };
+
   return (
     <Card>
       <CardHeader className="pb-3">
         <CardTitle className="text-sm">Question Navigation Palette</CardTitle>
       </CardHeader>
       <CardContent className="space-y-4">
-        <div className="grid grid-cols-5 gap-2">
-          {questions.map((q, idx) => {
-            const isCurrent = idx === currentIndex;
-            const isAnswered =
-              q.type === "written"
-                ? Boolean((writtenAnswers[q.id] ?? "").trim())
-                : answers[q.id] !== undefined;
-            const isMarked = markedForReview.includes(q.id);
-            return (
-              <button
-                key={q.id}
-                type="button"
-                onClick={() => onSelectIndex(idx)}
-                className={`min-h-[44px] rounded-xl text-xs font-bold transition-all duration-200 ease-out active:scale-95 cursor-pointer ${
-                  isCurrent
-                    ? "bg-indigo-600 text-white ring-2 ring-indigo-300 dark:ring-indigo-700"
-                    : isMarked
-                      ? "border border-amber-300 bg-amber-100 text-amber-800 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-300"
-                      : isAnswered
-                        ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
-                        : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
-                }`}
-              >
-                {idx + 1}
-              </button>
-            );
-          })}
-        </div>
+        {mcqEntries.length > 0 && (
+          <div className="space-y-2">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
+              Phase 1: MCQs ({mcqEntries.length})
+            </p>
+            <div className="grid grid-cols-5 gap-2">
+              {mcqEntries.map(({ q, idx }) => renderPaletteButton(q, idx))}
+            </div>
+          </div>
+        )}
+
+        {writtenEntries.length > 0 && (
+          <div
+            className={`space-y-2 ${
+              mcqEntries.length > 0
+                ? "border-t border-slate-100 pt-3 dark:border-slate-800"
+                : ""
+            }`}
+          >
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-300">
+              Phase 2: Written Questions ({writtenEntries.length})
+            </p>
+            <div className="grid grid-cols-5 gap-2">
+              {writtenEntries.map(({ q, idx }) => renderPaletteButton(q, idx))}
+            </div>
+          </div>
+        )}
 
         <div className="flex flex-wrap gap-3 text-[11px] text-slate-500 dark:text-slate-400">
           <span className="flex items-center gap-1.5">
@@ -1696,13 +1767,100 @@ export function SecureExamRoom({
     ]);
     return Array.from(merged);
   });
+  // Lock session layout once on mount so browser refreshes never reshuffle mid-exam
+  const [lockedSessionLayout] = React.useState<{
+    questionOrder: string[];
+    optionOrders: Record<string, number[]>;
+    optionOrderByQuestionId: Record<string, string[]>;
+  }>(() => {
+    const portalQuestions = exam.questions.map((q, idx) =>
+      normalizeQuestionToPortal(q, idx)
+    );
+    const savedQuestionOrder =
+      initialLocalBackup?.questionOrder && initialLocalBackup.questionOrder.length > 0
+        ? initialLocalBackup.questionOrder
+        : initialAttempt.questionOrder && initialAttempt.questionOrder.length > 0
+          ? initialAttempt.questionOrder
+          : null;
+
+    const savedOptionOrders =
+      initialLocalBackup?.optionOrders &&
+      Object.keys(initialLocalBackup.optionOrders).length > 0
+        ? initialLocalBackup.optionOrders
+        : initialAttempt.optionOrders &&
+            Object.keys(initialAttempt.optionOrders).length > 0
+          ? initialAttempt.optionOrders
+          : null;
+
+    const savedOptionOrderById =
+      initialLocalBackup?.optionOrderByQuestionId &&
+      Object.keys(initialLocalBackup.optionOrderByQuestionId).length > 0
+        ? initialLocalBackup.optionOrderByQuestionId
+        : initialAttempt.optionOrderByQuestionId &&
+            Object.keys(initialAttempt.optionOrderByQuestionId).length > 0
+          ? initialAttempt.optionOrderByQuestionId
+          : null;
+
+    if (savedQuestionOrder && (savedOptionOrders || savedOptionOrderById)) {
+      const enforcedOrder = enforceTwoPhaseOnSavedOrder(
+        portalQuestions,
+        savedQuestionOrder
+      );
+      const optionOrders: Record<string, number[]> = { ...(savedOptionOrders ?? {}) };
+      const optionOrderByQuestionId: Record<string, string[]> = {
+        ...(savedOptionOrderById ?? {}),
+      };
+      for (const q of portalQuestions) {
+        if (q.type === "written") continue;
+        const resolvedIdxOrder = resolveDisplayedOptionIndices(
+          q,
+          optionOrderByQuestionId,
+          optionOrders
+        );
+        optionOrders[q.id] = resolvedIdxOrder;
+        optionOrderByQuestionId[q.id] = resolvedIdxOrder
+          .map((idx) => q.optionObjects[idx]?.id)
+          .filter((id): id is string => Boolean(id));
+      }
+      return {
+        questionOrder: enforcedOrder,
+        optionOrders,
+        optionOrderByQuestionId,
+      };
+    }
+
+    const fresh = buildAntiPatternSessionLayout(portalQuestions, {
+      shuffleQuestions: Boolean(exam.shuffleQuestions),
+      shuffleOptions: Boolean(exam.shuffleOptions),
+    });
+    return {
+      questionOrder: savedQuestionOrder
+        ? enforceTwoPhaseOnSavedOrder(portalQuestions, savedQuestionOrder)
+        : fresh.questionOrder,
+      optionOrders: savedOptionOrders ?? fresh.optionOrders,
+      optionOrderByQuestionId: savedOptionOrderById ?? fresh.optionOrderByQuestionId,
+    };
+  });
+
   const [currentIndex, setCurrentIndex] = React.useState<number>(() => {
+    const rawSavedOrder =
+      initialLocalBackup?.questionOrder ?? initialAttempt.questionOrder;
     const candidate =
       initialLocalBackup &&
       (Object.keys(initialLocalBackup.answers).length > 0 ||
         initialLocalBackup.currentIndex > 0)
         ? initialLocalBackup.currentIndex
         : (initialAttempt.currentQuestionIndex ?? 0);
+    if (
+      Array.isArray(rawSavedOrder) &&
+      rawSavedOrder.length > 0 &&
+      rawSavedOrder[candidate]
+    ) {
+      const remapped = lockedSessionLayout.questionOrder.indexOf(
+        rawSavedOrder[candidate]
+      );
+      if (remapped >= 0) return remapped;
+    }
     return Math.max(0, Math.min(Math.max(0, exam.questions.length - 1), candidate));
   });
 
@@ -1859,6 +2017,9 @@ export function SecureExamRoom({
         locationStrikes: strikesRef.current.locationStrikes,
         identityStrikes: strikesRef.current.identityStrikes,
         categoryStrikes: strikesRef.current.categoryStrikes,
+        questionOrder: lockedSessionLayout.questionOrder,
+        optionOrders: lockedSessionLayout.optionOrders,
+        optionOrderByQuestionId: lockedSessionLayout.optionOrderByQuestionId,
         updatedAt: Date.now(),
       };
 
@@ -1886,7 +2047,7 @@ export function SecureExamRoom({
         pendingBackupHandleRef.current = { type: "timeout", id };
       }
     },
-    [backupKey]
+    [backupKey, lockedSessionLayout]
   );
 
   // Sync any offline/reload-recovered answers to Supabase right away
@@ -1937,51 +2098,32 @@ export function SecureExamRoom({
     student.uid,
   ]);
 
-  // Build deterministic shuffle orders honoring exam.shuffleQuestions & exam.shuffleOptions
-  const effectiveShuffleOrders = React.useMemo(() => {
-    const portalQuestions = exam.questions.map((q, idx) =>
-      normalizeQuestionToPortal(q, idx)
-    );
-    const computed = buildAttemptShuffleOrders(
-      portalQuestions,
-      attempt.id,
-      Boolean(exam.shuffleQuestions),
-      Boolean(exam.shuffleOptions)
-    );
-    return {
-      questionOrder:
-        attempt.questionOrder && attempt.questionOrder.length > 0
-          ? attempt.questionOrder
-          : computed.questionOrder,
-      optionOrders:
-        attempt.optionOrders && Object.keys(attempt.optionOrders).length > 0
-          ? attempt.optionOrders
-          : computed.optionOrders,
-    };
-  }, [
-    attempt.id,
-    attempt.optionOrders,
-    attempt.questionOrder,
-    exam.questions,
-    exam.shuffleOptions,
-    exam.shuffleQuestions,
-  ]);
+  // Strict locked two-phase shuffle layout for this session
+  const effectiveShuffleOrders = lockedSessionLayout;
 
-  // Build ordered question list respecting per-attempt shuffle order
+  // Build ordered question list strictly respecting Phase 1 (MCQs) -> Phase 2 (Written)
   const orderedQuestions = React.useMemo<ExamQuestion[]>(() => {
     const byId = new Map(exam.questions.map((q) => [q.id, q]));
     const order = effectiveShuffleOrders.questionOrder;
-    if (!order || order.length === 0) return exam.questions;
-    const list: ExamQuestion[] = [];
-    for (const qid of order) {
-      const q = byId.get(qid);
-      if (q) list.push(q);
+    if (!order || order.length === 0) {
+      const enforced = enforceTwoPhaseOnSavedOrder(exam.questions, null);
+      return enforced.map((id) => byId.get(id)).filter((q): q is ExamQuestion => Boolean(q));
     }
-    for (const q of exam.questions) {
-      if (!order.includes(q.id)) list.push(q);
-    }
-    return list;
+    const enforcedOrder = enforceTwoPhaseOnSavedOrder(exam.questions, order);
+    return enforcedOrder
+      .map((qid) => byId.get(qid))
+      .filter((q): q is ExamQuestion => Boolean(q));
   }, [effectiveShuffleOrders.questionOrder, exam.questions]);
+
+  const phaseStats = React.useMemo(() => {
+    let hasMcqs = false;
+    let hasWritten = false;
+    for (const q of orderedQuestions) {
+      if (q.type === "written") hasWritten = true;
+      else hasMcqs = true;
+    }
+    return { hasMcqs, hasWritten };
+  }, [orderedQuestions]);
 
   const currentQuestion = orderedQuestions[currentIndex];
 
@@ -2319,18 +2461,26 @@ export function SecureExamRoom({
         cleanupHardware();
 
         if (isAttemptTerminated(status)) {
-          const totalQ = exam.questions.length;
-          let correct = 0;
-          for (const q of exam.questions) {
-            if (answersRef.current[q.id] === q.correctOptionIndex) correct += 1;
-          }
-          const score = totalQ > 0 ? Math.round((correct / totalQ) * 100) : 0;
+          const portalQs = exam.questions.map((q, idx) =>
+            normalizeQuestionToPortal(q, idx)
+          );
+          const fallbackEval = evaluateAttempt({
+            questions: portalQs,
+            answersByOptionId: answersByOptionIdRef.current,
+            answersByIndex: answersRef.current,
+            writtenAnswers: writtenAnswersRef.current,
+            passingScorePercent: exam.passingScorePercent ?? 50,
+            isExplicitlyFinalized: false,
+            releasePolicy: "mcq_immediate_final_manual",
+          });
           setFinalResult({
             status,
-            score,
-            correctCount: correct,
-            totalQuestions: totalQ,
-            passed: score >= (exam.passingScorePercent ?? 50),
+            score: fallbackEval.hasWrittenQuestions
+              ? fallbackEval.mcqPercentage
+              : (fallbackEval.finalPercentage ?? fallbackEval.mcqPercentage),
+            correctCount: fallbackEval.mcqCorrectCount,
+            totalQuestions: exam.questions.length,
+            passed: fallbackEval.passed ?? false,
             reason,
             strikes: extra?.strikes,
             faceStrikes: extra?.faceStrikes,
@@ -2759,12 +2909,18 @@ export function SecureExamRoom({
   const optionOrdersByQuestionId = React.useMemo(() => {
     const map: Record<string, number[]> = {};
     for (const q of orderedQuestions) {
-      map[q.id] =
-        effectiveShuffleOrders.optionOrders?.[q.id] ??
-        q.options.map((_, i) => i);
+      map[q.id] = resolveDisplayedOptionIndices(
+        q,
+        effectiveShuffleOrders.optionOrderByQuestionId,
+        effectiveShuffleOrders.optionOrders
+      );
     }
     return map;
-  }, [effectiveShuffleOrders.optionOrders, orderedQuestions]);
+  }, [
+    effectiveShuffleOrders.optionOrderByQuestionId,
+    effectiveShuffleOrders.optionOrders,
+    orderedQuestions,
+  ]);
 
   if (pendingSync && !finalResult) {
     return (
@@ -3442,6 +3598,8 @@ export function SecureExamRoom({
               question={currentQuestion}
               questionIndex={currentIndex}
               totalQuestions={orderedQuestions.length}
+              hasMcqs={phaseStats.hasMcqs}
+              hasWritten={phaseStats.hasWritten}
               optionOrder={optionOrderForCurrent}
               selectedOptionIndex={answers[currentQuestion.id]}
               writtenAnswer={writtenAnswers[currentQuestion.id] ?? ""}
@@ -3510,33 +3668,79 @@ export function SecureExamRoom({
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <div className="grid grid-cols-6 gap-2 max-h-64 overflow-y-auto pb-2">
-              {orderedQuestions.map((q, idx) => {
-                const isCurrent = idx === currentIndex;
-                const isAnswered =
-                  q.type === "written"
-                    ? Boolean((writtenAnswers[q.id] ?? "").trim())
-                    : answers[q.id] !== undefined;
-                const isMarked = markedForReview.includes(q.id);
-                return (
-                  <button
-                    key={q.id}
-                    type="button"
-                    onClick={() => goToQuestion(idx)}
-                    className={`min-h-[44px] rounded-xl text-xs font-bold transition-all duration-200 ease-out ${
-                      isCurrent
-                        ? "bg-indigo-600 text-white"
-                        : isMarked
-                          ? "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
-                          : isAnswered
-                            ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
-                            : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
-                    }`}
-                  >
-                    {idx + 1}
-                  </button>
-                );
-              })}
+            <div className="space-y-4 max-h-64 overflow-y-auto pb-2">
+              {phaseStats.hasMcqs && (
+                <div className="space-y-2">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
+                    Phase 1: MCQs
+                  </p>
+                  <div className="grid grid-cols-6 gap-2">
+                    {orderedQuestions.map((q, idx) => {
+                      if (q.type === "written") return null;
+                      const isCurrent = idx === currentIndex;
+                      const isAnswered = answers[q.id] !== undefined;
+                      const isMarked = markedForReview.includes(q.id);
+                      return (
+                        <button
+                          key={q.id}
+                          type="button"
+                          onClick={() => goToQuestion(idx)}
+                          className={`min-h-[44px] rounded-xl text-xs font-bold transition-all duration-200 ease-out ${
+                            isCurrent
+                              ? "bg-indigo-600 text-white"
+                              : isMarked
+                                ? "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+                                : isAnswered
+                                  ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                                  : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                          }`}
+                        >
+                          {idx + 1}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+              {phaseStats.hasWritten && (
+                <div
+                  className={`space-y-2 ${
+                    phaseStats.hasMcqs
+                      ? "border-t border-slate-100 pt-3 dark:border-slate-800"
+                      : ""
+                  }`}
+                >
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-300">
+                    Phase 2: Written Questions
+                  </p>
+                  <div className="grid grid-cols-6 gap-2">
+                    {orderedQuestions.map((q, idx) => {
+                      if (q.type !== "written") return null;
+                      const isCurrent = idx === currentIndex;
+                      const isAnswered = Boolean((writtenAnswers[q.id] ?? "").trim());
+                      const isMarked = markedForReview.includes(q.id);
+                      return (
+                        <button
+                          key={q.id}
+                          type="button"
+                          onClick={() => goToQuestion(idx)}
+                          className={`min-h-[44px] rounded-xl text-xs font-bold transition-all duration-200 ease-out ${
+                            isCurrent
+                              ? "bg-indigo-600 text-white"
+                              : isMarked
+                                ? "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+                                : isAnswered
+                                  ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                                  : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                          }`}
+                        >
+                          {idx + 1}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
             <Button
               type="button"

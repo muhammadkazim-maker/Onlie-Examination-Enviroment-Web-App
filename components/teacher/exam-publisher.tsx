@@ -34,6 +34,7 @@ import {
   normalizeQuestionToPortal,
   validateExamForPublish,
 } from "@/lib/exam-grading";
+import { partitionQuestionsTwoPhase } from "@/lib/mcq-randomizer";
 import {
   extractMcqsFromPdfClientChunked,
   type PdfExtractionProgress,
@@ -609,52 +610,93 @@ export function ExamPublisher({
             <p className="py-10 text-center text-sm text-slate-500">
               No questions added yet.
             </p>
-          ) : (
-            <div className="space-y-5">
-              {questions.map((q, idx) => (
-                <div
-                  key={q.id}
-                  className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-4 space-y-3 dark:border-slate-800 dark:bg-slate-950/50"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs font-bold text-slate-500 tabular-nums">
-                        Question {idx + 1}
-                      </span>
-                      <Badge variant={q.type === "written" ? "warning" : "default"}>
-                        {q.type === "written" ? "Written Response" : "MCQ"}
-                      </Badge>
-                    </div>
-                    <span className="text-xs font-medium text-slate-500 tabular-nums">
-                      {q.marks} mark{q.marks === 1 ? "" : "s"}
+          ) : (() => {
+            const previewPhases = partitionQuestionsTwoPhase(questions);
+            const renderPreviewCard = (q: PortalQuestion, displayNumber: number) => (
+              <div
+                key={q.id}
+                className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-4 space-y-3 dark:border-slate-800 dark:bg-slate-950/50"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-bold text-slate-500 tabular-nums">
+                      Question {displayNumber}
                     </span>
+                    <Badge variant={q.type === "written" ? "warning" : "default"}>
+                      {q.type === "written" ? "Written Response" : "MCQ"}
+                    </Badge>
                   </div>
-                  <p className="text-sm font-medium text-slate-900 dark:text-white whitespace-pre-wrap">
-                    {q.text || "(Empty question text)"}
-                  </p>
-                  {q.type === "mcq" ? (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {q.optionObjects.map((opt, optIdx) => (
-                        <div
-                          key={opt.id}
-                          className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
-                        >
-                          <span className="font-bold mr-1.5">
-                            {String.fromCharCode(65 + optIdx)}.
-                          </span>
-                          {opt.text || "(Empty option)"}
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="rounded-lg border border-dashed border-slate-300 bg-white px-3 py-4 text-xs text-slate-400 dark:border-slate-700 dark:bg-slate-900">
-                      Student types their written answer here...
-                    </div>
-                  )}
+                  <span className="text-xs font-medium text-slate-500 tabular-nums">
+                    {q.marks} mark{q.marks === 1 ? "" : "s"}
+                  </span>
                 </div>
-              ))}
-            </div>
-          )}
+                <p className="text-sm font-medium text-slate-900 dark:text-white whitespace-pre-wrap">
+                  {q.text || "(Empty question text)"}
+                </p>
+                {q.type === "mcq" ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {q.optionObjects.map((opt, optIdx) => (
+                      <div
+                        key={opt.id}
+                        className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                      >
+                        <span className="font-bold mr-1.5">
+                          {String.fromCharCode(65 + optIdx)}.
+                        </span>
+                        {opt.text || "(Empty option)"}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="rounded-lg border border-dashed border-slate-300 bg-white px-3 py-4 text-xs text-slate-400 dark:border-slate-700 dark:bg-slate-900">
+                    Student types their written answer here...
+                  </div>
+                )}
+              </div>
+            );
+
+            return (
+              <div className="space-y-6">
+                {previewPhases.hasMcqs && (
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between gap-2 border-b border-indigo-100 pb-2 dark:border-indigo-900/50">
+                      <span className="inline-flex items-center rounded-lg border border-indigo-200/80 bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 dark:border-indigo-800/60 dark:bg-indigo-950/50 dark:text-indigo-200">
+                        {previewPhases.isMixed
+                          ? "Phase 1 of 2 • Multiple Choice Questions (MCQs)"
+                          : "Phase 1 • Multiple Choice Questions (MCQs)"}
+                      </span>
+                      <span className="text-xs text-slate-500 tabular-nums">
+                        {previewPhases.mcqs.length} question{previewPhases.mcqs.length === 1 ? "" : "s"}
+                      </span>
+                    </div>
+                    <div className="space-y-4">
+                      {previewPhases.mcqs.map((q, idx) => renderPreviewCard(q, idx + 1))}
+                    </div>
+                  </div>
+                )}
+
+                {previewPhases.hasWritten && (
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between gap-2 border-b border-amber-100 pb-2 dark:border-amber-900/50">
+                      <span className="inline-flex items-center rounded-lg border border-amber-200/80 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/50 dark:text-amber-200">
+                        {previewPhases.isMixed
+                          ? "Phase 2 of 2 • Written Response Questions"
+                          : "Phase 2 • Written Response Questions"}
+                      </span>
+                      <span className="text-xs text-slate-500 tabular-nums">
+                        {previewPhases.written.length} question{previewPhases.written.length === 1 ? "" : "s"}
+                      </span>
+                    </div>
+                    <div className="space-y-4">
+                      {previewPhases.written.map((q, idx) =>
+                        renderPreviewCard(q, previewPhases.mcqs.length + idx + 1)
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
       ) : (
         <>
