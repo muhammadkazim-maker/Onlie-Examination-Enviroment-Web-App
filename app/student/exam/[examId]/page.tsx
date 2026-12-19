@@ -36,6 +36,9 @@ function StudentExamPageContent() {
   const [locationPermissionDenied, setLocationPermissionDenied] =
     React.useState(false);
   const [fullscreenSupported, setFullscreenSupported] = React.useState(true);
+  const [preFlightFaceSnapshot, setPreFlightFaceSnapshot] = React.useState<
+    string | null
+  >(null);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
 
@@ -93,12 +96,14 @@ function StudentExamPageContent() {
     audioContext,
     baselineLocation: gpsBaseline,
     locationPermissionDenied: gpsDenied,
+    verifiedFaceSnapshot,
   }: {
     stream: MediaStream;
     fullscreenSupported: boolean;
     audioContext: AudioContext | null;
     baselineLocation: BaselineLocation | null;
     locationPermissionDenied: boolean;
+    verifiedFaceSnapshot?: string | null;
   }) => {
     if (!exam || !profile) return;
     setError(null);
@@ -120,6 +125,7 @@ function StudentExamPageContent() {
         createdAttempt.baselineLocation ?? gpsBaseline ?? null
       );
       setLocationPermissionDenied(gpsDenied);
+      setPreFlightFaceSnapshot(verifiedFaceSnapshot ?? null);
       setUnlockedAudioCtx(audioContext);
       setUnlockedStream(stream);
     } catch (err) {
@@ -180,6 +186,7 @@ function StudentExamPageContent() {
       initialBaselineLocation={baselineLocation}
       initialLocationDenied={locationPermissionDenied}
       fullscreenSupported={fullscreenSupported}
+      preFlightFaceSnapshot={preFlightFaceSnapshot}
       onRetake={() => {
         clearExamSessionState(exam.id, profile.uid);
         forceNewAttemptRef.current = true;
@@ -187,6 +194,7 @@ function StudentExamPageContent() {
         setUnlockedStream(null);
         setUnlockedAudioCtx(null);
         setBaselineLocation(null);
+        setPreFlightFaceSnapshot(null);
       }}
     />
   );

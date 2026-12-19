@@ -68,6 +68,17 @@ interface ExamMetaPayload {
   shuffleQuestions?: boolean;
   shuffleOptions?: boolean;
   createdByName?: string | null;
+  subject?: string;
+  syllabus?: string;
+  assignedClassIds?: string[];
+  assignedStudentIds?: string[];
+  totalMarks?: number;
+  resultReleasePolicy?: "mcq_immediate_final_manual" | "auto_when_complete";
+  securitySettings?: ExamDoc["securitySettings"];
+  publishedAt?: string | null;
+  completedAt?: string | null;
+  scheduledAt?: string | null;
+  sourcePdfMeta?: ExamDoc["sourcePdfMeta"];
 }
 
 interface AttemptRow {
@@ -107,6 +118,20 @@ interface AttemptAnswersMeta {
   liveFrameDataUrl?: string | null;
   liveFrameUpdatedAt?: number | null;
   violationLog?: ViolationLogEntry[];
+  answersByOptionId?: Record<string, string>;
+  writtenAnswers?: Record<string, string>;
+  mcqScore?: number;
+  mcqMaxMarks?: number;
+  mcqPercentage?: number;
+  writtenMarksAwarded?: number;
+  writtenMaxMarks?: number;
+  gradingStatus?: ExamAttempt["gradingStatus"];
+  resultReleaseStatus?: ExamAttempt["resultReleaseStatus"];
+  finalScore?: number | null;
+  finalPercentage?: number | null;
+  finalPassed?: boolean | null;
+  finalizedBy?: string | null;
+  finalizedAt?: string | null;
 }
 
 const VIOLATION_METADATA_COLUMNS =
@@ -389,16 +414,54 @@ function packProfileFaceDescriptor(profile: {
 
 function normalizeQuestionItem(raw: unknown, idx: number): ExamQuestion {
   const obj = isPlainObject(raw) ? raw : {};
+  const type: "mcq" | "written" = obj.type === "written" ? "written" : "mcq";
   const rawOptions = Array.isArray(obj.options) ? obj.options : [];
-  const options = rawOptions.map((o) => String(o ?? "").trim());
+  const options =
+    type === "written" ? [] : rawOptions.map((o) => String(o ?? "").trim());
   const rawCorrect = Number(obj.correctOptionIndex);
+  const id =
+    typeof obj.id === "string" && obj.id.trim() ? obj.id.trim() : `q_${idx + 1}`;
+  const rawOptionObjects = Array.isArray(obj.optionObjects)
+    ? obj.optionObjects
+        .filter((o) => isPlainObject(o))
+        .map((o, optIdx) => ({
+          id:
+            typeof o.id === "string" && o.id.trim()
+              ? o.id.trim()
+              : `${id}_opt_${optIdx}`,
+          text: String(o.text ?? "").trim(),
+        }))
+    : undefined;
+
   return {
-    id: typeof obj.id === "string" && obj.id.trim() ? obj.id.trim() : `q_${idx + 1}`,
+    id,
     text: typeof obj.text === "string" ? obj.text.trim() : "",
-    options: options.length > 0 ? options : ["Option A", "Option B"],
+    options:
+      type === "written" ? [] : options.length > 0 ? options : ["Option A", "Option B"],
     correctOptionIndex:
-      Number.isInteger(rawCorrect) && rawCorrect >= 0 ? rawCorrect : 0,
+      type === "written"
+        ? -1
+        : Number.isInteger(rawCorrect) && rawCorrect >= -1
+          ? rawCorrect
+          : 0,
     explanation: typeof obj.explanation === "string" ? obj.explanation.trim() : "",
+    type,
+    order: typeof obj.order === "number" ? obj.order : idx + 1,
+    marks: typeof obj.marks === "number" && obj.marks > 0 ? obj.marks : 1,
+    optionObjects: type === "written" ? [] : rawOptionObjects,
+    correctOptionId:
+      typeof obj.correctOptionId === "string" ? obj.correctOptionId : null,
+    section: typeof obj.section === "string" ? obj.section : undefined,
+    markingRubric:
+      typeof obj.markingRubric === "string" ? obj.markingRubric : undefined,
+    expectedAnswer:
+      typeof obj.expectedAnswer === "string" ? obj.expectedAnswer : undefined,
+    reviewStatus:
+      obj.reviewStatus === "needs_review" ? "needs_review" : "verified",
+    reviewNotes:
+      typeof obj.reviewNotes === "string" ? obj.reviewNotes : undefined,
+    sourcePage:
+      typeof obj.sourcePage === "number" ? obj.sourcePage : undefined,
   };
 }
 
@@ -424,8 +487,16 @@ function mapExamRowToExamDoc(row: ExamRow): ExamDoc {
     }
   }
 
+  const allowedStatuses: ExamStatus[] = [
+    "draft",
+    "published",
+    "scheduled",
+    "in_progress",
+    "completed",
+    "archived",
+  ];
   const status: ExamStatus =
-    meta.status === "draft" || meta.status === "published" || meta.status === "archived"
+    meta.status && allowedStatuses.includes(meta.status)
       ? meta.status
       : "published";
 
@@ -433,6 +504,24 @@ function mapExamRowToExamDoc(row: ExamRow): ExamDoc {
     id: row.id,
     title: row.title || "Untitled Exam",
     description: row.description ?? "",
+    subject: meta.subject ?? "",
+    syllabus: meta.syllabus ?? "",
+    assignedClassIds: Array.isArray(meta.assignedClassIds)
+      ? meta.assignedClassIds
+      : [],
+    assignedStudentIds: Array.isArray(meta.assignedStudentIds)
+      ? meta.assignedStudentIds
+      : [],
+    totalMarks: typeof meta.totalMarks === "number" ? meta.totalMarks : undefined,
+    resultReleasePolicy:
+      meta.resultReleasePolicy === "auto_when_complete"
+        ? "auto_when_complete"
+        : "mcq_immediate_final_manual",
+    securitySettings: meta.securitySettings,
+    publishedAt: meta.publishedAt ?? null,
+    completedAt: meta.completedAt ?? null,
+    scheduledAt: meta.scheduledAt ?? null,
+    sourcePdfMeta: meta.sourcePdfMeta ?? null,
     createdBy: row.created_by ?? "",
     createdByName: meta.createdByName ?? null,
     durationMinutes:
@@ -463,19 +552,46 @@ function packExamQuestionsJsonb(
     passingScorePercent: exam.passingScorePercent ?? 50,
     maxStrikes: exam.maxStrikes ?? 3,
     gracePeriodSec: exam.gracePeriodSec ?? 12,
-    shuffleQuestions: exam.shuffleQuestions ?? true,
-    shuffleOptions: exam.shuffleOptions ?? true,
+    shuffleQuestions: exam.shuffleQuestions ?? false,
+    shuffleOptions: exam.shuffleOptions ?? false,
     createdByName: exam.createdByName?.trim() || null,
+    subject: exam.subject?.trim() ?? "",
+    syllabus: exam.syllabus?.trim() ?? "",
+    assignedClassIds: exam.assignedClassIds ?? [],
+    assignedStudentIds: exam.assignedStudentIds ?? [],
+    totalMarks: exam.totalMarks,
+    resultReleasePolicy:
+      exam.resultReleasePolicy ?? "mcq_immediate_final_manual",
+    securitySettings: exam.securitySettings,
+    publishedAt: exam.publishedAt ?? null,
+    completedAt: exam.completedAt ?? null,
+    scheduledAt: exam.scheduledAt ?? null,
+    sourcePdfMeta: exam.sourcePdfMeta ?? null,
   };
 
   const cleanedQuestions = exam.questions.map((q, idx) => ({
     id: q.id || `q_${idx + 1}`,
     text: q.text.trim(),
-    options: q.options.map((o) => o.trim()),
-    correctOptionIndex: Number.isInteger(q.correctOptionIndex)
-      ? q.correctOptionIndex
-      : 0,
+    options:
+      q.type === "written" ? [] : q.options.map((o) => o.trim()),
+    correctOptionIndex:
+      q.type === "written"
+        ? -1
+        : Number.isInteger(q.correctOptionIndex)
+          ? q.correctOptionIndex
+          : 0,
     explanation: q.explanation?.trim() ?? "",
+    type: q.type === "written" ? "written" : "mcq",
+    order: typeof q.order === "number" ? q.order : idx + 1,
+    marks: typeof q.marks === "number" && q.marks > 0 ? q.marks : 1,
+    ...(q.optionObjects ? { optionObjects: q.optionObjects } : {}),
+    ...(q.correctOptionId !== undefined ? { correctOptionId: q.correctOptionId } : {}),
+    ...(q.section ? { section: q.section } : {}),
+    ...(q.markingRubric ? { markingRubric: q.markingRubric } : {}),
+    ...(q.expectedAnswer ? { expectedAnswer: q.expectedAnswer } : {}),
+    ...(q.reviewStatus ? { reviewStatus: q.reviewStatus } : {}),
+    ...(q.reviewNotes ? { reviewNotes: q.reviewNotes } : {}),
+    ...(typeof q.sourcePage === "number" ? { sourcePage: q.sourcePage } : {}),
     ...(idx === 0 ? { _examMeta: meta } : {}),
   }));
 
@@ -658,6 +774,20 @@ function mapAttemptRowToExamAttempt(row: AttemptRow): ExamAttempt {
     terminatedReason: terminationReason ?? undefined,
     terminationReason,
     violationLog: meta.violationLog ?? [],
+    answersByOptionId: meta.answersByOptionId,
+    writtenAnswers: meta.writtenAnswers,
+    mcqScore: meta.mcqScore,
+    mcqMaxMarks: meta.mcqMaxMarks,
+    mcqPercentage: meta.mcqPercentage,
+    writtenMarksAwarded: meta.writtenMarksAwarded,
+    writtenMaxMarks: meta.writtenMaxMarks,
+    gradingStatus: meta.gradingStatus,
+    resultReleaseStatus: meta.resultReleaseStatus,
+    finalScore: meta.finalScore,
+    finalPercentage: meta.finalPercentage,
+    finalPassed: meta.finalPassed,
+    finalizedBy: meta.finalizedBy,
+    finalizedAt: meta.finalizedAt,
     startedAt: row.started_at ?? Date.now(),
     submittedAt: row.submitted_at ?? null,
   };
@@ -1185,6 +1315,8 @@ export async function syncAttemptProgress(
   attemptId: string,
   updates: {
     answers?: Record<string, number>;
+    answersByOptionId?: Record<string, string>;
+    writtenAnswers?: Record<string, string>;
     currentQuestionIndex?: number;
     markedForReview?: string[];
     proctoringStatus?: ProctoringLiveState;
@@ -1203,6 +1335,12 @@ export async function syncAttemptProgress(
       const mergedAnswers = updates.answers ?? existingAnswers;
       const mergedMeta: AttemptAnswersMeta = {
         ...existingMeta,
+        ...(updates.answersByOptionId !== undefined
+          ? { answersByOptionId: updates.answersByOptionId }
+          : {}),
+        ...(updates.writtenAnswers !== undefined
+          ? { writtenAnswers: updates.writtenAnswers }
+          : {}),
         ...(typeof updates.currentQuestionIndex === "number"
           ? { currentQuestionIndex: updates.currentQuestionIndex }
           : {}),
@@ -1245,6 +1383,8 @@ export async function finalizeAttempt(params: {
   attemptId: string;
   exam: ExamDoc;
   answers: Record<string, number>;
+  answersByOptionId?: Record<string, string>;
+  writtenAnswers?: Record<string, string>;
   status: Extract<
     AttemptStatus,
     "submitted" | "terminated" | "terminated_violation"
@@ -1285,6 +1425,12 @@ export async function finalizeAttempt(params: {
           ? "violation"
           : "safe",
         liveFrameDataUrl: null,
+        ...(params.answersByOptionId !== undefined
+          ? { answersByOptionId: params.answersByOptionId }
+          : {}),
+        ...(params.writtenAnswers !== undefined
+          ? { writtenAnswers: params.writtenAnswers }
+          : {}),
         ...(typeof params.faceStrikes === "number"
           ? { faceStrikes: params.faceStrikes }
           : {}),

@@ -15,7 +15,6 @@ import {
   Grid,
   Loader2,
   Lock,
-  MapPin,
   Maximize2,
   Mic,
   Radio,
@@ -39,7 +38,6 @@ import {
   CATEGORY_STRIKE_LIMIT,
   PROCTORING_CATEGORY_TITLES,
   type ActiveViolationCardState,
-  type BackgroundBannerLiveState,
   type CategoryStrikeMap,
   type ProctoringCategoryKey,
 } from "@/hooks/use-proctoring";
@@ -50,6 +48,12 @@ import {
   subscribeAttempt,
   syncAttemptProgress,
 } from "@/lib/firebase-db";
+import {
+  buildAttemptShuffleOrders,
+  evaluateAttempt,
+  getSecuritySettingsFromExam,
+  normalizeQuestionToPortal,
+} from "@/lib/exam-grading";
 import { isMobileBrowser } from "@/lib/proctoring/media";
 import type { GazeTelemetry } from "@/lib/proctoring/head-gaze-tracker";
 import {
@@ -79,11 +83,14 @@ interface SecureExamRoomProps {
   initialBaselineLocation?: BaselineLocation | null;
   initialLocationDenied?: boolean;
   fullscreenSupported: boolean;
+  preFlightFaceSnapshot?: string | null;
   onRetake?: () => void;
 }
 
 interface LocalExamBackup {
   answers: Record<string, number>;
+  answersByOptionId?: Record<string, string>;
+  writtenAnswers?: Record<string, string>;
   currentIndex: number;
   markedForReview: string[];
   remainingSec: number;
@@ -117,6 +124,14 @@ function readLocalBackup(
         answers:
           parsed.answers && typeof parsed.answers === "object"
             ? parsed.answers
+            : {},
+        answersByOptionId:
+          parsed.answersByOptionId && typeof parsed.answersByOptionId === "object"
+            ? parsed.answersByOptionId
+            : {},
+        writtenAnswers:
+          parsed.writtenAnswers && typeof parsed.writtenAnswers === "object"
+            ? parsed.writtenAnswers
             : {},
         currentIndex:
           typeof parsed.currentIndex === "number" && parsed.currentIndex >= 0
@@ -867,84 +882,6 @@ const ForensicWatermarkAndBlackoutShield = React.memo(
   }
 );
 
-const BackgroundLiveBanner = React.memo(function BackgroundLiveBanner({
-  mode,
-  subscribeBackgroundBanner,
-}: {
-  mode: "slight" | "major";
-  subscribeBackgroundBanner: (
-    cb: (state: BackgroundBannerLiveState | null) => void
-  ) => () => void;
-}) {
-  const messageRef = React.useRef<HTMLSpanElement | null>(null);
-  const badgeRef = React.useRef<HTMLSpanElement | null>(null);
-
-  React.useEffect(() => {
-    return subscribeBackgroundBanner((state) => {
-      if (!state) return;
-      if (messageRef.current) {
-        if (state.tier === "major") {
-          const secLabel =
-            state.remainingSec !== null
-              ? `${state.remainingSec.toFixed(1)}s`
-              : "2.5s";
-          messageRef.current.textContent = `Background changed (${state.changePercent}%)! Return to your original position — Violation in ${secLabel}...`;
-        } else {
-          messageRef.current.textContent = `Slight background movement detected (${state.changePercent}%) — please keep your camera steady`;
-        }
-      }
-      if (badgeRef.current) {
-        if (state.tier === "major") {
-          const secLabel =
-            state.remainingSec !== null
-              ? `${state.remainingSec.toFixed(1)}s`
-              : "2.5s";
-          badgeRef.current.textContent = `>60% Change • Violation in ${secLabel}`;
-        } else {
-          badgeRef.current.textContent = "Reminder Only • 0 Strikes";
-        }
-      }
-    });
-  }, [subscribeBackgroundBanner]);
-
-  const isMajor = mode === "major";
-
-  return (
-    <div
-      className={
-        isMajor
-          ? "flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-red-400 bg-orange-100/95 px-4 py-2.5 text-xs font-semibold text-red-950 shadow-sm sm:text-sm dark:border-red-600/80 dark:bg-red-950/85 dark:text-red-100"
-          : "flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-amber-400 bg-amber-100/95 px-4 py-2.5 text-xs font-semibold text-amber-950 shadow-sm sm:text-sm dark:border-amber-600/80 dark:bg-amber-950/85 dark:text-amber-100"
-      }
-    >
-      <span className="flex items-center gap-2.5">
-        <AlertTriangle
-          className={
-            isMajor
-              ? "h-4 w-4 shrink-0 text-red-600 dark:text-red-400"
-              : "h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400"
-          }
-        />
-        <span ref={messageRef}>
-          {isMajor
-            ? "Background changed (>60%)! Return to your original position — Violation in 2.5s..."
-            : "Slight background movement detected — please keep your camera steady"}
-        </span>
-      </span>
-      <span
-        ref={badgeRef}
-        className={
-          isMajor
-            ? "rounded-md bg-red-200/90 px-2 py-0.5 font-mono text-[11px] font-bold text-red-900 dark:bg-red-900/75 dark:text-red-100"
-            : "rounded-md bg-amber-200/80 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-900 dark:bg-amber-900/70 dark:text-amber-200"
-        }
-      >
-        {isMajor ? ">60% Change • Violation in 2.5s" : "Reminder Only • 0 Strikes"}
-      </span>
-    </div>
-  );
-});
-
 const ViolationOverlayCard = React.memo(function ViolationOverlayCard({
   card,
   onAcknowledge,
@@ -1074,8 +1011,6 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
   hasSpokenAlert,
   deviceDetectorStatus,
   hasScreenShieldAlert,
-  locationStatus,
-  hasLocationAlert,
   identityGuardStatus,
   subscribeGazeTelemetry,
   subscribeMicLevel,
@@ -1098,8 +1033,6 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
   hasSpokenAlert: boolean;
   deviceDetectorStatus: "loading" | "active" | "error";
   hasScreenShieldAlert: boolean;
-  locationStatus: "calibrating" | "locked";
-  hasLocationAlert: boolean;
   identityGuardStatus: "verified" | "multiple_people" | "mismatch" | "unverified";
   subscribeGazeTelemetry: (cb: (telemetry: GazeTelemetry) => void) => () => void;
   subscribeMicLevel: (cb: (level: number) => void) => () => void;
@@ -1126,7 +1059,6 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
   const headStrikes = categoryStrikes.head_pose ?? 0;
   const multiPeopleStrikes = categoryStrikes.multiple_people ?? 0;
   const unauthPersonStrikes = categoryStrikes.unauthorized_person ?? 0;
-  const bgStrikes = categoryStrikes.background_change ?? 0;
   const voiceStrikes = categoryStrikes.voice_context ?? 0;
   const screenStrikes = categoryStrikes.screen_security ?? 0;
   const deviceStrikes = categoryStrikes.electronic_device ?? 0;
@@ -1245,28 +1177,6 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
         <Lock className="h-3 w-3" />
         <span>
           Screen: {screenStrikes}/{CATEGORY_STRIKE_LIMIT}
-        </span>
-      </Badge>
-
-      <Badge
-        variant={
-          hasLocationAlert
-            ? "destructive"
-            : bgStrikes >= 2
-              ? "destructive"
-              : bgStrikes > 0
-                ? "warning"
-                : "success"
-        }
-        className="shrink-0 gap-1.5 whitespace-nowrap"
-      >
-        {locationStatus === "calibrating" ? (
-          <Loader2 className="h-3 w-3 animate-spin" />
-        ) : (
-          <MapPin className="h-3 w-3" />
-        )}
-        <span>
-          BG: {bgStrikes}/{CATEGORY_STRIKE_LIMIT}
         </span>
       </Badge>
 
@@ -1527,8 +1437,10 @@ interface QuestionCardPanelProps {
   totalQuestions: number;
   optionOrder: number[];
   selectedOptionIndex: number | undefined;
+  writtenAnswer: string;
   isMarkedForReview: boolean;
   onSelectOption: (questionId: string, originalOptionIndex: number) => void;
+  onChangeWrittenAnswer: (questionId: string, value: string) => void;
   onToggleMarkReview: (questionId: string) => void;
 }
 
@@ -1538,10 +1450,14 @@ const QuestionCardPanel = React.memo(function QuestionCardPanel({
   totalQuestions,
   optionOrder,
   selectedOptionIndex,
+  writtenAnswer,
   isMarkedForReview,
   onSelectOption,
+  onChangeWrittenAnswer,
   onToggleMarkReview,
 }: QuestionCardPanelProps) {
+  const isWritten = question.type === "written";
+
   return (
     <Card className="flex-1 transition-all duration-200 ease-out">
       <CardHeader className="flex flex-row items-center justify-between gap-2 border-b border-slate-100 pb-4 dark:border-slate-800">
@@ -1549,6 +1465,14 @@ const QuestionCardPanel = React.memo(function QuestionCardPanel({
           <Badge variant="default">
             Question {questionIndex + 1} of {totalQuestions}
           </Badge>
+          {typeof question.marks === "number" && (
+            <Badge variant="secondary">
+              {question.marks} {question.marks === 1 ? "mark" : "marks"}
+            </Badge>
+          )}
+          {isWritten && (
+            <Badge variant="secondary">Written Response</Badge>
+          )}
           {isMarkedForReview && (
             <Badge variant="warning">
               <Flag className="h-3 w-3" />
@@ -1576,39 +1500,61 @@ const QuestionCardPanel = React.memo(function QuestionCardPanel({
           {question.text}
         </p>
 
-        <div className="space-y-3">
-          {optionOrder.map((originalIdx, displayIdx) => {
-            const optionText = question.options[originalIdx];
-            if (optionText === undefined) return null;
-            const selected = selectedOptionIndex === originalIdx;
+        {isWritten ? (
+          <div className="space-y-2">
+            <label
+              htmlFor={`written-${question.id}`}
+              className="text-xs font-medium text-slate-600 dark:text-slate-400"
+            >
+              Type your response below. Your work is auto-saved as you type.
+            </label>
+            <textarea
+              id={`written-${question.id}`}
+              value={writtenAnswer}
+              onChange={(e) => onChangeWrittenAnswer(question.id, e.target.value)}
+              rows={8}
+              placeholder="Write a clear, structured answer..."
+              className="w-full rounded-2xl border border-slate-200 bg-white p-4 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 sm:text-base"
+            />
+            <p className="text-right text-xs text-slate-400 tabular-nums">
+              {writtenAnswer.trim().length} characters
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {optionOrder.map((originalIdx, displayIdx) => {
+              const optionText = question.options[originalIdx];
+              if (optionText === undefined) return null;
+              const selected = selectedOptionIndex === originalIdx;
 
-            return (
-              <button
-                key={originalIdx}
-                type="button"
-                onClick={() => onSelectOption(question.id, originalIdx)}
-                className={`flex min-h-[44px] w-full items-center gap-3.5 rounded-2xl border p-4 text-left transition-all duration-200 ease-out active:scale-[0.99] cursor-pointer ${
-                  selected
-                    ? "border-indigo-600 bg-indigo-50/90 text-indigo-950 shadow-xs ring-1 ring-indigo-600 dark:border-indigo-400 dark:bg-indigo-950/60 dark:text-indigo-100"
-                    : "border-slate-200 bg-white text-slate-800 hover:border-indigo-300 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-slate-700"
-                }`}
-              >
-                <span
-                  className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-xs font-bold transition-colors duration-200 ${
+              return (
+                <button
+                  key={originalIdx}
+                  type="button"
+                  onClick={() => onSelectOption(question.id, originalIdx)}
+                  className={`flex min-h-[44px] w-full items-center gap-3.5 rounded-2xl border p-4 text-left transition-all duration-200 ease-out active:scale-[0.99] cursor-pointer ${
                     selected
-                      ? "bg-indigo-600 text-white"
-                      : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                      ? "border-indigo-600 bg-indigo-50/90 text-indigo-950 shadow-xs ring-1 ring-indigo-600 dark:border-indigo-400 dark:bg-indigo-950/60 dark:text-indigo-100"
+                      : "border-slate-200 bg-white text-slate-800 hover:border-indigo-300 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-slate-700"
                   }`}
                 >
-                  {OPTION_LETTERS[displayIdx] ?? displayIdx + 1}
-                </span>
-                <span className="text-sm font-medium leading-snug sm:text-base">
-                  {optionText}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+                  <span
+                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-xs font-bold transition-colors duration-200 ${
+                      selected
+                        ? "bg-indigo-600 text-white"
+                        : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                    }`}
+                  >
+                    {OPTION_LETTERS[displayIdx] ?? displayIdx + 1}
+                  </span>
+                  <span className="text-sm font-medium leading-snug sm:text-base">
+                    {optionText}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </CardContent>
     </Card>
   );
@@ -1617,6 +1563,7 @@ const QuestionCardPanel = React.memo(function QuestionCardPanel({
 interface QuestionPaletteCardProps {
   questions: ExamQuestion[];
   answers: Record<string, number>;
+  writtenAnswers: Record<string, string>;
   markedForReview: string[];
   currentIndex: number;
   submitting: boolean;
@@ -1627,6 +1574,7 @@ interface QuestionPaletteCardProps {
 const QuestionPaletteCard = React.memo(function QuestionPaletteCard({
   questions,
   answers,
+  writtenAnswers,
   markedForReview,
   currentIndex,
   submitting,
@@ -1642,7 +1590,10 @@ const QuestionPaletteCard = React.memo(function QuestionPaletteCard({
         <div className="grid grid-cols-5 gap-2">
           {questions.map((q, idx) => {
             const isCurrent = idx === currentIndex;
-            const isAnswered = answers[q.id] !== undefined;
+            const isAnswered =
+              q.type === "written"
+                ? Boolean((writtenAnswers[q.id] ?? "").trim())
+                : answers[q.id] !== undefined;
             const isMarked = markedForReview.includes(q.id);
             return (
               <button
@@ -1706,6 +1657,7 @@ export function SecureExamRoom({
   stream,
   audioContext = null,
   fullscreenSupported,
+  preFlightFaceSnapshot = null,
   onRetake,
 }: SecureExamRoomProps) {
   const router = useRouter();
@@ -1725,6 +1677,14 @@ export function SecureExamRoom({
   const [answers, setAnswers] = React.useState<Record<string, number>>(() => ({
     ...(initialAttempt.answers ?? {}),
     ...(initialLocalBackup?.answers ?? {}),
+  }));
+  const [answersByOptionId, setAnswersByOptionId] = React.useState<Record<string, string>>(() => ({
+    ...(initialAttempt.answersByOptionId ?? {}),
+    ...(initialLocalBackup?.answersByOptionId ?? {}),
+  }));
+  const [writtenAnswers, setWrittenAnswers] = React.useState<Record<string, string>>(() => ({
+    ...(initialAttempt.writtenAnswers ?? {}),
+    ...(initialLocalBackup?.writtenAnswers ?? {}),
   }));
   const [markedForReview, setMarkedForReview] = React.useState<string[]>(() => {
     const merged = new Set<string>([
@@ -1781,9 +1741,16 @@ export function SecureExamRoom({
     terminatedCategoryTitle?: string | null;
     violationLog?: ViolationLogEntry[];
     saveWarning?: string | null;
+    isProvisionalMixed?: boolean;
+    mcqScore?: number;
+    mcqMaxMarks?: number;
+    mcqPercentage?: number;
+    writtenCount?: number;
   } | null>(null);
 
   const answersRef = React.useRef(answers);
+  const answersByOptionIdRef = React.useRef(answersByOptionId);
+  const writtenAnswersRef = React.useRef(writtenAnswers);
   const currentIndexRef = React.useRef(currentIndex);
   const markedForReviewRef = React.useRef(markedForReview);
   const remainingSecRef = React.useRef(0);
@@ -1817,10 +1784,7 @@ export function SecureExamRoom({
       initialAttempt.deviceStrikes ?? 0,
       initialLocalBackup?.deviceStrikes ?? 0
     ),
-    locationStrikes: Math.max(
-      initialAttempt.locationStrikes ?? 0,
-      initialLocalBackup?.locationStrikes ?? 0
-    ),
+    locationStrikes: 0,
     identityStrikes: Math.max(
       initialAttempt.identityStrikes ?? 0,
       initialLocalBackup?.identityStrikes ?? 0
@@ -1875,6 +1839,8 @@ export function SecureExamRoom({
     ) => {
       pendingBackupPayloadRef.current = {
         answers: nextAnswers,
+        answersByOptionId: answersByOptionIdRef.current,
+        writtenAnswers: writtenAnswersRef.current,
         currentIndex: nextIdx,
         markedForReview: nextMarked,
         remainingSec: secLeft,
@@ -1963,10 +1929,40 @@ export function SecureExamRoom({
     student.uid,
   ]);
 
+  // Build deterministic shuffle orders honoring exam.shuffleQuestions & exam.shuffleOptions
+  const effectiveShuffleOrders = React.useMemo(() => {
+    const portalQuestions = exam.questions.map((q, idx) =>
+      normalizeQuestionToPortal(q, idx)
+    );
+    const computed = buildAttemptShuffleOrders(
+      portalQuestions,
+      attempt.id,
+      Boolean(exam.shuffleQuestions),
+      Boolean(exam.shuffleOptions)
+    );
+    return {
+      questionOrder:
+        attempt.questionOrder && attempt.questionOrder.length > 0
+          ? attempt.questionOrder
+          : computed.questionOrder,
+      optionOrders:
+        attempt.optionOrders && Object.keys(attempt.optionOrders).length > 0
+          ? attempt.optionOrders
+          : computed.optionOrders,
+    };
+  }, [
+    attempt.id,
+    attempt.optionOrders,
+    attempt.questionOrder,
+    exam.questions,
+    exam.shuffleOptions,
+    exam.shuffleQuestions,
+  ]);
+
   // Build ordered question list respecting per-attempt shuffle order
   const orderedQuestions = React.useMemo<ExamQuestion[]>(() => {
     const byId = new Map(exam.questions.map((q) => [q.id, q]));
-    const order = attempt.questionOrder;
+    const order = effectiveShuffleOrders.questionOrder;
     if (!order || order.length === 0) return exam.questions;
     const list: ExamQuestion[] = [];
     for (const qid of order) {
@@ -1977,7 +1973,7 @@ export function SecureExamRoom({
       if (!order.includes(q.id)) list.push(q);
     }
     return list;
-  }, [attempt.questionOrder, exam.questions]);
+  }, [effectiveShuffleOrders.questionOrder, exam.questions]);
 
   const currentQuestion = orderedQuestions[currentIndex];
 
@@ -2208,6 +2204,8 @@ export function SecureExamRoom({
           attemptId: attempt.id,
           exam,
           answers: answersRef.current,
+          answersByOptionId: answersByOptionIdRef.current,
+          writtenAnswers: writtenAnswersRef.current,
           status,
           terminatedReason: reason,
           strikes: extra?.strikes ?? strikesRef.current.strikes,
@@ -2220,6 +2218,19 @@ export function SecureExamRoom({
             extra?.identityStrikes ?? strikesRef.current.identityStrikes,
           violationLog: extra?.violationLog,
         });
+        const portalQuestions = exam.questions.map((q, idx) =>
+          normalizeQuestionToPortal(q, idx)
+        );
+        const evalSummary = evaluateAttempt({
+          questions: portalQuestions,
+          answersByOptionId: answersByOptionIdRef.current,
+          answersByIndex: answersRef.current,
+          writtenAnswers: writtenAnswersRef.current,
+          writtenGrades: {},
+          passingScorePercent: exam.passingScorePercent ?? 50,
+          isExplicitlyFinalized: false,
+          releasePolicy: exam.resultReleasePolicy ?? "mcq_immediate_final_manual",
+        });
         clearLocalBackup(backupKey, legacyBackupKey);
         clearOfflineQueue(exam.id, student.uid);
         cleanupHardware();
@@ -2227,10 +2238,23 @@ export function SecureExamRoom({
         setNetworkUnstable(false);
         setFinalResult({
           status,
-          score: res.score,
-          correctCount: res.correctCount,
-          totalQuestions: res.totalQuestions,
-          passed: res.passed,
+          score: evalSummary.hasWrittenQuestions
+            ? evalSummary.mcqPercentage
+            : res.score,
+          correctCount: evalSummary.hasWrittenQuestions
+            ? evalSummary.mcqCorrectCount
+            : res.correctCount,
+          totalQuestions: evalSummary.hasWrittenQuestions
+            ? evalSummary.mcqCount
+            : res.totalQuestions,
+          passed: evalSummary.hasWrittenQuestions ? false : res.passed,
+          isProvisionalMixed:
+            evalSummary.hasWrittenQuestions &&
+            evalSummary.resultReleaseStatus === "pending",
+          mcqScore: evalSummary.mcqScore,
+          mcqMaxMarks: evalSummary.mcqMaxMarks,
+          mcqPercentage: evalSummary.mcqPercentage,
+          writtenCount: evalSummary.writtenCount,
           reason,
           strikes: extra?.strikes ?? strikesRef.current.strikes,
           faceStrikes: extra?.faceStrikes ?? strikesRef.current.faceStrikes,
@@ -2418,6 +2442,8 @@ export function SecureExamRoom({
     pendingProgressDirtyRef.current = false;
     const payload = {
       answers: answersRef.current,
+      answersByOptionId: answersByOptionIdRef.current,
+      writtenAnswers: writtenAnswersRef.current,
       markedForReview: markedForReviewRef.current,
       currentQuestionIndex: currentIndexRef.current,
     };
@@ -2510,10 +2536,6 @@ export function SecureExamRoom({
       attempt.deviceStrikes ?? 0,
       initialLocalBackup?.deviceStrikes ?? 0
     ),
-    initialLocationStrikes: Math.max(
-      attempt.locationStrikes ?? 0,
-      initialLocalBackup?.locationStrikes ?? 0
-    ),
     initialIdentityStrikes: Math.max(
       attempt.identityStrikes ?? 0,
       initialLocalBackup?.identityStrikes ?? 0
@@ -2522,7 +2544,9 @@ export function SecureExamRoom({
       initialLocalBackup?.categoryStrikes ??
       (attempt.categoryStrikes as Partial<CategoryStrikeMap> | undefined),
     enrolledDescriptor: student.faceDescriptor ?? null,
+    enrolledPhotoUrl: student.photoUrl || preFlightFaceSnapshot || null,
     activeQuestion: activeQuestionForProctoring,
+    securitySettings: getSecuritySettingsFromExam(exam),
     onNetworkUnstable: () => setNetworkUnstable(true),
     onMaxStrikesReached: ({
       reason,
@@ -2557,17 +2581,19 @@ export function SecureExamRoom({
     const face = Math.max(attempt.faceStrikes ?? 0, proctoring.faceStrikes);
     const audio = Math.max(attempt.audioStrikes ?? 0, proctoring.audioStrikes);
     const device = Math.max(attempt.deviceStrikes ?? 0, proctoring.deviceStrikes);
-    const location = Math.max(
-      attempt.locationStrikes ?? 0,
-      proctoring.locationStrikes
-    );
+    const location = 0;
     const identity = Math.max(
       attempt.identityStrikes ?? 0,
       proctoring.identityStrikes
     );
     const highestInSingleCategory = Math.max(
       0,
-      ...Object.values(proctoring.categoryStrikes)
+      proctoring.categoryStrikes.head_pose ?? 0,
+      proctoring.categoryStrikes.multiple_people ?? 0,
+      proctoring.categoryStrikes.unauthorized_person ?? 0,
+      proctoring.categoryStrikes.voice_context ?? 0,
+      proctoring.categoryStrikes.screen_security ?? 0,
+      proctoring.categoryStrikes.electronic_device ?? 0
     );
     strikesRef.current = {
       strikes: highestInSingleCategory,
@@ -2591,7 +2617,6 @@ export function SecureExamRoom({
     attempt.deviceStrikes,
     attempt.faceStrikes,
     attempt.identityStrikes,
-    attempt.locationStrikes,
     finalResult,
     pendingSync,
     proctoring.audioStrikes,
@@ -2599,7 +2624,6 @@ export function SecureExamRoom({
     proctoring.deviceStrikes,
     proctoring.faceStrikes,
     proctoring.identityStrikes,
-    proctoring.locationStrikes,
     scheduleLocalSnapshot,
   ]);
 
@@ -2619,6 +2643,15 @@ export function SecureExamRoom({
 
   const handleSelectOption = React.useCallback(
     (questionId: string, originalOptionIndex: number) => {
+      const targetQuestion = exam.questions.find((q) => q.id === questionId);
+      const stableOptId =
+        targetQuestion?.optionObjects?.[originalOptionIndex]?.id ??
+        `${questionId}_opt_${originalOptionIndex}`;
+      setAnswersByOptionId((prevOpt) => {
+        const nextOpt = { ...prevOpt, [questionId]: stableOptId };
+        answersByOptionIdRef.current = nextOpt;
+        return nextOpt;
+      });
       setAnswers((prev) => {
         const nextAnswers = { ...prev, [questionId]: originalOptionIndex };
         answersRef.current = nextAnswers;
@@ -2630,6 +2663,24 @@ export function SecureExamRoom({
         );
         scheduleDebouncedSync();
         return nextAnswers;
+      });
+    },
+    [exam.questions, scheduleDebouncedSync, scheduleLocalSnapshot]
+  );
+
+  const handleChangeWrittenAnswer = React.useCallback(
+    (questionId: string, value: string) => {
+      setWrittenAnswers((prev) => {
+        const nextWritten = { ...prev, [questionId]: value };
+        writtenAnswersRef.current = nextWritten;
+        scheduleLocalSnapshot(
+          answersRef.current,
+          currentIndexRef.current,
+          markedForReviewRef.current,
+          remainingSecRef.current
+        );
+        scheduleDebouncedSync();
+        return nextWritten;
       });
     },
     [scheduleDebouncedSync, scheduleLocalSnapshot]
@@ -2694,10 +2745,11 @@ export function SecureExamRoom({
     const map: Record<string, number[]> = {};
     for (const q of orderedQuestions) {
       map[q.id] =
-        attempt.optionOrders?.[q.id] ?? q.options.map((_, i) => i);
+        effectiveShuffleOrders.optionOrders?.[q.id] ??
+        q.options.map((_, i) => i);
     }
     return map;
-  }, [attempt.optionOrders, orderedQuestions]);
+  }, [effectiveShuffleOrders.optionOrders, orderedQuestions]);
 
   if (pendingSync && !finalResult) {
     return (
@@ -2806,19 +2858,37 @@ export function SecureExamRoom({
               variant={
                 wasTerminated
                   ? "destructive"
-                  : finalResult.passed
-                    ? "success"
-                    : "secondary"
+                  : finalResult.isProvisionalMixed
+                    ? "warning"
+                    : finalResult.passed
+                      ? "success"
+                      : "secondary"
               }
               className="mx-auto"
             >
               {wasTerminated
                 ? `Auto-Terminated (${terminatedCatTitle || "3/3 Category Violation"})`
-                : finalResult.passed
-                  ? "Exam Passed"
-                  : "Exam Submitted"}
+                : finalResult.isProvisionalMixed
+                  ? "Submitted — Final Result Pending Review"
+                  : finalResult.passed
+                    ? "Exam Passed"
+                    : "Exam Submitted"}
             </Badge>
             <CardTitle className="text-2xl">{exam.title}</CardTitle>
+            {finalResult.isProvisionalMixed && !wasTerminated && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50/90 p-3.5 text-left text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200 space-y-1">
+                <p className="font-semibold">
+                  MCQ Score (Provisional): {finalResult.mcqScore ?? 0} /{" "}
+                  {finalResult.mcqMaxMarks ?? 0} ({finalResult.mcqPercentage ?? 0}%)
+                </p>
+                <p>
+                  Written Responses ({finalResult.writtenCount ?? 0}): Awaiting Teacher Review
+                </p>
+                <p className="font-semibold">
+                  Final Examination Result: Pending
+                </p>
+              </div>
+            )}
             {wasTerminated ? (
               <div className="rounded-xl border border-red-300 bg-red-50 p-3.5 text-left text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">
                 <p className="font-bold">
@@ -2846,15 +2916,21 @@ export function SecureExamRoom({
           <CardContent className="space-y-5">
             <div className="grid grid-cols-2 gap-3 rounded-2xl bg-slate-50 p-4 sm:grid-cols-3 dark:bg-slate-950">
               <div>
-                <p className="text-xs text-slate-500">Score</p>
-                <p className="mt-1 text-2xl font-extrabold text-indigo-600 dark:text-indigo-400">
+                <p className="text-xs text-slate-500">
+                  {finalResult.isProvisionalMixed ? "MCQ Score" : "Score"}
+                </p>
+                <p className="mt-1 text-2xl font-extrabold text-indigo-600 dark:text-indigo-400 tabular-nums">
                   {finalResult.score}%
                 </p>
               </div>
               <div>
-                <p className="text-xs text-slate-500">Correct</p>
-                <p className="mt-1 text-2xl font-bold text-slate-900 dark:text-white">
-                  {finalResult.correctCount}/{finalResult.totalQuestions}
+                <p className="text-xs text-slate-500">
+                  {finalResult.isProvisionalMixed ? "Final Result" : "Correct"}
+                </p>
+                <p className="mt-1 text-xl font-bold text-slate-900 dark:text-white tabular-nums">
+                  {finalResult.isProvisionalMixed
+                    ? "Pending"
+                    : `${finalResult.correctCount}/${finalResult.totalQuestions}`}
                 </p>
               </div>
               <div>
@@ -2873,12 +2949,6 @@ export function SecureExamRoom({
                 <p className="text-xs text-slate-500">Identity Guard</p>
                 <p className="mt-1 text-xl font-bold text-slate-900 dark:text-white">
                   {finalCategories.unauthorized_person}/3
-                </p>
-              </div>
-              <div>
-                <p className="text-xs text-slate-500">Background</p>
-                <p className="mt-1 text-xl font-bold text-slate-900 dark:text-white">
-                  {finalCategories.background_change}/3
                 </p>
               </div>
               <div>
@@ -2954,7 +3024,12 @@ export function SecureExamRoom({
     );
   }
 
-  const answeredCount = Object.keys(answers).length;
+  const answeredCount = orderedQuestions.reduce((acc, q) => {
+    if (q.type === "written") {
+      return acc + ((writtenAnswers[q.id] ?? "").trim().length > 0 ? 1 : 0);
+    }
+    return acc + (answers[q.id] !== undefined ? 1 : 0);
+  }, 0);
   const activeIdentityStrikes = Math.max(
     proctoring.categoryStrikes.multiple_people,
     proctoring.categoryStrikes.unauthorized_person
@@ -3168,8 +3243,6 @@ export function SecureExamRoom({
             hasSpokenAlert={Boolean(proctoring.spokenAlert)}
             deviceDetectorStatus={proctoring.deviceDetectorStatus}
             hasScreenShieldAlert={Boolean(proctoring.screenShieldAlert)}
-            locationStatus={proctoring.locationStatus}
-            hasLocationAlert={Boolean(proctoring.locationAlert)}
             identityGuardStatus={proctoring.identityGuardStatus}
             subscribeGazeTelemetry={proctoring.subscribeGazeTelemetry}
             subscribeMicLevel={proctoring.subscribeMicLevel}
@@ -3211,29 +3284,18 @@ export function SecureExamRoom({
         </div>
       )}
 
-      {/* Stage 1 (Non-Strike) Pre-Warning Toast Banner (incl. 3-Tier Percentage Background Guard) */}
+      {/* Stage 1 (Non-Strike) Pre-Warning Toast Banner */}
       {proctoring.yellowPreWarning && !proctoring.isBlurred && (
         <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
-          {proctoring.yellowPreWarning.category === "location_shift" ? (
-            <BackgroundLiveBanner
-              mode={
-                proctoring.yellowPreWarning.message === "major"
-                  ? "major"
-                  : "slight"
-              }
-              subscribeBackgroundBanner={proctoring.subscribeBackgroundBanner}
-            />
-          ) : (
-            <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-amber-400 bg-amber-100/95 px-4 py-2.5 text-xs font-semibold text-amber-950 shadow-sm sm:text-sm dark:border-amber-600/80 dark:bg-amber-950/85 dark:text-amber-100">
-              <span className="flex items-center gap-2.5">
-                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-                <span>{proctoring.yellowPreWarning.message}</span>
-              </span>
-              <span className="rounded-md bg-amber-200/80 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-900 dark:bg-amber-900/70 dark:text-amber-200">
-                Pre-Warning • 0 Strikes Logged
-              </span>
-            </div>
-          )}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-amber-400 bg-amber-100/95 px-4 py-2.5 text-xs font-semibold text-amber-950 shadow-sm sm:text-sm dark:border-amber-600/80 dark:bg-amber-950/85 dark:text-amber-100">
+            <span className="flex items-center gap-2.5">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span>{proctoring.yellowPreWarning.message}</span>
+            </span>
+            <span className="rounded-md bg-amber-200/80 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-900 dark:bg-amber-900/70 dark:text-amber-200">
+              Pre-Warning • 0 Strikes Logged
+            </span>
+          </div>
         </div>
       )}
 
@@ -3341,8 +3403,10 @@ export function SecureExamRoom({
               totalQuestions={orderedQuestions.length}
               optionOrder={optionOrderForCurrent}
               selectedOptionIndex={answers[currentQuestion.id]}
+              writtenAnswer={writtenAnswers[currentQuestion.id] ?? ""}
               isMarkedForReview={markedForReview.includes(currentQuestion.id)}
               onSelectOption={handleSelectOption}
+              onChangeWrittenAnswer={handleChangeWrittenAnswer}
               onToggleMarkReview={handleToggleMarkReview}
             />
           )}
@@ -3375,6 +3439,7 @@ export function SecureExamRoom({
           <QuestionPaletteCard
             questions={orderedQuestions}
             answers={answers}
+            writtenAnswers={writtenAnswers}
             markedForReview={markedForReview}
             currentIndex={currentIndex}
             submitting={submitting}
@@ -3407,7 +3472,10 @@ export function SecureExamRoom({
             <div className="grid grid-cols-6 gap-2 max-h-64 overflow-y-auto pb-2">
               {orderedQuestions.map((q, idx) => {
                 const isCurrent = idx === currentIndex;
-                const isAnswered = answers[q.id] !== undefined;
+                const isAnswered =
+                  q.type === "written"
+                    ? Boolean((writtenAnswers[q.id] ?? "").trim())
+                    : answers[q.id] !== undefined;
                 const isMarked = markedForReview.includes(q.id);
                 return (
                   <button

@@ -2,315 +2,296 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
-  BarChart3,
+  ArrowRight,
   BookOpenCheck,
-  Clock,
-  Copy,
-  Edit3,
-  FileUp,
-  Loader2,
+  Database,
+  FolderKanban,
   Plus,
   Radio,
-  ShieldAlert,
   Trash2,
+  Users,
 } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
 import { TeacherShell } from "@/components/teacher/teacher-shell";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-import {
-  createOrUpdateExam,
-  deleteExam,
-  subscribeTeacherExams,
-} from "@/lib/firebase-db";
-import { formatDateTime } from "@/lib/utils";
-import type { ExamDoc } from "@/types/exam";
+  clearLocalDevDemoData,
+  loadLocalDevDemoData,
+  readLocalDevStore,
+  subscribeAllPortalExams,
+  subscribeLocalDevStore,
+} from "@/lib/teacher-portal-repo";
+import type { PortalExam } from "@/types/teacher-portal";
 
-export default function TeacherOverviewPage() {
+export default function TeacherDashboardPage() {
+  const router = useRouter();
   const { profile, isConfigured } = useAuth();
-  const [exams, setExams] = React.useState<ExamDoc[]>([]);
+
+  const [exams, setExams] = React.useState<PortalExam[]>([]);
   const [loading, setLoading] = React.useState(true);
-  const [copiedId, setCopiedId] = React.useState<string | null>(null);
-  const [actionError, setActionError] = React.useState<string | null>(null);
+  const [classCount, setClassCount] = React.useState(0);
+  const [studentCount, setStudentCount] = React.useState(0);
+  const [demoLoaded, setDemoLoaded] = React.useState(false);
 
   React.useEffect(() => {
-    if (!profile || !isConfigured) {
-      return;
-    }
-    const unsub = subscribeTeacherExams(
-      profile.uid,
+    const syncLocal = () => {
+      const store = readLocalDevStore();
+      setClassCount(store.classes.length);
+      setStudentCount(store.students.length);
+      setDemoLoaded(store.demoLoaded);
+    };
+    syncLocal();
+    const unsubLocal = subscribeLocalDevStore(syncLocal);
+    const unsubExams = subscribeAllPortalExams(
+      profile?.uid ?? null,
+      isConfigured,
       (list) => {
         setExams(list);
         setLoading(false);
       },
-      (err) => {
-        setActionError(err.message);
-        setLoading(false);
-      }
+      () => setLoading(false)
     );
-    return () => unsub();
-  }, [profile, isConfigured]);
+    return () => {
+      unsubLocal();
+      unsubExams();
+    };
+  }, [profile?.uid, isConfigured]);
 
-  const effectiveLoading = Boolean(profile && isConfigured) && loading;
-
-  const publishedCount = exams.filter((e) => e.status === "published").length;
+  const publishedCount = exams.filter(
+    (e) =>
+      e.status === "published" ||
+      e.status === "in_progress" ||
+      e.status === "scheduled" ||
+      e.status === "completed"
+  ).length;
+  const ongoingCount = exams.filter((e) => e.status === "in_progress").length;
+  const upcomingCount = exams.filter((e) => e.status === "scheduled").length;
+  const completedCount = exams.filter((e) => e.status === "completed").length;
   const draftCount = exams.filter((e) => e.status === "draft").length;
-  const totalQuestions = exams.reduce((acc, e) => acc + e.questions.length, 0);
 
-  const togglePublish = async (exam: ExamDoc) => {
-    setActionError(null);
-    const nextStatus = exam.status === "published" ? "draft" : "published";
-    try {
-      await createOrUpdateExam({ ...exam, status: nextStatus }, false);
-    } catch (err) {
-      setActionError(
-        err instanceof Error ? err.message : "Failed to update exam status."
-      );
-    }
+  const handleLoadDemo = () => {
+    loadLocalDevDemoData(
+      profile?.uid ?? "local_teacher",
+      profile?.name ?? "Faculty Member"
+    );
   };
 
-  const handleDelete = async (examId: string) => {
-    if (!window.confirm("Delete this exam permanently? Attempts remain archived.")) {
-      return;
-    }
-    setActionError(null);
-    try {
-      await deleteExam(examId);
-    } catch (err) {
-      setActionError(
-        err instanceof Error ? err.message : "Failed to delete exam."
-      );
-    }
-  };
-
-  const copyStudentLink = (examId: string) => {
-    const url = `${window.location.origin}/student/exam/${examId}`;
-    navigator.clipboard?.writeText(url).catch(() => {});
-    setCopiedId(examId);
-    setTimeout(() => setCopiedId(null), 2000);
+  const handleClearDemo = () => {
+    clearLocalDevDemoData();
   };
 
   return (
     <TeacherShell
-      title="Faculty Exam Dashboard"
-      subtitle="Create assessments from PDFs, configure AI proctoring, and monitor live rooms"
-      actions={
-        <Button asChild size="sm">
-          <Link href="/teacher/create">
-            <Plus className="h-4 w-4" />
-            <span className="hidden sm:inline">New PDF Exam</span>
-            <span className="sm:hidden">New</span>
-          </Link>
-        </Button>
-      }
+      title="Dashboard"
+      subtitle="SentinelExam Teacher Portal"
     >
-      {/* KPI Cards */}
-      {actionError && (
-        <div className="flex items-start justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300">
-          <span>{actionError}</span>
-          <button
-            type="button"
-            onClick={() => setActionError(null)}
-            className="font-semibold underline"
-          >
-            Dismiss
-          </button>
+      {/* Hero Greeting */}
+      <section className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between border-b border-slate-200/80 pb-6 dark:border-slate-800">
+        <div className="space-y-1.5">
+          <h2 className="portal-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
+            Welcome Back, Teacher
+          </h2>
+          <p className="text-sm sm:text-[15px] text-slate-600 dark:text-slate-400 max-w-2xl">
+            Manage examinations, review student performance, and track academic progress.
+          </p>
         </div>
-      )}
-      <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
-        {[
-          {
-            label: "Total Exams",
-            value: exams.length,
-            icon: BookOpenCheck,
-            tone: "text-indigo-600 bg-indigo-50 dark:bg-indigo-950/60 dark:text-indigo-400",
-          },
-          {
-            label: "Published Live",
-            value: publishedCount,
-            icon: Radio,
-            tone: "text-emerald-600 bg-emerald-50 dark:bg-emerald-950/60 dark:text-emerald-400",
-          },
-          {
-            label: "Drafts",
-            value: draftCount,
-            icon: Edit3,
-            tone: "text-amber-600 bg-amber-50 dark:bg-amber-950/60 dark:text-amber-400",
-          },
-          {
-            label: "Question Bank",
-            value: totalQuestions,
-            icon: FileUp,
-            tone: "text-violet-600 bg-violet-50 dark:bg-violet-950/60 dark:text-violet-400",
-          },
-        ].map((stat) => (
-          <Card key={stat.label}>
-            <CardContent className="flex items-center justify-between p-4 sm:p-5">
-              <div>
-                <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  {stat.label}
-                </p>
-                <p className="mt-1 text-2xl font-bold text-slate-900 dark:text-white">
-                  {stat.value}
-                </p>
-              </div>
-              <div
-                className={`flex h-10 w-10 items-center justify-center rounded-xl ${stat.tone}`}
-              >
-                <stat.icon className="h-5 w-5" />
-              </div>
-            </CardContent>
-          </Card>
-        ))}
-      </div>
 
-      {/* Exam List */}
-      {effectiveLoading ? (
-        <div className="flex items-center justify-center py-20">
-          <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
-        </div>
-      ) : exams.length === 0 ? (
-        <Card>
-          <CardContent className="flex flex-col items-center justify-center py-16 text-center">
-            <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400">
-              <FileUp className="h-7 w-7" />
-            </div>
-            <h2 className="mt-4 text-lg font-semibold text-slate-900 dark:text-white">
-              No exams created yet
-            </h2>
-            <p className="mt-1 max-w-md text-sm text-slate-500 dark:text-slate-400">
-              Upload an MCQ PDF to extract questions automatically using Gemini
-              AI, or build a custom exam from scratch.
-            </p>
-            <Button asChild className="mt-5">
-              <Link href="/teacher/create">
-                <Plus className="h-4 w-4" />
-                Create Your First Exam
-              </Link>
-            </Button>
-          </CardContent>
-        </Card>
-      ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {exams.map((exam) => (
-            <Card
-              key={exam.id}
-              className="flex flex-col justify-between transition-all hover:shadow-md"
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {demoLoaded ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleClearDemo}
+              className="border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
             >
-              <CardHeader className="pb-3">
-                <div className="flex items-start justify-between gap-2">
-                  <Badge
-                    variant={
-                      exam.status === "published" ? "success" : "warning"
-                    }
-                  >
-                    {exam.status === "published" ? "Published" : "Draft"}
-                  </Badge>
-                  <span className="text-[11px] text-slate-400">
-                    {formatDateTime(exam.createdAt)}
-                  </span>
-                </div>
-                <CardTitle className="mt-2 line-clamp-2 text-base">
-                  {exam.title}
-                </CardTitle>
-                <CardDescription className="line-clamp-2 text-xs">
-                  {exam.description || "AI-proctored multiple-choice exam"}
-                </CardDescription>
-              </CardHeader>
+              <Trash2 className="h-3.5 w-3.5" />
+              Clear Demo Data
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleLoadDemo}
+              className="text-slate-700 dark:text-slate-200"
+            >
+              <Database className="h-3.5 w-3.5" />
+              Load Demo Data
+            </Button>
+          )}
+          <Button asChild variant="outline" size="sm">
+            <Link href="/teacher/war-room">
+              <Radio className="h-3.5 w-3.5" />
+              Live War Room
+            </Link>
+          </Button>
+        </div>
+      </section>
 
-              <CardContent className="space-y-3 pb-4">
-                <div className="grid grid-cols-3 gap-2 rounded-xl bg-slate-50 p-2.5 text-center dark:bg-slate-950">
-                  <div>
-                    <p className="text-[11px] text-slate-500">Questions</p>
-                    <p className="text-sm font-bold text-slate-900 dark:text-white">
-                      {exam.questions.length}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-[11px] text-slate-500 flex items-center justify-center gap-1">
-                      <Clock className="h-3 w-3" /> Mins
-                    </p>
-                    <p className="text-sm font-bold text-slate-900 dark:text-white">
-                      {exam.durationMinutes}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-[11px] text-slate-500 flex items-center justify-center gap-1">
-                      <ShieldAlert className="h-3 w-3" /> Strikes
-                    </p>
-                    <p className="text-sm font-bold text-slate-900 dark:text-white">
-                      {exam.maxStrikes}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap gap-1.5">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => togglePublish(exam)}
-                    className="flex-1"
-                  >
-                    {exam.status === "published" ? "Move to Draft" : "Publish"}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => copyStudentLink(exam.id)}
-                    title="Copy direct exam link"
-                  >
-                    <Copy className="h-3.5 w-3.5" />
-                    {copiedId === exam.id ? "Copied" : "Link"}
-                  </Button>
-                </div>
-              </CardContent>
-
-              <CardFooter className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
-                <div className="flex items-center gap-1.5">
-                  <Button asChild size="sm" variant="secondary">
-                    <Link href={`/teacher/exams/${exam.id}`}>
-                      <Edit3 className="h-3.5 w-3.5" />
-                      Edit
-                    </Link>
-                  </Button>
-                  <Button asChild size="sm" variant="default">
-                    <Link href={`/teacher/war-room?examId=${exam.id}`}>
-                      <Radio className="h-3.5 w-3.5" />
-                      War Room
-                    </Link>
-                  </Button>
-                  <Button asChild size="sm" variant="outline">
-                    <Link href={`/teacher/results?examId=${exam.id}`}>
-                      <BarChart3 className="h-3.5 w-3.5" />
-                    </Link>
-                  </Button>
-                </div>
-                <Button
-                  type="button"
-                  size="icon"
-                  variant="ghost"
-                  onClick={() => handleDelete(exam.id)}
-                  className="h-8.5 w-8.5 text-red-500 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
-                  title="Delete exam"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </Button>
-              </CardFooter>
-            </Card>
-          ))}
+      {demoLoaded && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-2.5 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+          <span className="font-semibold">Local Dev Mode:</span> Sample classes, students, and demo exam attempts are loaded locally in your browser and kept strictly separate from live school records.
         </div>
       )}
+
+      {/* Two Primary Balanced Cards */}
+      <section className="grid grid-cols-1 gap-6 lg:grid-cols-2 items-stretch">
+        {/* CARD 1: Published Exams (Card navigates to /teacher/exams; Button navigates independently to /teacher/exams/new) */}
+        <div
+          role="link"
+          tabIndex={0}
+          onClick={() => router.push("/teacher/exams")}
+          onKeyDown={(e) => {
+            if (e.target !== e.currentTarget) return;
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              router.push("/teacher/exams");
+            }
+          }}
+          aria-label="Open Published Exams"
+          className="group relative flex flex-col justify-between overflow-hidden rounded-2xl border border-indigo-200/80 bg-white p-6 sm:p-7 shadow-xs transition-[transform,box-shadow,border-color] duration-200 ease-out hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-indigo-900/60 dark:bg-slate-900 dark:hover:border-indigo-700 cursor-pointer"
+        >
+          {/* Subtle Top Accent Gradient Wash */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-br from-indigo-600/12 via-violet-500/8 to-transparent dark:from-indigo-500/20 dark:via-violet-500/10"
+          />
+
+          <div className="relative space-y-5">
+            <div className="flex items-start justify-between gap-4">
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-[#1e1b4b] via-[#4f46e5] to-[#7c3aed] text-white shadow-sm">
+                <BookOpenCheck className="h-6 w-6" />
+              </div>
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-700 dark:text-indigo-300 group-hover:translate-x-0.5 transition-transform">
+                Open list
+                <ArrowRight className="h-3.5 w-3.5" />
+              </span>
+            </div>
+
+            <div className="space-y-2">
+              <h3 className="portal-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+                Published Exams
+              </h3>
+              <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-400">
+                View examinations, review questions, and analyze student results.
+              </p>
+            </div>
+
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80">
+              <div className="flex items-baseline gap-2.5">
+                <span className="portal-display text-4xl font-bold tracking-tight text-slate-900 dark:text-white tabular-nums">
+                  {loading ? "—" : publishedCount}
+                </span>
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  published examination{publishedCount === 1 ? "" : "s"}
+                </span>
+              </div>
+              <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600 dark:text-slate-400 tabular-nums">
+                <span>Ongoing: {ongoingCount}</span>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                <span>Upcoming: {upcomingCount}</span>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                <span>Completed: {completedCount}</span>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+                <span>Drafts: {draftCount}</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Isolated Wide Rectangular Publish Exam Action */}
+          <div className="relative mt-7">
+            <Link
+              href="/teacher/exams/new"
+              onClick={(e) => {
+                e.stopPropagation();
+              }}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+              }}
+              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#1e1b4b] via-[#4f46e5] to-[#2563eb] px-5 py-3 text-sm font-semibold text-white shadow-sm transition-[opacity,transform,box-shadow] duration-150 hover:opacity-95 hover:shadow-md active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-900 whitespace-nowrap"
+            >
+              <Plus className="h-4 w-4" />
+              Publish Exam
+            </Link>
+          </div>
+        </div>
+
+        {/* CARD 2: Grand Records */}
+        <Link
+          href="/teacher/records"
+          aria-label="Open Grand Records"
+          className="group relative flex flex-col justify-between overflow-hidden rounded-2xl border border-teal-200/80 bg-white p-6 sm:p-7 shadow-xs transition-[transform,box-shadow,border-color] duration-200 ease-out hover:-translate-y-0.5 hover:border-teal-300 hover:shadow-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 dark:border-teal-900/60 dark:bg-slate-900 dark:hover:border-teal-700"
+        >
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-br from-teal-500/12 via-blue-500/8 to-transparent dark:from-teal-500/20 dark:via-blue-500/10"
+          />
+
+          <div className="relative space-y-5">
+            <div className="flex items-start justify-between gap-4">
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-[#0f172a] via-[#0d9488] to-[#2563eb] text-white shadow-sm">
+                <FolderKanban className="h-6 w-6" />
+              </div>
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 dark:text-teal-300 group-hover:translate-x-0.5 transition-transform">
+                Explore records
+                <ArrowRight className="h-3.5 w-3.5" />
+              </span>
+            </div>
+
+            <div className="space-y-2">
+              <h3 className="portal-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+                Grand Records
+              </h3>
+              <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-400">
+                Explore every student&apos;s complete examination history and academic performance.
+              </p>
+            </div>
+
+            {/* Subtle Decorative Inline Bar Visual */}
+            <div
+              aria-hidden="true"
+              className="flex items-end gap-2 h-14 pt-2 border-t border-slate-100 dark:border-slate-800/80"
+            >
+              {[34, 52, 46, 70, 62, 84, 76, 92].map((h, i) => (
+                <div
+                  key={i}
+                  className="flex-1 rounded-t-md bg-gradient-to-t from-teal-600/25 to-blue-500/45 dark:from-teal-500/25 dark:to-blue-400/40 transition-transform duration-200 group-hover:scale-y-105 origin-bottom"
+                  style={{ height: `${h}%` }}
+                />
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-6 pt-1 tabular-nums">
+              <div>
+                <p className="portal-display text-2xl font-bold text-slate-900 dark:text-white">
+                  {classCount}
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Class{classCount === 1 ? "" : "es"}
+                </p>
+              </div>
+              <div className="h-8 w-px bg-slate-200 dark:bg-slate-800" aria-hidden="true" />
+              <div>
+                <p className="portal-display text-2xl font-bold text-slate-900 dark:text-white">
+                  {studentCount}
+                </p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                  <Users className="h-3 w-3" />
+                  Student{studentCount === 1 ? "" : "s"}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="relative mt-7 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-teal-600/30 bg-teal-50 px-5 py-3 text-sm font-semibold text-teal-800 transition-colors group-hover:bg-teal-600 group-hover:text-white dark:border-teal-500/40 dark:bg-teal-950/50 dark:text-teal-200 dark:group-hover:bg-teal-600 dark:group-hover:text-white">
+            Open Grand Records
+            <ArrowRight className="h-4 w-4" />
+          </div>
+        </Link>
+      </section>
     </TeacherShell>
   );
 }

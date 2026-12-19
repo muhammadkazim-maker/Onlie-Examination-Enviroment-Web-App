@@ -6,7 +6,6 @@ import {
   Camera,
   CheckCircle2,
   Loader2,
-  MapPin,
   Maximize2,
   Mic,
   ScanFace,
@@ -46,6 +45,7 @@ interface PreFlightCheckProps {
     audioContext: AudioContext | null;
     baselineLocation: BaselineLocation | null;
     locationPermissionDenied: boolean;
+    verifiedFaceSnapshot?: string | null;
   }) => Promise<void> | void;
 }
 
@@ -64,6 +64,7 @@ export function PreFlightCheck({
   const micPercentTextRef = React.useRef<HTMLSpanElement | null>(null);
   const unlockedRef = React.useRef(false);
   const mountedRef = React.useRef(true);
+  const verifiedFaceSnapshotRef = React.useRef<string | null>(null);
 
   const [cameraGranted, setCameraGranted] = React.useState(false);
   const [micGranted, setMicGranted] = React.useState(false);
@@ -74,8 +75,6 @@ export function PreFlightCheck({
   >(null);
   const [fullscreenReady, setFullscreenReady] = React.useState(false);
   const [fullscreenSupported, setFullscreenSupported] = React.useState(true);
-  const locationStatusText =
-    "Webcam Location Guard activates automatically at exam start (no GPS needed)";
 
   const [faceModelsReady, setFaceModelsReady] = React.useState(false);
   const [faceModelStatus, setFaceModelStatus] = React.useState(
@@ -338,12 +337,14 @@ export function PreFlightCheck({
       );
       setSimilarityPercent(result.similarityPercent);
       if (!result.matched) {
+        verifiedFaceSnapshotRef.current = null;
         setFaceVerified(false);
         setError(
           `Face verification failed (${result.similarityPercent}% match, distance ${result.distance}). Improve lighting, remove glasses glare, and try again.`
         );
         return;
       }
+      verifiedFaceSnapshotRef.current = result.snapshotDataUrl || null;
       setFaceVerified(true);
     } catch (err) {
       setError(
@@ -454,6 +455,7 @@ export function PreFlightCheck({
         audioContext: unlockedAudioCtx,
         baselineLocation: null,
         locationPermissionDenied: false,
+        verifiedFaceSnapshot: verifiedFaceSnapshotRef.current,
       });
     } catch (err) {
       unlockedRef.current = false;
@@ -558,11 +560,6 @@ export function PreFlightCheck({
                 </p>
               </div>
             )}
-
-            <div className="flex items-center gap-2 rounded-xl bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:bg-slate-950 dark:text-slate-300">
-              <MapPin className="h-3.5 w-3.5 shrink-0 text-indigo-500" />
-              <span>{locationStatusText}</span>
-            </div>
           </CardContent>
         </Card>
 

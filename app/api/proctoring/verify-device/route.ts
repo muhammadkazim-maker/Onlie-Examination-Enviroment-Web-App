@@ -13,6 +13,7 @@ export type VerifiedDeviceCategory =
   | "tablet"
   | "secondary_laptop"
   | "smart_glasses"
+  | "other_electronic"
   | "none";
 
 export interface VerifyDeviceResponsePayload {
@@ -46,22 +47,22 @@ const VERIFY_DEVICE_SCHEMA = {
     isProhibitedElectronic: {
       type: Type.BOOLEAN,
       description:
-        "True ONLY if a real prohibited electronic device (mobile phone front or backside, earbuds/AirPods/headphones, smartwatch, camera, tablet, secondary laptop/monitor, or smart glasses) is clearly visible. ALWAYS false for cups, mugs, water bottles, pencils, pens, markers, staplers, rulers, notebooks, books, eyeglasses, earrings, hair, hands, or blurry unidentifiable shapes.",
+        "True ONLY if a real prohibited electronic device (mobile phone front or backside, wired/wireless earphones/earbuds/AirPods/headphones/neckband, smartwatch, camera, tablet, secondary laptop/monitor, smart glasses, or unauthorized handheld electronic gadget) is clearly visible. ALWAYS false for cups, mugs, water bottles, pencils, pens, markers, staplers, erasers, rulers, books, notebooks, paper, eyeglasses, earrings, wallets, ID cards, hair, hands, or blurry unidentifiable shapes.",
     },
     deviceCategory: {
       type: Type.STRING,
       description:
-        "Exact category: 'mobile_phone_front', 'mobile_phone_back', 'earbuds_or_headphones', 'smartwatch', 'camera', 'tablet', 'secondary_laptop', 'smart_glasses', or 'none'.",
+        "Exact category: 'mobile_phone_front', 'mobile_phone_back', 'earbuds_or_headphones', 'smartwatch', 'camera', 'tablet', 'secondary_laptop', 'smart_glasses', 'other_electronic', or 'none'.",
     },
     detectedItem: {
       type: Type.STRING,
       description:
-        "Specific short item label seen (e.g. 'smartphone backside with triple camera', 'white wireless earbud in left ear', 'smartwatch on wrist', 'coffee cup', 'pencil', 'stapler').",
+        "Specific short item label seen (e.g. 'smartphone backside with camera island', 'white wireless earbud in left ear', 'wired earphone cord on neck', 'smartwatch on wrist', 'coffee cup', 'pencil', 'stapler').",
     },
     confidence: {
       type: Type.NUMBER,
       description:
-        "Visual certainty strictly between 0.0 and 1.0 (e.g. 0.92 for clear phone screen/camera lenses/in-ear earbud, 0.0 for non-electronic items).",
+        "Visual certainty strictly between 0.0 and 1.0 (e.g. 0.90 for clear phone screen/camera lenses/in-ear earbud/wired cord, 0.0 for non-electronic items).",
     },
     reason: {
       type: Type.STRING,
@@ -78,39 +79,39 @@ const VERIFY_DEVICE_SCHEMA = {
   ],
 };
 
-const SYSTEM_INSTRUCTION = `You are a sub-second forensic exam proctoring vision verifier inspecting a 512x384 4-panel composite JPEG:
-- Left Panel (352x384, labeled "MAIN"): Live webcam view of student and workspace (contrast-enhanced).
-- Top-Right (160x128, labeled "LEFT EAR"): 2.8x zoomed crop of the left ear and upper neck.
-- Middle-Right (160x128, labeled "RIGHT EAR"): 2.8x zoomed crop of the right ear and upper neck.
-- Bottom-Right (160x128, labeled "OBJECT/HAND"): High-detail zoomed crop of the candidate object, hands, or desk/chest area.
+const SYSTEM_INSTRUCTION = `You are a sub-second forensic exam proctoring vision verifier inspecting a 640x480 4-panel composite JPEG:
+- Left Panel (420x480, labeled "MAIN"): Live webcam view of the student and workspace (contrast-boosted so dark phones stand out against dark clothing).
+- Top-Right (220x160, labeled "LEFT EAR"): 3.2x zoomed, contrast-boosted crop of the left ear canal, concha, earlobe, jaw, and upper neck/collar.
+- Middle-Right (220x160, labeled "RIGHT EAR"): 3.2x zoomed, contrast-boosted crop of the right ear canal, concha, earlobe, jaw, and upper neck/collar.
+- Bottom-Right (220x160, labeled "OBJECT/HAND"): Tightly zoomed crop of the candidate object, foreground hand motion region, or desk/chest area.
 
-INSPECT ALL 4 PANELS USING THESE STRICT VISUAL RULES:
+INSPECT ALL 4 PANELS WITH RAZOR-SHARP PRECISION:
 
-1. MOBILE PHONE — FRONT OR BACK (Highest Priority -> isProhibitedElectronic: true):
-   - "mobile_phone_front": Glowing or reflective dark glass display rectangle, slim bezels, notch/punch-hole camera, or screen light illuminating hand/face.
-   - "mobile_phone_back": Slim rectangular phone body or phone case showing a rear camera island/bump, 1–4 circular or square camera lenses, LED flash dot, rectangular/pill camera cutout on a case, MagSafe ring, matte/glossy glass or metallic smartphone back, or side volume/power buttons held in hand, resting on desk/lap, or pointed toward the webcam.
+1. MOBILE PHONES — FRONT OR BACK (Highest Priority -> isProhibitedElectronic: true):
+   - "mobile_phone_front": Lit or black reflective glass display rectangle, slim bezels, notch/punch-hole, screen glow, or dark rectangular smartphone slab held in hand or peeking from the bottom/side of the frame.
+   - "mobile_phone_back": Smartphone seen from the back or side angle: camera bump/island, 1–4 circular or square lenses, LED flash dot, camera cutout on a rubber/silicone/hard phone case, glossy or matte smartphone back, MagSafe ring, thin metallic/plastic phone edge with side volume/power buttons, or a phone partially peeking from the bottom/side edge.
 
-2. EARBUDS, AIRPODS & HEADPHONES (Inspect LEFT EAR, RIGHT EAR, and MAIN carefully -> deviceCategory: "earbuds_or_headphones"):
-   - Flag wireless earbuds / AirPods / TWS (white, black, silver, or colored stems protruding downward from the ear, compact plastic/silicone buds seated inside the ear canal/concha, or charging cases held in hand), wired earphones (earpiece + thin cord descending past jaw/neck), Bluetooth neckbands, and over-ear/on-ear headphones worn or held up.
-   - STRICT ANTI-FALSE-POSITIVE EAR RULE: Do NOT confuse normal eyeglass temple arms passing over the top of the ear, earrings/studs/hoops on the earlobe, hair strands, headscarf/hijab pins, or ear cartilage shadows with earbuds. Return "earbuds_or_headphones" ONLY when an actual electronic earpiece, stem, wire, or headphone cup is visibly present.
+2. EARPHONES, EARBUDS, AIRPODS & HEADPHONES (Inspect LEFT EAR, RIGHT EAR, and MAIN closely -> deviceCategory: "earbuds_or_headphones"):
+   - Carefully examine BOTH ear canals, ear conchas, earlobes, and upper neck/collar lines.
+   - Immediately flag ANY white, black, silver, or colored wireless earbud / TWS / AirPod stem or in-ear bud seated in the ear, wired earphone earpiece OR thin earphone cable/cord hanging down from the ear toward the jaw/neck/shirt, Bluetooth neckband resting on the collar, or over-ear/on-ear headphones (worn OR held).
+   - STRICT ANTI-FALSE-POSITIVE EAR RULE: Strictly IGNORE normal eyeglass temple arms passing over the top of the ear, earrings/studs/hoops on the earlobe, hair strands, scarf/hijab pins, and ear cartilage shadows.
 
-3. OTHER PROHIBITED ELECTRONIC DEVICES (isProhibitedElectronic: true):
-   - "smartwatch": Smartwatch or smartband (digital/black-glass/lit screen worn on wrist or held up; ignore classic analog mechanical watches).
+3. EVERY OTHER PROHIBITED ELECTRONIC DEVICE (isProhibitedElectronic: true):
+   - "smartwatch": Smartwatch or digital fitness band worn on wrist or held up (ignore classic analog mechanical watches).
    - "camera": Digital camera or action camera.
    - "tablet": Tablet / iPad / e-reader.
-   - "secondary_laptop": Secondary laptop or external monitor.
+   - "secondary_laptop": Secondary laptop, external monitor, or unauthorized digital-screen calculator.
    - "smart_glasses": Smart glasses with visible camera modules/LEDs on thick temples (NOT normal eyeglasses).
+   - "other_electronic": USB/Bluetooth audio receiver, wireless remote/clicker, or handheld electronic gadget.
 
-4. MANDATORY NON-ELECTRONIC EXCLUSION (Zero False Positives -> ALWAYS return isProhibitedElectronic: false, deviceCategory: "none", confidence: 0.0):
+4. STRICT NON-ELECTRONIC EXCLUSION (Zero False Positives -> ALWAYS return isProhibitedElectronic: false, deviceCategory: "none", confidence: 0.0):
    - Cups, coffee mugs, tea cups, drinking glasses, water bottles, tumblers.
-   - Pencils, pens, markers, highlighters, erasers, sharpeners, rulers.
-   - Staplers, scissors, paper clips, non-smart calculators/desk organizers, notebooks, books, papers, folders.
-   - Eyeglasses/eyeglass cases, earrings, jewelry, wallets, ID cards, combs, clothing, fingers/hands, furniture, wall switches, or blurry unidentifiable shapes.
-   - GOLDEN RULE: If an object looks like a cup, pencil, pen, stapler, book, or is too blurry/ambiguous to be certain it is a real electronic device, ALWAYS return isProhibitedElectronic: false and deviceCategory: "none".
-   - Output concise, strict JSON only matching the schema.`;
+   - Pencils, pens, markers, highlighters, erasers, sharpeners, rulers, staplers, scissors, paper clips.
+   - Books, notebooks, papers, folders, eyeglass frames/cases, earrings, jewelry, wallets, ID cards, hands/fingers, clothing, furniture, and wall fixtures.
+   - Output concise raw JSON only matching the schema.`;
 
 const MODEL_CANDIDATES = [
-  "gemini-3.1-flash-lite",
+  "gemini-3.5-flash-lite",
   "gemini-4-hydrogen",
 ] as const;
 
@@ -138,6 +139,7 @@ const VALID_CATEGORIES = new Set<VerifiedDeviceCategory>([
   "tablet",
   "secondary_laptop",
   "smart_glasses",
+  "other_electronic",
   "none",
 ]);
 
@@ -164,11 +166,16 @@ function normalizeDeviceCategory(raw: string): VerifiedDeviceCategory {
     cleaned.includes("headphone") ||
     cleaned.includes("headset") ||
     cleaned.includes("earphone") ||
-    cleaned.includes("earpiece")
+    cleaned.includes("earpiece") ||
+    cleaned.includes("neckband")
   ) {
     return "earbuds_or_headphones";
   }
-  if (cleaned.includes("watch") || cleaned.includes("smartband")) {
+  if (
+    cleaned.includes("watch") ||
+    cleaned.includes("smartband") ||
+    cleaned.includes("fitness_band")
+  ) {
     return "smartwatch";
   }
   if (cleaned.includes("camera")) {
@@ -177,20 +184,33 @@ function normalizeDeviceCategory(raw: string): VerifiedDeviceCategory {
   if (cleaned.includes("tablet") || cleaned.includes("ipad")) {
     return "tablet";
   }
-  if (cleaned.includes("laptop") || cleaned.includes("monitor")) {
+  if (
+    cleaned.includes("laptop") ||
+    cleaned.includes("monitor") ||
+    cleaned.includes("calculator")
+  ) {
     return "secondary_laptop";
   }
   if (cleaned.includes("smart_glass")) {
     return "smart_glasses";
   }
+  if (
+    cleaned.includes("electronic") ||
+    cleaned.includes("gadget") ||
+    cleaned.includes("bluetooth") ||
+    cleaned.includes("usb") ||
+    cleaned.includes("receiver")
+  ) {
+    return "other_electronic";
+  }
   return "none";
 }
 
 const NON_ELECTRONIC_DENYLIST_REGEX =
-  /\b(cup|coffee\s*mug|tea\s*cup|mug|water\s*bottle|bottle|tumbler|drinking\s*glass|pencil|pen|ballpoint|marker|highlighter|eraser|sharpener|ruler|stapler|scissors|paper\s*clip|notebook|book|textbook|paper|folder|eyeglasses|eyeglass|prescription\s*glasses|reading\s*glasses|spectacles|temple\s*arm|earring|stud|hoop|jewelry|wallet|id\s*card|comb|hair\s*strand|hijab\s*pin|analog\s*watch|wall\s*switch|furniture|empty\s*hand|fingers|clothing)\b/i;
+  /\b(cup|coffee\s*mug|tea\s*cup|mug|water\s*bottle|bottle|tumbler|drinking\s*glass|pencil|pen|ballpoint|marker|highlighter|eraser|sharpener|ruler|stapler|scissors|paper\s*clip|notebook|book|textbook|paper|folder|eyeglasses|eyeglass|prescription\s*glasses|reading\s*glasses|spectacles|temple\s*arm|earring|stud|hoop|jewelry|wallet|id\s*card|comb|hair\s*strand|hijab\s*pin|scarf\s*pin|analog\s*watch|wall\s*switch|wall\s*fixture|furniture|empty\s*hand|fingers|clothing)\b/i;
 
 const ELECTRONIC_ALLOWLIST_REGEX =
-  /\b(phone|smartphone|iphone|android|camera\s*island|camera\s*bump|camera\s*lens|camera\s*module|magsafe|earbud|airpod|tws|bluetooth|earpiece|earphone|headphone|headset|neckband|smartwatch|smartband|apple\s*watch|tablet|ipad|laptop|monitor|smart\s*glasses|digital\s*camera|action\s*camera)\b/i;
+  /\b(phone|smartphone|iphone|android|camera\s*island|camera\s*bump|camera\s*lens|camera\s*module|magsafe|earbud|airpod|tws|bluetooth|earpiece|earphone|earphone\s*cord|earphone\s*cable|wired\s*cord|headphone|headset|neckband|smartwatch|smartband|fitness\s*band|apple\s*watch|tablet|ipad|laptop|monitor|smart\s*glasses|digital\s*camera|action\s*camera|digital\s*calculator|usb\s*receiver|handheld\s*gadget)\b/i;
 
 function isNonElectronicItemDescription(
   detectedItem: string,
@@ -292,12 +312,12 @@ export async function POST(request: NextRequest) {
       : "Inspect MAIN, LEFT EAR, RIGHT EAR, and OBJECT/HAND panels.";
     const channelHint =
       body.triggerChannel === "channel_c_sweep"
-        ? "Trigger: Earbud & Hidden-Device Sweep. Check LEFT EAR and RIGHT EAR closely for wireless earbuds/AirPods/wired earphones (ignoring eyeglass arms, earrings, hair, shadows), and MAIN/OBJECT/HAND for phone front/back or smartwatch."
+        ? "Trigger: Earphone & Hidden-Device Sweep. Check LEFT EAR and RIGHT EAR closely for wireless earbuds/AirPods, wired earphone buds/cords, neckbands, or headphones (ignoring eyeglass arms, earrings, hair, shadows), and MAIN/OBJECT/HAND for phone front/back, smartwatch, or camera."
         : body.triggerChannel === "channel_b_motion"
-          ? "Trigger: Foreground Hand/Object Entry Motion. Check OBJECT/HAND, MAIN, LEFT EAR, and RIGHT EAR for a phone (front screen or backside camera lenses/case), earbuds/headphones, smartwatch, or camera. Strictly reject cups, mugs, pencils, pens, staplers, and notebooks."
+          ? "Trigger: Foreground Hand/Object Entry Motion. Check OBJECT/HAND, MAIN, LEFT EAR, and RIGHT EAR for a phone (front screen, dark slab, or backside camera lenses/case), earphones/earbuds/headphones, smartwatch, camera, or gadget. Strictly reject cups, mugs, bottles, pencils, pens, staplers, and notebooks."
           : body.candidateLabel
             ? `Trigger: Local pre-check candidate "${body.candidateLabel}". Confirm whether real prohibited electronic hardware is visible; strictly reject cups, mugs, bottles, pencils, pens, staplers, books, eyeglasses, and earrings.`
-            : "Inspect all 4 composite panels for mobile phones (front or backside), earbuds/headphones, smartwatches, cameras, tablets, secondary laptops, or smart glasses.";
+            : "Inspect all 4 composite panels for mobile phones (front or backside), earphones/earbuds/headphones, smartwatches, cameras, tablets, secondary laptops, smart glasses, or unauthorized electronic gadgets.";
 
     parts.push({
       text: `${channelHint} ${bboxHint} Return strict JSON only.`,
@@ -308,9 +328,8 @@ export async function POST(request: NextRequest) {
     const modelErrors: string[] = [];
 
     for (const model of MODEL_CANDIDATES) {
+      const isFlashLite = model === "gemini-3.5-flash-lite";
       try {
-        const isFlashLite = model === "gemini-3.1-flash-lite";
-
         const response = await ai.models.generateContent({
           model,
           contents: { parts },
@@ -320,13 +339,13 @@ export async function POST(request: NextRequest) {
                 responseMimeType: "application/json",
                 responseSchema: VERIFY_DEVICE_SCHEMA,
                 temperature: 0,
-                maxOutputTokens: 160,
+                maxOutputTokens: 150,
                 thinkingConfig: {
                   thinkingLevel: ThinkingLevel.MINIMAL,
                 },
               }
             : {
-                // gemini-4-hydrogen matches /api/exams/parse-pdf (no deprecated temperature; LOW thinking)
+                // gemini-4-hydrogen fallback matching /api/exams/parse-pdf (no deprecated temperature; LOW thinking)
                 systemInstruction: SYSTEM_INSTRUCTION,
                 responseMimeType: "application/json",
                 responseSchema: VERIFY_DEVICE_SCHEMA,
@@ -349,6 +368,35 @@ export async function POST(request: NextRequest) {
           `[/api/proctoring/verify-device] model ${model} failed:`,
           errMsg
         );
+        if (isFlashLite && /thinking/i.test(errMsg)) {
+          try {
+            const retryRes = await ai.models.generateContent({
+              model,
+              contents: { parts },
+              config: {
+                systemInstruction: SYSTEM_INSTRUCTION,
+                responseMimeType: "application/json",
+                responseSchema: VERIFY_DEVICE_SCHEMA,
+                temperature: 0,
+                maxOutputTokens: 150,
+              },
+            });
+            const retryText = (retryRes.text ?? "").trim();
+            if (retryText) {
+              rawJsonText = retryText;
+              usedModel = model;
+              break;
+            }
+          } catch (retryErr) {
+            const retryMsg =
+              retryErr instanceof Error ? retryErr.message : String(retryErr);
+            modelErrors.push(`${model} (no-thinking retry): ${retryMsg}`);
+            console.warn(
+              `[/api/proctoring/verify-device] model ${model} retry failed:`,
+              retryMsg
+            );
+          }
+        }
       }
     }
 

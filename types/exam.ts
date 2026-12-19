@@ -12,20 +12,71 @@ export interface UserProfile {
   updatedAt?: unknown;
 }
 
+export interface ExamOptionItemLegacy {
+  id: string;
+  text: string;
+}
+
+export interface ExamSecuritySettingsDoc {
+  enableVoiceDetection: boolean;
+  enableInFrameFace: boolean;
+  enableFaceTurn: boolean;
+  enableMultiplePeople: boolean;
+  enableUnauthorizedAccess: boolean;
+}
+
 export interface ExamQuestion {
   id: string;
   text: string;
   options: string[];
   correctOptionIndex: number;
   explanation?: string | null;
+  type?: "mcq" | "written";
+  order?: number;
+  marks?: number;
+  optionObjects?: ExamOptionItemLegacy[];
+  correctOptionId?: string | null;
+  section?: string;
+  markingRubric?: string;
+  expectedAnswer?: string;
+  reviewStatus?: "verified" | "needs_review";
+  reviewNotes?: string;
+  sourcePage?: number;
 }
 
-export type ExamStatus = "draft" | "published" | "archived";
+export type ExamStatus =
+  | "draft"
+  | "published"
+  | "scheduled"
+  | "in_progress"
+  | "completed"
+  | "archived";
 
 export interface ExamDoc {
   id: string;
   title: string;
   description?: string | null;
+  subject?: string;
+  syllabus?: string;
+  assignedClassIds?: string[];
+  assignedStudentIds?: string[];
+  totalMarks?: number;
+  resultReleasePolicy?: "mcq_immediate_final_manual" | "auto_when_complete";
+  securitySettings?: ExamSecuritySettingsDoc;
+  publishedAt?: string | null;
+  completedAt?: string | null;
+  scheduledAt?: string | null;
+  sourcePdfMeta?: {
+    fileName: string;
+    sizeBytes: number;
+    pageCount: number;
+    extractedAt: string;
+    model?: string;
+    ocrFallbackUsed?: boolean;
+    needsReviewCount?: number;
+    instructions?: string[];
+    sections?: string[];
+  } | null;
   createdBy: string;
   createdByName?: string | null;
   durationMinutes: number;
@@ -160,6 +211,25 @@ export interface ExamAttempt {
   studentPhotoUrl?: string | null;
   status: AttemptStatus;
   answers: Record<string, number>;
+  answersByOptionId?: Record<string, string>;
+  writtenAnswers?: Record<string, string>;
+  mcqScore?: number;
+  mcqMaxMarks?: number;
+  mcqPercentage?: number;
+  writtenMarksAwarded?: number;
+  writtenMaxMarks?: number;
+  gradingStatus?:
+    | "mcq_available"
+    | "awaiting_manual_grading"
+    | "partially_graded"
+    | "ready_for_finalization"
+    | "finalized";
+  resultReleaseStatus?: "pending" | "released";
+  finalScore?: number | null;
+  finalPercentage?: number | null;
+  finalPassed?: boolean | null;
+  finalizedBy?: string | null;
+  finalizedAt?: string | null;
   score: number;
   correctCount?: number;
   totalQuestions?: number;

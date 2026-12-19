@@ -22,41 +22,35 @@ const VERIFY_IDENTITY_SCHEMA = {
     isSamePerson: {
       type: Type.BOOLEAN,
       description:
-        "True if REGISTERED STUDENT (left half) and LIVE CANDIDATE (right half) are the same person, or if there is any ambiguity/blur/lighting difference. False ONLY if you are >= 80% certain they are two completely different human beings.",
+        "True if REGISTERED STUDENT (left half) and LIVE CANDIDATE (right half) are the same individual. False if they show different bone structure, facial features, age, gender, or overall identity.",
     },
     confidence: {
       type: Type.NUMBER,
       description:
-        "Confidence score between 0.0 and 1.0 in your isSamePerson verdict.",
+        "Confidence score strictly between 0.0 and 1.0 in your isSamePerson verdict.",
     },
     reason: {
       type: Type.STRING,
       description:
-        "Concise 1-sentence biometric comparison of permanent facial features between REGISTERED STUDENT (left) and LIVE CANDIDATE (right).",
+        "Concise 1-sentence biometric comparison of facial features between REGISTERED STUDENT (left) and LIVE CANDIDATE (right).",
     },
   },
   required: ["isSamePerson", "confidence", "reason"],
 };
 
-const SYSTEM_INSTRUCTION = `You are an ultra-reliable forensic exam identity verifier inspecting a 512x256 side-by-side composite JPEG:
-- Left Half (256x256, labeled "REGISTERED STUDENT"): The reference photo of the registered student captured at the start of the exam.
-- Right Half (256x256, labeled "LIVE CANDIDATE"): The live cropped webcam face of the candidate currently seated at the screen.
+const SYSTEM_INSTRUCTION = `You are a fast, decisive forensic exam identity verifier inspecting a 512x256 side-by-side composite JPEG:
+- Left Half (256x256, labeled "REGISTERED STUDENT"): Reference photo of the registered student.
+- Right Half (256x256, labeled "LIVE CANDIDATE"): Live webcam crop of the person currently seated at the exam screen.
 
-ULTRA-SAFE IDENTITY VERIFICATION RULES (ZERO FALSE POSITIVES ON THE REAL STUDENT):
-1. Compare the face on the left ("REGISTERED STUDENT") against the face on the right ("LIVE CANDIDATE").
-2. Focus ONLY on permanent biometric facial features: eye shape and inter-ocular spacing, nose bridge and nasal shape, brow structure, cheekbones, jawline, and overall craniofacial structure.
-3. CRITICAL ANTI-FALSE-POSITIVE RULE: Explicitly IGNORE all differences in:
-   - Room lighting, brightness, shadows, exposure, or webcam color temperature
-   - Facial expressions (smiling, talking, squinting, blinking, neutral vs. open mouth, frowning)
-   - Slight head tilt, yaw/pitch angle, or leaning closer/further from the webcam
-   - Hair falling differently, bangs, or headwear adjustments
-   - Putting on, adjusting, or removing prescription eyeglasses
-4. Return "isSamePerson": false ONLY when you are clearly certain (confidence >= 0.80) that the two halves show TWO COMPLETELY DIFFERENT HUMAN BEINGS.
-5. If the live image is blurry, dark, partially obscured, slightly angled, or if you have ANY doubt whatsoever, ALWAYS return "isSamePerson": true.
-6. Output raw JSON only matching the schema with confidence strictly between 0.0 and 1.0.`;
+DECISIVE ANTI-IMPERSONATION RULES:
+1. Compare REGISTERED STUDENT (left) vs LIVE CANDIDATE (right) across permanent identity traits: bone structure, eye shape & spacing, eyebrows, nose width/bridge, mouth/lips, jawline/chin, ears, skin tone, facial hair/beard pattern, and apparent age/gender features.
+2. Ignore normal webcam brightness/color temperature shifts, blinking, smiling, slight head angle changes, hair falling differently, or putting on/removing eyeglasses—so the genuine registered student always returns "isSamePerson": true.
+3. DO NOT be overly hesitant when a seat swap or impersonation occurs: if the two faces show different bone structure, facial features, age, gender, or overall human identity, immediately return "isSamePerson": false with an accurate confidence score (0.0 to 1.0).
+4. Only default to "isSamePerson": true if the face is severely blurred/unreadable; whenever both faces are reasonably visible and clearly belong to different people, decisively return "isSamePerson": false.
+5. Output concise raw JSON only matching the schema with confidence strictly between 0.0 and 1.0.`;
 
 const MODEL_CANDIDATES = [
-  "gemini-3.1-flash-lite",
+  "gemini-3.5-flash-lite",
   "gemini-4-hydrogen",
 ] as const;
 
@@ -147,7 +141,7 @@ export async function POST(request: NextRequest) {
         },
       },
       {
-        text: `${triggerNote} Compare permanent facial structure between REGISTERED STUDENT (left) and LIVE CANDIDATE (right). Ignore lighting, expression, glasses, or slight pose differences. Return strict JSON only.`,
+        text: `${triggerNote} Compare REGISTERED STUDENT (left) vs LIVE CANDIDATE (right) across bone structure, eyes, eyebrows, nose, mouth, jawline, ears, skin tone, facial hair, and age/gender. Ignore lighting, expression, slight angle, or glasses, but decisively flag different individuals. Return strict JSON only.`,
       },
     ];
 
@@ -156,21 +150,31 @@ export async function POST(request: NextRequest) {
     const modelErrors: string[] = [];
 
     for (const model of MODEL_CANDIDATES) {
+      const isFlashLite = model === "gemini-3.5-flash-lite";
       try {
         const response = await ai.models.generateContent({
           model,
           contents: { parts },
-          config: {
-            systemInstruction: SYSTEM_INSTRUCTION,
-            responseMimeType: "application/json",
-            responseSchema: VERIFY_IDENTITY_SCHEMA,
-            thinkingConfig: {
-              thinkingLevel:
-                model === "gemini-3.1-flash-lite"
-                  ? ThinkingLevel.MINIMAL
-                  : ThinkingLevel.LOW,
-            },
-          },
+          config: isFlashLite
+            ? {
+                systemInstruction: SYSTEM_INSTRUCTION,
+                responseMimeType: "application/json",
+                responseSchema: VERIFY_IDENTITY_SCHEMA,
+                temperature: 0,
+                maxOutputTokens: 120,
+                thinkingConfig: {
+                  thinkingLevel: ThinkingLevel.MINIMAL,
+                },
+              }
+            : {
+                // gemini-4-hydrogen fallback matching /api/exams/parse-pdf (no deprecated temperature; LOW thinking)
+                systemInstruction: SYSTEM_INSTRUCTION,
+                responseMimeType: "application/json",
+                responseSchema: VERIFY_IDENTITY_SCHEMA,
+                thinkingConfig: {
+                  thinkingLevel: ThinkingLevel.LOW,
+                },
+              },
         });
         const text = (response.text ?? "").trim();
         if (text) {
@@ -186,6 +190,36 @@ export async function POST(request: NextRequest) {
           `[/api/proctoring/verify-identity] model ${model} failed:`,
           errMsg
         );
+        // If Flash Lite rejected thinkingConfig specifically, retry once without thinkingConfig before falling back
+        if (isFlashLite && /thinking/i.test(errMsg)) {
+          try {
+            const retryRes = await ai.models.generateContent({
+              model,
+              contents: { parts },
+              config: {
+                systemInstruction: SYSTEM_INSTRUCTION,
+                responseMimeType: "application/json",
+                responseSchema: VERIFY_IDENTITY_SCHEMA,
+                temperature: 0,
+                maxOutputTokens: 120,
+              },
+            });
+            const retryText = (retryRes.text ?? "").trim();
+            if (retryText) {
+              rawJsonText = retryText;
+              usedModel = model;
+              break;
+            }
+          } catch (retryErr) {
+            const retryMsg =
+              retryErr instanceof Error ? retryErr.message : String(retryErr);
+            modelErrors.push(`${model} (no-thinking retry): ${retryMsg}`);
+            console.warn(
+              `[/api/proctoring/verify-identity] model ${model} retry failed:`,
+              retryMsg
+            );
+          }
+        }
       }
     }
 
@@ -226,11 +260,11 @@ export async function POST(request: NextRequest) {
       typeof parsed.isSamePerson === "boolean" ? parsed.isSamePerson : true;
     const confidence = normalizeIdentityConfidence(
       parsed.confidence,
-      rawIsSame ? 0.92 : 0.75
+      rawIsSame ? 0.92 : 0.72
     );
 
-    // Ultra-safe guard: only permit isSamePerson: false when confidence >= 0.80
-    const isSamePerson = rawIsSame || confidence < 0.8;
+    // Decisive mismatch gate: trigger mismatch whenever isSamePerson === false && confidence >= 0.70
+    const isSamePerson = rawIsSame || confidence < 0.7;
 
     const result: VerifyIdentityResponsePayload = {
       isSamePerson,

@@ -17,40 +17,43 @@ const FALLBACK_CDN_WASM_DIR =
 const EFFICIENTDET_LITE0_MODEL_URL =
   "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/float16/1/efficientdet_lite0.tflite";
 
-export const DEVICE_SCORE_THRESHOLD = 0.60;
-export const DEVICE_SCAN_INTERVAL_MS = 420;
+export const DEVICE_SCORE_THRESHOLD = 0.56;
+export const DEVICE_SCAN_INTERVAL_MS = 240;
 export const DEVICE_CONSECUTIVE_REQUIRED = 2;
 
-// Phase 2: 60fps-Safe Sub-1-Second Dual-Path Electronic-Device & Earbud Guard Constants
-export const PHONE_SCAN_INTERVAL_MS = 420; // Staggered 420ms local efficientdet_lite0 scan cadence (non-FaceLandmarker ticks)
-export const PHONE_SLOW_SCAN_INTERVAL_MS = 750; // Auto-throttle to 750ms ONLY if a slow device exceeds 28ms per call
+// Sub-1-Second Dual-Path Electronic-Device & Earphone Guard Constants (60fps-safe efficientdet_lite0)
+export const PHONE_SCAN_INTERVAL_MS = 240; // Fast 240ms staggered local efficientdet_lite0 cadence on desktop
+export const PHONE_MOBILE_SCAN_INTERVAL_MS = 320; // Responsive 320ms cadence on mobile
+export const PHONE_SLOW_SCAN_INTERVAL_MS = 450; // Auto-step to 450ms ONLY if a slow device exceeds 28ms per call
 export const PHONE_SLOW_INFERENCE_THRESHOLD_MS = 28;
-export const PHONE_STAGGER_OFFSET_MS = 175;
-export const PHONE_MODEL_SCORE_THRESHOLD = 0.20; // Model-level threshold (0.20) for phones, backsides, smartwatches, gadgets & cup/bottle/book suppressors
-export const PHONE_INSTANT_LOCAL_STRIKE_SCORE = 0.70; // Path A: unmistakable foreground cell phone (>= 0.70, valid geometry, 0 cup/bottle/book overlap)
-export const PHONE_INSTANT_LOCAL_CONSECUTIVE_TICKS = 2; // 2 consecutive 420ms ticks (~0.7s - 0.85s) -> instant local strike
-export const PHONE_HIGH_CONFIDENCE_SCORE = 0.70;
-export const PHONE_MEDIUM_CONFIDENCE_SCORE = 0.20; // cell phone 0.20..0.69 -> Path B immediate AI verification
-export const PHONE_REMOTE_BACK_MIN_SCORE = 0.22; // remote >= 0.22 (very common for matte/cased phone backsides)
-export const DEVICE_CLOCK_WATCH_MIN_SCORE = 0.25; // clock >= 0.25 (smartwatches)
-export const DEVICE_LAPTOP_TV_MIN_SCORE = 0.28; // laptop/tv >= 0.28 inside foreground
+export const PHONE_STAGGER_OFFSET_MS = 120;
+export const PHONE_MODEL_SCORE_THRESHOLD = 0.18; // Model-level threshold (0.18) for phones, backsides, smartwatches, gadgets & cup/bottle/book suppressors
+export const PHONE_INSTANT_LOCAL_STRIKE_SCORE = 0.56; // Path A: unmistakable foreground cell phone (>= 0.56, valid geometry, 0 cup/bottle/book overlap)
+export const PHONE_INSTANT_LOCAL_CONSECUTIVE_TICKS = 2; // 2 consecutive 240ms ticks (~450ms total) -> instant local strike
+export const PHONE_HIGH_CONFIDENCE_SCORE = 0.56;
+export const PHONE_MEDIUM_CONFIDENCE_SCORE = 0.18; // cell phone 0.18..0.55 -> Path B priority AI verification
+export const PHONE_REMOTE_BACK_MIN_SCORE = 0.20; // remote >= 0.20 (matte/cased phone backsides)
+export const DEVICE_CLOCK_WATCH_MIN_SCORE = 0.22; // clock >= 0.22 (smartwatches)
+export const DEVICE_LAPTOP_TV_MIN_SCORE = 0.25; // laptop/tv >= 0.25 inside foreground
 export const LOCAL_NEGATIVE_SUPPRESS_MIN_SCORE = 0.20; // cup/bottle/book negative suppressor threshold
 export const LOCAL_NEGATIVE_PATH_A_VETO_IOU = 0.35; // Any cup/bottle/book overlap >= 0.35 vetoes Path A local strike
 export const LOCAL_NEGATIVE_PATH_B_SUPPRESS_IOU = 0.45; // Overlapping cup/bottle/book >= 0.45 suppresses weak cell phone/remote locally
-export const DEVICE_AI_MIN_CONFIDENCE = 0.72; // Strict precision gate for phones (front/back), smartwatch, camera, tablet, laptop, smart glasses
-export const EARBUD_AI_MIN_CONFIDENCE = 0.76; // High precision gate for earbuds/headphones (prevents eyeglass/earring/hair false triggers)
-export const INITIAL_EARBUD_SWEEP_DELAY_MS = 1_200; // Trigger 3: Automatic initial earbud & hidden-device sweep 1.2s after exam start
-export const PERIODIC_HIDDEN_DEVICE_SWEEP_MS = 8_000; // Trigger 3: Quiet periodic sweep every 8s while student is visible
-export const FOREGROUND_MOTION_SURGE_THRESHOLD = 0.025; // Trigger 2: Foreground hand/chest/ear-zone motion surge threshold on shared 64x48 buffer
-export const FOREGROUND_MOTION_SETTLE_MS = 180; // Trigger 2: Fast ~180ms settle window after foreground object/hand entry
-export const DEVICE_VERIFY_COOLDOWN_MS = 1_800; // Crisp 1.8s minimum cooldown after a negative AI check
-export const NON_ELECTRONIC_SUPPRESS_DURATION_MS = 10_000; // 10-second suppression for AI-rejected stationary non-electronic boxes (IoU >= 0.75)
+export const DEVICE_AI_MIN_CONFIDENCE = 0.65; // Precision gate for phones (front/back), smartwatch, camera, tablet, laptop, smart glasses, gadgets
+export const EARBUD_AI_MIN_CONFIDENCE = 0.68; // High-precision gate for earphones/earbuds/headphones (zero eyeglass/earring/hair false triggers)
+export const INITIAL_EARBUD_SWEEP_DELAY_MS = 800; // Initial earbud & hidden-device sweep 800ms after exam start
+export const PERIODIC_HIDDEN_DEVICE_SWEEP_MS = 4_500; // Continuous hidden-device & earphone sweep every 4.5s while student is visible
+export const FOREGROUND_MOTION_SURGE_THRESHOLD = 0.022; // Foreground hand/object entry motion surge threshold on shared 64x48 buffer (< 1ms CPU)
+export const FOREGROUND_MOTION_SETTLE_MS = 120; // Fast ~120ms pause/settle window after foreground object/hand entry
+export const DEVICE_PRIORITY_VERIFY_COOLDOWN_MS = 700; // Priority triggers (detector candidate / hand-entry motion) bypass passive cooldown every 700ms
+export const DEVICE_VERIFY_COOLDOWN_MS = 1_800; // Minimum cooldown for passive sweeps after a negative AI check
+export const NON_ELECTRONIC_SUPPRESS_DURATION_MS = 6_000; // 6-second suppression for AI-rejected stationary non-electronic boxes (IoU >= 0.78)
+export const NON_ELECTRONIC_SUPPRESS_IOU = 0.78; // Stationary box IoU >= 0.78 so replacing a cup with a phone in the same spot triggers promptly
 export const STATIC_OUTER_BG_EXCLUDE_MS = 15_000; // Ignore motionless outer-background clocks/TVs (IoU >= 0.85) for > 15s
 export const PHONE_CONSECUTIVE_REQUIRED = 1;
-export const PHONE_STRIKE_COOLDOWN_MS = 10_000; // 10-second post-violation cooldown between electronic device strikes
-export const PHONE_CANVAS_MAX_DIM = 384; // Detector canvas cap (384px longest edge)
-export const COMPOSITE_CANVAS_WIDTH = 512; // Compact 512x384 4-panel multi-view composite canvas (~20-30 KB JPEG at q=0.70)
-export const COMPOSITE_CANVAS_HEIGHT = 384;
+export const PHONE_STRIKE_COOLDOWN_MS = 8_000; // 8-second post-violation cooldown between electronic device strikes
+export const PHONE_CANVAS_MAX_DIM = 384; // Fixed detector canvas cap (384x288)
+export const COMPOSITE_CANVAS_WIDTH = 640; // Sharp 640x480 4-panel multi-view composite canvas (~35-45 KB JPEG at q=0.78)
+export const COMPOSITE_CANVAS_HEIGHT = 480;
 
 export type LocalCandidateCategory =
   | "cell phone"
@@ -313,7 +316,7 @@ function isSuppressedNonElectronicBox(
     (s) => s.expiresAt > nowMs
   );
   for (const entry of tracker.suppressedBoxes) {
-    if (computeNormalizedBoxIoU(entry.box, box) >= 0.75) {
+    if (computeNormalizedBoxIoU(entry.box, box) >= NON_ELECTRONIC_SUPPRESS_IOU) {
       return true;
     }
   }
@@ -438,20 +441,20 @@ function evaluateForegroundMotionFromShared64x48(
         let minY = gridH;
         let maxY = 0;
 
-        // Monitor lower 75% (gy: 12..47, gx: 4..59) + left/right ear-adjacent zones (gy: 8..28, gx: 6..23 | 40..57)
-        for (let gy = 8; gy < gridH; gy += 1) {
-          const inLower75 = gy >= 12;
-          for (let gx = 4; gx < gridW - 4; gx += 1) {
-            const inEarSide =
-              gy < 28 && ((gx >= 6 && gx <= 23) || (gx >= 40 && gx <= 57));
-            if (!inLower75 && !inEarSide) continue;
+        // Monitor lower 80% (gy: 10..47, gx: 3..60) + left/right sides of face/torso (gy: 6..32, gx: 3..23 | 40..60)
+        for (let gy = 6; gy < gridH; gy += 1) {
+          const inLower80 = gy >= 10;
+          for (let gx = 3; gx < gridW - 3; gx += 1) {
+            const inFaceTorsoSide =
+              gy < 32 && ((gx >= 3 && gx <= 23) || (gx >= 40 && gx <= 60));
+            if (!inLower80 && !inFaceTorsoSide) continue;
 
             const idx = gy * gridW + gx;
             const cellDiff = Math.abs(sharedGray64x48[idx] - prev[idx]) / 255;
             diffSum += cellDiff;
             sampleCount += 1;
 
-            if (cellDiff >= 0.055) {
+            if (cellDiff >= 0.05) {
               activeCells += 1;
               if (gx < minX) minX = gx;
               if (gx > maxX) maxX = gx;
@@ -467,17 +470,17 @@ function evaluateForegroundMotionFromShared64x48(
         const meanAbsDiff = sampleCount > 0 ? diffSum / sampleCount : 0;
         if (
           meanAbsDiff >= FOREGROUND_MOTION_SURGE_THRESHOLD &&
-          activeCells >= 12
+          activeCells >= 10
         ) {
           if (tracker.motionSurgeStartedAtMs === null) {
             tracker.motionSurgeStartedAtMs = nowMs;
           }
           const normX = minX / gridW;
           const normY = minY / gridH;
-          const normW = Math.max(0.22, (maxX - minX + 1) / gridW);
-          const normH = Math.max(0.22, (maxY - minY + 1) / gridH);
-          const clampedX = Math.max(0, Math.min(0.78, normX));
-          const clampedY = Math.max(0.14, Math.min(0.78, normY));
+          const normW = Math.max(0.18, (maxX - minX + 1) / gridW);
+          const normH = Math.max(0.18, (maxY - minY + 1) / gridH);
+          const clampedX = Math.max(0, Math.min(0.82, normX));
+          const clampedY = Math.max(0.10, Math.min(0.82, normY));
           tracker.activeMotionBox = {
             x: clampedX,
             y: clampedY,
@@ -489,11 +492,11 @@ function evaluateForegroundMotionFromShared64x48(
     }
   }
 
-  // Trigger once foreground hand/object motion has settled for >= 180ms
+  // Trigger once foreground hand/object motion has paused/settled for >= 120ms (700ms priority cooldown)
   if (
     tracker.motionSurgeStartedAtMs !== null &&
     nowMs - tracker.motionSurgeStartedAtMs >= FOREGROUND_MOTION_SETTLE_MS &&
-    nowMs - tracker.lastMotionTriggeredAtMs >= DEVICE_VERIFY_COOLDOWN_MS
+    nowMs - tracker.lastMotionTriggeredAtMs >= DEVICE_PRIORITY_VERIFY_COOLDOWN_MS
   ) {
     tracker.motionSurgeStartedAtMs = null;
     tracker.lastMotionTriggeredAtMs = nowMs;
@@ -561,14 +564,15 @@ function computeEarCropBoxFromLandmarks(
 
       const centerX = (minX + maxX) / 2;
       const centerY = (minY + maxY) / 2;
-      // Offset outward slightly from temple/cheek landmarks to center over ear pinna, concha & upper neck
+      // Offset outward slightly from ear landmarks and slightly down along jaw/neck
+      // to catch wired earphone cords, hanging stems, dark/white in-ear buds, and Bluetooth neckbands
       const outwardShiftX =
-        side === "left" ? -faceSpanX * 0.14 : faceSpanX * 0.14;
-      const downwardShiftY = faceSpanX * 0.08;
+        side === "left" ? -faceSpanX * 0.13 : faceSpanX * 0.13;
+      const downwardShiftY = faceSpanX * 0.14;
 
-      // ~2.8x zoomed crop proportionally scaled to face width
-      const cropW = Math.max(0.12, Math.min(0.24, faceSpanX * 0.64));
-      const cropH = Math.max(0.12, Math.min(0.24, cropW * 0.88));
+      // ~3.2x zoomed crop proportionally scaled to face width (tighter zoom on 220x160 ear panel)
+      const cropW = Math.max(0.105, Math.min(0.21, faceSpanX * 0.56));
+      const cropH = Math.max(0.115, Math.min(0.23, cropW * 1.02));
 
       const x = Math.max(
         0,
@@ -584,8 +588,8 @@ function computeEarCropBoxFromLandmarks(
   }
 
   return side === "left"
-    ? { x: 0.24, y: 0.24, w: 0.19, h: 0.21 }
-    : { x: 0.57, y: 0.24, w: 0.19, h: 0.21 };
+    ? { x: 0.24, y: 0.25, w: 0.17, h: 0.20 }
+    : { x: 0.59, y: 0.25, w: 0.17, h: 0.20 };
 }
 
 function drawPanelBadge(
@@ -620,12 +624,12 @@ function blobToDataUrl(blob: Blob): Promise<string | null> {
 }
 
 /**
- * Part 2: Zero-Lag 512x384 4-Panel Composite Builder using ONE reused offscreen canvas
- * ({ willReadFrequently: true }, < 3ms draw time) + async canvas.toBlob(JPEG 0.70, ~20-30 KB):
- * - Left Panel (352x384, "MAIN"): Contrast/brightness enhanced live webcam frame
- * - Top-Right (160x128, "LEFT EAR"): 2.8x zoomed crop from FaceLandmarker ear landmarks
- * - Middle-Right (160x128, "RIGHT EAR"): 2.8x zoomed crop from FaceLandmarker ear landmarks
- * - Bottom-Right (160x128, "OBJECT/HAND"): High-detail zoomed crop (+25% padding) around candidate/motion/hand zone
+ * Zero-Lag 640x480 4-Panel Composite Builder using ONE reused offscreen canvas
+ * ({ willReadFrequently: true }) + async canvas.toBlob(JPEG 0.78, ~35-45 KB):
+ * - Left Panel (420x480, "MAIN"): Live frame with contrast(1.14) brightness(1.06)
+ * - Top-Right (220x160, "LEFT EAR"): 3.2x zoomed ear + jaw/neck crop with contrast(1.20) brightness(1.08)
+ * - Middle-Right (220x160, "RIGHT EAR"): 3.2x zoomed ear + jaw/neck crop with contrast(1.20) brightness(1.08)
+ * - Bottom-Right (220x160, "OBJECT/HAND"): Tight crop (+20% padding) around candidate/motion box with contrast(1.15) brightness(1.06)
  */
 export async function buildMultiViewCompositeSnapshotAsync(
   video: HTMLVideoElement,
@@ -655,25 +659,25 @@ export async function buildMultiViewCompositeSnapshotAsync(
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) return null;
 
-    const mainW = 352;
-    const sideW = 160;
-    const sideH = 128;
+    const mainW = 420;
+    const sideW = 220;
+    const sideH = 160;
 
     ctx.save();
     ctx.fillStyle = "#020617";
     ctx.fillRect(0, 0, COMPOSITE_CANVAS_WIDTH, COMPOSITE_CANVAS_HEIGHT);
 
-    // 1. Left Panel (352x384): Main Webcam Frame with subtle contrast/shadow boost
+    // 1. Left Panel (420x480): Main Webcam Frame with subtle contrast/shadow lift
     ctx.save();
-    ctx.filter = "contrast(1.12) brightness(1.06)";
+    ctx.filter = "contrast(1.14) brightness(1.06)";
     ctx.drawImage(video, 0, 0, vw, vh, 0, 0, mainW, COMPOSITE_CANVAS_HEIGHT);
     ctx.restore();
     drawPanelBadge(ctx, "MAIN", 0, 0);
 
-    // 2. Top-Right Panel (160x128): 2.8x Zoomed LEFT EAR crop
+    // 2. Top-Right Panel (220x160): 3.2x Zoomed LEFT EAR + jaw/neck crop
     const leftEarBox = computeEarCropBoxFromLandmarks(primaryLandmarks, "left");
     ctx.save();
-    ctx.filter = "contrast(1.14) brightness(1.07)";
+    ctx.filter = "contrast(1.20) brightness(1.08)";
     ctx.drawImage(
       video,
       Math.round(leftEarBox.x * vw),
@@ -688,13 +692,13 @@ export async function buildMultiViewCompositeSnapshotAsync(
     ctx.restore();
     drawPanelBadge(ctx, "LEFT EAR", mainW, 0);
 
-    // 3. Middle-Right Panel (160x128): 2.8x Zoomed RIGHT EAR crop
+    // 3. Middle-Right Panel (220x160): 3.2x Zoomed RIGHT EAR + jaw/neck crop
     const rightEarBox = computeEarCropBoxFromLandmarks(
       primaryLandmarks,
       "right"
     );
     ctx.save();
-    ctx.filter = "contrast(1.14) brightness(1.07)";
+    ctx.filter = "contrast(1.20) brightness(1.08)";
     ctx.drawImage(
       video,
       Math.round(rightEarBox.x * vw),
@@ -709,7 +713,7 @@ export async function buildMultiViewCompositeSnapshotAsync(
     ctx.restore();
     drawPanelBadge(ctx, "RIGHT EAR", mainW, sideH);
 
-    // 4. Bottom-Right Panel (160x128): Tightly zoomed OBJECT/HAND crop (+25% padding)
+    // 4. Bottom-Right Panel (220x160): Tightly zoomed OBJECT/HAND crop (+20% padding)
     const targetBox = candidateBox ??
       tracker.activeMotionBox ?? {
         x: 0.18,
@@ -717,15 +721,15 @@ export async function buildMultiViewCompositeSnapshotAsync(
         w: 0.64,
         h: 0.58,
       };
-    const padW = targetBox.w * 0.25;
-    const padH = targetBox.h * 0.25;
+    const padW = targetBox.w * 0.2;
+    const padH = targetBox.h * 0.2;
     const objX0 = Math.max(0, targetBox.x - padW / 2);
     const objY0 = Math.max(0, targetBox.y - padH / 2);
     const objX1 = Math.min(1, targetBox.x + targetBox.w + padW / 2);
     const objY1 = Math.min(1, targetBox.y + targetBox.h + padH / 2);
 
     ctx.save();
-    ctx.filter = "contrast(1.15) brightness(1.07)";
+    ctx.filter = "contrast(1.15) brightness(1.06)";
     ctx.drawImage(
       video,
       Math.round(objX0 * vw),
@@ -754,10 +758,10 @@ export async function buildMultiViewCompositeSnapshotAsync(
 
     ctx.restore();
 
-    // Async JPEG encoding via canvas.toBlob (quality 0.70, ~20-30 KB) — never blocks 60fps UI frames
+    // Async JPEG encoding via canvas.toBlob (quality 0.78, ~35-45 KB) — never blocks 60fps UI frames
     const blob = await new Promise<Blob | null>((resolve) => {
       try {
-        canvas.toBlob((b) => resolve(b), "image/jpeg", 0.7);
+        canvas.toBlob((b) => resolve(b), "image/jpeg", 0.78);
       } catch {
         resolve(null);
       }
@@ -1068,13 +1072,13 @@ export function evaluateStage1ElectronicCandidateFrame(
     tracker.emptyStreak = 0;
     tracker.candidateStreak += 1;
 
-    // Path A: Unmistakable foreground mobile phone (score >= 0.70, area 1%-55%, aspect 0.28-3.2,
-    // zero cup/bottle/book overlap at IoU >= 0.35) confirmed across 2 consecutive 420ms ticks (~0.7s - 0.85s)
+    // Path A: Unmistakable foreground mobile phone (score >= 0.56, area 0.8%-60%, aspect 0.25-3.5,
+    // zero cup/bottle/book overlap at IoU >= 0.35) confirmed across 2 consecutive 240ms ticks (~450ms)
     const isPlausiblePhoneGeometry =
-      best.areaRatio >= 0.01 &&
-      best.areaRatio <= 0.55 &&
-      best.aspectRatio >= 0.28 &&
-      best.aspectRatio <= 3.2;
+      best.areaRatio >= 0.008 &&
+      best.areaRatio <= 0.60 &&
+      best.aspectRatio >= 0.25 &&
+      best.aspectRatio <= 3.5;
 
     if (
       best.category === "cell phone" &&
@@ -1115,7 +1119,7 @@ export function evaluateStage1ElectronicCandidateFrame(
     tracker.candidateStreak = 0;
   }
 
-  // TRIGGER 3A: Automatic Initial Earbud & Hidden-Device Sweep 1.2s after exam start
+  // TRIGGER 3A: Automatic Initial Earphone & Hidden-Device Sweep 800ms after exam start
   if (
     !tracker.initialEarbudSweepDone &&
     studentVisible &&
@@ -1128,12 +1132,12 @@ export function evaluateStage1ElectronicCandidateFrame(
       ...emptyResult,
       shouldVerifyWithAi: true,
       verificationTriggerReason: "channel_c_sweep",
-      candidateLabel: "initial_1_2s_earbud_and_device_sweep",
+      candidateLabel: "initial_800ms_earbud_and_device_sweep",
       candidateBox: defaultBox,
     };
   }
 
-  // TRIGGER 2: Instant Foreground Hand/Object Entry Motion (~180ms settle on shared 64x48 buffer)
+  // TRIGGER 2: Instant Foreground Hand/Object Entry Motion (~120ms settle on shared 64x48 buffer)
   if (motionEval.shouldTriggerMotionChannel && motionEval.motionBox) {
     if (!isSuppressedNonElectronicBox(tracker, motionEval.motionBox, nowMs)) {
       return {
@@ -1146,7 +1150,7 @@ export function evaluateStage1ElectronicCandidateFrame(
     }
   }
 
-  // TRIGGER 3B: Quiet Periodic 8-second Earbud & Hidden-Device Sweep while student is visible
+  // TRIGGER 3B: Continuous 4.5-second Earphone & Hidden-Device Sweep while student is visible
   if (
     studentVisible &&
     nowMs - tracker.lastPeriodicSweepAtMs >= PERIODIC_HIDDEN_DEVICE_SWEEP_MS
@@ -1162,7 +1166,7 @@ export function evaluateStage1ElectronicCandidateFrame(
       ...emptyResult,
       shouldVerifyWithAi: true,
       verificationTriggerReason: "channel_c_sweep",
-      candidateLabel: "periodic_8s_earbud_and_device_sweep",
+      candidateLabel: "periodic_4_5s_earbud_and_device_sweep",
       candidateBox: sweepBox,
     };
   }

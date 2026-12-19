@@ -1,0 +1,578 @@
+"use client";
+
+import * as React from "react";
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Award,
+  CheckCircle2,
+  Clock,
+  Database,
+  Mail,
+  TrendingDown,
+  TrendingUp,
+} from "lucide-react";
+import { useAuth } from "@/components/providers/auth-provider";
+import {
+  ExamParticipationChart,
+  PerformanceTrendChart,
+  ScoreDistributionChart,
+  SubjectPerformanceChart,
+} from "@/components/teacher/student-charts";
+import { TeacherShell } from "@/components/teacher/teacher-shell";
+import { Button } from "@/components/ui/button";
+import { getGradingStatusLabel } from "@/lib/exam-grading";
+import {
+  readLocalDevStore,
+  subscribeAllPortalExams,
+  subscribeLocalDevStore,
+  subscribePortalAttemptsForExams,
+  toEpochTimestamp,
+} from "@/lib/teacher-portal-repo";
+import { isAttemptTerminated } from "@/types/exam";
+import type {
+  PortalAttempt,
+  PortalExam,
+  StudentRecord,
+} from "@/types/teacher-portal";
+
+export default function StudentRecordPage() {
+  const params = useParams<{ studentId: string }>();
+  const studentId = params?.studentId ?? "";
+  const { profile, isConfigured } = useAuth();
+
+  const [student, setStudent] = React.useState<StudentRecord | null>(null);
+  const [exams, setExams] = React.useState<PortalExam[]>([]);
+  const [attempts, setAttempts] = React.useState<PortalAttempt[]>([]);
+
+  const [filterSubject, setFilterSubject] = React.useState("all");
+  const [filterStatus, setFilterStatus] = React.useState("all");
+
+  React.useEffect(() => {
+    const sync = () => {
+      const store = readLocalDevStore();
+      setStudent(store.students.find((s) => s.id === studentId) ?? null);
+    };
+    sync();
+    return subscribeLocalDevStore(sync);
+  }, [studentId]);
+
+  React.useEffect(() => {
+    return subscribeAllPortalExams(
+      profile?.uid ?? null,
+      isConfigured,
+      (list) => setExams(list)
+    );
+  }, [profile?.uid, isConfigured]);
+
+  React.useEffect(() => {
+    return subscribePortalAttemptsForExams(exams, isConfigured, (list) => {
+      setAttempts(list);
+    });
+  }, [exams, isConfigured]);
+
+  const examMap = React.useMemo(() => {
+    const map = new Map<string, PortalExam>();
+    exams.forEach((e) => map.set(e.id, e));
+    return map;
+  }, [exams]);
+
+  const studentAttempts = React.useMemo(
+    () =>
+      attempts
+        .filter((a) => a.studentId === studentId)
+        .sort(
+          (a, b) =>
+            toEpochTimestamp(b.submittedAt ?? b.startedAt) -
+            toEpochTimestamp(a.submittedAt ?? a.startedAt)
+        ),
+    [attempts, studentId]
+  );
+
+  const assignedExams = React.useMemo(() => {
+    if (!student) return [];
+    return exams.filter(
+      (e) =>
+        e.assignedStudentIds.includes(student.id) ||
+        e.assignedClassIds.includes(student.classId)
+    );
+  }, [exams, student]);
+
+  // Strictly finalized attempts for all final academic KPIs & trend charts
+  const finalizedAttempts = React.useMemo(
+    () =>
+      studentAttempts.filter(
+        (a) => a.gradingStatus === "finalized" && typeof a.finalPercentage === "number"
+      ),
+    [studentAttempts]
+  );
+
+  const awaitingAttempts = React.useMemo(
+    () =>
+      studentAttempts.filter(
+        (a) =>
+          a.gradingStatus !== "finalized" &&
+          (a.status === "submitted" || isAttemptTerminated(a.status))
+      ),
+    [studentAttempts]
+  );
+
+  const attemptedExamIds = React.useMemo(
+    () => new Set(studentAttempts.map((a) => a.examId)),
+    [studentAttempts]
+  );
+
+  const notAttemptedCount = assignedExams.filter(
+    (e) => !attemptedExamIds.has(e.id)
+  ).length;
+
+  const finalAvg =
+    finalizedAttempts.length > 0
+      ? finalizedAttempts.reduce((s, a) => s + (a.finalPercentage ?? 0), 0) /
+        finalizedAttempts.length
+      : null;
+
+  const highestFinal =
+    finalizedAttempts.length > 0
+      ? Math.max(...finalizedAttempts.map((a) => a.finalPercentage ?? 0))
+      : null;
+
+  const lowestFinal =
+    finalizedAttempts.length > 0
+      ? Math.min(...finalizedAttempts.map((a) => a.finalPercentage ?? 0))
+      : null;
+
+  const trendData = React.useMemo(() => {
+    return [...finalizedAttempts]
+      .sort(
+        (a, b) =>
+          toEpochTimestamp(a.finalizedAt ?? a.submittedAt ?? a.startedAt) -
+          toEpochTimestamp(b.finalizedAt ?? b.submittedAt ?? b.startedAt)
+      )
+      .map((a) => {
+        const exam = examMap.get(a.examId);
+        const ts = toEpochTimestamp(a.finalizedAt ?? a.submittedAt ?? a.startedAt);
+        return {
+          id: a.id,
+          label: exam?.title || a.examTitle || "Exam",
+          dateLabel: new Date(ts).toLocaleDateString(undefined, {
+            month: "short",
+            day: "numeric",
+          }),
+          subject: exam?.subject || "General",
+          percentage: a.finalPercentage ?? 0,
+          passingPercent: exam?.passingScorePercent,
+        };
+      });
+  }, [finalizedAttempts, examMap]);
+
+  const subjectAverages = React.useMemo(() => {
+    const groups = new Map<string, { sum: number; count: number }>();
+    for (const att of finalizedAttempts) {
+      const sub = examMap.get(att.examId)?.subject || "General";
+      const cur = groups.get(sub) ?? { sum: 0, count: 0 };
+      cur.sum += att.finalPercentage ?? 0;
+      cur.count += 1;
+      groups.set(sub, cur);
+    }
+    return Array.from(groups.entries())
+      .map(([subject, g]) => ({
+        subject,
+        averagePercent: g.sum / g.count,
+        finalizedCount: g.count,
+      }))
+      .sort((a, b) => b.averagePercent - a.averagePercent);
+  }, [finalizedAttempts, examMap]);
+
+  const scoreBreakdown = React.useMemo(() => {
+    let mcqCorrect = 0;
+    let mcqIncorrect = 0;
+    let unanswered = 0;
+    let writtenAwarded = 0;
+    let writtenMax = 0;
+
+    for (const att of studentAttempts) {
+      const exam = examMap.get(att.examId);
+      if (!exam) continue;
+      for (const q of exam.questions) {
+        if (q.type === "written") {
+          const grade = att.writtenGrades?.[q.id];
+          if (grade && typeof grade.marksAwarded === "number") {
+            writtenAwarded += grade.marksAwarded;
+            writtenMax += q.marks;
+          }
+        } else {
+          const selectedOptId = att.answersByOptionId?.[q.id];
+          const selectedIdx = att.answers?.[q.id];
+          const hasAnswer =
+            (typeof selectedOptId === "string" && selectedOptId.length > 0) ||
+            (typeof selectedIdx === "number" && selectedIdx >= 0);
+
+          if (!hasAnswer) {
+            unanswered += 1;
+          } else if (
+            (selectedOptId && q.correctOptionId && selectedOptId === q.correctOptionId) ||
+            (typeof selectedIdx === "number" && selectedIdx === q.correctOptionIndex)
+          ) {
+            mcqCorrect += 1;
+          } else {
+            mcqIncorrect += 1;
+          }
+        }
+      }
+    }
+
+    return { mcqCorrect, mcqIncorrect, unanswered, writtenAwarded, writtenMax };
+  }, [studentAttempts, examMap]);
+
+  const subjects = React.useMemo(() => {
+    const set = new Set<string>();
+    studentAttempts.forEach((a) => {
+      const sub = examMap.get(a.examId)?.subject;
+      if (sub) set.add(sub);
+    });
+    return Array.from(set).sort();
+  }, [studentAttempts, examMap]);
+
+  const filteredHistory = React.useMemo(() => {
+    return studentAttempts.filter((a) => {
+      const sub = examMap.get(a.examId)?.subject || "General";
+      if (filterSubject !== "all" && sub !== filterSubject) return false;
+      if (filterStatus === "finalized" && a.gradingStatus !== "finalized") return false;
+      if (filterStatus === "pending" && a.gradingStatus === "finalized") return false;
+      return true;
+    });
+  }, [studentAttempts, examMap, filterSubject, filterStatus]);
+
+  if (!student) {
+    return (
+      <TeacherShell
+        title="Student Not Found"
+        breadcrumbs={[
+          { label: "Dashboard", href: "/teacher" },
+          { label: "Grand Records", href: "/teacher/records" },
+          { label: "Student Not Found" },
+        ]}
+      >
+        <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center dark:border-slate-800 dark:bg-slate-900">
+          <p className="text-sm text-slate-600 dark:text-slate-400">
+            This student profile could not be found in your current Local Dev Mode roster.
+          </p>
+          <Button asChild variant="outline" className="mt-4 gap-1.5">
+            <Link href="/teacher/records">
+              <ArrowLeft className="h-4 w-4" />
+              Back to Grand Records
+            </Link>
+          </Button>
+        </div>
+      </TeacherShell>
+    );
+  }
+
+  return (
+    <TeacherShell
+      title={student.name}
+      subtitle={`${student.studentCode} · ${student.className}`}
+      breadcrumbs={[
+        { label: "Dashboard", href: "/teacher" },
+        { label: "Grand Records", href: "/teacher/records" },
+        { label: student.className, href: `/teacher/records/classes/${student.classId}` },
+        { label: student.name },
+      ]}
+      actions={
+        <Button asChild variant="outline" size="sm" className="gap-1.5">
+          <Link href={`/teacher/records/classes/${student.classId}`}>
+            <ArrowLeft className="h-4 w-4" />
+            Back to {student.className}
+          </Link>
+        </Button>
+      }
+    >
+      <div className="space-y-6">
+        {student.isDemo ? (
+          <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-3 text-sm text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+            <Database className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <span>
+              <strong>Local Dev Mode Demo Profile:</strong> Analytics strictly compute from
+              finalized demo attempts; pending written reviews are excluded from averages.
+            </span>
+          </div>
+        ) : null}
+
+        {/* Student Profile Header */}
+        <div className="flex flex-col gap-5 rounded-2xl border border-slate-200 bg-white p-6 shadow-xs lg:flex-row lg:items-center lg:justify-between dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex items-center gap-4">
+            <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-indigo-600 text-lg font-bold text-white">
+              {student.name
+                .split(" ")
+                .map((n) => n[0])
+                .join("")
+                .slice(0, 2)
+                .toUpperCase()}
+            </div>
+            <div>
+              <h2 className="text-xl font-bold text-slate-900 dark:text-white">
+                {student.name}
+              </h2>
+              <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+                <span className="font-mono tabular-nums">{student.studentCode}</span>
+                <span>{student.className}</span>
+                <span className="inline-flex items-center gap-1">
+                  <Mail className="h-3.5 w-3.5" />
+                  {student.email}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="rounded-xl border border-slate-100 bg-slate-50/70 px-3.5 py-2.5 text-center dark:border-slate-800 dark:bg-slate-950/40">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">Assigned</p>
+              <p className="text-lg font-bold text-slate-900 tabular-nums dark:text-white">
+                {assignedExams.length}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-100 bg-slate-50/70 px-3.5 py-2.5 text-center dark:border-slate-800 dark:bg-slate-950/40">
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">Attempted</p>
+              <p className="text-lg font-bold text-slate-900 tabular-nums dark:text-white">
+                {studentAttempts.length}
+              </p>
+            </div>
+            <div className="rounded-xl border border-emerald-100 bg-emerald-50/60 px-3.5 py-2.5 text-center dark:border-emerald-900/40 dark:bg-emerald-950/20">
+              <p className="text-[11px] text-emerald-700 dark:text-emerald-300">Finalized</p>
+              <p className="text-lg font-bold text-emerald-700 tabular-nums dark:text-emerald-300">
+                {finalizedAttempts.length}
+              </p>
+            </div>
+            <div className="rounded-xl border border-amber-100 bg-amber-50/60 px-3.5 py-2.5 text-center dark:border-amber-900/40 dark:bg-amber-950/20">
+              <p className="text-[11px] text-amber-700 dark:text-amber-300">Awaiting</p>
+              <p className="text-lg font-bold text-amber-700 tabular-nums dark:text-amber-300">
+                {awaitingAttempts.length}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Summary KPI Cards (Finalized Scores Only) */}
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
+              <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+              Finalized Exams
+            </div>
+            <p className="mt-2 text-3xl font-bold text-slate-900 tabular-nums dark:text-white">
+              {finalizedAttempts.length}
+            </p>
+          </div>
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
+              <Award className="h-4 w-4 text-indigo-600" />
+              Average Final Score
+            </div>
+            <p className="mt-2 text-3xl font-bold text-indigo-600 tabular-nums dark:text-indigo-400">
+              {finalAvg !== null ? `${finalAvg.toFixed(1)}%` : "—"}
+            </p>
+            <p className="mt-1 text-[11px] text-slate-400">Excludes pending reviews</p>
+          </div>
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
+              <TrendingUp className="h-4 w-4 text-teal-600" />
+              Highest Final Score
+            </div>
+            <p className="mt-2 text-3xl font-bold text-slate-900 tabular-nums dark:text-white">
+              {highestFinal !== null ? `${highestFinal.toFixed(1)}%` : "—"}
+            </p>
+          </div>
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
+              <TrendingDown className="h-4 w-4 text-rose-500" />
+              Lowest Final Score
+            </div>
+            <p className="mt-2 text-3xl font-bold text-slate-900 tabular-nums dark:text-white">
+              {lowestFinal !== null ? `${lowestFinal.toFixed(1)}%` : "—"}
+            </p>
+          </div>
+        </div>
+
+        {/* 4 Analytics Charts */}
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+            <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+              Exam Performance Trend
+            </h3>
+            <p className="mb-4 text-xs text-slate-500 dark:text-slate-400">
+              Finalized percentage scores plotted chronologically
+            </p>
+            <PerformanceTrendChart data={trendData} />
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+            <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+              Subject-Wise Performance
+            </h3>
+            <p className="mb-4 text-xs text-slate-500 dark:text-slate-400">
+              Average finalized percentage grouped by subject
+            </p>
+            <SubjectPerformanceChart data={subjectAverages} />
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+            <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+              Score Distribution
+            </h3>
+            <p className="mb-4 text-xs text-slate-500 dark:text-slate-400">
+              MCQ accuracy and graded written marks across attempts
+            </p>
+            <ScoreDistributionChart breakdown={scoreBreakdown} />
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+            <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+              Exam Participation
+            </h3>
+            <p className="mb-4 text-xs text-slate-500 dark:text-slate-400">
+              Assigned exams by grading and completion status
+            </p>
+            <ExamParticipationChart
+              counts={{
+                finalized: finalizedAttempts.length,
+                awaitingGrading: awaitingAttempts.length,
+                notAttempted: notAttemptedCount,
+              }}
+            />
+          </div>
+        </div>
+
+        {/* Filterable Exam History */}
+        <div className="rounded-2xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex flex-col gap-3 border-b border-slate-100 p-4 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
+            <div>
+              <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+                Examination History
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Click any attempt to inspect responses, grading status, or finalize marks.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={filterSubject}
+                onChange={(e) => setFilterSubject(e.target.value)}
+                aria-label="Filter exam history by subject"
+                className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+              >
+                <option value="all">All Subjects</option>
+                {subjects.map((sub) => (
+                  <option key={sub} value={sub}>
+                    {sub}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={filterStatus}
+                onChange={(e) => setFilterStatus(e.target.value)}
+                aria-label="Filter exam history by grading status"
+                className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+              >
+                <option value="all">All Statuses</option>
+                <option value="finalized">Finalized</option>
+                <option value="pending">Pending Grading</option>
+              </select>
+            </div>
+          </div>
+
+          {filteredHistory.length === 0 ? (
+            <div className="px-6 py-12 text-center text-sm text-slate-500 dark:text-slate-400">
+              No exam attempts match the selected filters.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-slate-100 bg-slate-50/70 text-xs font-semibold text-slate-500 dark:border-slate-800 dark:bg-slate-950/40 dark:text-slate-400">
+                  <tr>
+                    <th className="px-5 py-3">Exam</th>
+                    <th className="px-5 py-3">Subject</th>
+                    <th className="px-5 py-3">Date</th>
+                    <th className="px-5 py-3">MCQ Score</th>
+                    <th className="px-5 py-3">Final Score</th>
+                    <th className="px-5 py-3">Status</th>
+                    <th className="px-5 py-3 text-right">Review</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {filteredHistory.map((att) => {
+                    const exam = examMap.get(att.examId);
+                    const isFinal = att.gradingStatus === "finalized";
+                    const ts = toEpochTimestamp(att.submittedAt ?? att.startedAt);
+                    return (
+                      <tr
+                        key={att.id}
+                        className="transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
+                      >
+                        <td className="px-5 py-3.5 font-semibold text-slate-900 dark:text-white">
+                          {exam?.title || att.examTitle}
+                        </td>
+                        <td className="px-5 py-3.5 text-slate-600 dark:text-slate-300">
+                          {exam?.subject || "General"}
+                        </td>
+                        <td className="px-5 py-3.5 text-xs text-slate-500 tabular-nums dark:text-slate-400">
+                          {new Date(ts).toLocaleDateString()}
+                        </td>
+                        <td className="px-5 py-3.5 text-xs font-medium text-slate-700 tabular-nums dark:text-slate-300">
+                          {att.mcqMaxMarks > 0
+                            ? `${att.mcqScore}/${att.mcqMaxMarks} (${att.mcqPercentage.toFixed(0)}%)`
+                            : "—"}
+                        </td>
+                        <td className="px-5 py-3.5 font-semibold tabular-nums">
+                          {isFinal && att.finalPercentage !== null ? (
+                            <span
+                              className={
+                                att.finalPassed
+                                  ? "text-emerald-600 dark:text-emerald-400"
+                                  : "text-rose-600 dark:text-rose-400"
+                              }
+                            >
+                              {att.finalScore}/{exam?.totalMarks ?? "—"} (
+                              {att.finalPercentage.toFixed(0)}%)
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-xs font-medium text-amber-600 dark:text-amber-400">
+                              <Clock className="h-3.5 w-3.5" />
+                              Pending
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-5 py-3.5">
+                          <span
+                            className={`inline-flex rounded-md px-2 py-0.5 text-xs font-medium ${
+                              isFinal
+                                ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                                : "bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300"
+                            }`}
+                          >
+                            {getGradingStatusLabel(att.gradingStatus)}
+                          </span>
+                        </td>
+                        <td className="px-5 py-3.5 text-right">
+                          <Link
+                            href={`/teacher/exams/${att.examId}/attempts/${att.id}`}
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-700 dark:text-indigo-400"
+                          >
+                            Open
+                            <ArrowRight className="h-3.5 w-3.5" />
+                          </Link>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+    </TeacherShell>
+  );
+}

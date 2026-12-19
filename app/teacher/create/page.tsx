@@ -1,21 +1,21 @@
 "use client";
 
-import { PdfExamEditor } from "@/components/teacher/pdf-exam-editor";
-import { TeacherShell } from "@/components/teacher/teacher-shell";
-import { ErrorBoundary } from "@/components/ui/error-boundary";
+import { useEffect } from "react";
+import { useRouter } from "next/navigation";
+import { Loader2 } from "lucide-react";
 
-export default function CreateExamPage() {
+export default function TeacherCreateRedirectPage() {
+  const router = useRouter();
+  useEffect(() => {
+    router.replace("/teacher/exams/new");
+  }, [router]);
+
   return (
-    <ErrorBoundary
-      title="Something went wrong — Reload without losing answers"
-      subtitle="The Exam Generator encountered an unexpected error. Reload to restore your workspace."
-    >
-      <TeacherShell
-        title="PDF-to-MCQ Exam Generator"
-        subtitle="Upload a question paper PDF or compose and customize your assessment"
-      >
-        <PdfExamEditor />
-      </TeacherShell>
-    </ErrorBoundary>
+    <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
+      <div className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
+        <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
+        Redirecting to Publish Exam workflow...
+      </div>
+    </div>
   );
 }
