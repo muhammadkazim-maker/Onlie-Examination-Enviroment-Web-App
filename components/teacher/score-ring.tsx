@@ -74,10 +74,11 @@ export function ScoreRingChart({
           : "#4f46e5";
 
   return (
-    <div className="relative inline-flex items-center justify-center" style={{ width: size, height: size }}>
+    <div
+      className="relative inline-flex w-full aspect-square items-center justify-center"
+      style={{ maxWidth: size }}
+    >
       <svg
-        width={size}
-        height={size}
         viewBox={`0 0 ${size} ${size}`}
         role="img"
         aria-label={
@@ -85,7 +86,7 @@ export function ScoreRingChart({
             ? `${label}: ${Math.round(targetPct * 10) / 10}%`
             : `${label}: Pending`
         }
-        className="-rotate-90"
+        className="h-full w-full -rotate-90"
       >
         <circle
           cx={size / 2}

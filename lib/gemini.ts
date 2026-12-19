@@ -2,12 +2,21 @@ import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import * as z from "zod";
 import type { ParsedPdfQuestion } from "@/types/exam";
 
+import {
+  enforceStrictQuestionType,
+  resolveCorrectOptionId,
+  sanitizeOptionTexts,
+} from "@/lib/exam-grading";
+
 export interface ExtractedChunkMcqItem {
   number?: number;
   type?: "mcq" | "written";
   question: string;
   options: string[];
-  correctIndex: number; // -1 when no explicit answer key is printed in PDF
+  correctIndex: number; // -1 for written questions or unresolved MCQs
+  correctOptionLetter?: string;
+  correctAnswerText?: string;
+  answerSource?: "pdf_key" | "ai_solved";
   hasExplicitAnswer?: boolean;
   marks?: number;
   section?: string;
@@ -56,7 +65,7 @@ const CHUNK_RESPONSE_SCHEMA = {
           type: {
             type: Type.STRING,
             description:
-              "Question classification: 'mcq' ONLY when discrete selectable options (A/B/C/D, etc.) exist; otherwise 'written' for short/long/open-ended/problem-solving questions.",
+              "STRICT RULE: 'mcq' IF AND ONLY IF 2 or more selectable options (A/B/C/D, (a)/(b)/(c)/(d), 1)/2)/3)/4), i/ii/iii/iv, or inline options) exist; 'written' ONLY when NO selectable options exist.",
           },
           section: {
             type: Type.STRING,
@@ -70,17 +79,32 @@ const CHUNK_RESPONSE_SCHEMA = {
             type: Type.ARRAY,
             items: { type: Type.STRING },
             description:
-              "For 'mcq' only: ordered answer options stripped of 'A.', '(b)', etc. Empty array [] for 'written' questions.",
+              "For 'mcq': ordered selectable answer options stripped of 'A.', '(b)', etc. (2 to 6 options). MUST be empty array [] for 'written' questions. NEVER invent fake options for open-ended prompts.",
           },
           hasExplicitAnswer: {
             type: Type.BOOLEAN,
             description:
-              "TRUE ONLY if the PDF explicitly prints/marks the correct answer. FALSE if no answer key is printed — NEVER guess or invent a missing key.",
+              "TRUE ONLY if the PDF explicitly prints/marks/highlights the correct answer key for this MCQ. FALSE if you solved the MCQ yourself or if type is 'written'.",
+          },
+          answerSource: {
+            type: Type.STRING,
+            description:
+              "For 'mcq': 'pdf_key' when explicitly marked/printed in the PDF, or 'ai_solved' when you solve it using subject knowledge. Omit or empty for 'written'.",
           },
           correctIndex: {
             type: Type.INTEGER,
             description:
-              "Zero-based index of the explicitly printed correct option (0=A, 1=B, 2=C, 3=D). MUST be -1 if no answer key is explicitly present in the PDF or if type is 'written'.",
+              "For 'mcq': zero-based index (0=A, 1=B, 2=C, 3=D) of the correct option. Use the explicit PDF key first; if none is printed, solve the MCQ yourself accurately and provide the index. MUST be -1 for 'written' questions.",
+          },
+          correctOptionLetter: {
+            type: Type.STRING,
+            description:
+              "For 'mcq': uppercase single letter ('A', 'B', 'C', 'D', 'E', or 'F') matching correctIndex. Empty string for 'written'.",
+          },
+          correctAnswerText: {
+            type: Type.STRING,
+            description:
+              "For 'mcq': exact text of the chosen correct option as a verification fallback. Empty string for 'written'.",
           },
           marks: {
             type: Type.NUMBER,
@@ -100,30 +124,46 @@ const CHUNK_RESPONSE_SCHEMA = {
           needsReview: {
             type: Type.BOOLEAN,
             description:
-              "TRUE if extraction is uncertain, formatting is ambiguous, options look cut off, or answer key is missing.",
+              "TRUE ONLY if the question text or options are unreadable, cut off, missing, or genuinely ambiguous. DO NOT set TRUE merely because you solved the MCQ yourself ('ai_solved').",
           },
           reviewNotes: {
             type: Type.STRING,
-            description: "Brief note explaining why teacher review is needed.",
+            description: "Brief note ONLY when needsReview is true.",
           },
         },
-        required: ["type", "question", "options", "correctIndex", "hasExplicitAnswer"],
+        required: [
+          "type",
+          "question",
+          "options",
+          "correctIndex",
+          "correctOptionLetter",
+          "answerSource",
+          "hasExplicitAnswer",
+          "needsReview",
+        ],
       },
     },
   },
   required: ["questions"],
 };
 
-const CHUNK_SYSTEM_PROMPT = `You are a strict, faithful academic exam extraction engine.
-Extract EVERY question from the provided exam chunk into the strict JSON schema — both Multiple-Choice (MCQ) and Written Response questions.
-Critical Rules:
-1. Preserve formulas, symbols, and wording faithfully. NEVER invent missing questions, options, marks, or rubrics.
+const CHUNK_SYSTEM_PROMPT = `You are a strict, accurate academic exam extraction and MCQ answer-solving engine.
+Extract EVERY question from the provided exam chunk into the strict JSON schema — BOTH Multiple-Choice (MCQ) and Written Response questions.
+
+CRITICAL CLASSIFICATION RULES (HARD STRUCTURAL LAW):
+1. Preserve formulas, symbols, and wording faithfully. NEVER invent missing questions, fake options, marks, or rubrics.
 2. Strip leading prefixes ("1.", "Q2)", "A.", "(b)") from question stems and options.
-3. Classify as "mcq" ONLY when discrete selectable answer choices are printed. Multi-line prompts, numbered sub-parts, or calculations without selectable options MUST be classified as "written" with options: [].
-4. NEVER guess or invent missing answer keys! Set "hasExplicitAnswer": true and "correctIndex": 0..N ONLY when the correct answer is explicitly marked/printed in the document. Otherwise set "hasExplicitAnswer": false, "correctIndex": -1, and "needsReview": true.
-5. Extract printed marks/points into "marks" and section headers into "section" when explicitly visible.
-6. Flag ambiguous, incomplete, or unreadable items with "needsReview": true and a short "reviewNotes" reason rather than dropping them.
-7. Output raw JSON only with zero markdown fences or commentary.`;
+3. Rule A — type: "mcq": Classify as "mcq" IF AND ONLY IF the question provides 2 or more selectable options (e.g. A/B/C/D, (a)/(b)/(c)/(d), 1)/2)/3)/4), i/ii/iii/iv, or inline option columns). Extract those options into "options".
+4. Rule B — type: "written": Any open-ended, short answer, long answer, define, explain, differentiate, prove, solve, or essay prompt with NO selectable options MUST ALWAYS be classified as "written" with options: [], correctIndex: -1, correctOptionLetter: "", hasExplicitAnswer: false.
+
+CRITICAL MCQ ANSWER DETECTION & AUTO-SOLVE RULES:
+5. For every "mcq" question:
+   - Priority 1 (Explicit PDF key): If the PDF explicitly prints/marks/bolds/highlights/lists an answer key for it, set hasExplicitAnswer: true, answerSource: "pdf_key", and return the matching correctIndex, correctOptionLetter, and correctAnswerText.
+   - Priority 2 (Auto-Solve): If NO explicit answer key is printed in the PDF, SOLVE the MCQ accurately yourself using subject expertise. Set hasExplicitAnswer: false, answerSource: "ai_solved", and return the verified correctIndex (0-based), correctOptionLetter ("A".."F"), and exact correctAnswerText.
+   - NEVER return -1 for a clear, solvable MCQ!
+6. Set needsReview: true ONLY when the question itself is broken, cut off, unreadable, or genuinely ambiguous. NEVER set needsReview: true just because answerSource is "ai_solved".
+7. Extract printed marks/points into "marks" and section headers into "section" when explicitly visible.
+8. Output raw JSON only with zero markdown fences or commentary.`;
 
 const MODEL_CANDIDATES = [
   "gemini-4-hydrogen",
@@ -182,36 +222,53 @@ export function parseAndSalvageChunkJson(rawText: string): {
     const questionText = String(raw.question ?? raw.text ?? "").trim();
     if (!questionText) return null;
 
-    const rawOpts = Array.isArray(raw.options)
-      ? raw.options.map((o) => String(o ?? "").trim()).filter(Boolean)
-      : [];
-
-    const declaredType =
-      raw.type === "written" || raw.type === "open_ended" || raw.type === "essay"
-        ? "written"
-        : raw.type === "mcq"
-          ? "mcq"
-          : rawOpts.length >= 2
-            ? "mcq"
-            : "written";
-
-    // Never classify a question without >=2 options as an MCQ
-    const type: "mcq" | "written" =
-      declaredType === "mcq" && rawOpts.length >= 2 ? "mcq" : "written";
-
-    const hasExplicitAnswer =
-      type === "mcq" && Boolean(raw.hasExplicitAnswer);
+    // Strip blank/whitespace options and enforce hard structural classification guardrail
+    const cleanOptions = sanitizeOptionTexts(raw.options).slice(0, 6);
+    const type: "mcq" | "written" = enforceStrictQuestionType(cleanOptions);
 
     let correctIndex = -1;
-    if (type === "mcq" && hasExplicitAnswer) {
+    let correctOptionLetter: string | undefined;
+    let correctAnswerText: string | undefined;
+    let hasExplicitAnswer = false;
+    let answerSource: "pdf_key" | "ai_solved" | undefined;
+
+    if (type === "mcq") {
+      const optionObjects = cleanOptions.map((text, optIdx) => ({
+        id: `opt_tmp_${optIdx}`,
+        text,
+      }));
       const rawIdx =
         typeof raw.correctIndex === "number"
           ? raw.correctIndex
           : typeof raw.correctOptionIndex === "number"
             ? raw.correctOptionIndex
-            : -1;
-      if (Number.isInteger(rawIdx) && rawIdx >= 0 && rawIdx < rawOpts.length) {
-        correctIndex = rawIdx;
+            : null;
+      const rawLetter =
+        typeof raw.correctOptionLetter === "string"
+          ? raw.correctOptionLetter
+          : typeof raw.correctLetter === "string"
+            ? raw.correctLetter
+            : null;
+      const rawAnsText =
+        typeof raw.correctAnswerText === "string"
+          ? raw.correctAnswerText
+          : typeof raw.correctAnswer === "string"
+            ? raw.correctAnswer
+            : null;
+
+      const resolved = resolveCorrectOptionId(optionObjects, {
+        correctOptionIndex: rawIdx,
+        correctOptionLetter: rawLetter,
+        correctAnswerText: rawAnsText,
+      });
+
+      correctIndex = resolved.correctOptionIndex;
+      if (correctIndex >= 0) {
+        correctOptionLetter = String.fromCharCode(65 + correctIndex);
+        correctAnswerText = cleanOptions[correctIndex];
+        hasExplicitAnswer =
+          raw.hasExplicitAnswer === true || raw.answerSource === "pdf_key";
+        answerSource = hasExplicitAnswer ? "pdf_key" : "ai_solved";
       }
     }
 
@@ -225,22 +282,31 @@ export function parseAndSalvageChunkJson(rawText: string): {
         ? Math.round(raw.marks * 100) / 100
         : undefined;
 
-    const missingKeyNeedsReview = type === "mcq" && correctIndex < 0;
-    const needsReview = Boolean(raw.needsReview) || missingKeyNeedsReview;
+    // NEVER flag an MCQ as needsReview merely because it was AI-solved
+    const unresolvedMcq = type === "mcq" && correctIndex < 0;
+    const explicitAmbiguous = raw.needsReview === true && raw.answerSource !== "ai_solved"
+      ? true
+      : raw.needsReview === true && typeof raw.reviewNotes === "string" && raw.reviewNotes.trim().length > 0 && !/no\s+explicit\s+answer\s+key/i.test(raw.reviewNotes);
+    const needsReview = unresolvedMcq || explicitAmbiguous;
     const reviewNotes =
-      typeof raw.reviewNotes === "string" && raw.reviewNotes.trim()
-        ? raw.reviewNotes.trim()
-        : missingKeyNeedsReview
-          ? "No explicit answer key found in PDF — verify before publishing."
-          : undefined;
+      needsReview
+        ? typeof raw.reviewNotes === "string" && raw.reviewNotes.trim()
+          ? raw.reviewNotes.trim()
+          : unresolvedMcq
+            ? "Could not auto-determine the correct option — please verify."
+            : undefined
+        : undefined;
 
     return {
       number: num,
       type,
       question: questionText,
-      options: type === "mcq" ? rawOpts.slice(0, 6) : [],
+      options: type === "mcq" ? cleanOptions : [],
       correctIndex,
-      hasExplicitAnswer: type === "mcq" && correctIndex >= 0,
+      correctOptionLetter,
+      correctAnswerText,
+      answerSource,
+      hasExplicitAnswer,
       marks,
       section:
         typeof raw.section === "string" && raw.section.trim()
@@ -396,7 +462,7 @@ export async function extractMcqsFromChunk(params: {
       }
     }
     parts.push({
-      text: `Extract all multiple-choice questions from these scanned exam page(s) (Chunk ${params.chunkIndex + 1} of ${params.totalChunks}).`,
+      text: `Extract ALL exam questions (both Multiple-Choice and Written Response) from these scanned exam page(s) (Chunk ${params.chunkIndex + 1} of ${params.totalChunks}). Strictly classify by selectable options (2+ options = 'mcq', no options = 'written' with options: []). For every MCQ, use the PDF answer key if printed ('pdf_key') or solve it accurately yourself ('ai_solved').`,
     });
   } else {
     const text = (params.chunkText ?? "").trim();
@@ -408,7 +474,7 @@ export async function extractMcqsFromChunk(params: {
       };
     }
     parts.push({
-      text: `Extract all multiple-choice questions from the following exam text chunk (${params.chunkIndex + 1}/${params.totalChunks}):\n\n${text}`,
+      text: `Extract ALL exam questions (both Multiple-Choice and Written Response) from the following exam text chunk (${params.chunkIndex + 1}/${params.totalChunks}). Strictly classify by selectable options (2+ options = 'mcq', no options = 'written' with options: []). For every MCQ, use the PDF answer key if printed ('pdf_key') or solve it accurately yourself ('ai_solved').\n\n${text}`,
     });
   }
 

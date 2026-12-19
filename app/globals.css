@@ -126,10 +126,46 @@ body {
 
 .portal-shell {
   font-family: var(--font-dm-sans), var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.portal-shell a,
+.portal-shell button,
+.portal-shell [role="button"],
+.portal-shell input,
+.portal-shell select,
+.portal-shell textarea,
+.portal-shell label {
+  touch-action: manipulation;
+}
+
+@media (max-width: 639px) {
+  .portal-shell input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+  .portal-shell select,
+  .portal-shell textarea {
+    font-size: 16px;
+  }
 }
 
 .portal-display {
   font-family: var(--font-plus-jakarta), var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+}
+
+.portal-safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.portal-safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.portal-no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.portal-no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

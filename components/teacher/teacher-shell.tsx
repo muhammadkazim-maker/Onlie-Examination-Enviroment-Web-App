@@ -4,6 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
+  ArrowLeft,
   Bell,
   BookOpenCheck,
   CheckCheck,
@@ -51,12 +52,16 @@ export function TeacherShell({
   subtitle,
   breadcrumbs,
   actions,
+  hasStickyFooter = false,
+  hideBottomNav = false,
   children,
 }: {
   title: string;
   subtitle?: string;
   breadcrumbs?: BreadcrumbItem[];
   actions?: React.ReactNode;
+  hasStickyFooter?: boolean;
+  hideBottomNav?: boolean;
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
@@ -72,6 +77,8 @@ export function TeacherShell({
 
   const notifRef = React.useRef<HTMLDivElement | null>(null);
   const profileRef = React.useRef<HTMLDivElement | null>(null);
+  const menuButtonRef = React.useRef<HTMLButtonElement | null>(null);
+  const closeDrawerButtonRef = React.useRef<HTMLButtonElement | null>(null);
 
   React.useEffect(() => {
     const sync = () => {
@@ -92,9 +99,42 @@ export function TeacherShell({
         setProfileOpen(false);
       }
     };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setNotifOpen(false);
+        setProfileOpen(false);
+        if (mobileMenuOpen) {
+          setMobileMenuOpen(false);
+          window.requestAnimationFrame(() => menuButtonRef.current?.focus());
+        }
+      }
+    };
     document.addEventListener("mousedown", handleOutside);
-    return () => document.removeEventListener("mousedown", handleOutside);
-  }, []);
+    document.addEventListener("keydown", handleEscape);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleEscape);
+    };
+  }, [mobileMenuOpen]);
+
+  // Body scroll lock & focus management when mobile drawer is open
+  React.useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const raf = window.requestAnimationFrame(() => {
+      closeDrawerButtonRef.current?.focus();
+    });
+    return () => {
+      window.cancelAnimationFrame(raf);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [mobileMenuOpen]);
+
+  const closeDrawer = () => {
+    setMobileMenuOpen(false);
+    window.requestAnimationFrame(() => menuButtonRef.current?.focus());
+  };
 
   const effectiveRole =
     (profile ? getStoredUserRole(profile.uid) : null) ?? profile?.role;
@@ -111,7 +151,7 @@ export function TeacherShell({
 
   if (isConfigured && (loading || !profile || effectiveRole !== "teacher")) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
+      <div className="min-h-[100dvh] flex items-center justify-center bg-slate-50 dark:bg-slate-950">
         <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
       </div>
     );
@@ -122,12 +162,18 @@ export function TeacherShell({
   const isNavActive = (href: string) =>
     href === "/teacher" ? pathname === "/teacher" : pathname.startsWith(href);
 
+  // Determine compact parent back link for narrow mobile screens
+  const parentCrumb =
+    breadcrumbs && breadcrumbs.length >= 2
+      ? [...breadcrumbs].slice(0, -1).reverse().find((b) => Boolean(b.href))
+      : undefined;
+
   return (
-    <div className="portal-shell min-h-screen flex bg-[#f8fafc] text-slate-900 dark:bg-[#020617] dark:text-slate-100">
+    <div className="portal-shell min-h-[100dvh] flex bg-[#f8fafc] text-slate-900 dark:bg-[#020617] dark:text-slate-100">
       {/* Desktop Midnight Navy Sidebar */}
       <aside
         className={cn(
-          "hidden lg:flex flex-col shrink-0 bg-[#0f172a] text-slate-200 border-r border-slate-800/80 transition-[width] duration-200 ease-out",
+          "hidden lg:flex flex-col shrink-0 bg-[#0f172a] text-slate-200 border-r border-slate-800/80 transition-[width] duration-200 ease-out sticky top-0 h-[100dvh]",
           collapsed ? "w-[76px]" : "w-[256px]"
         )}
       >
@@ -154,7 +200,7 @@ export function TeacherShell({
             type="button"
             onClick={() => setCollapsed((c) => !c)}
             aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer"
+            className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer shrink-0"
           >
             {collapsed ? (
               <ChevronRight className="h-4 w-4" />
@@ -166,7 +212,7 @@ export function TeacherShell({
 
         <nav
           aria-label="Teacher portal navigation"
-          className="flex-1 space-y-1 p-3"
+          className="flex-1 space-y-1 p-3 overflow-y-auto"
         >
           {NAV_ITEMS.map((item) => {
             const active = isNavActive(item.href);
@@ -175,8 +221,9 @@ export function TeacherShell({
                 key={item.href}
                 href={item.href}
                 title={collapsed ? item.label : undefined}
+                aria-current={active ? "page" : undefined}
                 className={cn(
-                  "flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400",
+                  "flex min-h-[42px] items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400",
                   active
                     ? "bg-indigo-600/25 text-white border border-indigo-400/30"
                     : "text-slate-300 border border-transparent hover:bg-slate-800/80 hover:text-white",
@@ -215,7 +262,7 @@ export function TeacherShell({
             type="button"
             onClick={signOut}
             className={cn(
-              "flex w-full items-center justify-center gap-2 rounded-xl border border-slate-700/80 bg-slate-800/50 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800 hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer",
+              "flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border border-slate-700/80 bg-slate-800/50 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800 hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer",
               collapsed && "px-2"
             )}
             title="Sign out"
@@ -226,34 +273,48 @@ export function TeacherShell({
         </div>
       </aside>
 
-      {/* Mobile Drawer */}
+      {/* Mobile Slide-In Drawer */}
       {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden" role="dialog" aria-modal="true" aria-label="Navigation menu">
+        <div
+          className="fixed inset-0 z-50 lg:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Navigation menu"
+        >
           <div
             className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs"
-            onClick={() => setMobileMenuOpen(false)}
+            onClick={closeDrawer}
           />
-          <div className="fixed inset-y-0 left-0 flex w-72 max-w-[85vw] flex-col bg-[#0f172a] text-slate-100 shadow-2xl">
-            <div className="flex h-16 items-center justify-between border-b border-slate-800 px-4">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white">
+          <div className="fixed inset-y-0 left-0 flex w-[280px] max-w-[85vw] flex-col bg-[#0f172a] text-slate-100 shadow-2xl portal-safe-top portal-safe-bottom">
+            <div className="flex h-14 shrink-0 items-center justify-between border-b border-slate-800 px-4">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white">
                   <ShieldCheck className="h-5 w-5" />
                 </div>
-                <div>
-                  <p className="portal-display text-sm font-bold text-white">SentinelExam</p>
-                  <p className="text-[11px] text-slate-400">Teacher Portal</p>
+                <div className="min-w-0">
+                  <p className="portal-display truncate text-sm font-bold text-white">
+                    SentinelExam
+                  </p>
+                  <p className="truncate text-[11px] text-slate-400">
+                    Teacher Portal
+                  </p>
                 </div>
               </div>
               <button
+                ref={closeDrawerButtonRef}
                 type="button"
-                onClick={() => setMobileMenuOpen(false)}
-                aria-label="Close menu"
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-400 hover:bg-slate-800 hover:text-white"
+                onClick={closeDrawer}
+                aria-label="Close navigation menu"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-300 hover:bg-slate-800 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <nav className="flex-1 space-y-1 p-3">
+
+            <nav
+              aria-label="Mobile drawer navigation"
+              className="flex-1 overflow-y-auto space-y-1 p-3"
+            >
               {NAV_ITEMS.map((item) => {
                 const active = isNavActive(item.href);
                 return (
@@ -261,21 +322,54 @@ export function TeacherShell({
                     key={item.href}
                     href={item.href}
                     onClick={() => setMobileMenuOpen(false)}
+                    aria-current={active ? "page" : undefined}
                     className={cn(
-                      "min-h-[44px] flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium",
+                      "min-h-[48px] flex items-center gap-3 rounded-xl px-3.5 py-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400",
                       active
                         ? "bg-indigo-600/25 text-white border border-indigo-400/30"
-                        : "text-slate-300 hover:bg-slate-800"
+                        : "text-slate-300 border border-transparent hover:bg-slate-800"
                     )}
                   >
-                    <item.icon className="h-[18px] w-[18px] shrink-0" />
-                    <span>{item.label}</span>
+                    <item.icon
+                      className={cn(
+                        "h-[18px] w-[18px] shrink-0",
+                        active ? "text-indigo-300" : "text-slate-400"
+                      )}
+                    />
+                    <span className="truncate">{item.label}</span>
                   </Link>
                 );
               })}
             </nav>
-            <div className="border-t border-slate-800 p-4">
-              <Button variant="outline" onClick={signOut} className="w-full min-h-[44px] border-slate-700 bg-slate-800 text-white hover:bg-slate-700">
+
+            <div className="shrink-0 border-t border-slate-800 p-4 space-y-3">
+              {demoLoaded && (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                  Local Dev Mode demo data active
+                </div>
+              )}
+              <div className="flex items-center gap-3 rounded-xl border border-slate-800 bg-slate-900/90 px-3 py-2.5">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-500/20 text-indigo-300">
+                  <User className="h-4 w-4" />
+                </span>
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-semibold text-white">
+                    {profile?.name || "Teacher"}
+                  </p>
+                  <p className="truncate text-[11px] text-slate-400">
+                    {profile?.email || "Authenticated Faculty"}
+                  </p>
+                </div>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  void signOut();
+                }}
+                className="w-full min-h-[44px] border-slate-700 bg-slate-800 text-white hover:bg-slate-700"
+              >
                 <LogOut className="h-4 w-4" />
                 Sign Out
               </Button>
@@ -285,23 +379,38 @@ export function TeacherShell({
       )}
 
       {/* Main Content Area */}
-      <div className="flex min-w-0 flex-1 flex-col pb-20 lg:pb-0">
-        <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 backdrop-blur-md dark:border-slate-800/80 dark:bg-slate-950/90">
-          <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-3 sm:px-6 lg:px-8">
-            <div className="flex items-center gap-3 min-w-0">
+      <div
+        className={cn(
+          "flex min-w-0 flex-1 flex-col lg:pb-0",
+          hideBottomNav
+            ? hasStickyFooter
+              ? "pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))]"
+              : "pb-[env(safe-area-inset-bottom,0px)]"
+            : hasStickyFooter
+              ? "pb-[calc(9.5rem+env(safe-area-inset-bottom,0px))]"
+              : "pb-[calc(4.75rem+env(safe-area-inset-bottom,0px))]"
+        )}
+      >
+        {/* Slim Sticky Top Bar (< 1024px) & Full Header (1024px+) */}
+        <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur-md portal-safe-top dark:border-slate-800/80 dark:bg-slate-950/95">
+          <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-2 px-3 sm:px-6 lg:h-auto lg:min-h-[64px] lg:gap-4 lg:py-3 lg:px-8">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
               <button
+                ref={menuButtonRef}
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
-                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 dark:border-slate-800 dark:text-slate-300 dark:hover:bg-slate-800 lg:hidden"
-                aria-label="Open menu"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 lg:hidden cursor-pointer"
+                aria-label="Open navigation menu"
+                aria-expanded={mobileMenuOpen}
               >
                 <Menu className="h-5 w-5" />
               </button>
-              <div className="min-w-0">
+
+              <div className="min-w-0 flex-1">
                 {breadcrumbs && breadcrumbs.length > 0 && (
                   <nav
                     aria-label="Breadcrumb"
-                    className="mb-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400"
+                    className="mb-0.5 hidden lg:flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400"
                   >
                     {breadcrumbs.map((crumb, idx) => (
                       <React.Fragment key={`${crumb.label}-${idx}`}>
@@ -318,7 +427,7 @@ export function TeacherShell({
                             {crumb.label}
                           </Link>
                         ) : (
-                          <span className="truncate font-medium text-slate-700 dark:text-slate-200">
+                          <span className="truncate max-w-[260px] font-medium text-slate-700 dark:text-slate-200">
                             {crumb.label}
                           </span>
                         )}
@@ -326,21 +435,26 @@ export function TeacherShell({
                     ))}
                   </nav>
                 )}
-                <h1 className="portal-display truncate text-lg font-bold tracking-tight text-slate-900 dark:text-white sm:text-xl">
+                <h1 className="portal-display truncate text-base font-bold tracking-tight text-slate-900 dark:text-white sm:text-lg lg:text-xl">
                   {title}
                 </h1>
                 {subtitle && (
-                  <p className="hidden sm:block truncate text-xs text-slate-500 dark:text-slate-400">
+                  <p className="hidden lg:block truncate text-xs text-slate-500 dark:text-slate-400">
                     {subtitle}
                   </p>
                 )}
               </div>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
-              {actions}
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              {/* Desktop inline page actions */}
+              {actions && (
+                <div className="hidden lg:flex items-center gap-2 shrink-0">
+                  {actions}
+                </div>
+              )}
 
-              {/* Functional Notifications Popover */}
+              {/* Notifications Popover */}
               <div className="relative" ref={notifRef}>
                 <button
                   type="button"
@@ -349,34 +463,45 @@ export function TeacherShell({
                     setProfileOpen(false);
                   }}
                   aria-label={`Notifications${unreadCount > 0 ? ` (${unreadCount} unread)` : ""}`}
-                  className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer"
+                  aria-expanded={notifOpen}
+                  className="relative flex h-11 w-11 sm:h-10 sm:w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer"
                 >
-                  <Bell className="h-4 w-4" />
+                  <Bell className="h-[18px] w-[18px] sm:h-4 sm:w-4" />
                   {unreadCount > 0 && (
-                    <span className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold text-white tabular-nums">
+                    <span className="absolute right-1 top-1 sm:-top-1 sm:-right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold text-white tabular-nums">
                       {unreadCount > 9 ? "9+" : unreadCount}
                     </span>
                   )}
                 </button>
 
                 {notifOpen && (
-                  <div className="absolute right-0 mt-2 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border border-slate-200 bg-white shadow-xl dark:border-slate-800 dark:bg-slate-900 z-50 overflow-hidden">
+                  <div className="fixed left-3 right-3 top-[calc(env(safe-area-inset-top,0px)+3.875rem)] z-50 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl sm:absolute sm:left-auto sm:right-0 sm:top-auto sm:mt-2 sm:w-80 sm:max-w-[calc(100vw-2rem)] dark:border-slate-800 dark:bg-slate-900">
                     <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3 dark:border-slate-800">
                       <span className="text-sm font-semibold text-slate-900 dark:text-white">
                         Notifications
                       </span>
-                      {unreadCount > 0 && (
+                      <div className="flex items-center gap-2">
+                        {unreadCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => markAllNotificationsRead()}
+                            className="inline-flex min-h-[32px] items-center gap-1 rounded-lg px-2 text-xs font-medium text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950/40 cursor-pointer"
+                          >
+                            <CheckCheck className="h-3.5 w-3.5" />
+                            Mark read
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={() => markAllNotificationsRead()}
-                          className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-700 dark:text-indigo-400 cursor-pointer"
+                          onClick={() => setNotifOpen(false)}
+                          aria-label="Close notifications"
+                          className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 sm:hidden dark:hover:bg-slate-800"
                         >
-                          <CheckCheck className="h-3.5 w-3.5" />
-                          Mark all read
+                          <X className="h-4 w-4" />
                         </button>
-                      )}
+                      </div>
                     </div>
-                    <div className="max-h-80 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                    <div className="max-h-[min(22rem,calc(100dvh-9rem))] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
                       {notifications.length === 0 ? (
                         <div className="px-4 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
                           No notifications yet. Pending grading alerts and result releases will appear here.
@@ -398,17 +523,17 @@ export function TeacherShell({
                                 <button
                                   type="button"
                                   onClick={() => markNotificationRead(n.id)}
-                                  className="shrink-0 text-[11px] font-medium text-indigo-600 hover:underline dark:text-indigo-400 cursor-pointer"
+                                  className="shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-indigo-600 hover:underline dark:text-indigo-400 cursor-pointer"
                                 >
                                   Read
                                 </button>
                               )}
                             </div>
-                            <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                            <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed break-words">
                               {n.message}
                             </p>
-                            <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-400 tabular-nums">
-                              <span>
+                            <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-400 tabular-nums">
+                              <span className="truncate">
                                 {formatDateTime(n.createdAt)}
                                 {n.isDemo ? " · Demo" : ""}
                               </span>
@@ -419,7 +544,7 @@ export function TeacherShell({
                                     markNotificationRead(n.id);
                                     setNotifOpen(false);
                                   }}
-                                  className="font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                                  className="shrink-0 font-medium text-indigo-600 hover:underline dark:text-indigo-400"
                                 >
                                   Open
                                 </Link>
@@ -433,10 +558,10 @@ export function TeacherShell({
                 )}
               </div>
 
-              <ThemeToggle />
+              <ThemeToggle className="h-11 w-11 sm:h-10 sm:w-10 rounded-xl" />
 
-              {/* Profile Menu */}
-              <div className="relative" ref={profileRef}>
+              {/* Desktop / Tablet Profile Menu (Phones access account & sign out via Drawer) */}
+              <div className="relative hidden sm:block" ref={profileRef}>
                 <button
                   type="button"
                   onClick={() => {
@@ -444,7 +569,8 @@ export function TeacherShell({
                     setNotifOpen(false);
                   }}
                   aria-label="Teacher profile menu"
-                  className="hidden sm:flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer whitespace-nowrap"
+                  aria-expanded={profileOpen}
+                  className="flex min-h-[40px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer whitespace-nowrap"
                 >
                   <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300">
                     <User className="h-3.5 w-3.5" />
@@ -456,7 +582,7 @@ export function TeacherShell({
                 </button>
 
                 {profileOpen && (
-                  <div className="absolute right-0 mt-2 w-60 rounded-2xl border border-slate-200 bg-white p-2 shadow-xl dark:border-slate-800 dark:bg-slate-900 z-50">
+                  <div className="absolute right-0 mt-2 w-60 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-slate-200 bg-white p-2 shadow-xl dark:border-slate-800 dark:bg-slate-900 z-50">
                     <div className="px-3 py-2 border-b border-slate-100 dark:border-slate-800">
                       <p className="truncate text-sm font-semibold text-slate-900 dark:text-white">
                         {profile?.name || "Teacher"}
@@ -471,7 +597,7 @@ export function TeacherShell({
                         setProfileOpen(false);
                         void signOut();
                       }}
-                      className="mt-1 flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
+                      className="mt-1 flex min-h-[40px] w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
                     >
                       <LogOut className="h-3.5 w-3.5" />
                       Sign Out
@@ -483,36 +609,75 @@ export function TeacherShell({
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-7xl flex-1 space-y-6 px-4 py-6 sm:px-6 lg:px-8">
+        <main className="mx-auto w-full min-w-0 max-w-7xl flex-1 space-y-5 sm:space-y-6 px-3.5 py-4 sm:px-6 sm:py-6 lg:px-8">
           {!isConfigured && <SetupBanner />}
+
+          {/* Mobile/Tablet compact context row (parent back link + subtitle + page actions) */}
+          {(parentCrumb || subtitle || actions) && (
+            <div className="flex flex-col gap-3 lg:hidden">
+              {(parentCrumb || subtitle) && (
+                <div className="space-y-1">
+                  {parentCrumb?.href && (
+                    <Link
+                      href={parentCrumb.href}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 text-xs font-semibold text-indigo-600 hover:text-indigo-700 dark:text-indigo-400"
+                    >
+                      <ArrowLeft className="h-3.5 w-3.5" />
+                      <span>Back to {parentCrumb.label}</span>
+                    </Link>
+                  )}
+                  {subtitle && (
+                    <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400 break-words">
+                      {subtitle}
+                    </p>
+                  )}
+                </div>
+              )}
+              {actions && (
+                <div className="flex flex-wrap items-center gap-2 [&>*]:max-w-full">
+                  {actions}
+                </div>
+              )}
+            </div>
+          )}
+
           {children}
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation */}
-      <nav
-        aria-label="Mobile quick navigation"
-        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-4 border-t border-slate-200 bg-white/95 backdrop-blur-md dark:border-slate-800 dark:bg-slate-950/95 lg:hidden"
-      >
-        {NAV_ITEMS.map((item) => {
-          const active = isNavActive(item.href);
-          return (
-            <Link
-              key={item.href}
-              href={item.href}
-              className={cn(
-                "min-h-[56px] flex flex-col items-center justify-center gap-1 py-2 text-[11px] font-medium transition-colors",
-                active
-                  ? "text-indigo-600 dark:text-indigo-400"
-                  : "text-slate-500 dark:text-slate-400"
-              )}
-            >
-              <item.icon className="h-[18px] w-[18px]" />
-              <span className="truncate">{item.shortLabel}</span>
-            </Link>
-          );
-        })}
-      </nav>
+      {/* Mobile Bottom Quick Navigation */}
+      {!hideBottomNav && (
+        <nav
+          aria-label="Mobile quick navigation"
+          className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-4 border-t border-slate-200/90 bg-white/95 backdrop-blur-md portal-safe-bottom dark:border-slate-800 dark:bg-slate-950/95 lg:hidden"
+        >
+          {NAV_ITEMS.map((item) => {
+            const active = isNavActive(item.href);
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                aria-current={active ? "page" : undefined}
+                className={cn(
+                  "relative min-h-[56px] flex flex-col items-center justify-center gap-1 px-1 py-2 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500",
+                  active
+                    ? "text-indigo-600 dark:text-indigo-400 font-semibold"
+                    : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"
+                )}
+              >
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-0 h-0.5 w-8 rounded-full bg-indigo-600 dark:bg-indigo-400"
+                  />
+                )}
+                <item.icon className="h-[19px] w-[19px] shrink-0" />
+                <span className="truncate max-w-full">{item.shortLabel}</span>
+              </Link>
+            );
+          })}
+        </nav>
+      )}
     </div>
   );
 }

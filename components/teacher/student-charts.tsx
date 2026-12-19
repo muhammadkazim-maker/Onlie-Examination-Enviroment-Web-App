@@ -56,7 +56,22 @@ function ChartEmptyState({
  * 1. Exam Performance Trend (Line Chart of finalized percentages only)
  */
 export function PerformanceTrendChart({ data }: { data: TrendPoint[] }) {
-  const [hovered, setHovered] = React.useState<TrendPoint | null>(null);
+  const containerRef = React.useRef<HTMLDivElement | null>(null);
+  const [containerWidth, setContainerWidth] = React.useState(560);
+  const [activeId, setActiveId] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver((entries) => {
+      const next = entries[0]?.contentRect.width;
+      if (next && Number.isFinite(next)) {
+        setContainerWidth(Math.max(250, Math.min(720, Math.round(next))));
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   if (data.length === 0) {
     return (
@@ -68,13 +83,14 @@ export function PerformanceTrendChart({ data }: { data: TrendPoint[] }) {
     );
   }
 
-  const width = 620;
-  const height = 220;
-  const padLeft = 40;
-  const padRight = 24;
-  const padTop = 20;
-  const padBottom = 42;
-  const innerW = width - padLeft - padRight;
+  const isCompact = containerWidth < 420;
+  const width = containerWidth;
+  const height = isCompact ? 200 : 220;
+  const padLeft = isCompact ? 34 : 40;
+  const padRight = isCompact ? 16 : 24;
+  const padTop = 22;
+  const padBottom = 38;
+  const innerW = Math.max(120, width - padLeft - padRight);
   const innerH = height - padTop - padBottom;
 
   const points = data.map((d, i) => {
@@ -84,7 +100,7 @@ export function PerformanceTrendChart({ data }: { data: TrendPoint[] }) {
         : padLeft + (i / (data.length - 1)) * innerW;
     const clamped = Math.max(0, Math.min(100, d.percentage));
     const y = padTop + (1 - clamped / 100) * innerH;
-    return { ...d, x, y };
+    return { ...d, x, y, index: i };
   });
 
   const linePath = points
@@ -96,14 +112,22 @@ export function PerformanceTrendChart({ data }: { data: TrendPoint[] }) {
       ? `${linePath} L ${points[points.length - 1].x.toFixed(1)} ${(padTop + innerH).toFixed(1)} L ${points[0].x.toFixed(1)} ${(padTop + innerH).toFixed(1)} Z`
       : "";
 
-  const ticks = [0, 25, 50, 75, 100];
+  const ticks = isCompact ? [0, 50, 100] : [0, 25, 50, 75, 100];
+  const labelStride =
+    points.length <= 3
+      ? 1
+      : isCompact
+        ? Math.ceil(points.length / 3)
+        : Math.ceil(points.length / 6);
+
+  const activePoint = points.find((p) => p.id === activeId) ?? null;
 
   return (
-    <div className="space-y-2">
-      <div className="relative w-full overflow-x-auto">
+    <div className="space-y-2.5" ref={containerRef}>
+      <div className="relative w-full">
         <svg
           viewBox={`0 0 ${width} ${height}`}
-          className="h-auto w-full min-w-[420px]"
+          className="h-auto w-full block"
           role="img"
           aria-label="Exam Performance Trend showing finalized exam percentages chronologically"
         >
@@ -128,7 +152,7 @@ export function PerformanceTrendChart({ data }: { data: TrendPoint[] }) {
                   strokeWidth="1"
                 />
                 <text
-                  x={padLeft - 8}
+                  x={padLeft - 6}
                   y={y + 4}
                   textAnchor="end"
                   className="fill-slate-400 text-[10px] tabular-nums dark:fill-slate-500"
@@ -152,44 +176,64 @@ export function PerformanceTrendChart({ data }: { data: TrendPoint[] }) {
           ) : null}
 
           {points.map((p) => {
-            const isHovered = hovered?.id === p.id;
+            const isActive = activeId === p.id;
             const passed = p.passingPercent === undefined || p.percentage >= p.passingPercent;
+            const showXLabel =
+              p.index === 0 ||
+              p.index === points.length - 1 ||
+              p.index % labelStride === 0;
+            const showValueLabel = !isCompact || isActive || points.length <= 5;
             return (
               <g
                 key={p.id}
-                className="cursor-pointer"
-                onMouseEnter={() => setHovered(p)}
-                onMouseLeave={() => setHovered(null)}
-                onFocus={() => setHovered(p)}
-                onBlur={() => setHovered(null)}
+                className="cursor-pointer focus:outline-none"
+                onMouseEnter={() => setActiveId(p.id)}
+                onMouseLeave={() => setActiveId((cur) => (cur === p.id ? null : cur))}
+                onFocus={() => setActiveId(p.id)}
+                onBlur={() => setActiveId((cur) => (cur === p.id ? null : cur))}
+                onClick={() => setActiveId((cur) => (cur === p.id ? null : p.id))}
                 tabIndex={0}
+                role="button"
+                aria-label={`${p.label}: ${p.percentage.toFixed(1)}% on ${p.dateLabel}`}
               >
                 <title>{`${p.label} (${p.subject}) — ${p.percentage.toFixed(1)}% finalized on ${p.dateLabel}`}</title>
+                {/* Generous invisible touch hit area */}
+                <circle cx={p.x} cy={p.y} r={18} fill="transparent" />
                 <circle
                   cx={p.x}
                   cy={p.y}
-                  r={isHovered ? 8 : 5}
+                  r={isActive ? 7.5 : 5}
                   className="transition-all duration-150 motion-reduce:transition-none"
                   fill={passed ? "#4f46e5" : "#f43f5e"}
                   stroke="#ffffff"
                   strokeWidth="2"
                 />
-                <text
-                  x={p.x}
-                  y={padTop + innerH + 18}
-                  textAnchor="middle"
-                  className="fill-slate-500 text-[10px] dark:fill-slate-400"
-                >
-                  {p.dateLabel}
-                </text>
-                <text
-                  x={p.x}
-                  y={p.y - 11}
-                  textAnchor="middle"
-                  className="fill-slate-700 text-[10px] font-semibold tabular-nums dark:fill-slate-200"
-                >
-                  {Math.round(p.percentage)}%
-                </text>
+                {showXLabel && (
+                  <text
+                    x={p.x}
+                    y={padTop + innerH + 18}
+                    textAnchor={
+                      p.index === 0 && points.length > 1
+                        ? "start"
+                        : p.index === points.length - 1 && points.length > 1
+                          ? "end"
+                          : "middle"
+                    }
+                    className="fill-slate-500 text-[10px] dark:fill-slate-400"
+                  >
+                    {p.dateLabel}
+                  </text>
+                )}
+                {showValueLabel && (
+                  <text
+                    x={p.x}
+                    y={Math.max(12, p.y - 11)}
+                    textAnchor="middle"
+                    className="fill-slate-700 text-[10px] font-semibold tabular-nums dark:fill-slate-200"
+                  >
+                    {Math.round(p.percentage)}%
+                  </text>
+                )}
               </g>
             );
           })}
@@ -197,23 +241,23 @@ export function PerformanceTrendChart({ data }: { data: TrendPoint[] }) {
       </div>
 
       <div className="flex min-h-[24px] flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-        {hovered ? (
-          <span className="font-medium text-slate-800 dark:text-slate-200">
-            {hovered.label} · {hovered.subject} ·{" "}
+        {activePoint ? (
+          <span className="font-medium text-slate-800 dark:text-slate-200 break-words">
+            {activePoint.label} · {activePoint.subject} ·{" "}
             <span className="tabular-nums font-semibold text-indigo-600 dark:text-indigo-400">
-              {hovered.percentage.toFixed(1)}%
+              {activePoint.percentage.toFixed(1)}%
             </span>{" "}
-            ({hovered.dateLabel})
+            ({activePoint.dateLabel})
           </span>
         ) : (
-          <span>Hover or focus any data point for details. Finalized attempts only.</span>
+          <span>Tap or hover any point for details. Finalized attempts only.</span>
         )}
-        <div className="flex items-center gap-3">
-          <span className="inline-flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
             <span className="h-2.5 w-2.5 rounded-full bg-indigo-600" />
             Pass / Finalized
           </span>
-          <span className="inline-flex items-center gap-1.5">
+          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
             <span className="h-2.5 w-2.5 rounded-full bg-rose-500" />
             Below Pass Mark
           </span>
@@ -380,11 +424,11 @@ export function ScoreDistributionChart({ breakdown }: { breakdown: ScoreBreakdow
 
       {breakdown.writtenMax > 0 ? (
         <div className="rounded-xl border border-slate-200/80 bg-indigo-50/40 p-3.5 dark:border-slate-800 dark:bg-indigo-950/20">
-          <div className="flex items-baseline justify-between gap-2 text-sm">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-sm">
             <span className="font-medium text-slate-800 dark:text-slate-200">
               Written Marks Awarded (Graded)
             </span>
-            <span className="font-bold text-indigo-700 tabular-nums dark:text-indigo-300">
+            <span className="font-bold text-indigo-700 tabular-nums dark:text-indigo-300 shrink-0">
               {breakdown.writtenAwarded.toFixed(1)} / {breakdown.writtenMax.toFixed(1)} (
               {writtenPct.toFixed(0)}%)
             </span>
@@ -432,7 +476,7 @@ export function ExamParticipationChart({ counts }: { counts: ParticipationCounts
 
   return (
     <div className="flex flex-col items-center gap-5 sm:flex-row sm:items-center sm:justify-between">
-      <div className="relative h-40 w-40 shrink-0">
+      <div className="relative aspect-square w-full max-w-[160px] shrink-0">
         <svg
           viewBox={`0 0 ${size} ${size}`}
           className="h-full w-full -rotate-90"

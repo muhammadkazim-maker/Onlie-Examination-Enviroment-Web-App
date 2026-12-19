@@ -302,9 +302,26 @@ export default function StudentPortalPage() {
                           latestCompleted
                         )
                       : false;
+                    const isPendingManual =
+                      Boolean(latestCompleted) &&
+                      !latestWasTerminated &&
+                      (latestCompleted?.gradingStatus === "awaiting_manual_grading" ||
+                        latestCompleted?.gradingStatus === "partially_graded" ||
+                        latestCompleted?.gradingStatus === "ready_for_finalization");
+                    const isFinalizedMixed =
+                      Boolean(latestCompleted) &&
+                      !latestWasTerminated &&
+                      latestCompleted?.gradingStatus === "finalized" &&
+                      latestCompleted?.resultReleaseStatus === "released";
+                    const effectivePassed = isFinalizedMixed
+                      ? Boolean(latestCompleted?.finalPassed ?? latestCompleted?.passed)
+                      : Boolean(latestCompleted?.passed);
                     const canRetake =
                       Boolean(latestCompleted && !inProgress) &&
-                      (latestWasTerminated || !latestCompleted?.passed);
+                      !isPendingManual &&
+                      (latestWasTerminated || !effectivePassed);
+                    const mcqQCount = exam.questions.filter((q) => q.type !== "written").length;
+                    const writtenQCount = exam.questions.filter((q) => q.type === "written").length;
 
                     return (
                       <Card
@@ -316,9 +333,13 @@ export default function StudentPortalPage() {
                         }`}
                       >
                         <CardHeader className="pb-3">
-                          <div className="flex items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
                             <Badge variant="default" className="tabular-nums">
-                              {exam.questions.length} MCQs
+                              {writtenQCount > 0 && mcqQCount > 0
+                                ? `${mcqQCount} MCQ · ${writtenQCount} Written`
+                                : writtenQCount > 0
+                                  ? `${writtenQCount} Written`
+                                  : `${mcqQCount} MCQs`}
                             </Badge>
                             {inProgress ? (
                               <Badge variant="warning">In Progress</Badge>
@@ -327,17 +348,23 @@ export default function StudentPortalPage() {
                                 variant={
                                   latestWasTerminated
                                     ? "destructive"
-                                    : latestCompleted.passed
-                                      ? "success"
-                                      : "warning"
+                                    : isPendingManual
+                                      ? "warning"
+                                      : effectivePassed
+                                        ? "success"
+                                        : "warning"
                                 }
                                 className="tabular-nums"
                               >
                                 {latestWasTerminated
                                   ? "Terminated"
-                                  : latestCompleted.passed
-                                    ? `Passed: ${latestCompleted.score}%`
-                                    : `Score: ${latestCompleted.score}%`}
+                                  : isPendingManual
+                                    ? (latestCompleted.mcqMaxMarks ?? 0) > 0
+                                      ? `MCQ: ${latestCompleted.mcqPercentage ?? 0}% · Checking`
+                                      : "Pending Marking"
+                                    : effectivePassed
+                                      ? `Passed: ${latestCompleted.finalPercentage ?? latestCompleted.score}%`
+                                      : `Score: ${latestCompleted.finalPercentage ?? latestCompleted.score}%`}
                               </Badge>
                             ) : (
                               <Badge variant="outline">Not Started</Badge>
@@ -348,7 +375,7 @@ export default function StudentPortalPage() {
                           </CardTitle>
                           <CardDescription className="line-clamp-2 text-xs">
                             {exam.description ||
-                              "AI-proctored multiple-choice examination."}
+                              "AI-proctored examination."}
                           </CardDescription>
                         </CardHeader>
 
@@ -409,6 +436,15 @@ export default function StudentPortalPage() {
                               <RotateCcw className="h-4 w-4" />
                               Retake Exam
                             </Button>
+                          ) : isPendingManual ? (
+                            <Button
+                              variant="outline"
+                              className="w-full"
+                              disabled
+                            >
+                              <Clock className="h-4 w-4 text-amber-500" />
+                              Awaiting Teacher Checking
+                            </Button>
                           ) : latestCompleted ? (
                             <Button
                               variant="outline"
@@ -452,86 +488,155 @@ export default function StudentPortalPage() {
                       attempt.status,
                       attempt
                     );
+                    const isPendingManual =
+                      !attemptTerminated &&
+                      attempt.status !== "in_progress" &&
+                      (attempt.gradingStatus === "awaiting_manual_grading" ||
+                        attempt.gradingStatus === "partially_graded" ||
+                        attempt.gradingStatus === "ready_for_finalization");
+                    const isReleased =
+                      attempt.gradingStatus === "finalized" &&
+                      attempt.resultReleaseStatus === "released";
+                    const hasWrittenMarks = (attempt.writtenMaxMarks ?? 0) > 0;
+                    const displayPct = isReleased
+                      ? (attempt.finalPercentage ?? attempt.score)
+                      : attempt.score;
+                    const effectivePassed = isReleased
+                      ? Boolean(attempt.finalPassed ?? attempt.passed)
+                      : Boolean(attempt.passed);
+                    const feedbackEntries = isReleased && attempt.writtenGrades
+                      ? Object.values(attempt.writtenGrades).filter(
+                          (g) => g.status === "graded" && g.feedback?.trim()
+                        )
+                      : [];
                     const canRetakeAttempt =
                       publishedExamIds.has(attempt.examId) &&
                       attempt.status !== "in_progress" &&
-                      (attemptTerminated || !attempt.passed);
+                      !isPendingManual &&
+                      (attemptTerminated || !effectivePassed);
 
                     return (
                       <Card key={attempt.id}>
-                        <CardContent className="flex items-center justify-between gap-4 p-4 sm:p-5">
-                          <div className="min-w-0 space-y-1.5">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <h3 className="truncate text-sm font-semibold text-slate-900 dark:text-white">
-                                {attempt.examTitle || attempt.examId}
-                              </h3>
-                              <Badge
-                                variant={
-                                  attemptTerminated
-                                    ? "destructive"
-                                    : attempt.status === "in_progress"
-                                      ? "warning"
-                                      : attempt.passed
-                                        ? "success"
-                                        : "secondary"
-                                }
-                              >
-                                {attemptTerminated
-                                  ? "Terminated"
-                                  : attempt.status === "in_progress"
-                                    ? "In Progress"
-                                    : attempt.passed
-                                      ? "Passed"
-                                      : "Submitted"}
-                              </Badge>
-                            </div>
-                            <p className="text-xs tabular-nums text-slate-500 dark:text-slate-400">
-                              Submitted:{" "}
-                              {formatDateTime(
-                                attempt.submittedAt ?? attempt.startedAt
-                              )}{" "}
-                              · Strikes: {attempt.strikes ?? attempt.strikeCount}
-                            </p>
-                            {(attempt.terminationReason ||
-                              attempt.terminatedReason) && (
-                              <p className="text-xs text-red-600 dark:text-red-400">
-                                {attempt.terminationReason ||
-                                  attempt.terminatedReason}
-                              </p>
-                            )}
-                            {canRetakeAttempt && (
-                              <div className="pt-1">
-                                <Button
-                                  type="button"
-                                  size="sm"
-                                  variant="outline"
-                                  className="h-8 gap-1.5 text-xs font-semibold text-indigo-600 border-indigo-200 hover:bg-indigo-50 dark:border-indigo-800 dark:text-indigo-300 dark:hover:bg-indigo-950/50"
-                                  onClick={() =>
-                                    handleRetakeExam(attempt.examId)
+                        <CardContent className="flex flex-col gap-3 p-4 sm:p-5">
+                          <div className="flex items-start justify-between gap-4">
+                            <div className="min-w-0 space-y-1.5">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <h3 className="truncate text-sm font-semibold text-slate-900 dark:text-white">
+                                  {attempt.examTitle || attempt.examId}
+                                </h3>
+                                <Badge
+                                  variant={
+                                    attemptTerminated
+                                      ? "destructive"
+                                      : attempt.status === "in_progress"
+                                        ? "warning"
+                                        : isPendingManual
+                                          ? "warning"
+                                          : effectivePassed
+                                            ? "success"
+                                            : "secondary"
                                   }
                                 >
-                                  <RotateCcw className="h-3.5 w-3.5" />
-                                  Retake Exam
-                                </Button>
+                                  {attemptTerminated
+                                    ? "Terminated"
+                                    : attempt.status === "in_progress"
+                                      ? "In Progress"
+                                      : isPendingManual
+                                        ? "Pending Checking"
+                                        : effectivePassed
+                                          ? "Passed"
+                                          : isReleased
+                                            ? "Final Released"
+                                            : "Submitted"}
+                                </Badge>
                               </div>
-                            )}
-                          </div>
-
-                          <div className="text-right shrink-0 tabular-nums">
-                            <div className="flex items-center justify-end gap-1.5">
-                              {attemptTerminated ? (
-                                <XCircle className="h-5 w-5 text-red-500" />
-                              ) : (
-                                <span className="text-xl font-extrabold text-indigo-600 dark:text-indigo-400">
-                                  {attempt.score}%
-                                </span>
+                              <p className="text-xs tabular-nums text-slate-500 dark:text-slate-400">
+                                Submitted:{" "}
+                                {formatDateTime(
+                                  attempt.submittedAt ?? attempt.startedAt
+                                )}{" "}
+                                · Strikes: {attempt.strikes ?? attempt.strikeCount}
+                              </p>
+                              {isPendingManual && (
+                                <p className="text-xs text-amber-700 dark:text-amber-300">
+                                  {(attempt.mcqMaxMarks ?? 0) > 0
+                                    ? `Instant MCQ: ${attempt.mcqScore ?? 0}/${attempt.mcqMaxMarks} (${attempt.mcqPercentage ?? 0}%) · Written answers pending teacher checking.`
+                                    : "Written answers submitted — awaiting teacher marking."}
+                                </p>
+                              )}
+                              {isReleased && hasWrittenMarks && (
+                                <p className="text-xs tabular-nums text-slate-600 dark:text-slate-300">
+                                  MCQ: {attempt.mcqScore ?? 0}/{attempt.mcqMaxMarks ?? 0} · Written:{" "}
+                                  {attempt.writtenMarksAwarded ?? 0}/{attempt.writtenMaxMarks ?? 0} · Final:{" "}
+                                  <strong>
+                                    {attempt.finalScore ?? 0}/
+                                    {(attempt.mcqMaxMarks ?? 0) + (attempt.writtenMaxMarks ?? 0)}
+                                  </strong>
+                                </p>
+                              )}
+                              {(attempt.terminationReason ||
+                                attempt.terminatedReason) && (
+                                <p className="text-xs text-red-600 dark:text-red-400">
+                                  {attempt.terminationReason ||
+                                    attempt.terminatedReason}
+                                </p>
+                              )}
+                              {canRetakeAttempt && (
+                                <div className="pt-1">
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-8 gap-1.5 text-xs font-semibold text-indigo-600 border-indigo-200 hover:bg-indigo-50 dark:border-indigo-800 dark:text-indigo-300 dark:hover:bg-indigo-950/50"
+                                    onClick={() =>
+                                      handleRetakeExam(attempt.examId)
+                                    }
+                                  >
+                                    <RotateCcw className="h-3.5 w-3.5" />
+                                    Retake Exam
+                                  </Button>
+                                </div>
                               )}
                             </div>
-                            <p className="text-[11px] text-slate-400">
-                              {attempt.correctCount ?? 0}/
-                              {attempt.totalQuestions ?? 0} correct
-                            </p>
+
+                            <div className="text-right shrink-0 tabular-nums">
+                              <div className="flex items-center justify-end gap-1.5">
+                                {attemptTerminated ? (
+                                  <XCircle className="h-5 w-5 text-red-500" />
+                                ) : isPendingManual ? (
+                                  <span className="text-lg font-extrabold text-amber-600 dark:text-amber-400">
+                                    {(attempt.mcqMaxMarks ?? 0) > 0
+                                      ? `${attempt.mcqPercentage ?? 0}%`
+                                      : "Pending"}
+                                  </span>
+                                ) : (
+                                  <span className="text-xl font-extrabold text-indigo-600 dark:text-indigo-400">
+                                    {displayPct}%
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11px] text-slate-400">
+                                {isPendingManual
+                                  ? (attempt.mcqMaxMarks ?? 0) > 0
+                                    ? "MCQ only · Final pending"
+                                    : "Awaiting mark"
+                                  : isReleased && hasWrittenMarks
+                                    ? "Final Result"
+                                    : `${attempt.correctCount ?? 0}/${attempt.totalQuestions ?? 0} correct`}
+                              </p>
+                            </div>
                           </div>
+
+                          {feedbackEntries.length > 0 && (
+                            <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/60 p-3 text-xs text-emerald-900 space-y-1 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200">
+                              <p className="font-semibold">Teacher Feedback</p>
+                              {feedbackEntries.map((fb) => (
+                                <p key={fb.questionId} className="leading-relaxed">
+                                  {fb.feedback} ({fb.marksAwarded}/{fb.maxMarks})
+                                </p>
+                              ))}
+                            </div>
+                          )}
                         </CardContent>
                       </Card>
                     );

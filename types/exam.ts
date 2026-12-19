@@ -41,6 +41,8 @@ export interface ExamQuestion {
   expectedAnswer?: string;
   reviewStatus?: "verified" | "needs_review";
   reviewNotes?: string;
+  answerSource?: "pdf_key" | "ai_solved" | "manual";
+  needsReview?: boolean;
   sourcePage?: number;
 }
 
@@ -213,6 +215,21 @@ export interface ExamAttempt {
   answers: Record<string, number>;
   answersByOptionId?: Record<string, string>;
   writtenAnswers?: Record<string, string>;
+  writtenGrades?: Record<
+    string,
+    {
+      attemptId: string;
+      questionId: string;
+      submittedResponse: string;
+      maxMarks: number;
+      marksAwarded: number | null;
+      feedback: string;
+      gradedBy: string | null;
+      gradedByName?: string | null;
+      gradedAt: string | null;
+      status: "awaiting_review" | "graded";
+    }
+  >;
   mcqScore?: number;
   mcqMaxMarks?: number;
   mcqPercentage?: number;
@@ -229,6 +246,7 @@ export interface ExamAttempt {
   finalPercentage?: number | null;
   finalPassed?: boolean | null;
   finalizedBy?: string | null;
+  finalizedByName?: string | null;
   finalizedAt?: string | null;
   score: number;
   correctCount?: number;

@@ -215,10 +215,15 @@ export default function ExamDetailsPage() {
           { label: exam.title },
         ]}
         actions={
-          <Button variant="outline" size="sm" onClick={() => setEditingDraft(false)}>
+          <Button
+            variant="outline"
+            onClick={() => setEditingDraft(false)}
+            className="min-h-[44px] lg:h-9 lg:min-h-0"
+          >
             Cancel Edit
           </Button>
         }
+        hasStickyFooter
       >
         <ExamPublisher initialExam={exam} />
       </TeacherShell>
@@ -243,16 +248,24 @@ export default function ExamDetailsPage() {
         { label: exam.title },
       ]}
       actions={
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {canEditDraft ? (
-            <Button size="sm" variant="outline" onClick={() => setEditingDraft(true)}>
-              <Edit3 className="h-3.5 w-3.5" />
+            <Button
+              variant="outline"
+              onClick={() => setEditingDraft(true)}
+              className="min-h-[44px] lg:h-9 lg:min-h-0 lg:px-3 lg:text-xs"
+            >
+              <Edit3 className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
               Edit Draft
             </Button>
           ) : (
-            <Button asChild size="sm" variant="outline">
+            <Button
+              asChild
+              variant="outline"
+              className="min-h-[44px] lg:h-9 lg:min-h-0 lg:px-3 lg:text-xs"
+            >
               <Link href={`/teacher/war-room?examId=${exam.id}`}>
-                <Radio className="h-3.5 w-3.5" />
+                <Radio className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
                 Live War Room
               </Link>
             </Button>
@@ -261,7 +274,7 @@ export default function ExamDetailsPage() {
       }
     >
       {/* 1. EXAM OVERVIEW */}
-      <section className="rounded-2xl border border-slate-200/80 bg-white p-6 space-y-5 dark:border-slate-800 dark:bg-slate-900">
+      <section className="rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-6 space-y-5 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant={exam.status === "draft" ? "warning" : "success"}>
@@ -353,17 +366,17 @@ export default function ExamDetailsPage() {
               {securityItems.map((s) => (
                 <div
                   key={s.label}
-                  className="flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1.5 dark:bg-slate-950"
+                  className="flex items-start justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 dark:bg-slate-950"
                 >
-                  <span className="truncate mr-2 text-slate-700 dark:text-slate-300">
+                  <span className="leading-snug text-slate-700 dark:text-slate-300">
                     {s.label}
                   </span>
                   <span
-                    className={
+                    className={`shrink-0 ${
                       s.enabled
                         ? "font-semibold text-emerald-700 dark:text-emerald-400"
                         : "text-slate-400"
-                    }
+                    }`}
                   >
                     {s.enabled ? "On" : "Off"}
                   </span>
@@ -375,31 +388,33 @@ export default function ExamDetailsPage() {
       </section>
 
       {/* 2. STUDENT ATTEMPTS SECTION */}
-      <section className="rounded-2xl border border-slate-200/80 bg-white p-6 space-y-4 dark:border-slate-800 dark:bg-slate-900">
+      <section className="rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-6 space-y-4 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
           <div>
             <h2 className="portal-display text-lg font-bold text-slate-900 dark:text-white">
               Student Attempts
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+            <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums leading-relaxed">
               {attempts.length} attempted · {notAttemptedStudents.length} not attempted · Provisional MCQ scores are strictly separated from finalized results.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 md:flex md:flex-wrap md:items-center">
+            <div className="relative sm:col-span-3 md:col-span-1 md:w-48">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 md:h-3.5 md:w-3.5 -translate-y-1/2 text-slate-400" />
               <input
                 type="search"
                 value={attemptSearch}
                 onChange={(e) => setAttemptSearch(e.target.value)}
                 placeholder="Search student..."
-                className="h-9 rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 text-xs dark:border-slate-700 dark:bg-slate-950"
+                aria-label="Search student attempts"
+                className="h-11 md:h-9 w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 md:pl-8 pr-3 text-xs dark:border-slate-700 dark:bg-slate-950"
               />
             </div>
             <select
               value={attemptFilter}
               onChange={(e) => setAttemptFilter(e.target.value as typeof attemptFilter)}
-              className="h-9 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-medium dark:border-slate-700 dark:bg-slate-950"
+              aria-label="Filter student attempts"
+              className="h-11 md:h-9 w-full md:w-auto rounded-xl border border-slate-200 bg-white px-3 md:px-2.5 text-xs font-medium dark:border-slate-700 dark:bg-slate-950"
             >
               <option value="all">All</option>
               <option value="attempted">Attempted</option>
@@ -411,7 +426,8 @@ export default function ExamDetailsPage() {
             <select
               value={attemptSort}
               onChange={(e) => setAttemptSort(e.target.value as typeof attemptSort)}
-              className="h-9 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-medium dark:border-slate-700 dark:bg-slate-950"
+              aria-label="Sort student attempts"
+              className="h-11 md:h-9 w-full md:w-auto rounded-xl border border-slate-200 bg-white px-3 md:px-2.5 text-xs font-medium dark:border-slate-700 dark:bg-slate-950"
             >
               <option value="submitted">Sort: Latest</option>
               <option value="name">Sort: Name</option>
@@ -426,8 +442,112 @@ export default function ExamDetailsPage() {
             No student attempts match the current filter.
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[780px] text-left text-xs">
+          <>
+            {/* Mobile Responsive Attempt Cards (< md) */}
+            <div className="space-y-3 md:hidden">
+              {filteredAttempts.map((att) => {
+                const writtenTotal = exam.writtenCount;
+                const writtenGraded = Object.values(att.writtenGrades).filter(
+                  (g) => g.status === "graded"
+                ).length;
+                const isFinal = att.gradingStatus === "finalized";
+                const eventCount = att.securityEvents.length || att.strikeCount || 0;
+                return (
+                  <Link
+                    key={att.id}
+                    href={`/teacher/exams/${exam.id}/attempts/${att.id}`}
+                    className="block rounded-xl border border-slate-200/90 bg-slate-50/50 p-4 space-y-3 transition-colors active:bg-indigo-50/50 hover:border-indigo-300 dark:border-slate-800 dark:bg-slate-950/50 dark:hover:border-indigo-700"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-bold text-indigo-700 dark:text-indigo-300">
+                          {att.studentName || "Student"}
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 break-words">
+                          {att.studentCode || att.studentId}
+                          {att.className ? ` · ${att.className}` : ""}
+                        </p>
+                      </div>
+                      <Badge
+                        variant={
+                          isFinal
+                            ? att.finalPassed
+                              ? "success"
+                              : "destructive"
+                            : "warning"
+                        }
+                        className="shrink-0"
+                      >
+                        {isFinal
+                          ? att.finalPassed
+                            ? "Pass"
+                            : "Fail"
+                          : getGradingStatusLabel(att.gradingStatus)}
+                      </Badge>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5 text-xs tabular-nums border-t border-slate-200/70 pt-2.5 dark:border-slate-800">
+                      <div>
+                        <p className="text-[11px] text-slate-500">MCQ Score</p>
+                        <p className="font-semibold text-slate-900 dark:text-white">
+                          {att.mcqMaxMarks > 0
+                            ? `${att.mcqScore}/${att.mcqMaxMarks} (${att.mcqPercentage}%)`
+                            : "—"}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-[11px] text-slate-500">Final Score</p>
+                        <p className="font-bold text-slate-900 dark:text-white">
+                          {isFinal && att.finalScore !== null && att.finalPercentage !== null ? (
+                            `${att.finalScore}/${exam.totalMarks} (${att.finalPercentage}%)`
+                          ) : (
+                            <span className="font-medium text-amber-700 dark:text-amber-400">
+                              Pending
+                            </span>
+                          )}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                      <span>
+                        {writtenTotal > 0
+                          ? `${writtenGraded}/${writtenTotal} written graded`
+                          : "MCQ-only"}
+                        {eventCount > 0 ? ` · ${eventCount} event${eventCount === 1 ? "" : "s"}` : ""}
+                      </span>
+                      <span className="inline-flex items-center gap-1 font-semibold text-indigo-600 dark:text-indigo-400">
+                        Review
+                        <ArrowRight className="h-3 w-3" />
+                      </span>
+                    </div>
+                  </Link>
+                );
+              })}
+
+              {filteredNotAttempted.map((stu) => (
+                <div
+                  key={`m_not_${stu.id}`}
+                  className="flex items-center justify-between gap-3 rounded-xl border border-dashed border-slate-200 p-3.5 text-xs dark:border-slate-800"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold text-slate-700 dark:text-slate-300">
+                      {stu.name}
+                    </p>
+                    <p className="text-[11px] text-slate-400">
+                      {stu.studentCode} · {stu.className}
+                    </p>
+                  </div>
+                  <Badge variant="secondary" className="shrink-0">
+                    Not Attempted
+                  </Badge>
+                </div>
+              ))}
+            </div>
+
+            {/* Desktop Bounded Table (md+) */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full min-w-[760px] text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-800">
                   <th className="py-2.5 pr-4 font-semibold">Student</th>
@@ -537,13 +657,14 @@ export default function ExamDetailsPage() {
                   </tr>
                 ))}
               </tbody>
-            </table>
-          </div>
+              </table>
+            </div>
+          </>
         )}
       </section>
 
       {/* 3. QUESTIONS SECTION */}
-      <section className="rounded-2xl border border-slate-200/80 bg-white p-6 space-y-4 dark:border-slate-800 dark:bg-slate-900">
+      <section className="rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-6 space-y-4 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center justify-between">
           <div>
             <h2 className="portal-display text-lg font-bold text-slate-900 dark:text-white">

@@ -200,6 +200,8 @@ export type QueuedMutation =
         attemptId: string;
         questions: ExamQuestion[];
         answers: Record<string, number>;
+        answersByOptionId?: Record<string, string>;
+        writtenAnswers?: Record<string, string>;
         passingScorePercent: number;
         status: AttemptStatus;
         terminatedReason?: string;

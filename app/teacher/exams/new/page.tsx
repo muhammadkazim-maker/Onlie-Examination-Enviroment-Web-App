@@ -18,6 +18,7 @@ export default function PublishNewExamPage() {
           { label: "Published Exams", href: "/teacher/exams" },
           { label: "Publish Exam" },
         ]}
+        hasStickyFooter
       >
         <ExamPublisher />
       </TeacherShell>

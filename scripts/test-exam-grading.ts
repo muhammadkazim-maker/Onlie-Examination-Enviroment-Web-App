@@ -2,12 +2,17 @@ import assert from "node:assert/strict";
 import {
   buildAttemptShuffleOrders,
   calculateExamTotals,
+  enforceStrictQuestionType,
   evaluateAttempt,
   getSecuritySettingsFromExam,
   normalizeQuestionToPortal,
+  parseOptionLetterToIndex,
+  resolveCorrectOptionId,
+  sanitizeOptionTexts,
   validateExamForPublish,
   validateWrittenGradeInput,
 } from "../lib/exam-grading";
+import { parseAndSalvageChunkJson } from "../lib/gemini";
 import type { PortalQuestion, WrittenResponseGrade } from "../types/teacher-portal";
 
 function makeMcq(
@@ -259,6 +264,211 @@ test("Totals calculation and security toggle defaults stay consistent", () => {
   assert.equal(custom.enableVoiceDetection, false);
   assert.equal(custom.enableFaceTurn, false);
   assert.equal(custom.enableUnauthorizedAccess, false);
+});
+
+// 6. Strict MCQ vs Written classification & option sanitization
+test("sanitizeOptionTexts and enforceStrictQuestionType enforce Options=MCQ | No Options=Written", () => {
+  const cleaned = sanitizeOptionTexts(["  Paris  ", "", "   ", "London\n", "Berlin"]);
+  assert.deepEqual(cleaned, ["Paris", "London", "Berlin"]);
+  assert.equal(enforceStrictQuestionType(cleaned), "mcq");
+
+  const oneOption = sanitizeOptionTexts(["Only one", "   "]);
+  assert.deepEqual(oneOption, ["Only one"]);
+  assert.equal(enforceStrictQuestionType(oneOption), "written");
+  assert.equal(enforceStrictQuestionType([]), "written");
+});
+
+// 7. Letter parser & multi-fallback option-ID resolver
+test("parseOptionLetterToIndex and resolveCorrectOptionId handle letter, index, and text fallbacks", () => {
+  assert.equal(parseOptionLetterToIndex("A"), 0);
+  assert.equal(parseOptionLetterToIndex("(b)"), 1);
+  assert.equal(parseOptionLetterToIndex("C."), 2);
+  assert.equal(parseOptionLetterToIndex("Option D"), 3);
+  assert.equal(parseOptionLetterToIndex("e)"), 4);
+  assert.equal(parseOptionLetterToIndex("invalid"), -1);
+  assert.equal(parseOptionLetterToIndex(""), -1);
+
+  const opts = [
+    { id: "q1_opt_0", text: "Nitrogen" },
+    { id: "q1_opt_1", text: "Oxygen" },
+    { id: "q1_opt_2", text: "Carbon Dioxide" },
+    { id: "q1_opt_3", text: "Argon" },
+  ];
+
+  // Fallback 0: existing valid ID wins
+  assert.deepEqual(
+    resolveCorrectOptionId(opts, { correctOptionId: "q1_opt_3", correctOptionIndex: 0 }),
+    { correctOptionId: "q1_opt_3", correctOptionIndex: 3 }
+  );
+
+  // Fallback 1: valid integer index
+  assert.deepEqual(
+    resolveCorrectOptionId(opts, { correctOptionIndex: 1, correctOptionLetter: "A" }),
+    { correctOptionId: "q1_opt_1", correctOptionIndex: 1 }
+  );
+
+  // Fallback 2: letter when index is -1 / invalid
+  assert.deepEqual(
+    resolveCorrectOptionId(opts, { correctOptionIndex: -1, correctOptionLetter: "(c)" }),
+    { correctOptionId: "q1_opt_2", correctOptionIndex: 2 }
+  );
+
+  // Fallback 3: exact trimmed case-insensitive option text match
+  assert.deepEqual(
+    resolveCorrectOptionId(opts, {
+      correctOptionIndex: -1,
+      correctOptionLetter: "",
+      correctAnswerText: "  b) oxygen  ",
+    }),
+    { correctOptionId: "q1_opt_1", correctOptionIndex: 1 }
+  );
+
+  // Unmatched returns null / -1
+  assert.deepEqual(
+    resolveCorrectOptionId(opts, {
+      correctOptionIndex: 99,
+      correctOptionLetter: "Z",
+      correctAnswerText: "Helium",
+    }),
+    { correctOptionId: null, correctOptionIndex: -1 }
+  );
+});
+
+// 8. Chunk JSON guardrail (Gemini output enforcement)
+test("parseAndSalvageChunkJson enforces hard structural guardrail and never flags valid AI-solved MCQs", () => {
+  const payload = JSON.stringify({
+    examTitle: "Mixed Physics Midterm",
+    questions: [
+      {
+        number: 1,
+        type: "written", // Mistagged by LLM, must be forced to "mcq" because >=2 options
+        question: "SI unit of force?",
+        options: ["Joule", "Newton", "Watt", "   "],
+        correctIndex: -1,
+        correctOptionLetter: "(B)",
+        hasExplicitAnswer: false,
+        answerSource: "ai_solved",
+        needsReview: true,
+        reviewNotes: "No explicit answer key printed",
+      },
+      {
+        number: 2,
+        type: "mcq", // Mistagged by LLM, must be forced to "written" because <2 options
+        question: "Define Newton's second law of motion.",
+        options: ["   "],
+        correctIndex: 0,
+        correctOptionLetter: "A",
+        hasExplicitAnswer: false,
+        needsReview: false,
+      },
+      {
+        number: 3,
+        type: "mcq",
+        question: "Speed of light in vacuum?",
+        options: ["3x10^8 m/s", "3x10^6 m/s"],
+        correctIndex: 0,
+        correctOptionLetter: "A",
+        hasExplicitAnswer: true,
+        answerSource: "pdf_key",
+        needsReview: false,
+      },
+    ],
+  });
+
+  const parsed = parseAndSalvageChunkJson(`\`\`\`json\n${payload}\n\`\`\``);
+  assert.equal(parsed.truncated, false);
+  assert.equal(parsed.examTitle, "Mixed Physics Midterm");
+  assert.equal(parsed.questions.length, 3);
+
+  const q1 = parsed.questions[0];
+  assert.equal(q1.type, "mcq");
+  assert.deepEqual(q1.options, ["Joule", "Newton", "Watt"]);
+  assert.equal(q1.correctIndex, 1);
+  assert.equal(q1.correctOptionLetter, "B");
+  assert.equal(q1.correctAnswerText, "Newton");
+  assert.equal(q1.answerSource, "ai_solved");
+  assert.equal(q1.needsReview, false);
+
+  const q2 = parsed.questions[1];
+  assert.equal(q2.type, "written");
+  assert.deepEqual(q2.options, []);
+  assert.equal(q2.correctIndex, -1);
+  assert.equal(q2.needsReview, false);
+
+  const q3 = parsed.questions[2];
+  assert.equal(q3.type, "mcq");
+  assert.equal(q3.answerSource, "pdf_key");
+  assert.equal(q3.hasExplicitAnswer, true);
+  assert.equal(q3.needsReview, false);
+});
+
+// 9. AI-solved MCQ publishes directly without blocking; written only needs text + marks
+test("validateExamForPublish allows valid AI-solved MCQs and written questions without manual clicking", () => {
+  const aiSolvedMcq = normalizeQuestionToPortal(
+    {
+      id: "q_ai",
+      type: "mcq",
+      marks: 2,
+      text: "Chemical symbol for Gold?",
+      options: ["Ag", "Au", "Gd", "Go"],
+      correctOptionIndex: -1,
+      correctAnswerText: "au",
+      answerSource: "ai_solved",
+      reviewStatus: "needs_review", // stale flag should not trigger review for valid ai_solved
+      needsReview: false,
+    },
+    0
+  );
+  assert.equal(aiSolvedMcq.correctOptionIndex, 1);
+  assert.equal(aiSolvedMcq.answerSource, "ai_solved");
+  assert.equal(aiSolvedMcq.reviewStatus, "verified");
+
+  const writtenQ = makeWritten("q_w", 5);
+  const check = validateExamForPublish({
+    title: "Chemistry Quiz",
+    durationMinutes: 30,
+    passingScorePercent: 50,
+    questions: [aiSolvedMcq, writtenQ],
+  });
+  assert.equal(check.valid, true);
+  assert.equal(check.blockingErrors.length, 0);
+});
+
+// 10. Unanswered MCQ tracking & written-only exam awaiting manual grading
+test("evaluateAttempt tracks unansweredMcqCount and keeps written-only exams pending teacher marking", () => {
+  const m1 = makeMcq("m1", 2, ["A", "B"], 0);
+  const m2 = makeMcq("m2", 2, ["A", "B"], 1);
+  const m3 = makeMcq("m3", 2, ["A", "B"], 0);
+  const w1 = makeWritten("w1", 4);
+
+  const mixed = evaluateAttempt({
+    questions: [m1, m2, m3, w1],
+    answersByOptionId: {
+      m1: m1.optionObjects[0].id, // correct
+      m2: m2.optionObjects[0].id, // wrong
+      // m3 unanswered
+    },
+    writtenAnswers: { w1: "My written response" },
+    passingScorePercent: 50,
+  });
+  assert.equal(mixed.mcqCorrectCount, 1);
+  assert.equal(mixed.mcqIncorrectCount, 1);
+  assert.equal(mixed.unansweredMcqCount, 1);
+  assert.equal(mixed.finalScore, null);
+  assert.equal(mixed.passed, null);
+  assert.equal(mixed.gradingStatus, "awaiting_manual_grading");
+
+  const writtenOnly = evaluateAttempt({
+    questions: [w1],
+    writtenAnswers: { w1: "Essay text" },
+    passingScorePercent: 50,
+  });
+  assert.equal(writtenOnly.mcqCount, 0);
+  assert.equal(writtenOnly.unansweredMcqCount, 0);
+  assert.equal(writtenOnly.writtenCount, 1);
+  assert.equal(writtenOnly.gradingStatus, "awaiting_manual_grading");
+  assert.equal(writtenOnly.finalScore, null);
+  assert.equal(writtenOnly.passed, null);
 });
 
 console.log(`\nALL ${passed} UNIT TEST SUITES PASSED`);

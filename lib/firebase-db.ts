@@ -11,6 +11,10 @@ import {
 } from "@/lib/resilient-network";
 import { generateId, shuffleArray, toEpochMs } from "@/lib/utils";
 import {
+  evaluateAttempt,
+  normalizeQuestionToPortal,
+} from "@/lib/exam-grading";
+import {
   isAttemptTerminated,
   type AttemptStatus,
   type BaselineLocation,
@@ -120,6 +124,7 @@ interface AttemptAnswersMeta {
   violationLog?: ViolationLogEntry[];
   answersByOptionId?: Record<string, string>;
   writtenAnswers?: Record<string, string>;
+  writtenGrades?: ExamAttempt["writtenGrades"];
   mcqScore?: number;
   mcqMaxMarks?: number;
   mcqPercentage?: number;
@@ -131,6 +136,7 @@ interface AttemptAnswersMeta {
   finalPercentage?: number | null;
   finalPassed?: boolean | null;
   finalizedBy?: string | null;
+  finalizedByName?: string | null;
   finalizedAt?: string | null;
 }
 
@@ -460,6 +466,13 @@ function normalizeQuestionItem(raw: unknown, idx: number): ExamQuestion {
       obj.reviewStatus === "needs_review" ? "needs_review" : "verified",
     reviewNotes:
       typeof obj.reviewNotes === "string" ? obj.reviewNotes : undefined,
+    answerSource:
+      obj.answerSource === "pdf_key" ||
+      obj.answerSource === "ai_solved" ||
+      obj.answerSource === "manual"
+        ? obj.answerSource
+        : undefined,
+    needsReview: typeof obj.needsReview === "boolean" ? obj.needsReview : undefined,
     sourcePage:
       typeof obj.sourcePage === "number" ? obj.sourcePage : undefined,
   };
@@ -591,6 +604,8 @@ function packExamQuestionsJsonb(
     ...(q.expectedAnswer ? { expectedAnswer: q.expectedAnswer } : {}),
     ...(q.reviewStatus ? { reviewStatus: q.reviewStatus } : {}),
     ...(q.reviewNotes ? { reviewNotes: q.reviewNotes } : {}),
+    ...(q.answerSource ? { answerSource: q.answerSource } : {}),
+    ...(typeof q.needsReview === "boolean" ? { needsReview: q.needsReview } : {}),
     ...(typeof q.sourcePage === "number" ? { sourcePage: q.sourcePage } : {}),
     ...(idx === 0 ? { _examMeta: meta } : {}),
   }));
@@ -776,6 +791,7 @@ function mapAttemptRowToExamAttempt(row: AttemptRow): ExamAttempt {
     violationLog: meta.violationLog ?? [],
     answersByOptionId: meta.answersByOptionId,
     writtenAnswers: meta.writtenAnswers,
+    writtenGrades: meta.writtenGrades,
     mcqScore: meta.mcqScore,
     mcqMaxMarks: meta.mcqMaxMarks,
     mcqPercentage: meta.mcqPercentage,
@@ -787,6 +803,7 @@ function mapAttemptRowToExamAttempt(row: AttemptRow): ExamAttempt {
     finalPercentage: meta.finalPercentage,
     finalPassed: meta.finalPassed,
     finalizedBy: meta.finalizedBy,
+    finalizedByName: meta.finalizedByName,
     finalizedAt: meta.finalizedAt,
     startedAt: row.started_at ?? Date.now(),
     submittedAt: row.submitted_at ?? null,
@@ -1403,11 +1420,31 @@ export async function finalizeAttempt(params: {
   totalQuestions: number;
   passed: boolean;
 }> {
-  const graded = gradeAttempt(
-    params.exam.questions,
-    params.answers,
-    params.exam.passingScorePercent ?? 50
+  const portalQuestions = params.exam.questions.map((q, idx) =>
+    normalizeQuestionToPortal(q, idx)
   );
+  const evalSummary = evaluateAttempt({
+    questions: portalQuestions,
+    answersByOptionId: params.answersByOptionId,
+    answersByIndex: params.answers,
+    writtenAnswers: params.writtenAnswers,
+    writtenGrades: {},
+    passingScorePercent: params.exam.passingScorePercent ?? 50,
+    isExplicitlyFinalized: false,
+    releasePolicy: params.exam.resultReleasePolicy ?? "mcq_immediate_final_manual",
+  });
+
+  // Legacy return shape: for mixed/written papers, never mark ungraded written as 0 or failed
+  const graded = {
+    score: evalSummary.hasWrittenQuestions
+      ? evalSummary.mcqPercentage
+      : evalSummary.mcqPercentage,
+    correctCount: evalSummary.mcqCorrectCount,
+    totalQuestions: evalSummary.hasWrittenQuestions
+      ? evalSummary.mcqCount
+      : evalSummary.mcqCount || params.exam.questions.length,
+    passed: evalSummary.hasWrittenQuestions ? false : Boolean(evalSummary.passed),
+  };
 
   try {
     await withExponentialBackoff(async () => {
@@ -1420,7 +1457,17 @@ export async function finalizeAttempt(params: {
         examTitle: params.exam.title,
         correctCount: graded.correctCount,
         totalQuestions: graded.totalQuestions,
-        passed: graded.passed,
+        passed: evalSummary.hasWrittenQuestions ? false : Boolean(evalSummary.passed),
+        mcqScore: evalSummary.mcqScore,
+        mcqMaxMarks: evalSummary.mcqMaxMarks,
+        mcqPercentage: evalSummary.mcqPercentage,
+        writtenMarksAwarded: 0,
+        writtenMaxMarks: evalSummary.writtenMaxMarks,
+        gradingStatus: evalSummary.gradingStatus,
+        resultReleaseStatus: evalSummary.resultReleaseStatus,
+        finalScore: evalSummary.finalScore,
+        finalPercentage: evalSummary.finalPercentage,
+        finalPassed: evalSummary.passed,
         proctoringStatus: isAttemptTerminated(params.status)
           ? "violation"
           : "safe",
@@ -1449,7 +1496,9 @@ export async function finalizeAttempt(params: {
       const updatePayload: Record<string, unknown> = {
         answers: packAttemptAnswers(params.answers, updatedMeta),
         status: params.status,
-        score: graded.score,
+        score: evalSummary.hasWrittenQuestions
+          ? (evalSummary.finalPercentage ?? evalSummary.mcqPercentage)
+          : evalSummary.mcqPercentage,
         termination_reason: params.terminatedReason ?? null,
         submitted_at: nowIso,
         updated_at: nowIso,
@@ -1474,6 +1523,88 @@ export async function finalizeAttempt(params: {
     return graded;
   } catch (err) {
     throw formatSupabaseError(err, "submitting exam attempt");
+  }
+}
+
+export async function persistAttemptGradingUpdate(
+  attemptId: string,
+  updates: {
+    writtenGrades?: ExamAttempt["writtenGrades"];
+    mcqScore?: number;
+    mcqMaxMarks?: number;
+    mcqPercentage?: number;
+    writtenMarksAwarded?: number;
+    writtenMaxMarks?: number;
+    gradingStatus: ExamAttempt["gradingStatus"];
+    resultReleaseStatus: ExamAttempt["resultReleaseStatus"];
+    finalScore: number | null;
+    finalPercentage: number | null;
+    finalPassed: boolean | null;
+    finalizedBy?: string | null;
+    finalizedByName?: string | null;
+    finalizedAt?: string | null;
+  }
+): Promise<void> {
+  try {
+    await withExponentialBackoff(async () => {
+      const existingRow = await getAttemptRowById(attemptId);
+      if (!existingRow) return;
+
+      const { answers: existingAnswers, meta: existingMeta } =
+        unpackAttemptAnswers(existingRow.answers);
+
+      const mergedMeta: AttemptAnswersMeta = {
+        ...existingMeta,
+        ...(updates.writtenGrades !== undefined
+          ? { writtenGrades: updates.writtenGrades }
+          : {}),
+        ...(updates.mcqScore !== undefined ? { mcqScore: updates.mcqScore } : {}),
+        ...(updates.mcqMaxMarks !== undefined
+          ? { mcqMaxMarks: updates.mcqMaxMarks }
+          : {}),
+        ...(updates.mcqPercentage !== undefined
+          ? { mcqPercentage: updates.mcqPercentage }
+          : {}),
+        ...(updates.writtenMarksAwarded !== undefined
+          ? { writtenMarksAwarded: updates.writtenMarksAwarded }
+          : {}),
+        ...(updates.writtenMaxMarks !== undefined
+          ? { writtenMaxMarks: updates.writtenMaxMarks }
+          : {}),
+        gradingStatus: updates.gradingStatus,
+        resultReleaseStatus: updates.resultReleaseStatus,
+        finalScore: updates.finalScore,
+        finalPercentage: updates.finalPercentage,
+        finalPassed: updates.finalPassed,
+        passed: updates.finalPassed ?? existingMeta.passed,
+        finalizedBy: updates.finalizedBy ?? existingMeta.finalizedBy ?? null,
+        finalizedByName:
+          updates.finalizedByName ?? existingMeta.finalizedByName ?? null,
+        finalizedAt: updates.finalizedAt ?? existingMeta.finalizedAt ?? null,
+      };
+
+      const updateRow: Record<string, unknown> = {
+        answers: packAttemptAnswers(existingAnswers, mergedMeta),
+        updated_at: new Date().toISOString(),
+      };
+      if (
+        updates.gradingStatus === "finalized" &&
+        typeof updates.finalPercentage === "number"
+      ) {
+        updateRow.score = updates.finalPercentage;
+      }
+
+      const { error } = await supabase
+        .from("attempts")
+        .update(updateRow)
+        .eq("id", attemptId);
+
+      if (error) {
+        throw error;
+      }
+    });
+  } catch (err) {
+    throw formatSupabaseError(err, "saving attempt grading update");
   }
 }
 
@@ -1777,6 +1908,8 @@ export async function flushExamOfflineQueue(
             passingScorePercent: item.payload.passingScorePercent,
           },
           answers: item.payload.answers,
+          answersByOptionId: item.payload.answersByOptionId,
+          writtenAnswers: item.payload.writtenAnswers,
           status: finalStatus,
           terminatedReason: item.payload.terminatedReason,
           strikes: item.payload.strikes,

@@ -2,7 +2,6 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import {
   ArrowRight,
   BookOpenCheck,
@@ -26,7 +25,6 @@ import {
 import type { PortalExam } from "@/types/teacher-portal";
 
 export default function TeacherDashboardPage() {
-  const router = useRouter();
   const { profile, isConfigured } = useAuth();
 
   const [exams, setExams] = React.useState<PortalExam[]>([]);
@@ -83,13 +81,10 @@ export default function TeacherDashboardPage() {
   };
 
   return (
-    <TeacherShell
-      title="Dashboard"
-      subtitle="SentinelExam Teacher Portal"
-    >
+    <TeacherShell title="Dashboard" subtitle="SentinelExam Teacher Portal">
       {/* Hero Greeting */}
-      <section className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between border-b border-slate-200/80 pb-6 dark:border-slate-800">
-        <div className="space-y-1.5">
+      <section className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between border-b border-slate-200/80 pb-5 sm:pb-6 dark:border-slate-800">
+        <div className="space-y-1.5 min-w-0">
           <h2 className="portal-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
             Welcome Back, Teacher
           </h2>
@@ -103,28 +98,30 @@ export default function TeacherDashboardPage() {
             <Button
               type="button"
               variant="outline"
-              size="sm"
               onClick={handleClearDemo}
-              className="border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
+              className="min-h-[44px] sm:h-9 sm:min-h-0 sm:px-3 sm:text-xs border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
             >
-              <Trash2 className="h-3.5 w-3.5" />
+              <Trash2 className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
               Clear Demo Data
             </Button>
           ) : (
             <Button
               type="button"
               variant="outline"
-              size="sm"
               onClick={handleLoadDemo}
-              className="text-slate-700 dark:text-slate-200"
+              className="min-h-[44px] sm:h-9 sm:min-h-0 sm:px-3 sm:text-xs text-slate-700 dark:text-slate-200"
             >
-              <Database className="h-3.5 w-3.5" />
+              <Database className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
               Load Demo Data
             </Button>
           )}
-          <Button asChild variant="outline" size="sm">
+          <Button
+            asChild
+            variant="outline"
+            className="min-h-[44px] sm:h-9 sm:min-h-0 sm:px-3 sm:text-xs"
+          >
             <Link href="/teacher/war-room">
-              <Radio className="h-3.5 w-3.5" />
+              <Radio className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
               Live War Room
             </Link>
           </Button>
@@ -132,48 +129,43 @@ export default function TeacherDashboardPage() {
       </section>
 
       {demoLoaded && (
-        <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-2.5 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+        <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs leading-relaxed text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
           <span className="font-semibold">Local Dev Mode:</span> Sample classes, students, and demo exam attempts are loaded locally in your browser and kept strictly separate from live school records.
         </div>
       )}
 
       {/* Two Primary Balanced Cards */}
-      <section className="grid grid-cols-1 gap-6 lg:grid-cols-2 items-stretch">
-        {/* CARD 1: Published Exams (Card navigates to /teacher/exams; Button navigates independently to /teacher/exams/new) */}
-        <div
-          role="link"
-          tabIndex={0}
-          onClick={() => router.push("/teacher/exams")}
-          onKeyDown={(e) => {
-            if (e.target !== e.currentTarget) return;
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              router.push("/teacher/exams");
-            }
-          }}
-          aria-label="Open Published Exams"
-          className="group relative flex flex-col justify-between overflow-hidden rounded-2xl border border-indigo-200/80 bg-white p-6 sm:p-7 shadow-xs transition-[transform,box-shadow,border-color] duration-200 ease-out hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-indigo-900/60 dark:bg-slate-900 dark:hover:border-indigo-700 cursor-pointer"
-        >
+      <section className="grid grid-cols-1 gap-5 sm:gap-6 lg:grid-cols-2 items-stretch">
+        {/* CARD 1: Published Exams — valid non-nested sibling links */}
+        <article className="group relative flex flex-col justify-between overflow-hidden rounded-2xl border border-indigo-200/80 bg-white p-5 sm:p-7 shadow-xs transition-[transform,box-shadow,border-color] duration-200 ease-out hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-lg dark:border-indigo-900/60 dark:bg-slate-900 dark:hover:border-indigo-700">
           {/* Subtle Top Accent Gradient Wash */}
           <div
             aria-hidden="true"
             className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-br from-indigo-600/12 via-violet-500/8 to-transparent dark:from-indigo-500/20 dark:via-violet-500/10"
           />
 
-          <div className="relative space-y-5">
-            <div className="flex items-start justify-between gap-4">
-              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-[#1e1b4b] via-[#4f46e5] to-[#7c3aed] text-white shadow-sm">
-                <BookOpenCheck className="h-6 w-6" />
+          <div className="relative space-y-4 sm:space-y-5">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex h-11 w-11 sm:h-12 sm:w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-[#1e1b4b] via-[#4f46e5] to-[#7c3aed] text-white shadow-sm">
+                <BookOpenCheck className="h-5 w-5 sm:h-6 sm:w-6" />
               </div>
-              <span className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-700 dark:text-indigo-300 group-hover:translate-x-0.5 transition-transform">
+              <span
+                aria-hidden="true"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-700 dark:text-indigo-300 group-hover:translate-x-0.5 transition-transform whitespace-nowrap"
+              >
                 Open list
                 <ArrowRight className="h-3.5 w-3.5" />
               </span>
             </div>
 
-            <div className="space-y-2">
-              <h3 className="portal-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
-                Published Exams
+            <div className="space-y-1.5 sm:space-y-2">
+              <h3 className="portal-display text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+                <Link
+                  href="/teacher/exams"
+                  className="focus-visible:outline-none after:absolute after:inset-0 after:z-0 after:rounded-2xl focus-visible:after:ring-2 focus-visible:after:ring-indigo-500 focus-visible:after:ring-inset"
+                >
+                  Published Exams
+                </Link>
               </h3>
               <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-400">
                 View examinations, review questions, and analyze student results.
@@ -181,8 +173,8 @@ export default function TeacherDashboardPage() {
             </div>
 
             <div className="pt-2 border-t border-slate-100 dark:border-slate-800/80">
-              <div className="flex items-baseline gap-2.5">
-                <span className="portal-display text-4xl font-bold tracking-tight text-slate-900 dark:text-white tabular-nums">
+              <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                <span className="portal-display text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-white tabular-nums">
                   {loading ? "—" : publishedCount}
                 </span>
                 <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
@@ -201,48 +193,42 @@ export default function TeacherDashboardPage() {
             </div>
           </div>
 
-          {/* Isolated Wide Rectangular Publish Exam Action */}
-          <div className="relative mt-7">
+          {/* Isolated Wide Rectangular Publish Exam Action (sibling above stretched card link) */}
+          <div className="relative z-10 mt-6 sm:mt-7">
             <Link
               href="/teacher/exams/new"
-              onClick={(e) => {
-                e.stopPropagation();
-              }}
-              onKeyDown={(e) => {
-                e.stopPropagation();
-              }}
               className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#1e1b4b] via-[#4f46e5] to-[#2563eb] px-5 py-3 text-sm font-semibold text-white shadow-sm transition-[opacity,transform,box-shadow] duration-150 hover:opacity-95 hover:shadow-md active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-900 whitespace-nowrap"
             >
               <Plus className="h-4 w-4" />
               Publish Exam
             </Link>
           </div>
-        </div>
+        </article>
 
         {/* CARD 2: Grand Records */}
         <Link
           href="/teacher/records"
           aria-label="Open Grand Records"
-          className="group relative flex flex-col justify-between overflow-hidden rounded-2xl border border-teal-200/80 bg-white p-6 sm:p-7 shadow-xs transition-[transform,box-shadow,border-color] duration-200 ease-out hover:-translate-y-0.5 hover:border-teal-300 hover:shadow-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 dark:border-teal-900/60 dark:bg-slate-900 dark:hover:border-teal-700"
+          className="group relative flex flex-col justify-between overflow-hidden rounded-2xl border border-teal-200/80 bg-white p-5 sm:p-7 shadow-xs transition-[transform,box-shadow,border-color] duration-200 ease-out hover:-translate-y-0.5 hover:border-teal-300 hover:shadow-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 dark:border-teal-900/60 dark:bg-slate-900 dark:hover:border-teal-700"
         >
           <div
             aria-hidden="true"
             className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-br from-teal-500/12 via-blue-500/8 to-transparent dark:from-teal-500/20 dark:via-blue-500/10"
           />
 
-          <div className="relative space-y-5">
-            <div className="flex items-start justify-between gap-4">
-              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-[#0f172a] via-[#0d9488] to-[#2563eb] text-white shadow-sm">
-                <FolderKanban className="h-6 w-6" />
+          <div className="relative space-y-4 sm:space-y-5">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex h-11 w-11 sm:h-12 sm:w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-[#0f172a] via-[#0d9488] to-[#2563eb] text-white shadow-sm">
+                <FolderKanban className="h-5 w-5 sm:h-6 sm:w-6" />
               </div>
-              <span className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 dark:text-teal-300 group-hover:translate-x-0.5 transition-transform">
+              <span className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 dark:text-teal-300 group-hover:translate-x-0.5 transition-transform whitespace-nowrap">
                 Explore records
                 <ArrowRight className="h-3.5 w-3.5" />
               </span>
             </div>
 
-            <div className="space-y-2">
-              <h3 className="portal-display text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
+            <div className="space-y-1.5 sm:space-y-2">
+              <h3 className="portal-display text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
                 Grand Records
               </h3>
               <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-400">
@@ -253,7 +239,7 @@ export default function TeacherDashboardPage() {
             {/* Subtle Decorative Inline Bar Visual */}
             <div
               aria-hidden="true"
-              className="flex items-end gap-2 h-14 pt-2 border-t border-slate-100 dark:border-slate-800/80"
+              className="flex items-end gap-1.5 sm:gap-2 h-14 pt-2 border-t border-slate-100 dark:border-slate-800/80"
             >
               {[34, 52, 46, 70, 62, 84, 76, 92].map((h, i) => (
                 <div
@@ -264,7 +250,7 @@ export default function TeacherDashboardPage() {
               ))}
             </div>
 
-            <div className="flex flex-wrap items-center gap-6 pt-1 tabular-nums">
+            <div className="flex flex-wrap items-center gap-5 sm:gap-6 pt-1 tabular-nums">
               <div>
                 <p className="portal-display text-2xl font-bold text-slate-900 dark:text-white">
                   {classCount}
@@ -286,7 +272,7 @@ export default function TeacherDashboardPage() {
             </div>
           </div>
 
-          <div className="relative mt-7 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-teal-600/30 bg-teal-50 px-5 py-3 text-sm font-semibold text-teal-800 transition-colors group-hover:bg-teal-600 group-hover:text-white dark:border-teal-500/40 dark:bg-teal-950/50 dark:text-teal-200 dark:group-hover:bg-teal-600 dark:group-hover:text-white">
+          <div className="relative mt-6 sm:mt-7 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-teal-600/30 bg-teal-50 px-5 py-3 text-sm font-semibold text-teal-800 transition-colors group-hover:bg-teal-600 group-hover:text-white dark:border-teal-500/40 dark:bg-teal-950/50 dark:text-teal-200 dark:group-hover:bg-teal-600 dark:group-hover:text-white">
             Open Grand Records
             <ArrowRight className="h-4 w-4" />
           </div>

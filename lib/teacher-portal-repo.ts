@@ -5,6 +5,7 @@ import {
   deleteExam as deleteRemoteExam,
   getAttemptViolations,
   getExamById,
+  persistAttemptGradingUpdate,
   subscribeExamAttempts,
   subscribeTeacherExams,
 } from "@/lib/firebase-db";
@@ -186,7 +187,12 @@ export function hydratePortalAttempt(
   storeOverride?: LocalDevStoreData
 ): PortalAttempt {
   const store = storeOverride ?? readLocalDevStore();
-  const savedGrades = store.writtenGradesByAttempt[attempt.id] ?? {};
+  const remoteGrades = (attempt.writtenGrades ?? {}) as Record<string, WrittenResponseGrade>;
+  const localGrades = store.writtenGradesByAttempt[attempt.id] ?? {};
+  const savedGrades: Record<string, WrittenResponseGrade> = {
+    ...remoteGrades,
+    ...localGrades,
+  };
   const savedFin = store.attemptFinalizations[attempt.id];
 
   const isExplicitlyFinalized =
@@ -246,7 +252,7 @@ export function hydratePortalAttempt(
     finalPercentage: summary.finalPercentage,
     finalPassed: summary.passed,
     finalizedBy: savedFin?.finalizedBy ?? attempt.finalizedBy ?? null,
-    finalizedByName: savedFin?.finalizedByName ?? null,
+    finalizedByName: savedFin?.finalizedByName ?? attempt.finalizedByName ?? null,
     finalizedAt: savedFin?.finalizedAt ?? attempt.finalizedAt ?? null,
     securityEvents: events,
     isDemo: (attempt as PortalAttempt).isDemo ?? false,
@@ -586,6 +592,25 @@ export function saveWrittenResponseGradeLocal(params: {
   }
 
   writeLocalDevStore(store);
+
+  if (!params.attempt.isDemo) {
+    void persistAttemptGradingUpdate(attemptId, {
+      writtenGrades: store.writtenGradesByAttempt[attemptId],
+      mcqScore: nextSummary.mcqScore,
+      mcqMaxMarks: nextSummary.mcqMaxMarks,
+      mcqPercentage: nextSummary.mcqPercentage,
+      writtenMarksAwarded: nextSummary.writtenMarksAwarded,
+      writtenMaxMarks: nextSummary.writtenMaxMarks,
+      gradingStatus: nextSummary.gradingStatus,
+      resultReleaseStatus: nextSummary.resultReleaseStatus,
+      finalScore: nextSummary.finalScore,
+      finalPercentage: nextSummary.finalPercentage,
+      finalPassed: nextSummary.passed,
+    }).catch((err) => {
+      console.warn("Could not sync written grade to backend:", err);
+    });
+  }
+
   return hydratePortalAttempt(params.attempt, params.exam, [], store);
 }
 
@@ -671,6 +696,28 @@ export function finalizeAttemptResultLocal(params: {
   });
 
   writeLocalDevStore(store);
+
+  if (!params.attempt.isDemo) {
+    void persistAttemptGradingUpdate(params.attempt.id, {
+      writtenGrades: savedGrades,
+      mcqScore: finalized.mcqScore,
+      mcqMaxMarks: finalized.mcqMaxMarks,
+      mcqPercentage: finalized.mcqPercentage,
+      writtenMarksAwarded: finalized.writtenMarksAwarded,
+      writtenMaxMarks: finalized.writtenMaxMarks,
+      gradingStatus: "finalized",
+      resultReleaseStatus: "released",
+      finalScore: finalized.finalScore,
+      finalPercentage: finalized.finalPercentage,
+      finalPassed: finalized.passed,
+      finalizedBy: params.teacherUid,
+      finalizedByName: params.teacherName,
+      finalizedAt: nowIso,
+    }).catch((err) => {
+      console.warn("Could not sync finalized result to backend:", err);
+    });
+  }
+
   return {
     ok: true,
     updatedAttempt: hydratePortalAttempt(params.attempt, params.exam, [], store),

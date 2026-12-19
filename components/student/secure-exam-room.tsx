@@ -1517,7 +1517,10 @@ const QuestionCardPanel = React.memo(function QuestionCardPanel({
               className="w-full rounded-2xl border border-slate-200 bg-white p-4 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 sm:text-base"
             />
             <p className="text-right text-xs text-slate-400 tabular-nums">
-              {writtenAnswer.trim().length} characters
+              {writtenAnswer.trim()
+                ? writtenAnswer.trim().split(/\s+/).length
+                : 0}{" "}
+              words · {writtenAnswer.trim().length} characters
             </p>
           </div>
         ) : (
@@ -1742,6 +1745,11 @@ export function SecureExamRoom({
     violationLog?: ViolationLogEntry[];
     saveWarning?: string | null;
     isProvisionalMixed?: boolean;
+    gradingStatus?: string;
+    mcqCount?: number;
+    mcqCorrectCount?: number;
+    mcqIncorrectCount?: number;
+    unansweredMcqCount?: number;
     mcqScore?: number;
     mcqMaxMarks?: number;
     mcqPercentage?: number;
@@ -2251,6 +2259,11 @@ export function SecureExamRoom({
           isProvisionalMixed:
             evalSummary.hasWrittenQuestions &&
             evalSummary.resultReleaseStatus === "pending",
+          gradingStatus: evalSummary.gradingStatus,
+          mcqCount: evalSummary.mcqCount,
+          mcqCorrectCount: evalSummary.mcqCorrectCount,
+          mcqIncorrectCount: evalSummary.mcqIncorrectCount,
+          unansweredMcqCount: evalSummary.unansweredMcqCount ?? 0,
           mcqScore: evalSummary.mcqScore,
           mcqMaxMarks: evalSummary.mcqMaxMarks,
           mcqPercentage: evalSummary.mcqPercentage,
@@ -2285,6 +2298,8 @@ export function SecureExamRoom({
             attemptId: attempt.id,
             questions: exam.questions,
             answers: answersRef.current,
+            answersByOptionId: answersByOptionIdRef.current,
+            writtenAnswers: writtenAnswersRef.current,
             passingScorePercent: exam.passingScorePercent ?? 50,
             status,
             terminatedReason: reason,
@@ -2826,6 +2841,10 @@ export function SecureExamRoom({
 
   if (finalResult) {
     const wasTerminated = isAttemptTerminated(finalResult.status);
+    const isWrittenOnly =
+      (finalResult.writtenCount ?? 0) > 0 && (finalResult.mcqCount ?? 0) === 0;
+    const isMixedPending =
+      Boolean(finalResult.isProvisionalMixed) && !isWrittenOnly;
     const finalCategories: CategoryStrikeMap =
       finalResult.categoryStrikes ?? proctoring.categoryStrikes;
     const terminatedCatTitle =
@@ -2868,25 +2887,43 @@ export function SecureExamRoom({
             >
               {wasTerminated
                 ? `Auto-Terminated (${terminatedCatTitle || "3/3 Category Violation"})`
-                : finalResult.isProvisionalMixed
-                  ? "Submitted — Final Result Pending Review"
-                  : finalResult.passed
-                    ? "Exam Passed"
-                    : "Exam Submitted"}
+                : isWrittenOnly
+                  ? "All Written Answers Submitted — Awaiting Teacher Marking"
+                  : isMixedPending
+                    ? "Final Result: Pending Teacher Grading"
+                    : finalResult.passed
+                      ? "Exam Passed"
+                      : "Exam Submitted"}
             </Badge>
             <CardTitle className="text-2xl">{exam.title}</CardTitle>
             {finalResult.isProvisionalMixed && !wasTerminated && (
-              <div className="rounded-xl border border-amber-200 bg-amber-50/90 p-3.5 text-left text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200 space-y-1">
-                <p className="font-semibold">
-                  MCQ Score (Provisional): {finalResult.mcqScore ?? 0} /{" "}
-                  {finalResult.mcqMaxMarks ?? 0} ({finalResult.mcqPercentage ?? 0}%)
-                </p>
-                <p>
-                  Written Responses ({finalResult.writtenCount ?? 0}): Awaiting Teacher Review
-                </p>
-                <p className="font-semibold">
-                  Final Examination Result: Pending
-                </p>
+              <div className="rounded-xl border border-amber-200 bg-amber-50/90 p-3.5 text-left text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200 space-y-1.5">
+                {isWrittenOnly ? (
+                  <>
+                    <p className="font-semibold">
+                      All Written Answers Submitted — Awaiting Teacher Marking
+                    </p>
+                    <p>
+                      Written Questions ({finalResult.writtenCount ?? 0}): Submitted for manual checking. Your final score and Pass/Fail outcome will appear once your teacher releases the result.
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <p className="font-semibold text-indigo-900 dark:text-indigo-200">
+                      Instant MCQ Score: {finalResult.mcqScore ?? 0} /{" "}
+                      {finalResult.mcqMaxMarks ?? 0} ({finalResult.mcqPercentage ?? 0}%)
+                    </p>
+                    <p className="text-slate-700 dark:text-slate-300 tabular-nums">
+                      Correct: {finalResult.mcqCorrectCount ?? finalResult.correctCount} · Incorrect: {finalResult.mcqIncorrectCount ?? 0} · Unanswered: {finalResult.unansweredMcqCount ?? 0}
+                    </p>
+                    <p className="font-medium">
+                      Written Questions ({finalResult.writtenCount ?? 0}): Submitted — Pending Teacher Checking
+                    </p>
+                    <p className="font-semibold">
+                      Final Result: Pending Teacher Grading
+                    </p>
+                  </>
+                )}
               </div>
             )}
             {wasTerminated ? (
@@ -2917,10 +2954,14 @@ export function SecureExamRoom({
             <div className="grid grid-cols-2 gap-3 rounded-2xl bg-slate-50 p-4 sm:grid-cols-3 dark:bg-slate-950">
               <div>
                 <p className="text-xs text-slate-500">
-                  {finalResult.isProvisionalMixed ? "MCQ Score" : "Score"}
+                  {isWrittenOnly
+                    ? "Written"
+                    : isMixedPending
+                      ? "MCQ Score"
+                      : "Final Score"}
                 </p>
                 <p className="mt-1 text-2xl font-extrabold text-indigo-600 dark:text-indigo-400 tabular-nums">
-                  {finalResult.score}%
+                  {isWrittenOnly ? "Submitted" : `${finalResult.score}%`}
                 </p>
               </div>
               <div>

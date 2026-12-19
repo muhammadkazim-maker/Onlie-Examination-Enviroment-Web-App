@@ -18,8 +18,112 @@ export function makeStableOptionId(questionId: string, index: number): string {
   return `${questionId}_opt_${index}`;
 }
 
+export function sanitizeOptionTexts(rawOptions: unknown): string[] {
+  if (!Array.isArray(rawOptions)) return [];
+  return rawOptions
+    .map((o) =>
+      String(o ?? "")
+        .replace(/\s+/g, " ")
+        .trim()
+    )
+    .filter((s) => s.length > 0);
+}
+
+/**
+ * Hard structural classification guardrail:
+ * - >= 2 non-empty selectable options -> ALWAYS "mcq"
+ * - < 2 non-empty selectable options  -> ALWAYS "written"
+ */
+export function enforceStrictQuestionType(cleanOptions: string[]): "mcq" | "written" {
+  return cleanOptions.length >= 2 ? "mcq" : "written";
+}
+
+export function parseOptionLetterToIndex(rawLetter: unknown): number {
+  if (typeof rawLetter !== "string") return -1;
+  const cleaned = rawLetter
+    .trim()
+    .replace(/^option\s+/i, "")
+    .replace(/[^a-zA-Z]/g, "")
+    .toUpperCase();
+  if (cleaned.length !== 1) return -1;
+  const code = cleaned.charCodeAt(0) - 65;
+  return code >= 0 && code <= 5 ? code : -1;
+}
+
+/**
+ * Bulletproof multi-fallback resolver mapping Gemini/PDF answer hints to an exact option ID.
+ * Priority:
+ *  1) Valid integer correctOptionIndex
+ *  2) Valid correctOptionLetter (e.g. "B", "(b)", "B.")
+ *  3) Exact trimmed case-insensitive option text match
+ */
+export function resolveCorrectOptionId(
+  optionObjects: ExamOptionItem[],
+  hints: {
+    correctOptionId?: string | null;
+    correctOptionIndex?: number | null;
+    correctOptionLetter?: string | null;
+    correctAnswerText?: string | null;
+  }
+): { correctOptionId: string | null; correctOptionIndex: number } {
+  if (!Array.isArray(optionObjects) || optionObjects.length === 0) {
+    return { correctOptionId: null, correctOptionIndex: -1 };
+  }
+
+  // 0) Existing valid matching ID
+  if (typeof hints.correctOptionId === "string" && hints.correctOptionId.trim()) {
+    const idIdx = optionObjects.findIndex((o) => o.id === hints.correctOptionId!.trim());
+    if (idIdx >= 0) {
+      return { correctOptionId: optionObjects[idIdx].id, correctOptionIndex: idIdx };
+    }
+  }
+
+  // 1) Valid integer index
+  if (
+    typeof hints.correctOptionIndex === "number" &&
+    Number.isInteger(hints.correctOptionIndex) &&
+    hints.correctOptionIndex >= 0 &&
+    hints.correctOptionIndex < optionObjects.length
+  ) {
+    return {
+      correctOptionId: optionObjects[hints.correctOptionIndex].id,
+      correctOptionIndex: hints.correctOptionIndex,
+    };
+  }
+
+  // 2) Valid option letter (strips punctuation like "(b)", "B.", "b)")
+  const letterIdx = parseOptionLetterToIndex(hints.correctOptionLetter);
+  if (letterIdx >= 0 && letterIdx < optionObjects.length) {
+    return {
+      correctOptionId: optionObjects[letterIdx].id,
+      correctOptionIndex: letterIdx,
+    };
+  }
+
+  // 3) Trimmed case-insensitive option text match
+  if (typeof hints.correctAnswerText === "string" && hints.correctAnswerText.trim()) {
+    const target = hints.correctAnswerText
+      .trim()
+      .replace(/^\(?[A-Fa-f]\)?[\.\)\:\-]\s+/, "")
+      .replace(/\s+/g, " ")
+      .toLowerCase();
+    const textIdx = optionObjects.findIndex(
+      (o) => o.text.trim().replace(/\s+/g, " ").toLowerCase() === target
+    );
+    if (textIdx >= 0) {
+      return { correctOptionId: optionObjects[textIdx].id, correctOptionIndex: textIdx };
+    }
+  }
+
+  return { correctOptionId: null, correctOptionIndex: -1 };
+}
+
 export function normalizeQuestionToPortal(
-  q: ExamQuestion & Partial<PortalQuestion>,
+  q: ExamQuestion &
+    Partial<PortalQuestion> & {
+      correctOptionLetter?: string | null;
+      correctAnswerText?: string | null;
+    },
   index: number
 ): PortalQuestion {
   const id = q.id?.trim() || `q_${index + 1}`;
@@ -44,33 +148,42 @@ export function normalizeQuestionToPortal(
   let correctOptionIndex = -1;
 
   if (rawType === "mcq" && optionObjects.length > 0) {
-    if (typeof q.correctOptionId === "string" && q.correctOptionId.trim()) {
-      const foundIdx = optionObjects.findIndex((o) => o.id === q.correctOptionId);
-      if (foundIdx >= 0) {
-        correctOptionId = optionObjects[foundIdx].id;
-        correctOptionIndex = foundIdx;
-      }
-    }
-    if (
-      correctOptionId === null &&
-      typeof q.correctOptionIndex === "number" &&
-      Number.isInteger(q.correctOptionIndex) &&
-      q.correctOptionIndex >= 0 &&
-      q.correctOptionIndex < optionObjects.length
-    ) {
-      correctOptionId = optionObjects[q.correctOptionIndex].id;
-      correctOptionIndex = q.correctOptionIndex;
-    }
+    const resolved = resolveCorrectOptionId(optionObjects, {
+      correctOptionId: q.correctOptionId,
+      correctOptionIndex: q.correctOptionIndex,
+      correctOptionLetter: q.correctOptionLetter,
+      correctAnswerText: q.correctAnswerText,
+    });
+    correctOptionId = resolved.correctOptionId;
+    correctOptionIndex = resolved.correctOptionIndex;
   }
 
   const rawMarks = typeof q.marks === "number" && Number.isFinite(q.marks) ? q.marks : 1;
   const marks = Math.max(0.5, roundMarks(rawMarks));
 
-  const explicitReviewStatus = q.reviewStatus;
+  const answerSource: PortalQuestion["answerSource"] =
+    rawType === "mcq"
+      ? q.answerSource === "pdf_key" ||
+        q.answerSource === "ai_solved" ||
+        q.answerSource === "manual"
+        ? q.answerSource
+        : correctOptionId
+          ? "manual"
+          : undefined
+      : undefined;
+
+  // Never flag a valid AI-solved MCQ as needs_review merely because it lacked a printed key
+  const explicitNeedsReview = q.needsReview === true;
   const reviewStatus: "verified" | "needs_review" =
-    explicitReviewStatus === "needs_review"
-      ? "needs_review"
-      : rawType === "mcq" && (!correctOptionId || optionObjects.length < 2)
+    rawType === "mcq"
+      ? !correctOptionId || optionObjects.length < 2
+        ? "needs_review"
+        : explicitNeedsReview
+          ? "needs_review"
+          : q.reviewStatus === "needs_review" && answerSource !== "ai_solved" && answerSource !== "pdf_key"
+            ? "needs_review"
+            : "verified"
+      : q.reviewStatus === "needs_review" && explicitNeedsReview
         ? "needs_review"
         : "verified";
 
@@ -90,6 +203,8 @@ export function normalizeQuestionToPortal(
     expectedAnswer: q.expectedAnswer ?? "",
     reviewStatus,
     reviewNotes: q.reviewNotes ?? undefined,
+    answerSource,
+    needsReview: explicitNeedsReview,
     sourcePage: q.sourcePage,
   };
 }
@@ -211,10 +326,9 @@ export function validateExamForPublish(exam: {
         Boolean(q.correctOptionId) &&
         q.optionObjects.some((o) => o.id === q.correctOptionId && o.text.trim().length > 0);
       if (!hasValidKey) {
-        errs.push(`${label}: Select a verified correct answer key before publishing.`);
-      }
-      if (q.reviewStatus === "needs_review") {
-        errs.push(`${label}: Flagged as "Needs Review" — verify the question and answer key.`);
+        errs.push(`${label}: Select a valid correct answer option before publishing.`);
+      } else if (q.reviewStatus === "needs_review" && q.needsReview === true) {
+        warnings.push(`${label} (MCQ): Flagged as ambiguous in PDF — double-check the selected option.`);
       }
     } else if (q.reviewStatus === "needs_review") {
       warnings.push(`${label} (Written): Marked "Needs Review" — confirm wording and marks.`);
@@ -399,6 +513,7 @@ export function evaluateAttempt(input: EvaluateAttemptInput): AttemptGradingSumm
   let writtenCount = 0;
   let mcqCorrectCount = 0;
   let mcqIncorrectCount = 0;
+  let unansweredMcqCount = 0;
   let unansweredCount = 0;
   let writtenGradedCount = 0;
   let writtenPendingCount = 0;
@@ -417,6 +532,7 @@ export function evaluateAttempt(input: EvaluateAttemptInput): AttemptGradingSumm
         input.answersByIndex
       );
       if (!selectedOptId) {
+        unansweredMcqCount += 1;
         unansweredCount += 1;
       } else if (isMcqSelectionCorrect(q, selectedOptId)) {
         mcqCorrectCount += 1;
@@ -519,6 +635,7 @@ export function evaluateAttempt(input: EvaluateAttemptInput): AttemptGradingSumm
     writtenCount,
     mcqCorrectCount,
     mcqIncorrectCount,
+    unansweredMcqCount,
     unansweredCount,
     writtenGradedCount,
     writtenPendingCount,

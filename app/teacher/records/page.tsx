@@ -220,9 +220,8 @@ export default function GrandRecordsPage() {
           {demoLoaded ? (
             <Button
               variant="outline"
-              size="sm"
               onClick={() => clearLocalDevDemoData()}
-              className="gap-1.5"
+              className="min-h-[44px] lg:h-9 lg:min-h-0 lg:px-3 lg:text-xs gap-1.5"
             >
               <Trash2 className="h-4 w-4" />
               Clear Demo Data
@@ -230,23 +229,21 @@ export default function GrandRecordsPage() {
           ) : (
             <Button
               variant="outline"
-              size="sm"
               onClick={() =>
                 loadLocalDevDemoData(
                   profile?.uid ?? "local_teacher",
                   profile?.name ?? "Teacher"
                 )
               }
-              className="gap-1.5"
+              className="min-h-[44px] lg:h-9 lg:min-h-0 lg:px-3 lg:text-xs gap-1.5"
             >
               <Sparkles className="h-4 w-4 text-indigo-600" />
               Load Demo Data
             </Button>
           )}
           <Button
-            size="sm"
             onClick={() => setShowCreateForm((v) => !v)}
-            className="gap-1.5 bg-indigo-600 text-white hover:bg-indigo-700"
+            className="min-h-[44px] lg:h-9 lg:min-h-0 lg:px-3.5 lg:text-xs gap-1.5 bg-indigo-600 text-white hover:bg-indigo-700"
           >
             {showCreateForm ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
             {showCreateForm ? "Close" : "Create Class"}
@@ -324,7 +321,7 @@ export default function GrandRecordsPage() {
                   onChange={(e) =>
                     setNewClassTone(e.target.value as NonNullable<SchoolClass["colorTone"]>)
                   }
-                  className="h-10 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  className="h-11 sm:h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
                 >
                   <option value="indigo">Indigo</option>
                   <option value="teal">Teal</option>
@@ -363,8 +360,8 @@ export default function GrandRecordsPage() {
         ) : null}
 
         {/* Summary Counters */}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+        <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
               Total Classes
             </p>
@@ -414,7 +411,7 @@ export default function GrandRecordsPage() {
               value={selectedClassId}
               onChange={(e) => setSelectedClassId(e.target.value)}
               aria-label="Filter by class"
-              className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+              className="h-11 sm:h-10 w-full lg:w-auto rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
             >
               <option value="all">All Classes</option>
               {classes.map((c) => (
@@ -427,7 +424,7 @@ export default function GrandRecordsPage() {
               value={selectedSubject}
               onChange={(e) => setSelectedSubject(e.target.value)}
               aria-label="Filter by subject"
-              className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+              className="h-11 sm:h-10 w-full lg:w-auto rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
             >
               <option value="all">All Subjects</option>
               {subjects.map((sub) => (
@@ -440,7 +437,7 @@ export default function GrandRecordsPage() {
               value={selectedYear}
               onChange={(e) => setSelectedYear(e.target.value)}
               aria-label="Filter by academic year"
-              className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+              className="h-11 sm:h-10 w-full lg:w-auto rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
             >
               <option value="all">All Years</option>
               {years.map((yr) => (

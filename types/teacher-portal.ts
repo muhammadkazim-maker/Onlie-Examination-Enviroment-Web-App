@@ -12,6 +12,8 @@ export type QuestionType = "mcq" | "written";
 
 export type QuestionReviewStatus = "verified" | "needs_review";
 
+export type AnswerSource = "pdf_key" | "ai_solved" | "manual";
+
 export interface ExamOptionItem {
   id: string;
   text: string;
@@ -54,6 +56,10 @@ export interface SourcePdfMeta {
   model?: string;
   ocrFallbackUsed?: boolean;
   needsReviewCount?: number;
+  autoSolvedCount?: number;
+  pdfKeyCount?: number;
+  mcqCount?: number;
+  writtenCount?: number;
   instructions?: string[];
   sections?: string[];
 }
@@ -69,6 +75,8 @@ export interface PortalQuestion extends ExamQuestion {
   expectedAnswer?: string;
   reviewStatus: QuestionReviewStatus;
   reviewNotes?: string;
+  answerSource?: AnswerSource;
+  needsReview?: boolean;
   sourcePage?: number;
 }
 
@@ -93,6 +101,7 @@ export interface AttemptGradingSummary {
   writtenCount: number;
   mcqCorrectCount: number;
   mcqIncorrectCount: number;
+  unansweredMcqCount?: number;
   unansweredCount: number;
   writtenGradedCount: number;
   writtenPendingCount: number;

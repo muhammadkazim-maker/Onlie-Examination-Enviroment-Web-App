@@ -233,16 +233,19 @@ export default function ClassRecordPage() {
       ]}
       actions={
         <div className="flex flex-wrap items-center gap-2">
-          <Button asChild variant="outline" size="sm" className="gap-1.5">
+          <Button
+            asChild
+            variant="outline"
+            className="min-h-[44px] lg:h-9 lg:min-h-0 lg:px-3 lg:text-xs gap-1.5"
+          >
             <Link href="/teacher/records">
               <ArrowLeft className="h-4 w-4" />
               All Classes
             </Link>
           </Button>
           <Button
-            size="sm"
             onClick={() => setShowAddStudent((v) => !v)}
-            className="gap-1.5 bg-indigo-600 text-white hover:bg-indigo-700"
+            className="min-h-[44px] lg:h-9 lg:min-h-0 lg:px-3.5 lg:text-xs gap-1.5 bg-indigo-600 text-white hover:bg-indigo-700"
           >
             {showAddStudent ? <X className="h-4 w-4" /> : <UserPlus className="h-4 w-4" />}
             {showAddStudent ? "Close" : "Add Student"}
@@ -330,8 +333,8 @@ export default function ClassRecordPage() {
         ) : null}
 
         {/* Overview KPIs */}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+        <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
               Enrolled Students
             </p>
@@ -369,18 +372,41 @@ export default function ClassRecordPage() {
         {/* Search & Roster Table */}
         <div className="rounded-2xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900">
           <div className="flex flex-col gap-3 border-b border-slate-100 p-4 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
-            <div className="relative flex-1 max-w-md">
+            <div className="relative flex-1 md:max-w-md">
               <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <Input
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search students by name, ID, or email..."
-                className="pl-9"
+                className="h-11 sm:h-10 pl-9"
               />
             </div>
-            <p className="text-xs text-slate-500 tabular-nums dark:text-slate-400">
-              Showing {studentRows.length} of {students.length} students
-            </p>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 md:hidden flex-1">
+                <select
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as SortKey)}
+                  aria-label="Sort students"
+                  className="h-11 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+                >
+                  <option value="name">Sort: Name</option>
+                  <option value="code">Sort: Student ID</option>
+                  <option value="attempts">Sort: Attempts</option>
+                  <option value="average">Sort: Final Avg</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setSortAsc((v) => !v)}
+                  aria-label={sortAsc ? "Sort descending" : "Sort ascending"}
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 cursor-pointer"
+                >
+                  <ArrowUpDown className="h-4 w-4" />
+                </button>
+              </div>
+              <p className="shrink-0 text-xs text-slate-500 tabular-nums dark:text-slate-400">
+                {studentRows.length} / {students.length}
+              </p>
+            </div>
           </div>
 
           {students.length === 0 ? (
@@ -516,24 +542,38 @@ export default function ClassRecordPage() {
                   <Link
                     key={row.student.id}
                     href={`/teacher/records/students/${row.student.id}`}
-                    className="flex items-center justify-between gap-3 p-4 hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                    className="flex min-h-[72px] items-center justify-between gap-3 p-4 transition-colors active:bg-slate-50 hover:bg-slate-50 dark:hover:bg-slate-800/40"
                   >
-                    <div className="min-w-0">
+                    <div className="min-w-0 space-y-0.5">
                       <p className="truncate text-sm font-semibold text-slate-900 dark:text-white">
                         {row.student.name}
                       </p>
-                      <p className="text-xs text-slate-500 tabular-nums dark:text-slate-400">
-                        {row.student.studentCode} · {row.attemptCount} attempts
+                      <p className="truncate text-xs text-slate-500 tabular-nums dark:text-slate-400">
+                        {row.student.studentCode} · {row.attemptCount} attempt{row.attemptCount === 1 ? "" : "s"}
+                      </p>
+                      <p className="text-[11px] font-medium">
+                        {row.awaitingCount > 0 ? (
+                          <span className="text-amber-700 dark:text-amber-400">
+                            {row.awaitingCount} awaiting review
+                          </span>
+                        ) : row.finalizedCount > 0 ? (
+                          <span className="text-emerald-700 dark:text-emerald-400">
+                            {row.finalizedCount} finalized
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">No submissions yet</span>
+                        )}
                       </p>
                     </div>
                     <div className="shrink-0 text-right">
-                      <p className="text-sm font-bold text-slate-900 tabular-nums dark:text-white">
+                      <p className="text-base font-bold text-slate-900 tabular-nums dark:text-white">
                         {row.averageFinalPercent !== null
                           ? `${row.averageFinalPercent.toFixed(0)}%`
                           : "—"}
                       </p>
-                      <span className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400">
-                        Open →
+                      <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                        Open
+                        <ArrowRight className="h-3 w-3" />
                       </span>
                     </div>
                   </Link>

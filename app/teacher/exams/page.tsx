@@ -5,17 +5,28 @@ import Link from "next/link";
 import {
   ArrowRight,
   BookOpenCheck,
+  ChevronDown,
   Clock,
   FilePlus2,
+  Loader2,
   Plus,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   Trash2,
 } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
 import { TeacherShell } from "@/components/teacher/teacher-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { formatDurationReadable } from "@/lib/exam-grading";
 import {
   deletePortalExam,
@@ -24,7 +35,7 @@ import {
   subscribeLocalDevStore,
   toEpochTimestamp,
 } from "@/lib/teacher-portal-repo";
-import { formatDateTime } from "@/lib/utils";
+import { cn, formatDateTime } from "@/lib/utils";
 import type { ExtendedExamStatus, PortalExam, SchoolClass } from "@/types/teacher-portal";
 
 const STATUS_FILTERS: Array<{ value: "all" | ExtendedExamStatus; label: string }> = [
@@ -87,6 +98,10 @@ export default function PublishedExamsListPage() {
   const [subjectFilter, setSubjectFilter] = React.useState("all");
   const [classFilter, setClassFilter] = React.useState("all");
   const [sortBy, setSortBy] = React.useState<"newest" | "title" | "attempted" | "pending">("newest");
+  const [mobileFiltersOpen, setMobileFiltersOpen] = React.useState(false);
+
+  const [pendingDelete, setPendingDelete] = React.useState<PortalExam | null>(null);
+  const [deleting, setDeleting] = React.useState(false);
 
   React.useEffect(() => {
     const syncLocal = () => {
@@ -138,6 +153,11 @@ export default function PublishedExamsListPage() {
     return m;
   }, [classes]);
 
+  const activeFilterCount =
+    (subjectFilter !== "all" ? 1 : 0) +
+    (classFilter !== "all" ? 1 : 0) +
+    (sortBy !== "newest" ? 1 : 0);
+
   const filtered = React.useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = exams.filter((e) => {
@@ -168,14 +188,17 @@ export default function PublishedExamsListPage() {
     return list;
   }, [exams, search, statusFilter, subjectFilter, classFilter, sortBy, demoAttemptStats]);
 
-  const handleDelete = async (e: React.MouseEvent, exam: PortalExam) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (!window.confirm(`Delete "${exam.title}" permanently?`)) return;
+  const confirmDelete = async () => {
+    if (!pendingDelete || deleting) return;
+    setDeleting(true);
     try {
-      await deletePortalExam(exam);
+      await deletePortalExam(pendingDelete);
+      setPendingDelete(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to delete exam.");
+      setPendingDelete(null);
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -188,7 +211,10 @@ export default function PublishedExamsListPage() {
         { label: "Published Exams" },
       ]}
       actions={
-        <Button asChild size="sm" className="bg-indigo-600 hover:bg-indigo-700 text-white whitespace-nowrap">
+        <Button
+          asChild
+          className="min-h-[44px] w-full sm:w-auto lg:h-9 lg:min-h-0 lg:px-3.5 lg:text-xs bg-indigo-600 hover:bg-indigo-700 text-white whitespace-nowrap"
+        >
           <Link href="/teacher/exams/new">
             <Plus className="h-4 w-4" />
             <span>Publish New Exam</span>
@@ -197,26 +223,56 @@ export default function PublishedExamsListPage() {
       }
     >
       {/* Controls Toolbar */}
-      <div className="space-y-4 rounded-2xl border border-slate-200/80 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-          <div className="relative flex-1 max-w-md">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search title, subject, or syllabus..."
-              aria-label="Search exams"
-              className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-            />
+      <div className="space-y-3.5 sm:space-y-4 rounded-2xl border border-slate-200/80 bg-white p-3.5 sm:p-4 dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-col gap-2.5 md:flex-row md:items-center md:justify-between">
+          <div className="flex items-center gap-2 flex-1 min-w-0">
+            <div className="relative flex-1 min-w-0 md:max-w-md">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search title, subject, or syllabus..."
+                aria-label="Search exams"
+                className="h-11 md:h-10 w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+            </div>
+
+            {/* Mobile Filter Disclosure Button */}
+            <button
+              type="button"
+              onClick={() => setMobileFiltersOpen((v) => !v)}
+              aria-expanded={mobileFiltersOpen}
+              className="flex h-11 shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 md:hidden cursor-pointer"
+            >
+              <SlidersHorizontal className="h-4 w-4" />
+              <span>Filters</span>
+              {activeFilterCount > 0 && (
+                <span className="flex h-5 min-w-[20px] items-center justify-center rounded-md bg-indigo-600 px-1 text-[11px] font-bold text-white tabular-nums">
+                  {activeFilterCount}
+                </span>
+              )}
+              <ChevronDown
+                className={cn(
+                  "h-3.5 w-3.5 text-slate-400 transition-transform",
+                  mobileFiltersOpen && "rotate-180"
+                )}
+              />
+            </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          {/* Filter & Sort Controls (Collapsible on < md, inline on md+) */}
+          <div
+            className={cn(
+              "grid-cols-1 gap-2 sm:grid-cols-3 md:flex md:flex-wrap md:items-center",
+              mobileFiltersOpen ? "grid" : "hidden md:flex"
+            )}
+          >
             <select
               value={subjectFilter}
               onChange={(e) => setSubjectFilter(e.target.value)}
               aria-label="Filter by subject"
-              className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+              className="h-11 md:h-10 w-full md:w-auto rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
             >
               <option value="all">All Subjects</option>
               {subjects.map((sub) => (
@@ -230,7 +286,7 @@ export default function PublishedExamsListPage() {
               value={classFilter}
               onChange={(e) => setClassFilter(e.target.value)}
               aria-label="Filter by class"
-              className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+              className="h-11 md:h-10 w-full md:w-auto rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
             >
               <option value="all">All Classes</option>
               {classes.map((c) => (
@@ -246,7 +302,7 @@ export default function PublishedExamsListPage() {
                 setSortBy(e.target.value as "newest" | "title" | "attempted" | "pending")
               }
               aria-label="Sort exams"
-              className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+              className="h-11 md:h-10 w-full md:w-auto rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
             >
               <option value="newest">Sort: Newest</option>
               <option value="title">Sort: Title A–Z</option>
@@ -254,42 +310,48 @@ export default function PublishedExamsListPage() {
               <option value="pending">Sort: Pending Grading</option>
             </select>
 
-            <span className="px-2 text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
+            <span className="hidden md:inline-block px-2 text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
               {filtered.length} exam{filtered.length === 1 ? "" : "s"}
             </span>
           </div>
         </div>
 
         {/* Status Filter Tabs */}
-        <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
-          {STATUS_FILTERS.map((f) => {
-            const active = statusFilter === f.value;
-            return (
-              <button
-                key={f.value}
-                type="button"
-                onClick={() => setStatusFilter(f.value)}
-                className={`whitespace-nowrap shrink-0 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-                  active
-                    ? "bg-indigo-600 text-white"
-                    : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
-                }`}
-              >
-                {f.label}
-              </button>
-            );
-          })}
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-1 min-w-0 items-center gap-1.5 overflow-x-auto portal-no-scrollbar pb-0.5">
+            {STATUS_FILTERS.map((f) => {
+              const active = statusFilter === f.value;
+              return (
+                <button
+                  key={f.value}
+                  type="button"
+                  onClick={() => setStatusFilter(f.value)}
+                  className={cn(
+                    "min-h-[40px] sm:min-h-[34px] whitespace-nowrap shrink-0 rounded-xl px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer",
+                    active
+                      ? "bg-indigo-600 text-white"
+                      : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
+                  )}
+                >
+                  {f.label}
+                </button>
+              );
+            })}
+          </div>
+          <span className="md:hidden shrink-0 text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+            {filtered.length}
+          </span>
         </div>
       </div>
 
       {error && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200">
-          <span>{error}</span>
+          <span className="break-words min-w-0 flex-1">{error}</span>
           <Button
             type="button"
             variant="outline"
-            size="sm"
             onClick={() => setRetryKey((k) => k + 1)}
+            className="min-h-[44px] sm:h-9 sm:min-h-0"
           >
             <RefreshCw className="h-3.5 w-3.5" />
             Retry
@@ -308,7 +370,7 @@ export default function PublishedExamsListPage() {
           ))}
         </div>
       ) : filtered.length === 0 ? (
-        <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center dark:border-slate-700 dark:bg-slate-900">
+        <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white px-5 py-14 sm:px-6 sm:py-16 text-center dark:border-slate-700 dark:bg-slate-900">
           <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400">
             <BookOpenCheck className="h-7 w-7" />
           </div>
@@ -320,22 +382,27 @@ export default function PublishedExamsListPage() {
               ? "Upload an exam PDF or create questions manually using the 4-step exam publisher."
               : "Try clearing your search term or switching the status, subject, or class filters."}
           </p>
-          <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
+          <div className="mt-6 flex w-full flex-col sm:w-auto sm:flex-row items-center justify-center gap-2.5">
             {exams.length > 0 && (
               <Button
                 type="button"
                 variant="outline"
+                className="min-h-[44px] w-full sm:w-auto"
                 onClick={() => {
                   setSearch("");
                   setStatusFilter("all");
                   setSubjectFilter("all");
                   setClassFilter("all");
+                  setSortBy("newest");
                 }}
               >
                 Clear Filters
               </Button>
             )}
-            <Button asChild className="bg-indigo-600 hover:bg-indigo-700 text-white">
+            <Button
+              asChild
+              className="min-h-[44px] w-full sm:w-auto bg-indigo-600 hover:bg-indigo-700 text-white"
+            >
               <Link href="/teacher/exams/new">
                 <FilePlus2 className="h-4 w-4" />
                 Publish Your First Exam
@@ -344,7 +411,7 @@ export default function PublishedExamsListPage() {
           </div>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 sm:gap-5 md:grid-cols-2 xl:grid-cols-3">
           {filtered.map((exam) => {
             const assignedClasses = exam.assignedClassIds
               .map((cid) => classMap.get(cid)?.name)
@@ -371,37 +438,39 @@ export default function PublishedExamsListPage() {
                 : 0;
 
             return (
-              <Link
+              <article
                 key={exam.id}
-                href={`/teacher/exams/${exam.id}`}
-                className="group flex flex-col justify-between rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs transition-[transform,box-shadow,border-color] duration-200 ease-out hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-indigo-700"
+                className="group relative flex flex-col justify-between rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-5 shadow-xs transition-[transform,box-shadow,border-color] duration-200 ease-out hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-md dark:border-slate-800 dark:bg-slate-900 dark:hover:border-indigo-700"
               >
                 <div className="space-y-3">
                   <div className="flex items-start justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                       <Badge variant={getStatusBadgeVariant(exam.status)}>
                         {getStatusLabel(exam.status)}
                       </Badge>
-                      {exam.isDemo && (
-                        <Badge variant="warning">Local Demo</Badge>
-                      )}
+                      {exam.isDemo && <Badge variant="warning">Local Demo</Badge>}
                     </div>
                     <button
                       type="button"
-                      onClick={(e) => void handleDelete(e, exam)}
+                      onClick={() => setPendingDelete(exam)}
                       title="Delete exam"
                       aria-label={`Delete ${exam.title}`}
-                      className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
+                      className="relative z-10 -mr-2 -mt-2 flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-rose-50 hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 dark:hover:bg-rose-950/40 transition-colors cursor-pointer sm:h-9 sm:w-9 sm:-mr-1 sm:-mt-1"
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
+                      <Trash2 className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                     </button>
                   </div>
 
                   <div>
-                    <h3 className="portal-display line-clamp-2 text-base font-bold text-slate-900 group-hover:text-indigo-700 dark:text-white dark:group-hover:text-indigo-300 transition-colors">
-                      {exam.title}
+                    <h3 className="portal-display line-clamp-2 text-base font-bold text-slate-900 group-hover:text-indigo-700 dark:text-white dark:group-hover:text-indigo-300 transition-colors break-words">
+                      <Link
+                        href={`/teacher/exams/${exam.id}`}
+                        className="focus-visible:outline-none after:absolute after:inset-0 after:z-0 after:rounded-2xl focus-visible:after:ring-2 focus-visible:after:ring-indigo-500"
+                      >
+                        {exam.title}
+                      </Link>
                     </h3>
-                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 break-words">
                       {exam.subject}
                       {assignedClasses.length > 0 && (
                         <>
@@ -413,14 +482,14 @@ export default function PublishedExamsListPage() {
                   </div>
 
                   {exam.syllabus && (
-                    <p className="line-clamp-2 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                    <p className="line-clamp-2 text-xs text-slate-600 dark:text-slate-400 leading-relaxed break-words">
                       {exam.syllabus}
                     </p>
                   )}
 
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pt-1 text-xs text-slate-600 dark:text-slate-300 tabular-nums">
                     <span className="inline-flex items-center gap-1">
-                      <Clock className="h-3.5 w-3.5 text-slate-400" />
+                      <Clock className="h-3.5 w-3.5 text-slate-400 shrink-0" />
                       {formatDurationReadable(exam.durationMinutes)}
                     </span>
                     <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
@@ -434,9 +503,9 @@ export default function PublishedExamsListPage() {
                   {/* Participation & Grading Bars */}
                   <div className="space-y-2.5 border-t border-slate-100 pt-3 dark:border-slate-800/80 text-[11px] tabular-nums">
                     <div>
-                      <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
+                      <div className="flex items-center justify-between gap-2 text-slate-600 dark:text-slate-400">
                         <span>Assigned / Attempted</span>
-                        <span className="font-semibold text-slate-900 dark:text-white">
+                        <span className="font-semibold text-slate-900 dark:text-white shrink-0">
                           {stats.attempted} / {assignedCount || "—"}
                         </span>
                       </div>
@@ -448,9 +517,9 @@ export default function PublishedExamsListPage() {
                       </div>
                     </div>
                     <div>
-                      <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
+                      <div className="flex items-center justify-between gap-2 text-slate-600 dark:text-slate-400">
                         <span>Fully Checked</span>
-                        <span className="font-semibold text-slate-900 dark:text-white">
+                        <span className="font-semibold text-slate-900 dark:text-white shrink-0">
                           {stats.finalized} / {stats.attempted || 0}
                         </span>
                       </div>
@@ -464,20 +533,74 @@ export default function PublishedExamsListPage() {
                   </div>
                 </div>
 
-                <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 text-xs dark:border-slate-800">
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs dark:border-slate-800">
                   <span className="text-slate-400 tabular-nums">
                     {formatDateTime(exam.publishedAt || exam.createdAt)}
                   </span>
-                  <span className="inline-flex items-center gap-1 font-semibold text-indigo-600 dark:text-indigo-400 group-hover:translate-x-0.5 transition-transform">
+                  <span
+                    aria-hidden="true"
+                    className="inline-flex items-center gap-1 font-semibold text-indigo-600 dark:text-indigo-400 group-hover:translate-x-0.5 transition-transform whitespace-nowrap"
+                  >
                     View Details
                     <ArrowRight className="h-3.5 w-3.5" />
                   </span>
                 </div>
-              </Link>
+              </article>
             );
           })}
         </div>
       )}
+
+      {/* Accessible In-App Delete Confirmation Dialog */}
+      <Dialog
+        open={Boolean(pendingDelete)}
+        onOpenChange={(open) => {
+          if (!open && !deleting) setPendingDelete(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="pr-8">Delete Examination?</DialogTitle>
+            <DialogDescription className="break-words">
+              This will permanently remove{" "}
+              <strong className="text-slate-900 dark:text-white">
+                {pendingDelete?.title}
+              </strong>
+              . This action cannot be undone.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={deleting}
+              onClick={() => setPendingDelete(null)}
+              className="min-h-[44px] w-full sm:w-auto"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={deleting}
+              onClick={() => void confirmDelete()}
+              className="min-h-[44px] w-full sm:w-auto"
+            >
+              {deleting ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Deleting...
+                </>
+              ) : (
+                <>
+                  <Trash2 className="h-4 w-4" />
+                  Delete Exam
+                </>
+              )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </TeacherShell>
   );
 }

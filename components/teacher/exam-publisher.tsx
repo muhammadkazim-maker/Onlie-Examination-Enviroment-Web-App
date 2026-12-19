@@ -56,8 +56,8 @@ import type {
 import { DEFAULT_SECURITY_SETTINGS } from "@/types/teacher-portal";
 
 const STEPS = [
-  { id: 1, title: "Upload Exam PDF", short: "PDF & Questions" },
-  { id: 2, title: "Exam Details", short: "Details & Shuffle" },
+  { id: 1, title: "Upload Exam PDF", short: "PDF" },
+  { id: 2, title: "Exam Details", short: "Details" },
   { id: 3, title: "Exam Security & Proctoring", short: "Security" },
   { id: 4, title: "Review & Publish", short: "Review" },
 ] as const;
@@ -213,6 +213,7 @@ export function ExamPublisher({
   const [submitError, setSubmitError] = React.useState<string | null>(null);
   const [toastMsg, setToastMsg] = React.useState<string | null>(null);
   const submitLockRef = React.useRef(false);
+  const [keyboardOpen, setKeyboardOpen] = React.useState(false);
 
   React.useEffect(() => {
     const sync = () => {
@@ -222,6 +223,16 @@ export function ExamPublisher({
     };
     sync();
     return subscribeLocalDevStore(sync);
+  }, []);
+
+  React.useEffect(() => {
+    if (typeof window === "undefined" || !window.visualViewport) return;
+    const vv = window.visualViewport;
+    const check = () => {
+      setKeyboardOpen(window.innerHeight - vv.height > 150);
+    };
+    vv.addEventListener("resize", check);
+    return () => vv.removeEventListener("resize", check);
   }, []);
 
   const totals = React.useMemo(() => calculateExamTotals(questions), [questions]);
@@ -311,6 +322,10 @@ export function ExamPublisher({
         model: result.model,
         ocrFallbackUsed: result.scannedPagesCount > 0,
         needsReviewCount: result.needsReviewCount,
+        autoSolvedCount: result.autoSolvedCount,
+        pdfKeyCount: result.pdfKeyCount,
+        mcqCount: result.mcqCount,
+        writtenCount: result.writtenCount,
       });
 
       if (normalized.length === 0) {
@@ -318,8 +333,12 @@ export function ExamPublisher({
           "No structured questions could be detected in this PDF. You can add MCQ or Written Response questions manually below."
         );
       } else {
+        const solvedSummary =
+          result.mcqCount > 0
+            ? `${result.mcqCount} MCQ (${result.autoSolvedCount} auto-solved${result.pdfKeyCount > 0 ? `, ${result.pdfKeyCount} from PDF key` : ""})`
+            : "0 MCQ";
         setPdfNotice(
-          `Extracted ${normalized.length} question(s): ${result.mcqCount} MCQ, ${result.writtenCount} Written Response, ${result.needsReviewCount} needing review.` +
+          `Extracted ${normalized.length} question(s): ${solvedSummary} · ${result.writtenCount} Written Answer${result.needsReviewCount > 0 ? ` · ${result.needsReviewCount} flagged for review` : ""}.` +
             (result.scannedPagesCount > 0
               ? ` (${result.scannedPagesCount} scanned page(s) processed via OCR vision path.)`
               : "")
@@ -360,6 +379,8 @@ export function ExamPublisher({
           optionObjects: [],
           correctOptionId: null,
           correctOptionIndex: -1,
+          answerSource: undefined,
+          needsReview: false,
           reviewStatus: cur.text.trim() ? "verified" : "needs_review",
           reviewNotes: undefined,
         };
@@ -375,8 +396,10 @@ export function ExamPublisher({
         optionObjects: opts,
         correctOptionId: null,
         correctOptionIndex: -1,
+        answerSource: "manual",
+        needsReview: false,
         reviewStatus: "needs_review",
-        reviewNotes: "Fill in options and select the verified correct answer key.",
+        reviewNotes: "Fill in options and select the correct answer.",
       };
     });
   };
@@ -469,7 +492,7 @@ export function ExamPublisher({
       {/* 4-Step Progress Stepper */}
       <nav
         aria-label="Exam publishing steps"
-        className="grid grid-cols-2 gap-2 sm:grid-cols-4 rounded-2xl border border-slate-200/80 bg-white p-2 dark:border-slate-800 dark:bg-slate-900"
+        className="grid grid-cols-2 gap-1.5 sm:grid-cols-4 sm:gap-2 rounded-2xl border border-slate-200/80 bg-white p-1.5 sm:p-2 dark:border-slate-800 dark:bg-slate-900"
       >
         {STEPS.map((s) => {
           const active = step === s.id;
@@ -478,11 +501,12 @@ export function ExamPublisher({
             <button
               key={s.id}
               type="button"
+              aria-current={active ? "step" : undefined}
               onClick={() => {
                 setPreviewMode(false);
                 setStep(s.id);
               }}
-              className={`min-h-[44px] flex items-center gap-2.5 rounded-xl px-3 py-2 text-left transition-colors cursor-pointer ${
+              className={`min-h-[44px] flex items-center gap-2 rounded-xl px-2.5 sm:px-3 py-2 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
                 active
                   ? "bg-indigo-600 text-white"
                   : completed
@@ -501,7 +525,7 @@ export function ExamPublisher({
               >
                 {completed ? "✓" : s.id}
               </span>
-              <span className="truncate text-xs font-semibold">
+              <span className="text-xs font-semibold leading-tight">
                 <span className="hidden md:inline">{s.title}</span>
                 <span className="md:hidden">{s.short}</span>
               </span>
@@ -511,10 +535,10 @@ export function ExamPublisher({
       </nav>
 
       {/* Live Summary Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200/80 bg-white px-4 py-2.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 tabular-nums">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-slate-200/80 bg-white px-3.5 sm:px-4 py-2.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 tabular-nums">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
           <span>
-            <strong className="text-slate-900 dark:text-white">{totals.totalQuestions}</strong> Questions
+            <strong className="text-slate-900 dark:text-white">{totals.totalQuestions}</strong> Qs
           </span>
           <span aria-hidden="true">·</span>
           <span>
@@ -526,7 +550,7 @@ export function ExamPublisher({
           </span>
           <span aria-hidden="true">·</span>
           <span>
-            <strong className="text-slate-900 dark:text-white">{totals.totalMarks}</strong> Total Marks
+            <strong className="text-slate-900 dark:text-white">{totals.totalMarks}</strong> Marks
           </span>
           {totals.needsReviewCount > 0 && (
             <>
@@ -540,10 +564,10 @@ export function ExamPublisher({
         <button
           type="button"
           onClick={() => setPreviewMode((p) => !p)}
-          className="inline-flex items-center gap-1.5 font-semibold text-indigo-600 hover:underline dark:text-indigo-400 cursor-pointer"
+          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-2 font-semibold text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950/40 cursor-pointer"
         >
           <Eye className="h-3.5 w-3.5" />
-          {previewMode ? "Back to Editor" : "Preview Questions"}
+          {previewMode ? "Back to Editor" : "Preview"}
         </button>
       </div>
 
@@ -637,7 +661,7 @@ export function ExamPublisher({
           {/* SECTION 1 — UPLOAD EXAM PDF & QUESTION EDITOR */}
           {step === 1 && (
             <div className="space-y-6">
-              <section className="rounded-2xl border border-slate-200/80 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+              <section className="rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
                 <div className="flex items-start gap-3 mb-4">
                   <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400">
                     <FileUp className="h-5 w-5" />
@@ -647,7 +671,7 @@ export function ExamPublisher({
                       Upload Exam PDF
                     </h2>
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      Supports digital and scanned PDFs up to 25 MB. Extracts MCQs and Written Response questions without inventing missing answer keys.
+                      Supports digital and scanned PDFs up to 25 MB. Strictly separates MCQs from Written questions and automatically detects or solves every MCQ answer.
                     </p>
                   </div>
                 </div>
@@ -664,7 +688,7 @@ export function ExamPublisher({
                     const file = e.dataTransfer.files?.[0];
                     if (file) void handleProcessPdf(file);
                   }}
-                  className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-10 text-center transition-colors ${
+                  className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed px-4 py-8 sm:px-6 sm:py-10 text-center transition-colors ${
                     isDragging
                       ? "border-indigo-500 bg-indigo-50/70 dark:bg-indigo-950/30"
                       : "border-slate-300 bg-slate-50/60 hover:border-indigo-400 dark:border-slate-700 dark:bg-slate-950/50"
@@ -720,23 +744,23 @@ export function ExamPublisher({
                 </div>
 
                 {pdfProgress && extracting && (
-                  <div className="mt-4 space-y-2 rounded-xl border border-indigo-200 bg-indigo-50/60 p-4 dark:border-indigo-900/60 dark:bg-indigo-950/30">
-                    <div className="flex items-center justify-between text-xs font-medium text-indigo-900 dark:text-indigo-200 tabular-nums">
-                      <span>{pdfProgress.stageLabel}</span>
-                      <span>{pdfProgress.percent}%</span>
+                  <div className="mt-4 space-y-2 rounded-xl border border-indigo-200 bg-indigo-50/60 p-3.5 sm:p-4 dark:border-indigo-900/60 dark:bg-indigo-950/30">
+                    <div className="flex items-center justify-between gap-2 text-xs font-medium text-indigo-900 dark:text-indigo-200 tabular-nums">
+                      <span className="min-w-0 break-words">{pdfProgress.stageLabel}</span>
+                      <span className="shrink-0">{pdfProgress.percent}%</span>
                     </div>
                     <Progress value={pdfProgress.percent} />
                   </div>
                 )}
 
                 {pdfNotice && (
-                  <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50/80 px-4 py-3 text-xs text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-200">
+                  <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-3 text-xs leading-relaxed break-words text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-200">
                     {pdfNotice}
                   </div>
                 )}
 
                 {pdfError && (
-                  <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200">
+                  <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-xs leading-relaxed break-words text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200">
                     {pdfError}
                   </div>
                 )}
@@ -753,11 +777,11 @@ export function ExamPublisher({
                       Verify every extracted answer key, adjust marks, switch question types, or add questions manually.
                     </p>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="grid grid-cols-2 gap-2 w-full sm:w-auto sm:flex sm:flex-wrap sm:items-center">
                     <Button
                       type="button"
-                      size="sm"
                       variant="outline"
+                      className="min-h-[44px] sm:h-9 sm:min-h-0 sm:px-3 sm:text-xs"
                       onClick={() =>
                         setQuestions((prev) => [
                           ...prev,
@@ -770,8 +794,8 @@ export function ExamPublisher({
                     </Button>
                     <Button
                       type="button"
-                      size="sm"
                       variant="outline"
+                      className="min-h-[44px] sm:h-9 sm:min-h-0 sm:px-3 sm:text-xs"
                       onClick={() =>
                         setQuestions((prev) => [
                           ...prev,
@@ -780,10 +804,38 @@ export function ExamPublisher({
                       }
                     >
                       <Plus className="h-3.5 w-3.5" />
-                      Add Written Response
+                      Add Written
                     </Button>
                   </div>
                 </div>
+
+                {/* Responsive Extraction Summary Pills */}
+                {questions.length > 0 && (
+                  <div className="flex flex-wrap gap-2 tabular-nums">
+                    <div className="inline-flex min-w-0 items-center gap-1.5 rounded-xl border border-slate-200/80 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200">
+                      <span className="text-slate-500 dark:text-slate-400">Total Extracted:</span>
+                      <span className="text-slate-900 dark:text-white">{totals.totalQuestions}</span>
+                    </div>
+                    <div className="inline-flex min-w-0 items-center gap-1.5 rounded-xl border border-indigo-200/80 bg-indigo-50/70 px-3 py-1.5 text-xs font-semibold text-indigo-800 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-200">
+                      <span>MCQs (Auto-Solved):</span>
+                      <span>
+                        {
+                          questions.filter(
+                            (q) =>
+                              q.type === "mcq" &&
+                              Boolean(q.correctOptionId) &&
+                              (q.answerSource === "ai_solved" || q.answerSource === "pdf_key")
+                          ).length
+                        }
+                        /{totals.mcqCount}
+                      </span>
+                    </div>
+                    <div className="inline-flex min-w-0 items-center gap-1.5 rounded-xl border border-amber-200/80 bg-amber-50/70 px-3 py-1.5 text-xs font-semibold text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+                      <span>Written Questions (Manual Grading):</span>
+                      <span>{totals.writtenCount}</span>
+                    </div>
+                  </div>
+                )}
 
                 {questions.length === 0 ? (
                   <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center text-sm text-slate-500 dark:border-slate-700 dark:bg-slate-900">
@@ -796,22 +848,22 @@ export function ExamPublisher({
                       return (
                         <div
                           key={q.id}
-                          className={`rounded-2xl border bg-white p-5 space-y-4 dark:bg-slate-900 ${
+                          className={`rounded-2xl border bg-white p-4 sm:p-5 space-y-4 dark:bg-slate-900 ${
                             q.reviewStatus === "needs_review" || qErrors.length > 0
                               ? "border-amber-300 dark:border-amber-800"
                               : "border-slate-200/80 dark:border-slate-800"
                           }`}
                         >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2.5">
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="text-xs font-bold text-slate-500 tabular-nums">
                                 Q{idx + 1}
                               </span>
-                              <div className="flex items-center rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800">
+                              <div className="flex items-center rounded-xl bg-slate-100 p-0.5 dark:bg-slate-800">
                                 <button
                                   type="button"
                                   onClick={() => handleToggleType(q, "mcq")}
-                                  className={`rounded-md px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${
+                                  className={`min-h-[38px] sm:min-h-[30px] rounded-lg px-3 py-1.5 sm:py-1 text-xs sm:text-[11px] font-semibold cursor-pointer ${
                                     q.type === "mcq"
                                       ? "bg-white text-indigo-700 shadow-xs dark:bg-slate-900 dark:text-indigo-300"
                                       : "text-slate-600 dark:text-slate-400"
@@ -822,25 +874,39 @@ export function ExamPublisher({
                                 <button
                                   type="button"
                                   onClick={() => handleToggleType(q, "written")}
-                                  className={`rounded-md px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${
+                                  className={`min-h-[38px] sm:min-h-[30px] rounded-lg px-3 py-1.5 sm:py-1 text-xs sm:text-[11px] font-semibold cursor-pointer ${
                                     q.type === "written"
                                       ? "bg-white text-teal-700 shadow-xs dark:bg-slate-900 dark:text-teal-300"
                                       : "text-slate-600 dark:text-slate-400"
                                   }`}
                                 >
-                                  Written Response
+                                  Written
                                 </button>
                               </div>
+                              {q.type === "mcq" ? (
+                                <>
+                                  <Badge variant="default">MCQ</Badge>
+                                  {q.correctOptionId && q.answerSource === "ai_solved" && (
+                                    <Badge variant="success">Auto-Solved</Badge>
+                                  )}
+                                  {q.correctOptionId && q.answerSource === "pdf_key" && (
+                                    <Badge variant="success">Answer Key</Badge>
+                                  )}
+                                </>
+                              ) : (
+                                <Badge variant="warning">Written Answer</Badge>
+                              )}
                               {q.reviewStatus === "needs_review" && (
                                 <Badge variant="warning">Needs Review</Badge>
                               )}
                             </div>
 
-                            <div className="flex items-center gap-1.5">
-                              <label className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
+                            <div className="flex items-center gap-1">
+                              <label className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 mr-1">
                                 <span>Marks</span>
                                 <input
                                   type="number"
+                                  inputMode="decimal"
                                   min="0.5"
                                   step="0.5"
                                   value={q.marks}
@@ -848,7 +914,7 @@ export function ExamPublisher({
                                     const val = Math.max(0.5, Number(e.target.value) || 0.5);
                                     updateQuestion(q.id, (cur) => ({ ...cur, marks: val }));
                                   }}
-                                  className="h-8 w-16 rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs font-semibold tabular-nums dark:border-slate-700 dark:bg-slate-950"
+                                  className="h-10 sm:h-8 w-16 rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs font-semibold tabular-nums dark:border-slate-700 dark:bg-slate-950"
                                 />
                               </label>
                               <button
@@ -856,18 +922,18 @@ export function ExamPublisher({
                                 onClick={() => handleMoveQuestion(idx, -1)}
                                 disabled={idx === 0}
                                 aria-label="Move question up"
-                                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 disabled:opacity-30 dark:hover:bg-slate-800 cursor-pointer"
+                                className="flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 disabled:opacity-30 dark:hover:bg-slate-800 cursor-pointer"
                               >
-                                <ArrowUp className="h-3.5 w-3.5" />
+                                <ArrowUp className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                               </button>
                               <button
                                 type="button"
                                 onClick={() => handleMoveQuestion(idx, 1)}
                                 disabled={idx === questions.length - 1}
                                 aria-label="Move question down"
-                                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 disabled:opacity-30 dark:hover:bg-slate-800 cursor-pointer"
+                                className="flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 disabled:opacity-30 dark:hover:bg-slate-800 cursor-pointer"
                               >
-                                <ArrowDown className="h-3.5 w-3.5" />
+                                <ArrowDown className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                               </button>
                               <button
                                 type="button"
@@ -879,9 +945,9 @@ export function ExamPublisher({
                                   )
                                 }
                                 aria-label="Delete question"
-                                className="rounded-lg p-1.5 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                                className="flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-xl text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
                               >
-                                <Trash2 className="h-3.5 w-3.5" />
+                                <Trash2 className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                               </button>
                             </div>
                           </div>
@@ -904,29 +970,50 @@ export function ExamPublisher({
                           {q.type === "mcq" ? (
                             <div className="space-y-2">
                               <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                                Select the radio button next to the verified correct answer:
+                                {q.correctOptionId && q.answerSource === "ai_solved"
+                                  ? "Auto-solved answer highlighted in green — tap any option to override:"
+                                  : q.correctOptionId && q.answerSource === "pdf_key"
+                                    ? "Answer key detected from PDF — tap any option to override:"
+                                    : "Select the radio button next to the correct answer:"}
                               </p>
                               {q.optionObjects.map((opt, optIdx) => {
                                 const isCorrect = q.correctOptionId === opt.id;
                                 return (
-                                  <div key={opt.id} className="flex items-center gap-2">
-                                    <input
-                                      type="radio"
-                                      name={`correct_${q.id}`}
-                                      checked={isCorrect}
-                                      onChange={() =>
-                                        updateQuestion(q.id, (cur) => ({
-                                          ...cur,
-                                          correctOptionId: opt.id,
-                                          correctOptionIndex: optIdx,
-                                          reviewStatus: "verified",
-                                          reviewNotes: undefined,
-                                        }))
-                                      }
-                                      aria-label={`Mark option ${String.fromCharCode(65 + optIdx)} as correct`}
-                                      className="h-4 w-4 accent-emerald-600 cursor-pointer"
-                                    />
-                                    <span className="w-5 text-xs font-bold text-slate-500">
+                                  <div
+                                    key={opt.id}
+                                    className={`flex items-center gap-1.5 sm:gap-2 rounded-xl border p-1.5 transition-colors ${
+                                      isCorrect
+                                        ? "border-emerald-300 bg-emerald-50/70 dark:border-emerald-800 dark:bg-emerald-950/30"
+                                        : "border-transparent"
+                                    }`}
+                                  >
+                                    <label className="flex h-10 w-10 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">
+                                      <input
+                                        type="radio"
+                                        name={`correct_${q.id}`}
+                                        checked={isCorrect}
+                                        onChange={() =>
+                                          updateQuestion(q.id, (cur) => ({
+                                            ...cur,
+                                            correctOptionId: opt.id,
+                                            correctOptionIndex: optIdx,
+                                            answerSource: "manual",
+                                            needsReview: false,
+                                            reviewStatus: "verified",
+                                            reviewNotes: undefined,
+                                          }))
+                                        }
+                                        aria-label={`Mark option ${String.fromCharCode(65 + optIdx)} as correct`}
+                                        className="h-4.5 w-4.5 accent-emerald-600 cursor-pointer"
+                                      />
+                                    </label>
+                                    <span
+                                      className={`w-4 shrink-0 text-xs font-bold ${
+                                        isCorrect
+                                          ? "text-emerald-700 dark:text-emerald-400"
+                                          : "text-slate-500"
+                                      }`}
+                                    >
                                       {String.fromCharCode(65 + optIdx)}.
                                     </span>
                                     <Input
@@ -946,11 +1033,16 @@ export function ExamPublisher({
                                         })
                                       }
                                       placeholder={`Option ${String.fromCharCode(65 + optIdx)}`}
-                                      className="flex-1 h-9 text-xs"
+                                      className={`flex-1 min-w-0 h-11 sm:h-9 text-xs ${
+                                        isCorrect
+                                          ? "border-emerald-300 bg-white font-semibold text-emerald-950 dark:border-emerald-700 dark:bg-slate-900 dark:text-emerald-100"
+                                          : ""
+                                      }`}
                                     />
                                     {q.optionObjects.length > 2 && (
                                       <button
                                         type="button"
+                                        aria-label={`Delete option ${String.fromCharCode(65 + optIdx)}`}
                                         onClick={() =>
                                           updateQuestion(q.id, (cur) => {
                                             const filtered = cur.optionObjects.filter(
@@ -971,9 +1063,9 @@ export function ExamPublisher({
                                             };
                                           })
                                         }
-                                        className="rounded-lg p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer"
+                                        className="flex h-10 w-10 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40 cursor-pointer"
                                       >
-                                        <Trash2 className="h-3.5 w-3.5" />
+                                        <Trash2 className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                                       </button>
                                     )}
                                   </div>
@@ -996,43 +1088,48 @@ export function ExamPublisher({
                                       };
                                     })
                                   }
-                                  className="text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400 cursor-pointer"
+                                  className="inline-flex min-h-[40px] items-center rounded-lg px-2.5 text-xs font-semibold text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950/40 cursor-pointer"
                                 >
                                   + Add Option
                                 </button>
                               )}
                             </div>
                           ) : (
-                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                              <div className="space-y-1">
-                                <Label className="text-xs">Marking Rubric (optional)</Label>
-                                <Textarea
-                                  value={q.markingRubric ?? ""}
-                                  onChange={(e) =>
-                                    updateQuestion(q.id, (cur) => ({
-                                      ...cur,
-                                      markingRubric: e.target.value,
-                                    }))
-                                  }
-                                  placeholder="e.g., 2 marks for formula, 3 marks for explanation..."
-                                  rows={2}
-                                  className="text-xs"
-                                />
+                            <div className="space-y-3">
+                              <div className="rounded-xl border border-amber-200/80 bg-amber-50/70 px-3 py-2 text-xs font-medium text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+                                Graded manually by teacher — students will type their written response directly on the exam screen.
                               </div>
-                              <div className="space-y-1">
-                                <Label className="text-xs">Expected Answer / Guidance (optional)</Label>
-                                <Textarea
-                                  value={q.expectedAnswer ?? ""}
-                                  onChange={(e) =>
-                                    updateQuestion(q.id, (cur) => ({
-                                      ...cur,
-                                      expectedAnswer: e.target.value,
-                                    }))
-                                  }
-                                  placeholder="Model answer visible only to teachers during grading"
-                                  rows={2}
-                                  className="text-xs"
-                                />
+                              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                <div className="space-y-1">
+                                  <Label className="text-xs">Marking Rubric (optional)</Label>
+                                  <Textarea
+                                    value={q.markingRubric ?? ""}
+                                    onChange={(e) =>
+                                      updateQuestion(q.id, (cur) => ({
+                                        ...cur,
+                                        markingRubric: e.target.value,
+                                      }))
+                                    }
+                                    placeholder="e.g., 2 marks for formula, 3 marks for explanation..."
+                                    rows={2}
+                                    className="text-xs"
+                                  />
+                                </div>
+                                <div className="space-y-1">
+                                  <Label className="text-xs">Expected Key / Guidance (optional)</Label>
+                                  <Textarea
+                                    value={q.expectedAnswer ?? ""}
+                                    onChange={(e) =>
+                                      updateQuestion(q.id, (cur) => ({
+                                        ...cur,
+                                        expectedAnswer: e.target.value,
+                                      }))
+                                    }
+                                    placeholder="Model answer visible only to teachers during grading"
+                                    rows={2}
+                                    className="text-xs"
+                                  />
+                                </div>
                               </div>
                             </div>
                           )}
@@ -1072,7 +1169,7 @@ export function ExamPublisher({
 
           {/* SECTION 2 — EXAM DETAILS */}
           {step === 2 && (
-            <section className="rounded-2xl border border-slate-200/80 bg-white p-6 space-y-6 dark:border-slate-800 dark:bg-slate-900">
+            <section className="rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-6 space-y-5 sm:space-y-6 dark:border-slate-800 dark:bg-slate-900">
               <h2 className="portal-display text-lg font-bold text-slate-900 dark:text-white">
                 Exam Details
               </h2>
@@ -1109,13 +1206,14 @@ export function ExamPublisher({
                   <Input
                     id="exam-pass"
                     type="number"
+                    inputMode="numeric"
                     min={0}
                     max={100}
                     value={passingScorePercent}
                     onChange={(e) =>
                       setPassingScorePercent(Number(e.target.value))
                     }
-                    className="tabular-nums"
+                    className="h-11 sm:h-10 tabular-nums"
                   />
                 </div>
 
@@ -1133,30 +1231,36 @@ export function ExamPublisher({
                 <div className="space-y-1.5">
                   <Label>Duration (Hours & Minutes)</Label>
                   <div className="flex items-center gap-2">
-                    <Input
-                      type="number"
-                      min={0}
-                      max={10}
-                      value={durationHours}
-                      onChange={(e) =>
-                        setDurationHours(Math.max(0, Math.min(10, Number(e.target.value) || 0)))
-                      }
-                      aria-label="Duration hours"
-                      className="w-24 tabular-nums"
-                    />
-                    <span className="text-xs text-slate-500">hrs</span>
-                    <Input
-                      type="number"
-                      min={0}
-                      max={59}
-                      value={durationMins}
-                      onChange={(e) =>
-                        setDurationMins(Math.max(0, Math.min(59, Number(e.target.value) || 0)))
-                      }
-                      aria-label="Duration minutes"
-                      className="w-24 tabular-nums"
-                    />
-                    <span className="text-xs text-slate-500">mins</span>
+                    <div className="flex flex-1 min-w-0 items-center gap-1.5">
+                      <Input
+                        type="number"
+                        inputMode="numeric"
+                        min={0}
+                        max={10}
+                        value={durationHours}
+                        onChange={(e) =>
+                          setDurationHours(Math.max(0, Math.min(10, Number(e.target.value) || 0)))
+                        }
+                        aria-label="Duration hours"
+                        className="h-11 sm:h-10 min-w-0 max-w-[110px] tabular-nums"
+                      />
+                      <span className="shrink-0 text-xs text-slate-500">hrs</span>
+                    </div>
+                    <div className="flex flex-1 min-w-0 items-center gap-1.5">
+                      <Input
+                        type="number"
+                        inputMode="numeric"
+                        min={0}
+                        max={59}
+                        value={durationMins}
+                        onChange={(e) =>
+                          setDurationMins(Math.max(0, Math.min(59, Number(e.target.value) || 0)))
+                        }
+                        aria-label="Duration minutes"
+                        className="h-11 sm:h-10 min-w-0 max-w-[110px] tabular-nums"
+                      />
+                      <span className="shrink-0 text-xs text-slate-500">mins</span>
+                    </div>
                   </div>
                   <p className="text-xs text-slate-500 tabular-nums">
                     Formatted: <strong>{formatDurationReadable(totalDurationMinutes)}</strong>
@@ -1250,7 +1354,7 @@ export function ExamPublisher({
                                   : prev.filter((id) => id !== s.id)
                               )
                             }
-                            className={`rounded-lg border px-2.5 py-1 text-xs font-medium cursor-pointer transition-colors ${
+                            className={`min-h-[40px] rounded-xl border px-3 py-1.5 text-xs font-medium cursor-pointer transition-colors ${
                               included
                                 ? "border-indigo-300 bg-indigo-50 text-indigo-800 dark:border-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-200"
                                 : "border-slate-200 bg-slate-100 text-slate-400 line-through dark:border-slate-700 dark:bg-slate-800"
@@ -1311,7 +1415,7 @@ export function ExamPublisher({
 
           {/* SECTION 3 — EXAM SECURITY & PROCTORING */}
           {step === 3 && (
-            <section className="rounded-2xl border border-indigo-200/80 bg-white p-6 space-y-5 dark:border-indigo-900/60 dark:bg-slate-900">
+            <section className="rounded-2xl border border-indigo-200/80 bg-white p-4 sm:p-6 space-y-5 dark:border-indigo-900/60 dark:bg-slate-900">
               <div className="flex items-start gap-3">
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400">
                   <ShieldCheck className="h-5 w-5" />
@@ -1371,7 +1475,7 @@ export function ExamPublisher({
 
           {/* SECTION 4 — REVIEW & PUBLISH */}
           {step === 4 && (
-            <section className="rounded-2xl border border-slate-200/80 bg-white p-6 space-y-6 dark:border-slate-800 dark:bg-slate-900">
+            <section className="rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-6 space-y-5 sm:space-y-6 dark:border-slate-800 dark:bg-slate-900">
               <div>
                 <h2 className="portal-display text-lg font-bold text-slate-900 dark:text-white">
                   Review & Publish
@@ -1384,12 +1488,12 @@ export function ExamPublisher({
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2 text-sm tabular-nums">
                 <div className="rounded-xl border border-slate-200 p-4 space-y-2 dark:border-slate-800">
                   <p className="text-xs font-semibold text-slate-500">Exam Overview</p>
-                  <p className="font-bold text-slate-900 dark:text-white">{title || "(Missing Title)"}</p>
-                  <p className="text-xs text-slate-600 dark:text-slate-300">
+                  <p className="font-bold text-slate-900 dark:text-white break-words">{title || "(Missing Title)"}</p>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 break-words">
                     Subject: {subject || "General"} · Duration: {formatDurationReadable(totalDurationMinutes)} · Pass: {passingScorePercent}%
                   </p>
                   {syllabus && (
-                    <p className="text-xs text-slate-500 dark:text-slate-400">{syllabus}</p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 break-words">{syllabus}</p>
                   )}
                 </div>
 
@@ -1413,11 +1517,11 @@ export function ExamPublisher({
                   <p className="text-xs font-semibold text-slate-500">Configured Security Settings</p>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-xs">
                     {SECURITY_OPTIONS.map((opt) => (
-                      <div key={opt.key} className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 dark:bg-slate-950">
-                        <span className="truncate mr-2 text-slate-700 dark:text-slate-300">
+                      <div key={opt.key} className="flex items-start justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 dark:bg-slate-950">
+                        <span className="text-slate-700 dark:text-slate-300 leading-snug">
                           {opt.label.replace("Enable ", "")}
                         </span>
-                        <span className={securitySettings[opt.key] ? "font-semibold text-emerald-700 dark:text-emerald-400" : "font-medium text-slate-400"}>
+                        <span className={`shrink-0 ${securitySettings[opt.key] ? "font-semibold text-emerald-700 dark:text-emerald-400" : "font-medium text-slate-400"}`}>
                           {securitySettings[opt.key] ? "On" : "Off"}
                         </span>
                       </div>
@@ -1429,7 +1533,7 @@ export function ExamPublisher({
               {validation.blockingErrors.length > 0 && (
                 <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 space-y-1.5 text-xs text-rose-800 dark:border-rose-900 dark:bg-rose-950/30 dark:text-rose-200">
                   <p className="font-bold">Resolve these items before publishing:</p>
-                  <ul className="list-disc pl-5 space-y-0.5">
+                  <ul className="list-disc pl-5 space-y-0.5 break-words">
                     {validation.blockingErrors.slice(0, 8).map((err, i) => (
                       <li key={i}>{err}</li>
                     ))}
@@ -1440,72 +1544,160 @@ export function ExamPublisher({
                 </div>
               )}
 
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-5 dark:border-slate-800">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button type="button" variant="outline" onClick={() => setStep(1)}>
-                    Back to Edit
-                  </Button>
-                  <Button type="button" variant="outline" onClick={() => setPreviewMode(true)}>
-                    <Eye className="h-4 w-4" />
-                    Preview Exam
-                  </Button>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    disabled={saving}
-                    onClick={() => void handleSave("draft")}
-                  >
-                    <Save className="h-4 w-4" />
-                    Save Draft
-                  </Button>
-                  <Button
-                    type="button"
-                    disabled={saving || !validation.valid}
-                    onClick={() => void handleSave("published")}
-                    className="bg-indigo-600 hover:bg-indigo-700 text-white"
-                  >
-                    {saving ? (
-                      <>
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                        Publishing...
-                      </>
-                    ) : (
-                      <>
-                        <CheckCircle2 className="h-4 w-4" />
-                        Publish Exam
-                      </>
-                    )}
-                  </Button>
-                </div>
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setStep(1)}
+                  className="min-h-[44px] sm:h-9 sm:min-h-0"
+                >
+                  <ArrowLeft className="h-4 w-4" />
+                  Back to Questions
+                </Button>
+                <span className="text-xs text-slate-500 dark:text-slate-400">
+                  Use the bar below to save, preview, or publish
+                </span>
               </div>
             </section>
           )}
         </>
       )}
 
-      {/* Step Footer Navigation */}
-      {!previewMode && step < 4 && (
-        <div className="flex items-center justify-between pt-2">
-          <Button
-            type="button"
-            variant="outline"
-            disabled={step === 1}
-            onClick={() => setStep((s) => Math.max(1, s - 1) as 1 | 2 | 3 | 4)}
-          >
-            <ArrowLeft className="h-4 w-4" />
-            Previous Step
-          </Button>
-          <Button
-            type="button"
-            onClick={() => setStep((s) => Math.min(4, s + 1) as 1 | 2 | 3 | 4)}
-            className="bg-indigo-600 hover:bg-indigo-700 text-white"
-          >
-            Next Step
-            <ArrowRight className="h-4 w-4" />
-          </Button>
+      {/* Single-Source Compact Safe-Area Sticky Footer Bar */}
+      {!keyboardOpen && (
+        <div
+          role="region"
+          aria-label="Exam builder actions"
+          className="fixed inset-x-0 bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] z-30 border-t border-slate-200/90 bg-white/95 px-3 py-2.5 backdrop-blur-md shadow-[0_-4px_16px_-8px_rgba(15,23,42,0.12)] dark:border-slate-800 dark:bg-slate-950/95 lg:sticky lg:bottom-0 lg:inset-x-auto lg:mt-6 lg:rounded-2xl lg:border lg:px-5 lg:py-3.5 lg:shadow-sm"
+        >
+          <div className="mx-auto flex max-w-7xl items-center justify-between gap-2">
+            {previewMode ? (
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setPreviewMode(false)}
+                  className="min-h-[44px] px-3 sm:px-4"
+                >
+                  <ArrowLeft className="h-4 w-4" />
+                  <span>Back to Edit</span>
+                </Button>
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={saving}
+                    onClick={() => void handleSave("draft")}
+                    className="min-h-[44px] px-3 sm:px-4"
+                  >
+                    <Save className="h-4 w-4" />
+                    <span className="hidden sm:inline">Save Draft</span>
+                    <span className="sm:hidden">Draft</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    disabled={saving || !validation.valid}
+                    onClick={() => void handleSave("published")}
+                    className="min-h-[44px] px-3.5 sm:px-5 bg-indigo-600 hover:bg-indigo-700 text-white"
+                  >
+                    {saving ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        <span>Saving...</span>
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle2 className="h-4 w-4" />
+                        <span>Publish</span>
+                      </>
+                    )}
+                  </Button>
+                </div>
+              </>
+            ) : step < 4 ? (
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={step === 1}
+                  onClick={() => setStep((s) => Math.max(1, s - 1) as 1 | 2 | 3 | 4)}
+                  className="min-h-[44px] px-3 sm:px-4"
+                >
+                  <ArrowLeft className="h-4 w-4" />
+                  <span className="hidden sm:inline">Previous Step</span>
+                  <span className="sm:hidden">Back</span>
+                </Button>
+
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={saving}
+                    onClick={() => void handleSave("draft")}
+                    className="min-h-[44px] px-3 sm:px-4"
+                  >
+                    <Save className="h-4 w-4" />
+                    <span className="hidden sm:inline">Save Draft</span>
+                    <span className="sm:hidden">Draft</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    onClick={() => setStep((s) => Math.min(4, s + 1) as 1 | 2 | 3 | 4)}
+                    className="min-h-[44px] px-3.5 sm:px-5 bg-indigo-600 hover:bg-indigo-700 text-white"
+                  >
+                    <span className="hidden sm:inline">Next Step</span>
+                    <span className="sm:hidden">Next</span>
+                    <ArrowRight className="h-4 w-4" />
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="flex items-center gap-1.5 sm:gap-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={saving}
+                    onClick={() => void handleSave("draft")}
+                    className="min-h-[44px] px-3 sm:px-4"
+                  >
+                    <Save className="h-4 w-4" />
+                    <span className="hidden sm:inline">Save Draft</span>
+                    <span className="sm:hidden">Draft</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setPreviewMode(true)}
+                    className="min-h-[44px] px-3 sm:px-4"
+                  >
+                    <Eye className="h-4 w-4" />
+                    <span className="hidden sm:inline">Preview Exam</span>
+                    <span className="sm:hidden">Preview</span>
+                  </Button>
+                </div>
+
+                <Button
+                  type="button"
+                  disabled={saving || !validation.valid}
+                  onClick={() => void handleSave("published")}
+                  className="min-h-[44px] px-3.5 sm:px-5 bg-indigo-600 hover:bg-indigo-700 text-white"
+                >
+                  {saving ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span>Publishing...</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="h-4 w-4" />
+                      <span>Publish Exam</span>
+                    </>
+                  )}
+                </Button>
+              </>
+            )}
+          </div>
         </div>
       )}
     </div>

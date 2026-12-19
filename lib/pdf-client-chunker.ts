@@ -1,5 +1,11 @@
 "use client";
 
+import {
+  enforceStrictQuestionType,
+  makeStableOptionId,
+  resolveCorrectOptionId,
+  sanitizeOptionTexts,
+} from "@/lib/exam-grading";
 import { generateId } from "@/lib/utils";
 import type { ExamQuestion } from "@/types/exam";
 
@@ -16,7 +22,10 @@ export interface ChunkParsedItem {
   type?: "mcq" | "written";
   question: string;
   options: string[];
-  correctIndex: number; // -1 when unverified
+  correctIndex: number; // -1 when unresolved or written
+  correctOptionLetter?: string;
+  correctAnswerText?: string;
+  answerSource?: "pdf_key" | "ai_solved";
   hasExplicitAnswer?: boolean;
   marks?: number;
   section?: string;
@@ -449,6 +458,8 @@ export async function extractMcqsFromPdfClientChunked(params: {
   scannedPagesCount: number;
   mcqCount: number;
   writtenCount: number;
+  autoSolvedCount: number;
+  pdfKeyCount: number;
   needsReviewCount: number;
 }> {
   const { file, signal, onProgress } = params;
@@ -705,11 +716,9 @@ export async function extractMcqsFromPdfClientChunked(params: {
   const normalizedQuestions: ExamQuestion[] = mergedRaw
     .map((item, idx) => {
       const text = String(item.question ?? "").trim();
-      const rawOptions = Array.isArray(item.options)
-        ? item.options.map((o) => String(o ?? "").trim()).filter(Boolean)
-        : [];
-      const isWritten =
-        item.type === "written" || rawOptions.length < 2;
+      const cleanOptions = sanitizeOptionTexts(item.options).slice(0, 6);
+      // Hard structural guardrail: >=2 options -> ALWAYS mcq; <2 options -> ALWAYS written
+      const isWritten = enforceStrictQuestionType(cleanOptions) === "written";
       const qId = generateId("q");
 
       const qNumber =
@@ -735,45 +744,59 @@ export async function extractMcqsFromPdfClientChunked(params: {
           section: item.section ? String(item.section).trim() : undefined,
           markingRubric: item.markingRubric ? String(item.markingRubric).trim() : "",
           expectedAnswer: item.expectedAnswer ? String(item.expectedAnswer).trim() : "",
-          reviewStatus: item.needsReview ? ("needs_review" as const) : ("verified" as const),
-          reviewNotes: item.reviewNotes ? String(item.reviewNotes).trim() : undefined,
+          reviewStatus: item.needsReview === true ? ("needs_review" as const) : ("verified" as const),
+          needsReview: item.needsReview === true,
+          reviewNotes: item.needsReview === true && item.reviewNotes ? String(item.reviewNotes).trim() : undefined,
           explanation: item.explanation ? String(item.explanation).trim() : "",
         };
       }
 
-      const options = rawOptions.slice(0, 6);
+      const options = cleanOptions;
       const optionObjects = options.map((optText, optIdx) => ({
-        id: `${qId}_opt_${optIdx}`,
+        id: makeStableOptionId(qId, optIdx),
         text: optText,
       }));
 
-      // ONLY use an explicit answer key (trailing table OR explicitly marked in PDF).
-      // NEVER guess or fabricate a missing key!
+      // Dual-source answer resolution:
+      // Priority 1: Explicit PDF trailing answer key OR explicit PDF key marked in chunk
+      // Priority 2: Gemini AI-solved answer (via index, letter, or option text fallback)
       const keyOverride = trailingAnswerKeyMap.get(qNumber);
-      let correctOptionIndex = -1;
+      let resolved = { correctOptionId: null as string | null, correctOptionIndex: -1 };
+      let answerSource: "pdf_key" | "ai_solved" | undefined;
+
       if (
         typeof keyOverride === "number" &&
         keyOverride >= 0 &&
         keyOverride < optionObjects.length
       ) {
-        correctOptionIndex = keyOverride;
-      } else if (
-        item.hasExplicitAnswer &&
-        Number.isInteger(item.correctIndex) &&
-        item.correctIndex >= 0 &&
-        item.correctIndex < optionObjects.length
-      ) {
-        correctOptionIndex = item.correctIndex;
+        resolved = {
+          correctOptionId: optionObjects[keyOverride].id,
+          correctOptionIndex: keyOverride,
+        };
+        answerSource = "pdf_key";
+      } else {
+        resolved = resolveCorrectOptionId(optionObjects, {
+          correctOptionIndex: item.correctIndex,
+          correctOptionLetter: item.correctOptionLetter,
+          correctAnswerText: item.correctAnswerText,
+        });
+        if (resolved.correctOptionId) {
+          answerSource =
+            item.hasExplicitAnswer === true || item.answerSource === "pdf_key"
+              ? "pdf_key"
+              : "ai_solved";
+        }
       }
 
-      const correctOptionId =
-        correctOptionIndex >= 0 ? optionObjects[correctOptionIndex].id : null;
-      const needsReview = Boolean(item.needsReview) || correctOptionId === null;
+      const needsReview =
+        resolved.correctOptionId === null || item.needsReview === true;
       const reviewNotes =
-        item.reviewNotes?.trim() ||
-        (correctOptionId === null
-          ? "Answer key not found in PDF — select the correct option before publishing."
-          : undefined);
+        needsReview
+          ? item.reviewNotes?.trim() ||
+            (resolved.correctOptionId === null
+              ? "Could not auto-resolve the correct option — please select it."
+              : undefined)
+          : undefined;
 
       return {
         id: qId,
@@ -782,8 +805,10 @@ export async function extractMcqsFromPdfClientChunked(params: {
         text,
         options,
         optionObjects,
-        correctOptionIndex,
-        correctOptionId,
+        correctOptionIndex: resolved.correctOptionIndex,
+        correctOptionId: resolved.correctOptionId,
+        answerSource,
+        needsReview: item.needsReview === true,
         marks,
         section: item.section ? String(item.section).trim() : undefined,
         reviewStatus: needsReview ? ("needs_review" as const) : ("verified" as const),
@@ -799,13 +824,19 @@ export async function extractMcqsFromPdfClientChunked(params: {
 
   const mcqCount = deduplicated.filter((q) => q.type !== "written").length;
   const writtenCount = deduplicated.filter((q) => q.type === "written").length;
+  const autoSolvedCount = deduplicated.filter(
+    (q) => q.type !== "written" && q.answerSource === "ai_solved"
+  ).length;
+  const pdfKeyCount = deduplicated.filter(
+    (q) => q.type !== "written" && q.answerSource === "pdf_key"
+  ).length;
   const needsReviewCount = deduplicated.filter(
     (q) => q.reviewStatus === "needs_review"
   ).length;
 
   onProgress({
     percent: 100,
-    stageLabel: `Complete — ${deduplicated.length.toLocaleString()} extracted (${mcqCount} MCQ · ${writtenCount} Written · ${needsReviewCount} Needs Review)`,
+    stageLabel: `Complete — ${deduplicated.length.toLocaleString()} extracted (${mcqCount} MCQ · ${writtenCount} Written)`,
     extractedCount: deduplicated.length,
     completedChunks: totalChunks,
     totalChunks,
@@ -823,6 +854,8 @@ export async function extractMcqsFromPdfClientChunked(params: {
     scannedPagesCount: scannedPageImages.length,
     mcqCount,
     writtenCount,
+    autoSolvedCount,
+    pdfKeyCount,
     needsReviewCount,
   };
 }

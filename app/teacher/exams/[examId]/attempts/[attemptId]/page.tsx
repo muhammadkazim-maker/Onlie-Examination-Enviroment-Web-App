@@ -192,7 +192,7 @@ export default function StudentAttemptDetailsPage() {
     setStatusBanner(null);
   };
 
-  const handleSaveGrade = (q: PortalQuestion) => {
+  const handleSaveGrade = (q: PortalQuestion, jumpNext = false) => {
     const validated = validateWrittenGradeInput(draftMarks, q.marks);
     if (!validated.valid || validated.value === null) {
       setGradeError(validated.error || "Invalid mark.");
@@ -210,8 +210,32 @@ export default function StudentAttemptDetailsPage() {
     });
 
     setAttempt(updated);
-    setActiveGradeQId(null);
     setGradeError(null);
+
+    if (jumpNext) {
+      const nextUngraded = exam.questions.find(
+        (item) =>
+          item.type === "written" &&
+          item.id !== q.id &&
+          updated.writtenGrades[item.id]?.status !== "graded"
+      );
+      if (nextUngraded) {
+        const existing = updated.writtenGrades[nextUngraded.id];
+        setActiveGradeQId(nextUngraded.id);
+        setDraftMarks(
+          existing && typeof existing.marksAwarded === "number"
+            ? String(existing.marksAwarded)
+            : ""
+        );
+        setDraftFeedback(existing?.feedback ?? "");
+        setStatusBanner(
+          `Saved Q${q.order} (${validated.value}/${q.marks}). Now grading Q${nextUngraded.order}.`
+        );
+        return;
+      }
+    }
+
+    setActiveGradeQId(null);
     setStatusBanner(`Saved grade for Question ${q.order}: ${validated.value} / ${q.marks} marks.`);
   };
 
@@ -256,19 +280,18 @@ export default function StudentAttemptDetailsPage() {
         summary.hasWrittenQuestions && (
           <Button
             type="button"
-            size="sm"
             disabled={!summary.canFinalize}
             onClick={handleFinalize}
-            className="bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50"
+            className="min-h-[44px] w-full sm:w-auto lg:h-9 lg:min-h-0 lg:px-3.5 lg:text-xs bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50"
           >
             <CheckCircle2 className="h-4 w-4" />
-            {isFinalized ? "Finalized & Released" : "Finalize & Release Result"}
+            {isFinalized ? "Final Result Released" : "Finalize & Release Final Result"}
           </Button>
         )
       }
     >
       {/* Header Status Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-5 py-3.5 text-xs dark:border-slate-800 dark:bg-slate-900 tabular-nums">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-slate-200/80 bg-white px-4 py-3 sm:px-5 sm:py-3.5 text-xs dark:border-slate-800 dark:bg-slate-900 tabular-nums">
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="secondary">Attempt: {attempt.status.replace("_", " ")}</Badge>
           <Badge variant={isFinalized ? "success" : "warning"}>
@@ -298,7 +321,7 @@ export default function StudentAttemptDetailsPage() {
       )}
 
       {/* Animated Clockwise Circular Score Ring + Marks Breakdown */}
-      <section className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-center rounded-2xl border border-slate-200/80 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+      <section className="grid grid-cols-1 gap-5 sm:gap-6 lg:grid-cols-12 items-center rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
         <div className="lg:col-span-4 flex flex-col items-center justify-center gap-2">
           <ScoreRingChart
             percentage={ringPct}
@@ -324,7 +347,7 @@ export default function StudentAttemptDetailsPage() {
         <div className="lg:col-span-8 space-y-5 tabular-nums">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/60">
-              <p className="text-xs text-slate-500">MCQ Score</p>
+              <p className="text-xs text-slate-500">Instant MCQ Score</p>
               <p className="mt-1 portal-display text-2xl font-bold text-indigo-700 dark:text-indigo-300">
                 {summary.mcqMaxMarks > 0
                   ? `${summary.mcqScore} / ${summary.mcqMaxMarks}`
@@ -336,7 +359,7 @@ export default function StudentAttemptDetailsPage() {
             </div>
 
             <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/60">
-              <p className="text-xs text-slate-500">Written Marks</p>
+              <p className="text-xs text-slate-500">Written Questions</p>
               <p className="mt-1 portal-display text-2xl font-bold text-teal-700 dark:text-teal-300">
                 {summary.hasWrittenQuestions
                   ? summary.writtenPendingCount > 0
@@ -346,7 +369,7 @@ export default function StudentAttemptDetailsPage() {
               </p>
               {summary.hasWrittenQuestions && (
                 <p className="text-xs text-slate-500">
-                  {summary.writtenGradedCount} of {summary.writtenCount} written responses graded
+                  {summary.writtenGradedCount} of {summary.writtenCount} written questions checked
                 </p>
               )}
             </div>
@@ -376,7 +399,7 @@ export default function StudentAttemptDetailsPage() {
           </div>
 
           {/* Real Examination Statistics Grid */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 text-center text-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-7 gap-2.5 text-center text-xs">
             {[
               { k: "Correct MCQs", v: summary.mcqCorrectCount },
               { k: "Incorrect MCQs", v: summary.mcqIncorrectCount },
@@ -408,7 +431,7 @@ export default function StudentAttemptDetailsPage() {
       </section>
 
       {/* Exam Security & Activity Log */}
-      <section className="rounded-2xl border border-slate-200/80 bg-white p-6 space-y-4 dark:border-slate-800 dark:bg-slate-900">
+      <section className="rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-6 space-y-4 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center gap-2">
           {events.length > 0 ? (
             <ShieldAlert className="h-5 w-5 text-amber-600 dark:text-amber-400" />
@@ -431,9 +454,9 @@ export default function StudentAttemptDetailsPage() {
                 key={ev.id}
                 className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 rounded-xl border border-slate-200/80 p-3.5 text-xs dark:border-slate-800"
               >
-                <div className="space-y-1">
+                <div className="space-y-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-semibold text-slate-900 dark:text-white">
+                    <span className="font-semibold text-slate-900 dark:text-white break-words">
                       {ev.label}
                     </span>
                     <Badge
@@ -448,7 +471,7 @@ export default function StudentAttemptDetailsPage() {
                       {ev.reviewStatus.replace("_", " ")}
                     </Badge>
                   </div>
-                  <p className="text-slate-600 dark:text-slate-300">{ev.description}</p>
+                  <p className="text-slate-600 dark:text-slate-300 break-words">{ev.description}</p>
                 </div>
                 <span className="shrink-0 text-[11px] text-slate-500 tabular-nums">
                   {formatDateTime(ev.timestamp)}
@@ -460,21 +483,21 @@ export default function StudentAttemptDetailsPage() {
       </section>
 
       {/* Question-by-Question Review & Stage 2 Grading */}
-      <section className="rounded-2xl border border-slate-200/80 bg-white p-6 space-y-4 dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      <section className="rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-6 space-y-4 dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-3">
           <div>
             <h2 className="portal-display text-lg font-bold text-slate-900 dark:text-white">
               Question-by-Question Review
             </h2>
             {summary.hasWrittenQuestions && (
               <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                {summary.writtenGradedCount} of {summary.writtenCount} written responses graded
+                {summary.writtenGradedCount} of {summary.writtenCount} written questions checked
               </p>
             )}
           </div>
 
           {summary.hasWrittenQuestions && (
-            <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800 text-xs">
+            <div className="flex w-full sm:w-auto items-center gap-1 overflow-x-auto portal-no-scrollbar rounded-xl bg-slate-100 p-1 dark:bg-slate-800 text-xs">
               {[
                 { id: "all", label: "All Questions" },
                 { id: "awaiting_review", label: "Awaiting Review" },
@@ -484,7 +507,7 @@ export default function StudentAttemptDetailsPage() {
                   key={f.id}
                   type="button"
                   onClick={() => setQuestionFilter(f.id as typeof questionFilter)}
-                  className={`rounded-md px-3 py-1 font-medium cursor-pointer ${
+                  className={`min-h-[38px] sm:min-h-[30px] whitespace-nowrap shrink-0 rounded-lg px-3 py-1.5 sm:py-1 font-medium cursor-pointer ${
                     questionFilter === f.id
                       ? "bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-white"
                       : "text-slate-600 dark:text-slate-400"
@@ -606,9 +629,9 @@ export default function StudentAttemptDetailsPage() {
                     {!isEditing && (
                       <Button
                         type="button"
-                        size="sm"
                         variant={isGraded ? "outline" : "default"}
                         onClick={() => openGradePanel(q)}
+                        className="min-h-[40px] sm:h-8.5 sm:min-h-0 sm:px-3 sm:text-xs"
                       >
                         {isGraded ? "Edit Grade" : "Grade Response"}
                       </Button>
@@ -623,7 +646,7 @@ export default function StudentAttemptDetailsPage() {
                 <div className="rounded-lg bg-slate-50 p-3 text-xs text-slate-800 dark:bg-slate-950 dark:text-slate-200">
                   <p className="font-semibold text-slate-500 mb-1">Student&apos;s Submitted Answer</p>
                   <p className="whitespace-pre-wrap leading-relaxed">
-                    {studentResp.trim() || "(No written response submitted.)"}
+                    {studentResp.trim() || "No answer submitted"}
                   </p>
                 </div>
 
@@ -661,12 +684,13 @@ export default function StudentAttemptDetailsPage() {
                         <Input
                           id={`marks_${q.id}`}
                           type="number"
+                          inputMode="decimal"
                           step="0.5"
                           min={0}
                           max={q.marks}
                           value={draftMarks}
                           onChange={(e) => setDraftMarks(e.target.value)}
-                          className="h-9 tabular-nums bg-white dark:bg-slate-900"
+                          className="h-11 sm:h-9 tabular-nums bg-white dark:bg-slate-900"
                         />
                       </div>
                       <div className="space-y-1 sm:col-span-2">
@@ -683,27 +707,36 @@ export default function StudentAttemptDetailsPage() {
                         />
                       </div>
                     </div>
-                    <div className="flex items-center justify-end gap-2">
+                    <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2">
                       <Button
                         type="button"
-                        size="sm"
                         variant="outline"
                         onClick={() => {
                           setActiveGradeQId(null);
                           setGradeError(null);
                         }}
+                        className="min-h-[44px] sm:h-9 sm:min-h-0 sm:px-3 sm:text-xs"
                       >
                         Cancel
                       </Button>
                       <Button
                         type="button"
-                        size="sm"
-                        onClick={() => handleSaveGrade(q)}
-                        className="bg-indigo-600 hover:bg-indigo-700 text-white"
+                        onClick={() => handleSaveGrade(q, false)}
+                        className="min-h-[44px] sm:h-9 sm:min-h-0 sm:px-3.5 sm:text-xs bg-indigo-600 hover:bg-indigo-700 text-white"
                       >
                         <Save className="h-3.5 w-3.5" />
-                        Save Grade
+                        Save Mark
                       </Button>
+                      {summary.writtenPendingCount > (isGraded ? 0 : 1) && (
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          onClick={() => handleSaveGrade(q, true)}
+                          className="min-h-[44px] sm:h-9 sm:min-h-0 sm:px-3.5 sm:text-xs"
+                        >
+                          Save & Next Ungraded
+                        </Button>
+                      )}
                     </div>
                   </div>
                 )}
@@ -711,6 +744,31 @@ export default function StudentAttemptDetailsPage() {
             );
           })}
         </div>
+
+        {/* Bottom Finalization Convenience Bar for long written reviews */}
+        {summary.hasWrittenQuestions && (
+          <div className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-slate-50/80 p-4 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800 dark:bg-slate-950/60">
+            <div className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+              <p className="font-semibold text-slate-900 dark:text-white">
+                {summary.writtenGradedCount} of {summary.writtenCount} written questions checked
+              </p>
+              <p className="mt-0.5 text-slate-500 dark:text-slate-400">
+                {summary.canFinalize
+                  ? "All written questions are checked. Finalize to calculate and release the final result."
+                  : "Check every remaining written question to unlock final result release."}
+              </p>
+            </div>
+            <Button
+              type="button"
+              disabled={!summary.canFinalize}
+              onClick={handleFinalize}
+              className="min-h-[44px] w-full sm:w-auto bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50"
+            >
+              <CheckCircle2 className="h-4 w-4" />
+              {isFinalized ? "Final Result Released" : "Finalize & Release Final Result"}
+            </Button>
+          </div>
+        )}
       </section>
     </TeacherShell>
   );
