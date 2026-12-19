@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -17,7 +18,6 @@ import {
   LogOut,
   Menu,
   Radio,
-  ShieldCheck,
   User,
   X,
 } from "lucide-react";
@@ -182,13 +182,21 @@ export function TeacherShell({
             href="/teacher"
             className="flex items-center gap-3 min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 rounded-lg"
           >
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-sm">
-              <ShieldCheck className="h-5 w-5" />
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white p-0.5 shadow-sm">
+              <Image
+                src="/assets/aistudio/images__1__bd74c3d5.jfif"
+                alt="Online Examination System logo"
+                width={36}
+                height={36}
+                unoptimized
+                priority
+                className="h-full w-full object-contain"
+              />
             </div>
             {!collapsed && (
               <div className="min-w-0">
-                <p className="portal-display truncate text-sm font-bold tracking-tight text-white">
-                  SentinelExam
+                <p className="portal-display text-[13px] font-bold leading-tight tracking-tight text-white">
+                  Online Examination System
                 </p>
                 <p className="truncate text-[11px] text-slate-400">
                   Teacher Portal
@@ -288,12 +296,19 @@ export function TeacherShell({
           <div className="fixed inset-y-0 left-0 flex w-[280px] max-w-[85vw] flex-col bg-[#0f172a] text-slate-100 shadow-2xl portal-safe-top portal-safe-bottom">
             <div className="flex h-14 shrink-0 items-center justify-between border-b border-slate-800 px-4">
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white">
-                  <ShieldCheck className="h-5 w-5" />
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white p-0.5 shadow-sm">
+                  <Image
+                    src="/assets/aistudio/images__1__bd74c3d5.jfif"
+                    alt="Online Examination System logo"
+                    width={36}
+                    height={36}
+                    unoptimized
+                    className="h-full w-full object-contain"
+                  />
                 </div>
                 <div className="min-w-0">
-                  <p className="portal-display truncate text-sm font-bold text-white">
-                    SentinelExam
+                  <p className="portal-display text-[13px] font-bold leading-tight text-white">
+                    Online Examination System
                   </p>
                   <p className="truncate text-[11px] text-slate-400">
                     Teacher Portal

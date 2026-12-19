@@ -25,28 +25,36 @@ export const FACE_MOBILE_INTERVAL_MS = 120; // 120ms mobile cadence (~8.3 FPS)
 export const FACE_MOBILE_SLOW_INTERVAL_MS = 160; // Step up only if inference > 35ms on slow CPU device
 export const FACE_INFERENCE_SLOW_THRESHOLD_MS = 35;
 export const FACE_VIOLATION_CONSECUTIVE_TICKS = 3; // 3 consecutive ticks for Slight Yaw, Up/Down Pitch & Multiple People
-export const HEAD_POSE_YAW_CLEAR_TICKS = 2; // Clear Turn (|yawDelta| >= 16.0°): 2 consecutive ticks AND >= 150ms
+export const HEAD_POSE_YAW_CLEAR_TICKS = 2; // Clear Turn (|yawDelta| >= 15.5°): 2 consecutive ticks AND >= 150ms
 export const HEAD_POSE_YAW_CLEAR_HOLD_MS = 150;
-export const HEAD_POSE_YAW_SLIGHT_TICKS = 3; // Slight Turn (12.0°–15.9° dual-verified): 3 consecutive ticks AND >= 220ms
+export const HEAD_POSE_YAW_SLIGHT_TICKS = 3; // Slight Turn (12.0°–15.4° dual-verified): 3 consecutive ticks AND >= 220ms
 export const HEAD_POSE_YAW_SLIGHT_HOLD_MS = 220;
 export const HEAD_POSE_YAW_HOLD_MS = HEAD_POSE_YAW_SLIGHT_HOLD_MS;
 export const HEAD_POSE_PITCH_HOLD_MS = 320; // Up/Down violation: 3 consecutive ticks AND >= 320ms elapsed (UNTOUCHED)
 export const HEAD_POSE_HOLD_MS = HEAD_POSE_YAW_HOLD_MS;
 
-// Tight Neutral Straight-Ahead Calibration (First 6 Clean Frontal Frames) & 2-Frame Micro-Filter
-export const HEAD_POSE_CALIBRATION_FRAMES = 6;
+// Neutral Straight-Ahead Median Calibration (First 8 Clean Frontal Frames) & 2-Frame Micro-Filter
+export const HEAD_POSE_CALIBRATION_FRAMES = 8;
 export const MAX_CAMERA_PITCH_OFFSET_DEG = 12; // baselinePitch clamped to ±12° (UNTOUCHED)
-export const MAX_CAMERA_YAW_OFFSET_DEG = 5; // baselineCameraYaw clamped strictly to ±5° max
-export const MAX_CHEEK_BALANCE_OFFSET = 0.05; // baselineCheekBalance clamped strictly to ±0.05 max
-export const HEAD_POSE_YAW_EMA_ALPHA = 0.85; // 2-frame yaw micro-filter (0.85 * current + 0.15 * prev)
+export const MAX_CAMERA_YAW_OFFSET_DEG = 7; // baselineCameraYaw clamped strictly to ±7° max
+export const MAX_CHEEK_BALANCE_OFFSET = 0.08; // baselineTurnRatio clamped strictly to ±0.08 max
+export const MAX_TURN_RATIO_OFFSET = MAX_CHEEK_BALANCE_OFFSET;
+export const HEAD_POSE_YAW_EMA_ALPHA = 0.85; // 2-frame micro-filter (0.85 * current + 0.15 * prev) for BOTH yawDelta & turnRatioDelta
 export const HEAD_POSE_PITCH_EMA_ALPHA = 0.68; // Pitch EMA smoothing (alpha = 0.68 — UNTOUCHED)
 export const HEAD_POSE_EMA_ALPHA = HEAD_POSE_YAW_EMA_ALPHA;
 
-// Super-Sensitive Slight Left/Right Thresholds + Untouched Up/Down Pitch Thresholds
-export const HEAD_YAW_CLEAR_FAST_DEG = 16.0; // Clear Turn fast lane (|yawDelta| >= 16.0°, 2 ticks + >= 150ms)
-export const HEAD_YAW_DIRECT_TURN_DEG = 16.0; // Rule B: Clear Direct Turn (|yawDelta| >= 16.0°)
+// Fixed Lighting-Resistant Horizontal Symmetry Blend (0.55 cheek + 0.45 outer eye corners)
+export const FACE_TURN_CHEEK_WEIGHT = 0.55;
+export const FACE_TURN_EYE_WEIGHT = 0.45;
+
+// Exact Mirror-Symmetric Left/Right Thresholds + Hysteresis Anti-Jitter Guard + Untouched Up/Down Pitch Thresholds
+export const HEAD_YAW_SAFE_ZONE_DEG = 11.5; // Safe straight zone: |yawDelta| < 11.5° and |turnRatioDelta| < 0.11
+export const HEAD_RATIO_SAFE_ZONE = 0.11;
+export const HEAD_YAW_HYSTERESIS_EXIT_DEG = 9.5; // Hold streak on 9.5° <= |yaw| < 12.0°; reset below 9.5°
+export const HEAD_YAW_CLEAR_FAST_DEG = 15.5; // Clear Turn fast lane (|yawDelta| >= 15.5°, 2 ticks + >= 150ms)
+export const HEAD_YAW_DIRECT_TURN_DEG = 15.5; // Rule B: Clear Direct Turn (|yawDelta| >= 15.5°)
 export const HEAD_YAW_CHEEK_COMBO_DEG = 12.0; // Rule A: Slight Turn Dual-Verified (|yawDelta| >= 12.0°)
-export const HEAD_CHEEK_DELTA_THRESHOLD = 0.125; // Rule A: AND |cheekDelta| >= 0.125 in the exact same turn direction
+export const HEAD_CHEEK_DELTA_THRESHOLD = 0.115; // Rule A: AND |turnRatioDelta| >= 0.115 in exact same turn direction
 export const HEAD_CHEEK_ASYMMETRY_THRESHOLD = HEAD_CHEEK_DELTA_THRESHOLD;
 export const HEAD_YAW_MAX_MOTION_JUMP = 0.16; // Ignore corrupted/unstable frames (single-frame face-center teleport > 16%)
 export const HEAD_PITCH_UP_THRESHOLD_DEG = 30.0; // Relaxed UPWARD relief: smoothedPitchUp >= 30° (UNTOUCHED)
@@ -67,6 +75,7 @@ export interface HeadPoseBaseline {
   cameraYawOffsetDeg: number;
   cameraPitchOffsetDeg: number;
   baselineCheekBalance: number;
+  baselineTurnRatio?: number;
   sampleCount: number;
   locked: boolean;
 }
@@ -75,6 +84,7 @@ export interface HeadPoseEmaState {
   initialized: boolean;
   smoothedYaw: number;
   smoothedPitch: number;
+  smoothedTurnRatio?: number;
 }
 
 export interface FacePoseQualityGate {
@@ -95,6 +105,10 @@ export interface FacePoseQualityGate {
   cheekAsymmetry: number;
   cheekBalance: number;
   cheekDelta: number;
+  faceTurnRatio?: number;
+  turnRatioDelta?: number;
+  baseYawDeg?: number;
+  signsMatch?: boolean;
   rawYawDeg: number;
   rawPitchDeg: number;
   used3DMatrix: boolean;
@@ -129,6 +143,10 @@ export interface GazeTelemetry {
   cheekAsymmetry?: number;
   cheekBalance?: number;
   cheekDelta?: number;
+  turnRatioDelta?: number;
+  liveYawDeg?: number;
+  baseYawDeg?: number;
+  signsMatch?: boolean;
   isUnstableMotionJump?: boolean;
   used3DMatrix?: boolean;
   headPoseDirection?: HeadPoseDirection;
@@ -171,11 +189,21 @@ export function clampCameraMountOffset(deg: number): number {
   return clampCameraPitchOffset(deg);
 }
 
+export function computeMedian(values: readonly number[]): number {
+  const finite = values.filter((v) => Number.isFinite(v));
+  if (finite.length === 0) return 0;
+  const sorted = [...finite].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  if (sorted.length % 2 === 1) return sorted[mid];
+  return (sorted[mid - 1] + sorted[mid]) * 0.5;
+}
+
 export function createInitialHeadPoseBaseline(): HeadPoseBaseline {
   return {
     cameraYawOffsetDeg: 0,
     cameraPitchOffsetDeg: 0,
     baselineCheekBalance: 0,
+    baselineTurnRatio: 0,
     sampleCount: 0,
     locked: false,
   };
@@ -186,6 +214,7 @@ export function createInitialHeadPoseEmaState(): HeadPoseEmaState {
     initialized: false,
     smoothedYaw: 0,
     smoothedPitch: 0,
+    smoothedTurnRatio: 0,
   };
 }
 
@@ -440,23 +469,20 @@ export function extractEulerAnglesFromMatrix(
     }
   }
 
-  // Cross-verify yaw sign against aspect-corrected signed cheekBalance = (dRight - dLeft) / max(1, dRight + dLeft)
-  // so yawDeg and cheekBalance always share the exact same sign for left (< 0) vs right (> 0).
+  // Cross-verify yaw sign against lighting-resistant blended symmetry ratio
+  // (0.55 cheekRatio + 0.45 outerEyeRatio) so yawDeg and turnRatioDelta ALWAYS share
+  // the exact same sign for physical Left (< 0) vs physical Right (> 0).
   if (landmarks && Math.abs(yawDeg) >= 5.5) {
-    const noseTip = toAspectPoint(landmarks[1], videoWidth, videoHeight);
-    const leftCheek = toAspectPoint(landmarks[234], videoWidth, videoHeight);
-    const rightCheek = toAspectPoint(landmarks[454], videoWidth, videoHeight);
-    if (noseTip && leftCheek && rightCheek) {
-      const dLeft = dist2DAspect(noseTip, leftCheek);
-      const dRight = dist2DAspect(noseTip, rightCheek);
-      const signedCheekBalance =
-        (dRight - dLeft) / Math.max(1, dLeft + dRight);
-      if (
-        Math.abs(signedCheekBalance) >= 0.065 &&
-        Math.sign(signedCheekBalance) !== Math.sign(yawDeg)
-      ) {
-        yawDeg = -yawDeg;
-      }
+    const { faceTurnRatio } = computeBlendedFaceTurnRatio(
+      landmarks,
+      videoWidth,
+      videoHeight
+    );
+    if (
+      Math.abs(faceTurnRatio) >= 0.055 &&
+      Math.sign(faceTurnRatio) !== Math.sign(yawDeg)
+    ) {
+      yawDeg = -yawDeg;
     }
   }
 
@@ -558,6 +584,54 @@ export function computeCheekExposureAsymmetry(
   return { cheekBalance, cheekAsymmetry, dominantSide };
 }
 
+/**
+ * Lighting-resistant blended horizontal symmetry ratio:
+ *  1) cheekRatio = (dist(noseTip[1], rightCheek[454]) - dist(noseTip[1], leftCheek[234])) / max(1, dRight + dLeft)
+ *  2) eyeRatio   = (dist(noseTip[1], rightOuterEye[263]) - dist(noseTip[1], leftOuterEye[33])) / max(1, dRightEye + dLeftEye)
+ *  faceTurnRatio = 0.55 * cheekRatio + 0.45 * eyeRatio
+ * Sign convention in MediaPipe raw image coordinates (matching extractEulerAnglesFromMatrix):
+ *  - physical LEFT turn  -> negative (< 0)
+ *  - physical RIGHT turn -> positive (> 0)
+ */
+export function computeBlendedFaceTurnRatio(
+  landmarks: NormalizedLandmark[],
+  videoWidth = 640,
+  videoHeight = 480
+): {
+  cheekRatio: number;
+  eyeRatio: number;
+  faceTurnRatio: number;
+} {
+  const noseTip = toAspectPoint(landmarks[1], videoWidth, videoHeight);
+  const leftCheek = toAspectPoint(landmarks[234], videoWidth, videoHeight);
+  const rightCheek = toAspectPoint(landmarks[454], videoWidth, videoHeight);
+  const leftOuterEye = toAspectPoint(landmarks[33], videoWidth, videoHeight);
+  const rightOuterEye = toAspectPoint(landmarks[263], videoWidth, videoHeight);
+
+  let cheekRatio = 0;
+  let eyeRatio = 0;
+
+  if (noseTip && leftCheek && rightCheek) {
+    const dLeftCheek = dist2DAspect(noseTip, leftCheek);
+    const dRightCheek = dist2DAspect(noseTip, rightCheek);
+    cheekRatio = (dRightCheek - dLeftCheek) / Math.max(1, dRightCheek + dLeftCheek);
+  }
+  if (noseTip && leftOuterEye && rightOuterEye) {
+    const dLeftEye = dist2DAspect(noseTip, leftOuterEye);
+    const dRightEye = dist2DAspect(noseTip, rightOuterEye);
+    eyeRatio = (dRightEye - dLeftEye) / Math.max(1, dRightEye + dLeftEye);
+  }
+
+  const faceTurnRatio =
+    FACE_TURN_CHEEK_WEIGHT * cheekRatio + FACE_TURN_EYE_WEIGHT * eyeRatio;
+
+  return {
+    cheekRatio: Number(cheekRatio.toFixed(4)),
+    eyeRatio: Number(eyeRatio.toFixed(4)),
+    faceTurnRatio: Number(faceTurnRatio.toFixed(4)),
+  };
+}
+
 export function evaluateFacePoseQualityGate(
   landmarks: NormalizedLandmark[],
   videoWidth = 640,
@@ -607,6 +681,10 @@ export function evaluateFacePoseQualityGate(
       cheekAsymmetry: 1,
       cheekBalance: 0,
       cheekDelta: 0,
+      faceTurnRatio: 0,
+      turnRatioDelta: 0,
+      baseYawDeg: 0,
+      signsMatch: true,
       rawYawDeg: 90,
       rawPitchDeg: 90,
       used3DMatrix: false,
@@ -662,7 +740,7 @@ export function evaluateFacePoseQualityGate(
     matrixAngles ??
     computeAspectCorrectedFallbackAngles(landmarks, safeW, safeH);
 
-  // Tight Neutral Straight-Ahead Calibration (First 6 Clean Frontal Frames: yaw ±5° max, pitch ±12° max, cheekBalance ±0.06 max)
+  // Neutral Straight-Ahead Median Calibration (First 8 Clean Frontal Frames: yaw ±7° max, turnRatio ±0.08 max, pitch ±12° max UNTOUCHED)
   const hasLockedBaseline = Boolean(baseline && baseline.locked);
   const camYawOffset = hasLockedBaseline
     ? clampCameraYawOffset(baseline!.cameraYawOffsetDeg)
@@ -670,23 +748,35 @@ export function evaluateFacePoseQualityGate(
   const camPitchOffset = hasLockedBaseline
     ? clampCameraPitchOffset(baseline!.cameraPitchOffsetDeg)
     : 0;
-  const baseCheekBalance = hasLockedBaseline
-    ? clampCheekBalanceOffset(baseline!.baselineCheekBalance)
+  const baseTurnRatio = hasLockedBaseline
+    ? clampCheekBalanceOffset(
+        baseline!.baselineTurnRatio ?? baseline!.baselineCheekBalance
+      )
     : 0;
 
+  const { cheekRatio, faceTurnRatio } = computeBlendedFaceTurnRatio(
+    landmarks,
+    safeW,
+    safeH
+  );
+
   const yawDelta = Number((rawAngles.yawDeg - camYawOffset).toFixed(2));
+  const rawTurnRatioDelta = Number((faceTurnRatio - baseTurnRatio).toFixed(4));
   const pitchDelta = Number((rawAngles.pitchDeg - camPitchOffset).toFixed(2));
   const pitchUpDelta = Math.max(0, pitchDelta);
   const pitchDownDelta = Math.max(0, -pitchDelta);
   const rollDeg = rawAngles.rollDeg;
 
-  // Split EMA Smoothing (yaw alpha = 0.80, pitch alpha = 0.68) to eliminate single-frame jitter with almost zero lag
+  // Symmetric 2-frame micro-filter (0.85 * current + 0.15 * prev) on BOTH yawDelta & turnRatioDelta;
+  // Pitch EMA (alpha = 0.68) remains 100% untouched.
   let smoothedYaw = yawDelta;
   let smoothedPitch = pitchDelta;
+  let smoothedTurnRatio = rawTurnRatioDelta;
   if (emaState) {
     if (!emaState.initialized) {
       emaState.smoothedYaw = yawDelta;
       emaState.smoothedPitch = pitchDelta;
+      emaState.smoothedTurnRatio = rawTurnRatioDelta;
       emaState.initialized = true;
     } else {
       emaState.smoothedYaw = Number(
@@ -694,6 +784,16 @@ export function evaluateFacePoseQualityGate(
           HEAD_POSE_YAW_EMA_ALPHA * yawDelta +
           (1 - HEAD_POSE_YAW_EMA_ALPHA) * emaState.smoothedYaw
         ).toFixed(2)
+      );
+      const prevRatio =
+        typeof emaState.smoothedTurnRatio === "number"
+          ? emaState.smoothedTurnRatio
+          : rawTurnRatioDelta;
+      emaState.smoothedTurnRatio = Number(
+        (
+          HEAD_POSE_YAW_EMA_ALPHA * rawTurnRatioDelta +
+          (1 - HEAD_POSE_YAW_EMA_ALPHA) * prevRatio
+        ).toFixed(4)
       );
       emaState.smoothedPitch = Number(
         (
@@ -704,17 +804,19 @@ export function evaluateFacePoseQualityGate(
     }
     smoothedYaw = emaState.smoothedYaw;
     smoothedPitch = emaState.smoothedPitch;
+    smoothedTurnRatio = emaState.smoothedTurnRatio;
   }
 
   const smoothedPitchUp = Number(Math.max(0, smoothedPitch).toFixed(2));
   const smoothedPitchDown = Number(Math.max(0, -smoothedPitch).toFixed(2));
 
-  const { cheekBalance } = computeCheekExposureAsymmetry(
-    landmarks,
-    safeW,
-    safeH
-  );
-  const cheekDelta = Number((cheekBalance - baseCheekBalance).toFixed(4));
+  const cheekBalance = cheekRatio;
+  const cheekDelta = smoothedTurnRatio;
+  const turnRatioDelta = smoothedTurnRatio;
+  const signsMatch =
+    smoothedYaw === 0 || turnRatioDelta === 0
+      ? false
+      : Math.sign(smoothedYaw) === Math.sign(turnRatioDelta);
 
   const tooSmall = faceBoxWidth < 0.065 || faceBoxHeight < 0.085;
 
@@ -774,9 +876,13 @@ export function evaluateFacePoseQualityGate(
     smoothedPitch,
     smoothedPitchUp,
     smoothedPitchDown,
-    cheekAsymmetry: Number(Math.abs(cheekDelta).toFixed(4)),
+    cheekAsymmetry: Number(Math.abs(turnRatioDelta).toFixed(4)),
     cheekBalance,
     cheekDelta,
+    faceTurnRatio,
+    turnRatioDelta,
+    baseYawDeg: camYawOffset,
+    signsMatch,
     rawYawDeg: rawAngles.yawDeg,
     rawPitchDeg: rawAngles.pitchDeg,
     used3DMatrix,
@@ -898,26 +1004,32 @@ export function evaluateLandmarksForFrame(
   const roundedRatio = Number(noseRatio.toFixed(3));
   const yawOffset = Number((noseRatio - 0.5).toFixed(3));
 
-  // PART 2.2: Super-Sensitive Slight Left/Right Detection (Zero False Positives When Straight)
-  // - Safe Straight-Ahead Reading Zone (0 False Violations): |yawDelta| < 11.5° and |cheekDelta| < 0.12 -> 0 strikes
-  // - Rule A (Slight Turn — Dual-Verified): |smoothedYaw| >= 12.0° AND |cheekDelta| >= 0.125 AND both signals agree on direction
-  // - Rule B (Clear Direct Turn): |smoothedYaw| >= 16.0° in either direction
+  // Mirror-Symmetric Left/Right Detection (Zero False Positives When Straight)
+  // - Safe Straight Zone: |yawDelta| < 11.5° and |turnRatioDelta| < 0.11 -> 0 strikes
+  // - Rule A (Slight Turn — Dual-Verified): |smoothedYaw| >= 12.0° AND |turnRatioDelta| >= 0.115 AND same sign
+  // - Rule B (Clear Direct Turn): |smoothedYaw| >= 15.5° in EITHER direction
   // - Ignore Corrupted/Unstable Frames: skip turn trigger if single-frame face-center teleport > 16%
   const absSmoothedYaw = Math.abs(poseGate.smoothedYaw);
-  const absCheekDelta = Math.abs(poseGate.cheekDelta);
+  const turnRatioDelta = poseGate.turnRatioDelta ?? poseGate.cheekDelta;
+  const absRatioDelta = Math.abs(turnRatioDelta);
   const sameTurnDirection =
     poseGate.smoothedYaw !== 0 &&
-    poseGate.cheekDelta !== 0 &&
-    Math.sign(poseGate.smoothedYaw) === Math.sign(poseGate.cheekDelta);
+    turnRatioDelta !== 0 &&
+    Math.sign(poseGate.smoothedYaw) === Math.sign(turnRatioDelta);
+
+  const inSafeStraightZone =
+    absSmoothedYaw < HEAD_YAW_SAFE_ZONE_DEG &&
+    absRatioDelta < HEAD_RATIO_SAFE_ZONE;
 
   const ruleASlightTurnDualVerified =
     absSmoothedYaw >= HEAD_YAW_CHEEK_COMBO_DEG &&
-    absCheekDelta >= HEAD_CHEEK_DELTA_THRESHOLD &&
+    absRatioDelta >= HEAD_CHEEK_DELTA_THRESHOLD &&
     sameTurnDirection;
   const ruleBClearDirectTurn = absSmoothedYaw >= HEAD_YAW_DIRECT_TURN_DEG;
 
   const hasYawTurn =
     !poseGate.isUnstableMotionJump &&
+    !inSafeStraightZone &&
     (ruleASlightTurnDualVerified || ruleBClearDirectTurn);
 
   const turnedLeft = hasYawTurn && poseGate.smoothedYaw < 0;
@@ -987,6 +1099,10 @@ export function evaluateLandmarksForFrame(
       cheekAsymmetry: poseGate.cheekAsymmetry,
       cheekBalance: poseGate.cheekBalance,
       cheekDelta: poseGate.cheekDelta,
+      turnRatioDelta,
+      liveYawDeg: poseGate.rawYawDeg,
+      baseYawDeg: poseGate.baseYawDeg ?? 0,
+      signsMatch: sameTurnDirection,
       isUnstableMotionJump: poseGate.isUnstableMotionJump,
       used3DMatrix: poseGate.used3DMatrix,
       headPoseDirection,
@@ -1013,6 +1129,10 @@ export function evaluateLandmarksForFrame(
     cheekAsymmetry: poseGate.cheekAsymmetry,
     cheekBalance: poseGate.cheekBalance,
     cheekDelta: poseGate.cheekDelta,
+    turnRatioDelta,
+    liveYawDeg: poseGate.rawYawDeg,
+    baseYawDeg: poseGate.baseYawDeg ?? 0,
+    signsMatch: sameTurnDirection,
     isUnstableMotionJump: poseGate.isUnstableMotionJump,
     used3DMatrix: poseGate.used3DMatrix,
     headPoseDirection: null,

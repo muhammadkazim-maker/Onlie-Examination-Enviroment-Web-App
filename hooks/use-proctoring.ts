@@ -38,6 +38,7 @@ import {
   clampCheekBalanceOffset,
   closeHeadGazeTracker,
   computeMediaPipeGeometryDescriptor,
+  computeMedian,
   computeNormalized3DLandmarkAnomalyDistance,
   createInitialHeadPoseBaseline,
   createInitialHeadPoseEmaState,
@@ -54,6 +55,7 @@ import {
   HEAD_POSE_YAW_SLIGHT_HOLD_MS,
   HEAD_POSE_YAW_SLIGHT_TICKS,
   HEAD_YAW_CLEAR_FAST_DEG,
+  HEAD_YAW_HYSTERESIS_EXIT_DEG,
   loadHeadGazeTracker,
   reloadHeadGazeTrackerCpuFallback,
   type GazeTelemetry,
@@ -643,6 +645,7 @@ export function useProctoring(options: UseProctoringOptions) {
   const identityMismatchConsecutiveTicksRef = React.useRef<number>(0);
   const yawViolationStreakRef = React.useRef<number>(0);
   const yawViolationStartRef = React.useRef<number | null>(null);
+  const yawDirectionRef = React.useRef<"left" | "right" | null>(null);
   const headPoseConsecutiveTicksRef = React.useRef<number>(0);
   const headPoseHoldStartPerfRef = React.useRef<number | null>(null);
   const headPoseEmaRef = React.useRef<HeadPoseEmaState>(
@@ -728,7 +731,7 @@ export function useProctoring(options: UseProctoringOptions) {
   const referenceCropCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
   const identityCompositeCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
 
-  // Tight neutral straight-ahead calibration (clamped ±5° yaw, ±12° pitch, ±0.06 cheekBalance over first 6 frontal frames)
+  // Neutral straight-ahead median calibration (clamped ±7° yaw, ±0.08 turnRatio, ±12° pitch over first 8 frontal frames)
   const headPoseBaselineRef = React.useRef<HeadPoseBaseline>(
     createInitialHeadPoseBaseline()
   );
@@ -736,7 +739,7 @@ export function useProctoring(options: UseProctoringOptions) {
     Array<{
       rawYawDeg: number;
       rawPitchDeg: number;
-      cheekBalance: number;
+      faceTurnRatio: number;
     }>
   >([]);
   const lastDiagLogAtRef = React.useRef<Record<string, number>>({});
@@ -1236,6 +1239,7 @@ export function useProctoring(options: UseProctoringOptions) {
       headPoseEmaRef.current = createInitialHeadPoseEmaState();
       yawViolationStreakRef.current = 0;
       yawViolationStartRef.current = null;
+      yawDirectionRef.current = null;
       headPoseConsecutiveTicksRef.current = 0;
       headPoseHoldStartPerfRef.current = null;
       faceAbsenceStartedPerfRef.current = null;
@@ -3253,6 +3257,7 @@ export function useProctoring(options: UseProctoringOptions) {
           consecutiveOkFramesRef.current = 0;
           yawViolationStreakRef.current = 0;
           yawViolationStartRef.current = null;
+          yawDirectionRef.current = null;
           headPoseConsecutiveTicksRef.current = 0;
           headPoseHoldStartPerfRef.current = null;
           multiPersonConsecutiveTicksRef.current = 0;
@@ -3482,7 +3487,7 @@ export function useProctoring(options: UseProctoringOptions) {
               }
             }
 
-            // Tight Neutral Straight-Ahead Calibration (First 6 Clean Frontal Frames: yaw ±5° max, pitch ±12° max, cheekBalance ±0.05 max)
+            // Neutral Straight-Ahead Median Calibration (First 8 Clean Frontal Frames: yaw ±7° max, turnRatio ±0.08 max, pitch ±12° max UNTOUCHED)
             if (
               !headPoseBaselineRef.current.locked &&
               telemetry.faceCount === 1 &&
@@ -3496,7 +3501,9 @@ export function useProctoring(options: UseProctoringOptions) {
               headPoseBaselineSamplesRef.current.push({
                 rawYawDeg: telemetry.poseGate.rawYawDeg,
                 rawPitchDeg: telemetry.poseGate.rawPitchDeg,
-                cheekBalance: telemetry.poseGate.cheekBalance,
+                faceTurnRatio:
+                  telemetry.poseGate.faceTurnRatio ??
+                  telemetry.poseGate.cheekBalance,
               });
               if (
                 headPoseBaselineSamplesRef.current.length >=
@@ -3504,22 +3511,24 @@ export function useProctoring(options: UseProctoringOptions) {
               ) {
                 const samples = headPoseBaselineSamplesRef.current;
                 const n = samples.length;
-                const avgYaw =
-                  samples.reduce((acc, s) => acc + s.rawYawDeg, 0) / n;
-                const avgPitch =
-                  samples.reduce((acc, s) => acc + s.rawPitchDeg, 0) / n;
-                const avgCheekBalance =
-                  samples.reduce((acc, s) => acc + s.cheekBalance, 0) / n;
+                const medianYaw = computeMedian(samples.map((s) => s.rawYawDeg));
+                const medianPitch = computeMedian(
+                  samples.map((s) => s.rawPitchDeg)
+                );
+                const medianTurnRatio = computeMedian(
+                  samples.map((s) => s.faceTurnRatio)
+                );
                 headPoseBaselineRef.current = {
-                  cameraYawOffsetDeg: clampCameraYawOffset(avgYaw),
-                  cameraPitchOffsetDeg: clampCameraPitchOffset(avgPitch),
+                  cameraYawOffsetDeg: clampCameraYawOffset(medianYaw),
+                  cameraPitchOffsetDeg: clampCameraPitchOffset(medianPitch),
                   baselineCheekBalance:
-                    clampCheekBalanceOffset(avgCheekBalance),
+                    clampCheekBalanceOffset(medianTurnRatio),
+                  baselineTurnRatio: clampCheekBalanceOffset(medianTurnRatio),
                   sampleCount: n,
                   locked: true,
                 };
                 console.debug(
-                  "[YawGuard] Tight neutral straight-ahead baseline locked (yaw ±5° max, cheekBalance ±0.05 max, pitch ±12° max):",
+                  "[YawGuard] Median neutral baseline locked (8 frames; yaw ±7° max, turnRatio ±0.08 max, pitch ±12° max):",
                   headPoseBaselineRef.current
                 );
               }
@@ -3589,6 +3598,7 @@ export function useProctoring(options: UseProctoringOptions) {
               localIdentityAnomalyStartPerfRef.current = null;
               yawViolationStreakRef.current = 0;
               yawViolationStartRef.current = null;
+              yawDirectionRef.current = null;
               headPoseConsecutiveTicksRef.current = 0;
               headPoseHoldStartPerfRef.current = null;
               violationStartTimeRef.current = null;
@@ -3844,6 +3854,18 @@ export function useProctoring(options: UseProctoringOptions) {
                   if (isYawTurnActive) {
                     // Ignore unstable frames blurred by extreme motion jump (> 16% frame teleport in one tick)
                     if (!telemetry.isUnstableMotionJump) {
+                      const turnDir: "left" | "right" =
+                        telemetry.headPoseDirection === "left" ? "left" : "right";
+                      // Flipping to the opposite direction resets streak immediately
+                      if (
+                        yawDirectionRef.current !== null &&
+                        yawDirectionRef.current !== turnDir
+                      ) {
+                        yawViolationStreakRef.current = 0;
+                        yawViolationStartRef.current = null;
+                      }
+                      yawDirectionRef.current = turnDir;
+
                       if (yawViolationStartRef.current === null) {
                         yawViolationStartRef.current = nowPerf;
                       }
@@ -3869,6 +3891,7 @@ export function useProctoring(options: UseProctoringOptions) {
                       ) {
                         yawViolationStartRef.current = null;
                         yawViolationStreakRef.current = 0;
+                        yawDirectionRef.current = null;
                         headPoseHoldStartPerfRef.current = null;
                         headPoseConsecutiveTicksRef.current = 0;
                         setPreWarningCategory("gaze_away", null);
@@ -3879,6 +3902,7 @@ export function useProctoring(options: UseProctoringOptions) {
                     // Up/Down Pitch Guard (30° up / 33° down, 3 ticks + >=320ms — UNTOUCHED)
                     yawViolationStreakRef.current = 0;
                     yawViolationStartRef.current = null;
+                    yawDirectionRef.current = null;
                     if (headPoseHoldStartPerfRef.current === null) {
                       headPoseHoldStartPerfRef.current = nowPerf;
                     }
@@ -3902,6 +3926,7 @@ export function useProctoring(options: UseProctoringOptions) {
                   // Missing face resets yaw & pitch counters immediately to 0
                   yawViolationStreakRef.current = 0;
                   yawViolationStartRef.current = null;
+                  yawDirectionRef.current = null;
                   headPoseHoldStartPerfRef.current = null;
                   headPoseConsecutiveTicksRef.current = 0;
                   consecutiveOkFramesRef.current = 0;
@@ -3931,9 +3956,26 @@ export function useProctoring(options: UseProctoringOptions) {
                     }
                   }
                 } else {
-                  // Straight / normal reading zone: immediately reset yawViolationStreakRef & yawViolationStartRef to 0
-                  yawViolationStreakRef.current = 0;
-                  yawViolationStartRef.current = null;
+                  // Hysteresis Anti-Jitter Guard:
+                  // - Same direction in buffer (9.5° <= |yaw| < 12.0°): HOLD existing streak without incrementing or wiping
+                  // - Straight (|yaw| < 9.5°) or flipped direction: IMMEDIATELY reset streak to 0
+                  const currentYaw =
+                    telemetry.smoothedYaw ?? telemetry.yawDeg ?? 0;
+                  const currentAbsYaw = Math.abs(currentYaw);
+                  const currentDir: "left" | "right" | null =
+                    currentYaw < 0 ? "left" : currentYaw > 0 ? "right" : null;
+                  const holdInHysteresisBuffer =
+                    yawViolationStreakRef.current > 0 &&
+                    yawDirectionRef.current !== null &&
+                    currentDir === yawDirectionRef.current &&
+                    currentAbsYaw >= HEAD_YAW_HYSTERESIS_EXIT_DEG &&
+                    currentAbsYaw < 12.0;
+
+                  if (!holdInHysteresisBuffer) {
+                    yawViolationStreakRef.current = 0;
+                    yawViolationStartRef.current = null;
+                    yawDirectionRef.current = null;
+                  }
                   headPoseHoldStartPerfRef.current = null;
                   headPoseConsecutiveTicksRef.current = 0;
                   consecutiveOkFramesRef.current += 1;
@@ -3950,6 +3992,7 @@ export function useProctoring(options: UseProctoringOptions) {
               } else if (inContinueCooldown || !pastGrace) {
                 yawViolationStreakRef.current = 0;
                 yawViolationStartRef.current = null;
+                yawDirectionRef.current = null;
                 headPoseHoldStartPerfRef.current = null;
                 headPoseConsecutiveTicksRef.current = 0;
                 violationStartTimeRef.current = null;
@@ -3978,6 +4021,35 @@ export function useProctoring(options: UseProctoringOptions) {
               currentYawHoldMs,
               currentPitchHoldMs
             );
+
+            // Always-on throttled [YawSymmetry] diagnostic log while turning (|yawDelta| >= 8°)
+            const diagYawDelta = telemetry.smoothedYaw ?? telemetry.yawDeg ?? 0;
+            if (Math.abs(diagYawDelta) >= 8) {
+              const diagLiveYaw =
+                telemetry.liveYawDeg ?? telemetry.poseGate?.rawYawDeg ?? 0;
+              const diagBaseYaw =
+                telemetry.baseYawDeg ??
+                headPoseBaselineRef.current.cameraYawOffsetDeg;
+              const diagRatioDelta =
+                telemetry.turnRatioDelta ?? telemetry.cheekDelta ?? 0;
+              const diagTurnDir =
+                telemetry.headPoseDirection === "left" ||
+                telemetry.headPoseDirection === "right"
+                  ? telemetry.headPoseDirection
+                  : diagYawDelta < 0
+                    ? "left"
+                    : "right";
+              logThrottledDebug("[YawSymmetry]", 250, {
+                liveYaw: +diagLiveYaw.toFixed(1),
+                baseYaw: +diagBaseYaw.toFixed(1),
+                yawDelta: +diagYawDelta.toFixed(1),
+                turnRatioDelta: +diagRatioDelta.toFixed(3),
+                signsMatch: Math.sign(diagYawDelta) === Math.sign(diagRatioDelta),
+                turnDir: diagTurnDir,
+                streak: yawViolationStreakRef.current,
+                holdMs: currentYawHoldMs,
+              });
+            }
 
             // Throttled [Perf & Yaw], [YawGuard] & [FaceEngine] diagnostic logs for DevTools verification
             logThrottledDebug("[Perf & Yaw]", 750, {
@@ -4111,7 +4183,7 @@ export function useProctoring(options: UseProctoringOptions) {
       try {
         void navigator.clipboard
           ?.writeText?.(
-            "Screenshots are strictly prohibited during SentinelExam."
+            "Screenshots are strictly prohibited during Online Examination System."
           )
           .catch(() => {});
       } catch {
@@ -4552,6 +4624,7 @@ export function useProctoring(options: UseProctoringOptions) {
     consecutiveOkFramesRef.current = 0;
     yawViolationStreakRef.current = 0;
     yawViolationStartRef.current = null;
+    yawDirectionRef.current = null;
     headPoseConsecutiveTicksRef.current = 0;
     headPoseHoldStartPerfRef.current = null;
     localIdentityAnomalyStartPerfRef.current = null;

@@ -17,13 +17,13 @@ export default function NotFoundPage() {
             Exam or page does not exist
           </h1>
           <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-            Verify the exam link shared by your instructor or return to the SentinelExam portal.
+            Verify the exam link shared by your instructor or return to the Online Examination System portal.
           </p>
         </div>
         <Button asChild size="lg" className="min-h-[44px] w-full">
           <Link href="/">
             <Home className="h-4 w-4" />
-            Return to SentinelExam Portal
+            Return to Portal
           </Link>
         </Button>
       </div>

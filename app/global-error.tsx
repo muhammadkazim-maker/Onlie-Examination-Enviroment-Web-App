@@ -11,7 +11,7 @@ export default function GlobalError({
   reset: () => void;
 }) {
   React.useEffect(() => {
-    console.warn("[SentinelExam] Global error boundary triggered:", error.message);
+    console.warn("[Online Examination System] Global error boundary triggered:", error.message);
   }, [error]);
 
   return (
@@ -20,7 +20,7 @@ export default function GlobalError({
         <div className="w-full max-w-md space-y-4 rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-xl dark:border-slate-800 dark:bg-slate-900">
           <h1 className="text-xl font-bold">Application Recovery</h1>
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            {error.message || "SentinelExam encountered a fatal rendering issue."}
+            {error.message || "Online Examination System encountered a fatal rendering issue."}
           </p>
           <div className="flex flex-col gap-2 sm:flex-row sm:justify-center">
             <button

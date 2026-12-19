@@ -9,7 +9,6 @@ import {
   BookOpen,
   CheckCircle2,
   Clock,
-  GraduationCap,
   Loader2,
   LogOut,
   Play,
@@ -154,12 +153,20 @@ export default function StudentPortalPage() {
       <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/85 backdrop-blur-md dark:border-slate-800/80 dark:bg-slate-950/85">
         <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-xs">
-              <GraduationCap className="h-5 w-5" />
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200/80 bg-white p-0.5 shadow-xs">
+              <Image
+                src="/assets/aistudio/images__1__bd74c3d5.jfif"
+                alt="Online Examination System logo"
+                width={36}
+                height={36}
+                unoptimized
+                priority
+                className="h-full w-full object-contain"
+              />
             </div>
             <div>
               <span className="text-base font-bold text-slate-900 dark:text-white">
-                SentinelExam Student
+                Online Examination System
               </span>
               <p className="hidden text-[11px] text-slate-500 dark:text-slate-400 sm:block">
                 Secure Examination Portal

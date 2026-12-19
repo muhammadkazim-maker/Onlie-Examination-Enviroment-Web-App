@@ -81,7 +81,7 @@ export default function TeacherDashboardPage() {
   };
 
   return (
-    <TeacherShell title="Dashboard" subtitle="SentinelExam Teacher Portal">
+    <TeacherShell title="Dashboard" subtitle="Online Examination System • Teacher Portal">
       {/* Hero Greeting */}
       <section className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between border-b border-slate-200/80 pb-5 sm:pb-6 dark:border-slate-800">
         <div className="space-y-1.5 min-w-0">

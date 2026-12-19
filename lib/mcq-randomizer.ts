@@ -524,7 +524,6 @@ function buildOptionPermutationForTarget(
   targetCorrectPos: number
 ): number[] {
   const { optionObjects, correctOriginalIndex, semantics } = entry;
-  const total = optionObjects.length;
 
   // Case 1: Fully locked due to cross-letter references or <= 1 movable option
   if (semantics.lockOptionOrder) {

@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Image from "next/image";
 import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
@@ -14,7 +15,6 @@ import {
   Radio,
   RotateCcw,
   ScanFace,
-  ShieldCheck,
   Sparkles,
   UserCheck,
 } from "lucide-react";
@@ -251,12 +251,20 @@ export function AuthPortal() {
       <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/80 backdrop-blur-md dark:border-slate-800/80 dark:bg-slate-950/80">
         <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-sm shadow-indigo-500/30">
-              <ShieldCheck className="h-5 w-5" />
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200/80 bg-white p-0.5 shadow-sm">
+              <Image
+                src="/assets/aistudio/images__1__bd74c3d5.jfif"
+                alt="Online Examination System logo"
+                width={40}
+                height={40}
+                unoptimized
+                priority
+                className="h-full w-full object-contain"
+              />
             </div>
             <div>
               <span className="text-base font-bold tracking-tight text-slate-900 dark:text-white sm:text-lg">
-                SentinelExam AI
+                Online Examination System
               </span>
               <p className="hidden text-[11px] text-slate-500 dark:text-slate-400 sm:block">
                 Automated Proctoring & Assessment Suite
