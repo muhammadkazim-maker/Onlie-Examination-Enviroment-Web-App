@@ -37,9 +37,9 @@ export const metadata: Metadata = {
   description:
     "Proctored online examination platform with automated PDF-to-MCQ generation, facial verification, gaze tracking, object detection, and live teacher monitoring.",
   icons: {
-    icon: "/assets/aistudio/images__1__bd74c3d5.jfif",
-    shortcut: "/assets/aistudio/images__1__bd74c3d5.jfif",
-    apple: "/assets/aistudio/images__1__bd74c3d5.jfif",
+    icon: [{ url: "/assets/exam-logo.jpg", type: "image/jpeg" }],
+    shortcut: [{ url: "/assets/exam-logo.jpg", type: "image/jpeg" }],
+    apple: [{ url: "/assets/exam-logo.jpg", type: "image/jpeg" }],
   },
 };
 

@@ -184,7 +184,7 @@ export function TeacherShell({
           >
             <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white p-0.5 shadow-sm">
               <Image
-                src="/assets/aistudio/images__1__bd74c3d5.jfif"
+                src="/assets/exam-logo.jpg"
                 alt="Online Examination System logo"
                 width={36}
                 height={36}
@@ -298,7 +298,7 @@ export function TeacherShell({
               <div className="flex items-center gap-2.5 min-w-0">
                 <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white p-0.5 shadow-sm">
                   <Image
-                    src="/assets/aistudio/images__1__bd74c3d5.jfif"
+                    src="/assets/exam-logo.jpg"
                     alt="Online Examination System logo"
                     width={36}
                     height={36}
