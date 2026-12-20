@@ -14,15 +14,18 @@ import {
   TrendingDown,
   TrendingUp,
 } from "lucide-react";
-import { useAuth } from "@/components/providers/auth-provider";
 import {
-  ExamParticipationChart,
-  PerformanceTrendChart,
-  ScoreDistributionChart,
-  SubjectPerformanceChart,
-} from "@/components/teacher/student-charts";
+  AcademicTrendLineChart,
+  McqAccuracyDonutChart,
+  ParticipationBreakdownChart,
+  ScoreDistributionHistogram,
+  ScoreRingChart,
+  SubjectWiseBarChart,
+} from "@/components/analytics/academic-charts";
+import { useAuth } from "@/components/providers/auth-provider";
 import { TeacherShell } from "@/components/teacher/teacher-shell";
 import { Button } from "@/components/ui/button";
+import { computeStudentAnalytics } from "@/lib/academic-analytics";
 import { getGradingStatusLabel } from "@/lib/exam-grading";
 import {
   readLocalDevStore,
@@ -124,9 +127,16 @@ export default function StudentRecordPage() {
     [studentAttempts]
   );
 
-  const notAttemptedCount = assignedExams.filter(
-    (e) => !attemptedExamIds.has(e.id)
-  ).length;
+  const sharedAnalytics = React.useMemo(
+    () =>
+      computeStudentAnalytics({
+        assignedExams,
+        attempts: studentAttempts,
+      }),
+    [assignedExams, studentAttempts]
+  );
+
+  void attemptedExamIds;
 
   const finalAvg =
     finalizedAttempts.length > 0
@@ -143,89 +153,6 @@ export default function StudentRecordPage() {
     finalizedAttempts.length > 0
       ? Math.min(...finalizedAttempts.map((a) => a.finalPercentage ?? 0))
       : null;
-
-  const trendData = React.useMemo(() => {
-    return [...finalizedAttempts]
-      .sort(
-        (a, b) =>
-          toEpochTimestamp(a.finalizedAt ?? a.submittedAt ?? a.startedAt) -
-          toEpochTimestamp(b.finalizedAt ?? b.submittedAt ?? b.startedAt)
-      )
-      .map((a) => {
-        const exam = examMap.get(a.examId);
-        const ts = toEpochTimestamp(a.finalizedAt ?? a.submittedAt ?? a.startedAt);
-        return {
-          id: a.id,
-          label: exam?.title || a.examTitle || "Exam",
-          dateLabel: new Date(ts).toLocaleDateString(undefined, {
-            month: "short",
-            day: "numeric",
-          }),
-          subject: exam?.subject || "General",
-          percentage: a.finalPercentage ?? 0,
-          passingPercent: exam?.passingScorePercent,
-        };
-      });
-  }, [finalizedAttempts, examMap]);
-
-  const subjectAverages = React.useMemo(() => {
-    const groups = new Map<string, { sum: number; count: number }>();
-    for (const att of finalizedAttempts) {
-      const sub = examMap.get(att.examId)?.subject || "General";
-      const cur = groups.get(sub) ?? { sum: 0, count: 0 };
-      cur.sum += att.finalPercentage ?? 0;
-      cur.count += 1;
-      groups.set(sub, cur);
-    }
-    return Array.from(groups.entries())
-      .map(([subject, g]) => ({
-        subject,
-        averagePercent: g.sum / g.count,
-        finalizedCount: g.count,
-      }))
-      .sort((a, b) => b.averagePercent - a.averagePercent);
-  }, [finalizedAttempts, examMap]);
-
-  const scoreBreakdown = React.useMemo(() => {
-    let mcqCorrect = 0;
-    let mcqIncorrect = 0;
-    let unanswered = 0;
-    let writtenAwarded = 0;
-    let writtenMax = 0;
-
-    for (const att of studentAttempts) {
-      const exam = examMap.get(att.examId);
-      if (!exam) continue;
-      for (const q of exam.questions) {
-        if (q.type === "written") {
-          const grade = att.writtenGrades?.[q.id];
-          if (grade && typeof grade.marksAwarded === "number") {
-            writtenAwarded += grade.marksAwarded;
-            writtenMax += q.marks;
-          }
-        } else {
-          const selectedOptId = att.answersByOptionId?.[q.id];
-          const selectedIdx = att.answers?.[q.id];
-          const hasAnswer =
-            (typeof selectedOptId === "string" && selectedOptId.length > 0) ||
-            (typeof selectedIdx === "number" && selectedIdx >= 0);
-
-          if (!hasAnswer) {
-            unanswered += 1;
-          } else if (
-            (selectedOptId && q.correctOptionId && selectedOptId === q.correctOptionId) ||
-            (typeof selectedIdx === "number" && selectedIdx === q.correctOptionIndex)
-          ) {
-            mcqCorrect += 1;
-          } else {
-            mcqIncorrect += 1;
-          }
-        }
-      }
-    }
-
-    return { mcqCorrect, mcqIncorrect, unanswered, writtenAwarded, writtenMax };
-  }, [studentAttempts, examMap]);
 
   const subjects = React.useMemo(() => {
     const set = new Set<string>();
@@ -400,52 +327,87 @@ export default function StudentRecordPage() {
           </div>
         </div>
 
-        {/* 4 Analytics Charts */}
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+        {/* Shared Academic Analytics Suite (parity with Student Portal) */}
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900 lg:col-span-4 flex flex-col items-center justify-center">
+            <h3 className="text-base font-semibold text-slate-900 dark:text-white self-start">
+              Overall Finalized Average
+            </h3>
+            <p className="mb-3 text-xs text-slate-500 dark:text-slate-400 self-start">
+              Excludes unfinalized written exams
+            </p>
+            <ScoreRingChart
+              percentage={sharedAnalytics.overallRing.percentage}
+              label={
+                sharedAnalytics.overallRing.percentage !== null
+                  ? "Finalized Average"
+                  : "Score Unavailable"
+              }
+              tone={
+                sharedAnalytics.overallRing.percentage === null
+                  ? "indigo"
+                  : sharedAnalytics.overallRing.percentage >= 75
+                    ? "emerald"
+                    : sharedAnalytics.overallRing.percentage >= 50
+                      ? "indigo"
+                      : "amber"
+              }
+              size={172}
+              strokeWidth={14}
+            />
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900 lg:col-span-8 min-w-0">
             <h3 className="text-base font-semibold text-slate-900 dark:text-white">
               Exam Performance Trend
             </h3>
             <p className="mb-4 text-xs text-slate-500 dark:text-slate-400">
               Finalized percentage scores plotted chronologically
             </p>
-            <PerformanceTrendChart data={trendData} />
+            <AcademicTrendLineChart data={sharedAnalytics.trendPoints} />
           </div>
 
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900 lg:col-span-6 min-w-0">
             <h3 className="text-base font-semibold text-slate-900 dark:text-white">
               Subject-Wise Performance
             </h3>
             <p className="mb-4 text-xs text-slate-500 dark:text-slate-400">
-              Average finalized percentage grouped by subject
+              Normalized average finalized percentage grouped by subject
             </p>
-            <SubjectPerformanceChart data={subjectAverages} />
+            <SubjectWiseBarChart data={sharedAnalytics.subjectBars} />
           </div>
 
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900 lg:col-span-6 min-w-0">
             <h3 className="text-base font-semibold text-slate-900 dark:text-white">
               Score Distribution
             </h3>
             <p className="mb-4 text-xs text-slate-500 dark:text-slate-400">
-              MCQ accuracy and graded written marks across attempts
+              Finalized examination percentages across score bands
             </p>
-            <ScoreDistributionChart breakdown={scoreBreakdown} />
+            <ScoreDistributionHistogram
+              buckets={sharedAnalytics.distributionBuckets}
+              hasEnoughData={sharedAnalytics.hasEnoughDistributionData}
+            />
           </div>
 
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900 lg:col-span-6 min-w-0">
+            <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+              MCQ Accuracy Breakdown
+            </h3>
+            <p className="mb-4 text-xs text-slate-500 dark:text-slate-400">
+              Correct, incorrect, and unanswered MCQ items across attempts
+            </p>
+            <McqAccuracyDonutChart data={sharedAnalytics.mcqAnalysis} />
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900 lg:col-span-6 min-w-0">
             <h3 className="text-base font-semibold text-slate-900 dark:text-white">
               Exam Participation
             </h3>
             <p className="mb-4 text-xs text-slate-500 dark:text-slate-400">
               Assigned exams by grading and completion status
             </p>
-            <ExamParticipationChart
-              counts={{
-                finalized: finalizedAttempts.length,
-                awaitingGrading: awaitingAttempts.length,
-                notAttempted: notAttemptedCount,
-              }}
-            />
+            <ParticipationBreakdownChart data={sharedAnalytics.participation} />
           </div>
         </div>
 

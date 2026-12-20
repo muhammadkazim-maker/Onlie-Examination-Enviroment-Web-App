@@ -3183,10 +3183,25 @@ export function SecureExamRoom({
               </div>
             )}
 
-            {(!finalResult.passed || wasTerminated) && (
+            <Button
+              size="lg"
+              className="min-h-[44px] w-full bg-indigo-600 text-white hover:bg-indigo-500"
+              onClick={() => {
+                clearLocalBackup(backupKey, legacyBackupKey);
+                if (wasTerminated || !finalResult.passed) {
+                  clearExamSessionState(exam.id, student.uid);
+                }
+                router.push(`/student/records/attempts/${attempt.id}`);
+              }}
+            >
+              View Result Report
+            </Button>
+
+            {exam.allowRetake === true && (!finalResult.passed || wasTerminated) && (
               <Button
                 size="lg"
-                className="min-h-[44px] w-full bg-indigo-600 text-white hover:bg-indigo-500"
+                variant="outline"
+                className="min-h-[44px] w-full"
                 onClick={() => {
                   clearLocalBackup(backupKey, legacyBackupKey);
                   clearExamSessionState(exam.id, student.uid);
@@ -3203,7 +3218,7 @@ export function SecureExamRoom({
 
             <Button
               size="lg"
-              variant={!finalResult.passed || wasTerminated ? "outline" : "default"}
+              variant="outline"
               className="min-h-[44px] w-full"
               onClick={() => {
                 clearLocalBackup(backupKey, legacyBackupKey);
@@ -3322,11 +3337,40 @@ export function SecureExamRoom({
             <CardContent className="space-y-4 text-center">
               <p className="text-sm text-slate-600 dark:text-slate-300">
                 You have answered{" "}
-                <span className="font-bold text-slate-900 dark:text-white">
+                <span className="font-bold text-slate-900 dark:text-white tabular-nums">
                   {answeredCount} of {orderedQuestions.length}
                 </span>{" "}
-                questions. Once submitted, your answers are final and camera/mic monitoring stops immediately.
+                questions ({orderedQuestions.length - answeredCount} unanswered). Once submitted, your answers are final and camera/mic monitoring stops immediately.
               </p>
+              {(() => {
+                const mcqQs = orderedQuestions.filter((q) => q.type !== "written");
+                const writtenQs = orderedQuestions.filter((q) => q.type === "written");
+                const mcqDone = mcqQs.filter((q) => answers[q.id] !== undefined).length;
+                const writtenDone = writtenQs.filter(
+                  (q) => (writtenAnswers[q.id] ?? "").trim().length > 0
+                ).length;
+                if (mcqQs.length === 0 || writtenQs.length === 0) return null;
+                return (
+                  <div className="grid grid-cols-2 gap-2 text-xs tabular-nums">
+                    <div className="rounded-xl bg-indigo-50 px-3 py-2 dark:bg-indigo-950/30">
+                      <p className="font-semibold text-indigo-700 dark:text-indigo-300">
+                        Phase 1 · MCQs
+                      </p>
+                      <p className="mt-0.5 text-slate-700 dark:text-slate-200">
+                        {mcqDone} / {mcqQs.length} answered
+                      </p>
+                    </div>
+                    <div className="rounded-xl bg-teal-50 px-3 py-2 dark:bg-teal-950/30">
+                      <p className="font-semibold text-teal-700 dark:text-teal-300">
+                        Phase 2 · Written
+                      </p>
+                      <p className="mt-0.5 text-slate-700 dark:text-slate-200">
+                        {writtenDone} / {writtenQs.length} answered
+                      </p>
+                    </div>
+                  </div>
+                );
+              })()}
               <div className="flex flex-col gap-2.5 sm:flex-row">
                 <Button
                   type="button"

@@ -96,12 +96,35 @@ body {
 }
 
 @media print {
-  html,
-  body,
-  body * {
+  .exam-lockdown-surface,
+  .exam-lockdown-surface * {
     visibility: hidden !important;
     display: none !important;
     opacity: 0 !important;
+  }
+
+  .print-hide,
+  header.print-hide,
+  aside.print-hide,
+  nav.print-hide {
+    display: none !important;
+  }
+
+  .report-printable {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    max-width: 100% !important;
+  }
+
+  .report-page-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  @page {
+    margin: 14mm;
   }
 }
 

@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
+import { CohortAnalyticsPanel } from "@/components/teacher/teacher-analytics-panels";
 import { TeacherShell } from "@/components/teacher/teacher-shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -262,6 +263,16 @@ export default function GrandRecordsPage() {
             </div>
           </div>
         ) : null}
+
+        {/* Shared Cohort Analytics Overview */}
+        <CohortAnalyticsPanel
+          title="Grand Records Analytics"
+          subtitle="Verified totals across authorized classes, exams, and finalized results."
+          studentsCount={students.length}
+          exams={exams}
+          attempts={attempts}
+          subject={selectedSubject}
+        />
 
         {/* Inline Create Class Form */}
         {showCreateForm ? (

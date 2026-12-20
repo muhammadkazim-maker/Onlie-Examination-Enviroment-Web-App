@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
+import { CohortAnalyticsPanel } from "@/components/teacher/teacher-analytics-panels";
 import { TeacherShell } from "@/components/teacher/teacher-shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -368,6 +369,16 @@ export default function ClassRecordPage() {
             <p className="mt-1 text-[11px] text-slate-400">Finalized scores only</p>
           </div>
         </div>
+
+        <CohortAnalyticsPanel
+          title="Class Performance Analytics"
+          subtitle={`Shared metrics and score distributions for ${schoolClass.name}.`}
+          studentsCount={students.length}
+          exams={classExams}
+          attempts={attempts.filter(
+            (a) => a.classId === classId || classStudentIds.has(a.studentId)
+          )}
+        />
 
         {/* Search & Roster Table */}
         <div className="rounded-2xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900">

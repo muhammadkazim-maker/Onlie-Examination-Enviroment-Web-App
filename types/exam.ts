@@ -37,6 +37,7 @@ export interface ExamQuestion {
   optionObjects?: ExamOptionItemLegacy[];
   correctOptionId?: string | null;
   section?: string;
+  topic?: string;
   markingRubric?: string;
   expectedAnswer?: string;
   reviewStatus?: "verified" | "needs_review";
@@ -64,10 +65,15 @@ export interface ExamDoc {
   assignedStudentIds?: string[];
   totalMarks?: number;
   resultReleasePolicy?: "mcq_immediate_final_manual" | "auto_when_complete";
+  allowRetake?: boolean;
+  answerReviewPolicy?: "after_final_release" | "scores_only";
+  passingScoreVisible?: boolean;
+  instructions?: string[];
   securitySettings?: ExamSecuritySettingsDoc;
   publishedAt?: string | null;
   completedAt?: string | null;
   scheduledAt?: string | null;
+  scheduledEndAt?: string | null;
   sourcePdfMeta?: {
     fileName: string;
     sizeBytes: number;

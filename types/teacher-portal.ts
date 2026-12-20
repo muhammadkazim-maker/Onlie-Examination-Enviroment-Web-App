@@ -71,6 +71,7 @@ export interface PortalQuestion extends ExamQuestion {
   optionObjects: ExamOptionItem[];
   correctOptionId: string | null;
   section?: string;
+  topic?: string;
   markingRubric?: string;
   expectedAnswer?: string;
   reviewStatus: QuestionReviewStatus;
@@ -182,9 +183,14 @@ export interface PortalExam extends Omit<ExamDoc, "status" | "questions"> {
   shuffleOptions: boolean;
   securitySettings: ExamSecuritySettings;
   resultReleasePolicy: ResultReleasePolicy;
+  allowRetake?: boolean;
+  answerReviewPolicy?: "after_final_release" | "scores_only";
+  passingScoreVisible?: boolean;
+  instructions?: string[];
   publishedAt?: string | null;
   completedAt?: string | null;
   scheduledAt?: string | null;
+  scheduledEndAt?: string | null;
   sourcePdfMeta?: SourcePdfMeta | null;
   questions: PortalQuestion[];
   isDemo?: boolean;

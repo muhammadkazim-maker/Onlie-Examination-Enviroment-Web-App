@@ -1,0 +1,673 @@
+"use client";
+
+import * as React from "react";
+import Image from "next/image";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import {
+  ArrowLeft,
+  BarChart3,
+  Bell,
+  BookOpenCheck,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  LayoutDashboard,
+  Loader2,
+  LogOut,
+  Menu,
+  ScanFace,
+  User,
+  X,
+} from "lucide-react";
+import { useAuth } from "@/components/providers/auth-provider";
+import { SetupBanner } from "@/components/shared/setup-banner";
+import { Button } from "@/components/ui/button";
+import { ThemeToggle } from "@/components/ui/theme-toggle";
+import { getStoredUserRole } from "@/lib/firebase-db";
+import { cn, formatDateTime } from "@/lib/utils";
+import type { PortalNotification } from "@/types/teacher-portal";
+
+export interface StudentBreadcrumbItem {
+  label: string;
+  href?: string;
+}
+
+const STUDENT_NAV_ITEMS = [
+  { href: "/student", label: "Dashboard", shortLabel: "Home", icon: LayoutDashboard },
+  { href: "/student/exams", label: "New Exam Available", shortLabel: "Exams", icon: BookOpenCheck },
+  { href: "/student/records", label: "Grand Previous Record", shortLabel: "Records", icon: BarChart3 },
+];
+
+export function StudentShell({
+  title,
+  subtitle,
+  breadcrumbs,
+  actions,
+  notifications = [],
+  hasLocalDemoData = false,
+  hideBottomNav = false,
+  children,
+}: {
+  title: string;
+  subtitle?: string;
+  breadcrumbs?: StudentBreadcrumbItem[];
+  actions?: React.ReactNode;
+  notifications?: PortalNotification[];
+  hasLocalDemoData?: boolean;
+  hideBottomNav?: boolean;
+  children: React.ReactNode;
+}) {
+  const pathname = usePathname();
+  const router = useRouter();
+  const { profile, loading, isConfigured, signOut } = useAuth();
+
+  const [collapsed, setCollapsed] = React.useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
+  const [notifOpen, setNotifOpen] = React.useState(false);
+  const [profileOpen, setProfileOpen] = React.useState(false);
+  const [dismissedIds, setDismissedIds] = React.useState<Set<string>>(() => new Set());
+
+  const notifRef = React.useRef<HTMLDivElement | null>(null);
+  const profileRef = React.useRef<HTMLDivElement | null>(null);
+  const menuButtonRef = React.useRef<HTMLButtonElement | null>(null);
+  const closeDrawerButtonRef = React.useRef<HTMLButtonElement | null>(null);
+
+  const effectiveRole =
+    (profile ? getStoredUserRole(profile.uid) : null) ?? profile?.role;
+
+  React.useEffect(() => {
+    if (!loading && isConfigured) {
+      if (!profile) {
+        router.replace("/");
+      } else if (effectiveRole === "teacher" || profile.role !== "student") {
+        router.replace("/teacher");
+      }
+    }
+  }, [loading, isConfigured, profile, effectiveRole, router]);
+
+  React.useEffect(() => {
+    const handleOutside = (e: MouseEvent) => {
+      if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
+        setNotifOpen(false);
+      }
+      if (profileRef.current && !profileRef.current.contains(e.target as Node)) {
+        setProfileOpen(false);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setNotifOpen(false);
+        setProfileOpen(false);
+        if (mobileMenuOpen) {
+          setMobileMenuOpen(false);
+          window.requestAnimationFrame(() => menuButtonRef.current?.focus());
+        }
+      }
+    };
+    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleEscape);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleEscape);
+    };
+  }, [mobileMenuOpen]);
+
+  React.useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const raf = window.requestAnimationFrame(() => {
+      closeDrawerButtonRef.current?.focus();
+    });
+    return () => {
+      window.cancelAnimationFrame(raf);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [mobileMenuOpen]);
+
+  const closeDrawer = () => {
+    setMobileMenuOpen(false);
+    window.requestAnimationFrame(() => menuButtonRef.current?.focus());
+  };
+
+  if (
+    isConfigured &&
+    (loading || !profile || effectiveRole === "teacher" || profile.role !== "student")
+  ) {
+    return (
+      <div className="min-h-[100dvh] flex items-center justify-center bg-slate-50 dark:bg-slate-950">
+        <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
+      </div>
+    );
+  }
+
+  const unreadCount = notifications.filter(
+    (n) => !n.read && !dismissedIds.has(n.id)
+  ).length;
+
+  const isNavActive = (href: string) =>
+    href === "/student" ? pathname === "/student" : pathname.startsWith(href);
+
+  const parentCrumb =
+    breadcrumbs && breadcrumbs.length >= 2
+      ? [...breadcrumbs].slice(0, -1).reverse().find((b) => Boolean(b.href))
+      : undefined;
+
+  return (
+    <div className="portal-shell min-h-[100dvh] flex bg-[#f8fafc] text-slate-900 dark:bg-[#020617] dark:text-slate-100">
+      {/* Desktop Midnight Navy Sidebar */}
+      <aside
+        className={cn(
+          "print-hide hidden lg:flex flex-col shrink-0 bg-[#0f172a] text-slate-200 border-r border-slate-800/80 transition-[width] duration-200 ease-out sticky top-0 h-[100dvh]",
+          collapsed ? "w-[76px]" : "w-[256px]"
+        )}
+      >
+        <div className="flex h-16 items-center justify-between border-b border-slate-800/80 px-4">
+          <Link
+            href="/student"
+            className="flex items-center gap-3 min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 rounded-lg"
+          >
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white p-0.5 shadow-sm">
+              <Image
+                src="/assets/exam-logo.jpg"
+                alt="Online Examination System logo"
+                width={36}
+                height={36}
+                unoptimized
+                priority
+                className="h-full w-full object-contain"
+              />
+            </div>
+            {!collapsed && (
+              <div className="min-w-0">
+                <p className="portal-display text-[13px] font-bold leading-tight tracking-tight text-white">
+                  Online Examination System
+                </p>
+                <p className="truncate text-[11px] text-slate-400">
+                  Student Portal
+                </p>
+              </div>
+            )}
+          </Link>
+          <button
+            type="button"
+            onClick={() => setCollapsed((c) => !c)}
+            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer shrink-0"
+          >
+            {collapsed ? (
+              <ChevronRight className="h-4 w-4" />
+            ) : (
+              <ChevronLeft className="h-4 w-4" />
+            )}
+          </button>
+        </div>
+
+        <nav
+          aria-label="Student portal navigation"
+          className="flex-1 space-y-1 p-3 overflow-y-auto"
+        >
+          {STUDENT_NAV_ITEMS.map((item) => {
+            const active = isNavActive(item.href);
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                title={collapsed ? item.label : undefined}
+                aria-current={active ? "page" : undefined}
+                className={cn(
+                  "flex min-h-[44px] items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400",
+                  active
+                    ? "bg-indigo-600/25 text-white border border-indigo-400/30"
+                    : "text-slate-300 border border-transparent hover:bg-slate-800/80 hover:text-white",
+                  collapsed && "justify-center px-2"
+                )}
+              >
+                <item.icon
+                  className={cn(
+                    "h-[18px] w-[18px] shrink-0",
+                    active ? "text-indigo-300" : "text-slate-400"
+                  )}
+                />
+                {!collapsed && <span className="truncate">{item.label}</span>}
+              </Link>
+            );
+          })}
+        </nav>
+
+        <div className="border-t border-slate-800/80 p-3 space-y-2.5">
+          {!collapsed && hasLocalDemoData && (
+            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+              Local Dev Mode data active
+            </div>
+          )}
+          {!collapsed && profile && (
+            <div className="flex items-center gap-2.5 rounded-xl bg-slate-900/90 border border-slate-800 px-3 py-2.5">
+              {profile.photoUrl ? (
+                <Image
+                  src={profile.photoUrl}
+                  alt={profile.name}
+                  width={32}
+                  height={32}
+                  unoptimized
+                  className="h-8 w-8 shrink-0 rounded-full object-cover ring-1 ring-slate-700"
+                />
+              ) : (
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-indigo-500/20 text-indigo-300">
+                  <ScanFace className="h-4 w-4" />
+                </span>
+              )}
+              <div className="min-w-0">
+                <p className="truncate text-xs font-semibold text-white">
+                  {profile.name}
+                </p>
+                <p className="truncate text-[11px] text-slate-400">
+                  {profile.email}
+                </p>
+              </div>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={signOut}
+            className={cn(
+              "flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-slate-700/80 bg-slate-800/50 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800 hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer",
+              collapsed && "px-2"
+            )}
+            title="Sign out"
+          >
+            <LogOut className="h-4 w-4 shrink-0" />
+            {!collapsed && <span>Sign Out</span>}
+          </button>
+        </div>
+      </aside>
+
+      {/* Mobile Slide-In Drawer */}
+      {mobileMenuOpen && (
+        <div
+          className="print-hide fixed inset-0 z-50 lg:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Student navigation menu"
+        >
+          <div
+            className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs"
+            onClick={closeDrawer}
+          />
+          <div className="fixed inset-y-0 left-0 flex w-[280px] max-w-[85vw] flex-col bg-[#0f172a] text-slate-100 shadow-2xl portal-safe-top portal-safe-bottom">
+            <div className="flex h-14 shrink-0 items-center justify-between border-b border-slate-800 px-4">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white p-0.5 shadow-sm">
+                  <Image
+                    src="/assets/exam-logo.jpg"
+                    alt="Online Examination System logo"
+                    width={36}
+                    height={36}
+                    unoptimized
+                    className="h-full w-full object-contain"
+                  />
+                </div>
+                <div className="min-w-0">
+                  <p className="portal-display text-[13px] font-bold leading-tight text-white">
+                    Online Examination System
+                  </p>
+                  <p className="truncate text-[11px] text-slate-400">
+                    Student Portal
+                  </p>
+                </div>
+              </div>
+              <button
+                ref={closeDrawerButtonRef}
+                type="button"
+                onClick={closeDrawer}
+                aria-label="Close navigation menu"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-300 hover:bg-slate-800 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <nav
+              aria-label="Mobile drawer navigation"
+              className="flex-1 overflow-y-auto space-y-1 p-3"
+            >
+              {STUDENT_NAV_ITEMS.map((item) => {
+                const active = isNavActive(item.href);
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    onClick={() => setMobileMenuOpen(false)}
+                    aria-current={active ? "page" : undefined}
+                    className={cn(
+                      "min-h-[48px] flex items-center gap-3 rounded-xl px-3.5 py-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400",
+                      active
+                        ? "bg-indigo-600/25 text-white border border-indigo-400/30"
+                        : "text-slate-300 border border-transparent hover:bg-slate-800"
+                    )}
+                  >
+                    <item.icon
+                      className={cn(
+                        "h-[18px] w-[18px] shrink-0",
+                        active ? "text-indigo-300" : "text-slate-400"
+                      )}
+                    />
+                    <span className="truncate">{item.label}</span>
+                  </Link>
+                );
+              })}
+            </nav>
+
+            <div className="shrink-0 border-t border-slate-800 p-4 space-y-3">
+              {hasLocalDemoData && (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                  Local Dev Mode data active
+                </div>
+              )}
+              <div className="flex items-center gap-3 rounded-xl border border-slate-800 bg-slate-900/90 px-3 py-2.5">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-500/20 text-indigo-300">
+                  <User className="h-4 w-4" />
+                </span>
+                <div className="min-w-0">
+                  <p className="truncate text-xs font-semibold text-white">
+                    {profile?.name || "Student"}
+                  </p>
+                  <p className="truncate text-[11px] text-slate-400">
+                    {profile?.email || "Authenticated Student"}
+                  </p>
+                </div>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  void signOut();
+                }}
+                className="w-full min-h-[44px] border-slate-700 bg-slate-800 text-white hover:bg-slate-700"
+              >
+                <LogOut className="h-4 w-4" />
+                Sign Out
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Main Content Area */}
+      <div
+        className={cn(
+          "flex min-w-0 flex-1 flex-col lg:pb-0",
+          hideBottomNav
+            ? "pb-[env(safe-area-inset-bottom,0px)]"
+            : "pb-[calc(4.75rem+env(safe-area-inset-bottom,0px))]"
+        )}
+      >
+        <header className="print-hide sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur-md portal-safe-top dark:border-slate-800/80 dark:bg-slate-950/95">
+          <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-2 px-3 sm:px-6 lg:h-auto lg:min-h-[64px] lg:gap-4 lg:py-3 lg:px-8">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <button
+                ref={menuButtonRef}
+                type="button"
+                onClick={() => setMobileMenuOpen(true)}
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 lg:hidden cursor-pointer"
+                aria-label="Open navigation menu"
+                aria-expanded={mobileMenuOpen}
+              >
+                <Menu className="h-5 w-5" />
+              </button>
+
+              {parentCrumb?.href && (
+                <Link
+                  href={parentCrumb.href}
+                  aria-label={`Back to ${parentCrumb.label}`}
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 lg:hidden"
+                >
+                  <ArrowLeft className="h-4 w-4" />
+                </Link>
+              )}
+
+              <div className="min-w-0 flex-1">
+                {breadcrumbs && breadcrumbs.length > 0 && (
+                  <nav
+                    aria-label="Breadcrumb"
+                    className="mb-0.5 hidden lg:flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400"
+                  >
+                    {breadcrumbs.map((crumb, idx) => (
+                      <React.Fragment key={`${crumb.label}-${idx}`}>
+                        {idx > 0 && (
+                          <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">
+                            /
+                          </span>
+                        )}
+                        {crumb.href ? (
+                          <Link
+                            href={crumb.href}
+                            className="hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors whitespace-nowrap"
+                          >
+                            {crumb.label}
+                          </Link>
+                        ) : (
+                          <span className="truncate max-w-[260px] font-medium text-slate-700 dark:text-slate-200">
+                            {crumb.label}
+                          </span>
+                        )}
+                      </React.Fragment>
+                    ))}
+                  </nav>
+                )}
+                <h1 className="portal-display truncate text-base font-bold tracking-tight text-slate-900 dark:text-white sm:text-lg lg:text-xl">
+                  {title}
+                </h1>
+                {subtitle && (
+                  <p className="hidden lg:block truncate text-xs text-slate-500 dark:text-slate-400">
+                    {subtitle}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              {actions && (
+                <div className="hidden lg:flex items-center gap-2 shrink-0">
+                  {actions}
+                </div>
+              )}
+
+              {/* Real Notifications Popover */}
+              <div className="relative" ref={notifRef}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNotifOpen((o) => !o);
+                    setProfileOpen(false);
+                  }}
+                  aria-label={`Notifications${unreadCount > 0 ? ` (${unreadCount} new)` : ""}`}
+                  aria-expanded={notifOpen}
+                  className="relative flex h-11 w-11 sm:h-10 sm:w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer"
+                >
+                  <Bell className="h-[18px] w-[18px] sm:h-4 sm:w-4" />
+                  {unreadCount > 0 && (
+                    <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-indigo-600 px-1 text-[10px] font-bold text-white tabular-nums">
+                      {unreadCount > 9 ? "9+" : unreadCount}
+                    </span>
+                  )}
+                </button>
+
+                {notifOpen && (
+                  <div className="absolute right-0 mt-2 w-[300px] sm:w-[340px] max-w-[calc(100vw-24px)] rounded-2xl border border-slate-200 bg-white shadow-xl dark:border-slate-800 dark:bg-slate-900 z-50 overflow-hidden">
+                    <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3 dark:border-slate-800">
+                      <p className="text-sm font-bold text-slate-900 dark:text-white">
+                        Notifications
+                      </p>
+                      {unreadCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDismissedIds(new Set(notifications.map((n) => n.id)))
+                          }
+                          className="text-xs font-medium text-indigo-600 hover:text-indigo-500 dark:text-indigo-400 cursor-pointer"
+                        >
+                          Mark all seen
+                        </button>
+                      )}
+                    </div>
+                    <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                      {notifications.length === 0 ? (
+                        <p className="px-4 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                          No new notifications right now.
+                        </p>
+                      ) : (
+                        notifications.map((n) => {
+                          const isUnread = !n.read && !dismissedIds.has(n.id);
+                          const inner = (
+                            <div
+                              className={cn(
+                                "px-4 py-3 transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/60",
+                                isUnread && "bg-indigo-50/50 dark:bg-indigo-950/20"
+                              )}
+                            >
+                              <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                                {n.title}
+                              </p>
+                              <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
+                                {n.message}
+                              </p>
+                              <p className="mt-1 text-[10px] text-slate-400 tabular-nums">
+                                {formatDateTime(n.createdAt)}
+                              </p>
+                            </div>
+                          );
+                          return n.href ? (
+                            <Link
+                              key={n.id}
+                              href={n.href}
+                              onClick={() => setNotifOpen(false)}
+                              className="block"
+                            >
+                              {inner}
+                            </Link>
+                          ) : (
+                            <div key={n.id}>{inner}</div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <ThemeToggle />
+
+              {/* Account Menu */}
+              <div className="relative" ref={profileRef}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileOpen((o) => !o);
+                    setNotifOpen(false);
+                  }}
+                  aria-label="Account menu"
+                  aria-expanded={profileOpen}
+                  className="flex h-11 sm:h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-2 sm:px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  {profile?.photoUrl ? (
+                    <Image
+                      src={profile.photoUrl}
+                      alt={profile.name}
+                      width={24}
+                      height={24}
+                      unoptimized
+                      className="h-6 w-6 rounded-full object-cover"
+                    />
+                  ) : (
+                    <User className="h-4 w-4 text-slate-500" />
+                  )}
+                  <span className="hidden md:inline max-w-[110px] truncate">
+                    {profile?.name || "Student"}
+                  </span>
+                  <ChevronDown className="hidden sm:inline h-3.5 w-3.5 text-slate-400" />
+                </button>
+
+                {profileOpen && (
+                  <div className="absolute right-0 mt-2 w-56 rounded-2xl border border-slate-200 bg-white p-2 shadow-xl dark:border-slate-800 dark:bg-slate-900 z-50">
+                    <div className="border-b border-slate-100 px-3 py-2 dark:border-slate-800">
+                      <p className="truncate text-xs font-bold text-slate-900 dark:text-white">
+                        {profile?.name || "Student"}
+                      </p>
+                      <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                        {profile?.email}
+                      </p>
+                    </div>
+                    <div className="mt-1 space-y-1">
+                      <Link
+                        href="/student/records"
+                        onClick={() => setProfileOpen(false)}
+                        className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                      >
+                        <BarChart3 className="h-4 w-4 text-teal-600" />
+                        Grand Previous Record
+                      </Link>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileOpen(false);
+                          void signOut();
+                        }}
+                        className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/30 cursor-pointer"
+                      >
+                        <LogOut className="h-4 w-4" />
+                        Sign Out
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </header>
+
+        <main className="mx-auto w-full max-w-7xl flex-1 space-y-6 px-4 py-5 sm:px-6 sm:py-6 lg:px-8">
+          {!isConfigured && <SetupBanner />}
+          {hasLocalDemoData && (
+            <div className="print-hide rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+              <strong>Local Development Mode:</strong> Some classes, exams, or grading records are loaded from local browser storage because school-wide tables are not yet provisioned remotely.
+            </div>
+          )}
+          {children}
+        </main>
+      </div>
+
+      {/* Mobile Safe-Area Bottom Navigation Bar (< 1024px) */}
+      {!hideBottomNav && (
+        <nav
+          aria-label="Primary student mobile navigation"
+          className="print-hide fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200/90 bg-white/95 backdrop-blur-md portal-safe-bottom dark:border-slate-800/90 dark:bg-slate-950/95 lg:hidden"
+        >
+          <div className="grid h-16 grid-cols-3">
+            {STUDENT_NAV_ITEMS.map((item) => {
+              const active = isNavActive(item.href);
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  aria-current={active ? "page" : undefined}
+                  className={cn(
+                    "flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors min-h-[44px]",
+                    active
+                      ? "text-indigo-600 dark:text-indigo-400"
+                      : "text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+                  )}
+                >
+                  <item.icon className="h-5 w-5" />
+                  <span className="truncate">{item.shortLabel}</span>
+                </Link>
+              );
+            })}
+          </div>
+        </nav>
+      )}
+    </div>
+  );
+}

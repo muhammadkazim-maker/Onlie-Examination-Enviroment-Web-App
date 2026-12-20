@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
 import { ExamPublisher } from "@/components/teacher/exam-publisher";
+import { ExamAnalyticsPanel } from "@/components/teacher/teacher-analytics-panels";
 import { TeacherShell } from "@/components/teacher/teacher-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -662,6 +663,23 @@ export default function ExamDetailsPage() {
             </div>
           </>
         )}
+      </section>
+
+      {/* 2.5. EXAM-LEVEL ANALYTICS (PROVISIONAL MCQ vs FINALIZED) */}
+      <section className="space-y-3">
+        <div>
+          <h2 className="portal-display text-lg font-bold text-slate-900 dark:text-white">
+            Exam Analytics &amp; Question Accuracy
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Provisional MCQ distributions are separated from finalized results so ungraded written responses never distort final metrics.
+          </p>
+        </div>
+        <ExamAnalyticsPanel
+          exam={exam}
+          attempts={attempts}
+          totalAssignedCount={assignedStudentList.length}
+        />
       </section>
 
       {/* 3. QUESTIONS SECTION */}

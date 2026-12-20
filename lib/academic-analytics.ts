@@ -1,0 +1,1201 @@
+import {
+  evaluateAttempt,
+  isMcqSelectionCorrect,
+  normalizeQuestionToPortal,
+  resolveSelectedOptionId,
+} from "@/lib/exam-grading";
+import { isAttemptTerminated, type ExamAttempt, type ExamDoc } from "@/types/exam";
+import type {
+  PortalAttempt,
+  PortalExam,
+  PortalQuestion,
+} from "@/types/teacher-portal";
+
+export type DateRangeKey = "all" | "7d" | "30d" | "90d" | "365d";
+
+export type StudentHistoryStatus =
+  | "assigned"
+  | "not_attempted"
+  | "in_progress"
+  | "submitted"
+  | "mcq_available"
+  | "awaiting_grading"
+  | "finalized";
+
+export type ExamAvailabilityState =
+  | "upcoming"
+  | "available"
+  | "in_progress"
+  | "submitted"
+  | "result_pending"
+  | "completed";
+
+export interface AnalyticsFilterOptions {
+  subject?: string;
+  dateRange?: DateRangeKey;
+  status?: string;
+  nowMs?: number;
+}
+
+export interface StudentTrendPoint {
+  id: string;
+  attemptId: string;
+  examId: string;
+  title: string;
+  shortLabel: string;
+  dateLabel: string;
+  timestamp: number;
+  subject: string;
+  percentage: number;
+  scoreObtained: number;
+  scoreMax: number;
+  passingPercent: number;
+}
+
+export interface SubjectPerformanceDatum {
+  subject: string;
+  averagePercent: number;
+  finalizedCount: number;
+  pendingCount: number;
+}
+
+export interface DistributionBucket {
+  range: string;
+  count: number;
+  color: string;
+}
+
+export interface McqAnalysisSummary {
+  correct: number;
+  incorrect: number;
+  unanswered: number;
+  totalQuestions: number;
+  eligibleExamCount: number;
+}
+
+export interface ParticipationSummary {
+  assignedNotAttempted: number;
+  inProgress: number;
+  awaitingGrading: number;
+  finalized: number;
+}
+
+export interface TopicPerformanceDatum {
+  topic: string;
+  percentage: number;
+  obtained: number;
+  maxPossible: number;
+  questionCount: number;
+}
+
+export interface McqVsWrittenSummary {
+  available: boolean;
+  examCount: number;
+  mcqPercent: number | null;
+  writtenPercent: number | null;
+  mcqObtained: number;
+  mcqMax: number;
+  writtenObtained: number;
+  writtenMax: number;
+}
+
+export interface StudentAnalyticsResult {
+  totalAssigned: number;
+  totalAttempted: number;
+  finalizedCount: number;
+  awaitingReviewCount: number;
+  inProgressCount: number;
+  notAttemptedCount: number;
+  averageFinalizedPercent: number | null;
+  highestFinalizedPercent: number | null;
+  lowestFinalizedPercent: number | null;
+  totalFinalizedMarks: { obtained: number; max: number } | null;
+  participationRatePercent: number | null;
+  overallRing: {
+    percentage: number | null;
+    finalizedCount: number;
+    obtained: number;
+    max: number;
+  };
+  trendPoints: StudentTrendPoint[];
+  subjectBars: SubjectPerformanceDatum[];
+  distributionBuckets: DistributionBucket[];
+  hasEnoughDistributionData: boolean;
+  mcqAnalysis: McqAnalysisSummary;
+  participation: ParticipationSummary;
+  topicPerformance: {
+    available: boolean;
+    items: TopicPerformanceDatum[];
+  };
+  mcqVsWritten: McqVsWrittenSummary;
+  recentFinalizedSpark: number[];
+}
+
+export interface ExamAvailabilityView {
+  state: ExamAvailabilityState;
+  label: string;
+  attemptLabel: string | null;
+  primaryActionLabel: string;
+  primaryActionHref: string;
+  canStartOrContinue: boolean;
+  canRetake: boolean;
+  latestAttempt: PortalAttempt | null;
+  inProgressAttempt: PortalAttempt | null;
+  scheduledStartMs: number | null;
+  scheduledEndMs: number | null;
+}
+
+export interface ExamQuestionAccuracyItem {
+  questionId: string;
+  orderNumber: number;
+  type: "mcq" | "written";
+  label: string;
+  text: string;
+  maxMarks: number;
+  answeredCount: number;
+  correctOrGradedCount: number;
+  accuracyPercent: number | null;
+  averageMarks: number | null;
+  pendingCount: number;
+}
+
+export interface ExamLevelAnalytics {
+  totalAssigned: number;
+  totalAttempted: number;
+  notAttempted: number;
+  inProgressCount: number;
+  awaitingGradingCount: number;
+  finalizedCount: number;
+  participationRatePercent: number | null;
+  gradingCompletionPercent: number | null;
+  provisionalMcqAverage: number | null;
+  finalizedAverage: number | null;
+  passRatePercent: number | null;
+  mcqScoreDistribution: DistributionBucket[];
+  finalScoreDistribution: DistributionBucket[];
+  questionAccuracy: ExamQuestionAccuracyItem[];
+  securityByCategory: { category: string; count: number }[];
+  totalSecurityEvents: number;
+}
+
+export interface CohortAnalyticsResult {
+  totalStudents: number;
+  examsAdministered: number;
+  totalAttempts: number;
+  finalizedCount: number;
+  awaitingGradingCount: number;
+  inProgressCount: number;
+  gradingCompletionPercent: number | null;
+  averageFinalizedPercent: number | null;
+  studentsAwaitingGrading: number;
+  trendPoints: StudentTrendPoint[];
+  subjectBars: SubjectPerformanceDatum[];
+  participation: ParticipationSummary;
+}
+
+const DISTRIBUTION_BANDS: { range: string; min: number; max: number; color: string }[] = [
+  { range: "<50%", min: -Infinity, max: 50, color: "#e11d48" },
+  { range: "50–59%", min: 50, max: 60, color: "#f59e0b" },
+  { range: "60–69%", min: 60, max: 70, color: "#eab308" },
+  { range: "70–79%", min: 70, max: 80, color: "#2563eb" },
+  { range: "80–89%", min: 80, max: 90, color: "#4f46e5" },
+  { range: "90–100%", min: 90, max: Infinity, color: "#059669" },
+];
+
+export function toEpochMs(val: unknown): number | null {
+  if (typeof val === "number" && Number.isFinite(val)) return val;
+  if (typeof val === "string" && val.trim()) {
+    const parsed = Date.parse(val);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  if (val && typeof val === "object" && "toMillis" in val) {
+    try {
+      const ms = Number((val as { toMillis: () => number }).toMillis());
+      return Number.isFinite(ms) ? ms : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function round1(val: number): number {
+  return Math.round(val * 10) / 10;
+}
+
+function truncateLabel(text: string, maxLen = 18): string {
+  const clean = text.trim();
+  if (clean.length <= maxLen) return clean;
+  return `${clean.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
+function formatShortDate(ms: number): string {
+  return new Date(ms).toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+  });
+}
+
+function getDateRangeCutoffMs(range: DateRangeKey | undefined, nowMs: number): number | null {
+  if (!range || range === "all") return null;
+  const days =
+    range === "7d" ? 7 : range === "30d" ? 30 : range === "90d" ? 90 : 365;
+  return nowMs - days * 24 * 60 * 60 * 1000;
+}
+
+function bucketPercentages(percentages: number[]): DistributionBucket[] {
+  const buckets = DISTRIBUTION_BANDS.map((band) => ({
+    range: band.range,
+    count: 0,
+    color: band.color,
+  }));
+  for (const pct of percentages) {
+    if (!Number.isFinite(pct)) continue;
+    const clamped = Math.max(0, Math.min(100, pct));
+    const idx = DISTRIBUTION_BANDS.findIndex((b) =>
+      b.max === Infinity ? clamped >= b.min : clamped >= b.min && clamped < b.max
+    );
+    if (idx >= 0) buckets[idx].count += 1;
+  }
+  return buckets;
+}
+
+export function isAttemptSubmittedOrEnded(attempt: Pick<ExamAttempt, "status" | "terminatedReason" | "terminationReason">): boolean {
+  return attempt.status !== "in_progress";
+}
+
+export function isAttemptFinalized(
+  attempt: Pick<
+    PortalAttempt,
+    "status" | "gradingStatus" | "resultReleaseStatus" | "finalPercentage" | "finalScore"
+  >
+): boolean {
+  if (attempt.status === "in_progress") return false;
+  if (attempt.gradingStatus !== "finalized") return false;
+  if (attempt.resultReleaseStatus === "pending") return false;
+  return typeof attempt.finalPercentage === "number" && Number.isFinite(attempt.finalPercentage);
+}
+
+export function isAttemptAwaitingGrading(
+  attempt: Pick<
+    PortalAttempt,
+    "status" | "gradingStatus" | "resultReleaseStatus" | "finalPercentage" | "finalScore" | "terminatedReason" | "terminationReason"
+  >
+): boolean {
+  if (!isAttemptSubmittedOrEnded(attempt)) return false;
+  return !isAttemptFinalized(attempt);
+}
+
+/**
+ * Deduplicates attempts by stable attempt.id, preferring finalized or most recently updated record.
+ */
+export function deduplicateAttempts<T extends Partial<PortalAttempt> & { id: string }>(
+  attempts: T[]
+): T[] {
+  const map = new Map<string, T>();
+  for (const att of attempts) {
+    if (!att || !att.id) continue;
+    const existing = map.get(att.id);
+    if (!existing) {
+      map.set(att.id, att);
+      continue;
+    }
+    const existingFinal = existing.gradingStatus === "finalized" ? 1 : 0;
+    const nextFinal = att.gradingStatus === "finalized" ? 1 : 0;
+    if (nextFinal > existingFinal) {
+      map.set(att.id, att);
+      continue;
+    }
+    const existingTime =
+      toEpochMs(existing.finalizedAt) ??
+      toEpochMs(existing.submittedAt) ??
+      toEpochMs(existing.startedAt) ??
+      0;
+    const nextTime =
+      toEpochMs(att.finalizedAt) ??
+      toEpochMs(att.submittedAt) ??
+      toEpochMs(att.startedAt) ??
+      0;
+    if (nextTime >= existingTime) {
+      map.set(att.id, att);
+    }
+  }
+  return Array.from(map.values());
+}
+
+/**
+ * Strict eligibility check for student-facing exam lists.
+ * Never returns drafts or archived exams.
+ * If an exam explicitly restricts assignedClassIds or assignedStudentIds,
+ * the student must match one of them.
+ */
+export function isExamEligibleForStudent(
+  exam: Pick<ExamDoc | PortalExam, "status" | "assignedClassIds" | "assignedStudentIds">,
+  studentUid: string | null | undefined,
+  studentClassIds: string[] = []
+): boolean {
+  if (!studentUid) return false;
+  const status = exam.status;
+  if (
+    status !== "published" &&
+    status !== "scheduled" &&
+    status !== "in_progress" &&
+    status !== "completed"
+  ) {
+    return false;
+  }
+
+  const assignedStudents = Array.isArray(exam.assignedStudentIds)
+    ? exam.assignedStudentIds.filter(Boolean)
+    : [];
+  const assignedClasses = Array.isArray(exam.assignedClassIds)
+    ? exam.assignedClassIds.filter(Boolean)
+    : [];
+
+  if (assignedStudents.length === 0 && assignedClasses.length === 0) {
+    return true;
+  }
+  if (assignedStudents.includes(studentUid)) return true;
+  if (assignedClasses.some((cid) => studentClassIds.includes(cid))) return true;
+  return false;
+}
+
+/**
+ * Confirmed Policy: Retakes are allowed ONLY when explicitly enabled on the exam.
+ */
+export function canStudentRetakeExam(
+  exam: Pick<ExamDoc | PortalExam, "allowRetake">
+): boolean {
+  return exam.allowRetake === true;
+}
+
+/**
+ * Confirmed Policy: Question-by-question answer review is unlocked ONLY after
+ * final result release (and never if the exam sets answerReviewPolicy to "scores_only").
+ */
+export function canStudentReviewAnswers(
+  exam: Pick<ExamDoc | PortalExam, "answerReviewPolicy">,
+  attempt: Pick<
+    PortalAttempt,
+    "status" | "gradingStatus" | "resultReleaseStatus" | "finalPercentage" | "finalScore"
+  >
+): boolean {
+  if (exam.answerReviewPolicy === "scores_only") return false;
+  return isAttemptFinalized(attempt);
+}
+
+/**
+ * Ensures student active exam payloads never carry answer keys, rubrics, or teacher notes.
+ */
+export function sanitizeExamForStudentActiveAttempt(exam: ExamDoc): ExamDoc {
+  return {
+    ...exam,
+    questions: (exam.questions ?? []).map((q) => ({
+      ...q,
+      correctOptionIndex: -1,
+      correctOptionId: null,
+      explanation: null,
+      expectedAnswer: undefined,
+      markingRubric: undefined,
+      reviewNotes: undefined,
+    })),
+  };
+}
+
+export function getStudentHistoryStatus(
+  attempt: PortalAttempt | null,
+  exam?: PortalExam | null
+): { status: StudentHistoryStatus; label: string; description: string } {
+  if (!attempt) {
+    return {
+      status: "not_attempted",
+      label: "Not Attempted",
+      description: "This examination has been assigned but not started yet.",
+    };
+  }
+  if (attempt.status === "in_progress") {
+    return {
+      status: "in_progress",
+      label: "In Progress",
+      description: "You have an active examination attempt ready to continue.",
+    };
+  }
+  if (isAttemptFinalized(attempt)) {
+    return {
+      status: "finalized",
+      label: "Final Result Released",
+      description: "All required grading is complete and your final result is released.",
+    };
+  }
+  const hasWritten = exam
+    ? exam.writtenCount > 0
+    : attempt.writtenMaxMarks > 0;
+  if (hasWritten) {
+    return {
+      status: "awaiting_grading",
+      label: "Awaiting Teacher Grading",
+      description:
+        "Objective questions have been checked automatically; written responses await teacher grading.",
+    };
+  }
+  if (attempt.mcqMaxMarks > 0) {
+    return {
+      status: "mcq_available",
+      label: "MCQ Result Available",
+      description:
+        "Your objective score is available while final result release completes.",
+    };
+  }
+  return {
+    status: "submitted",
+    label: "Submitted",
+    description: "Your examination submission has been recorded.",
+  };
+}
+
+/**
+ * Computes single, non-conflicting availability state and primary action for an exam card.
+ */
+export function getExamAvailabilityView(
+  exam: PortalExam,
+  studentAttempts: PortalAttempt[],
+  nowMs: number = Date.now()
+): ExamAvailabilityView {
+  const deduped = deduplicateAttempts(studentAttempts)
+    .filter((a) => a.examId === exam.id)
+    .sort((a, b) => {
+      const ta = toEpochMs(a.submittedAt ?? a.startedAt) ?? 0;
+      const tb = toEpochMs(b.submittedAt ?? b.startedAt) ?? 0;
+      return tb - ta;
+    });
+
+  const inProgressAttempt = deduped.find((a) => a.status === "in_progress") ?? null;
+  const latestCompleted = deduped.find((a) => a.status !== "in_progress") ?? null;
+  const scheduledStartMs = toEpochMs(exam.scheduledAt);
+  const scheduledEndMs = toEpochMs(exam.scheduledEndAt);
+  const canRetake = canStudentRetakeExam(exam);
+
+  if (inProgressAttempt) {
+    return {
+      state: "in_progress",
+      label: "In Progress",
+      attemptLabel: "Attempt Active",
+      primaryActionLabel: "Continue Exam",
+      primaryActionHref: `/student/exam/${exam.id}`,
+      canStartOrContinue: true,
+      canRetake: false,
+      latestAttempt: inProgressAttempt,
+      inProgressAttempt,
+      scheduledStartMs,
+      scheduledEndMs,
+    };
+  }
+
+  if (latestCompleted) {
+    const finalized = isAttemptFinalized(latestCompleted);
+    if (finalized) {
+      return {
+        state: "completed",
+        label: "Completed",
+        attemptLabel: "Final Result Released",
+        primaryActionLabel: "View Result",
+        primaryActionHref: `/student/records/attempts/${latestCompleted.id}`,
+        canStartOrContinue: false,
+        canRetake,
+        latestAttempt: latestCompleted,
+        inProgressAttempt: null,
+        scheduledStartMs,
+        scheduledEndMs,
+      };
+    }
+    const wasTerminated = isAttemptTerminated(latestCompleted.status, latestCompleted);
+    return {
+      state: exam.writtenCount > 0 ? "result_pending" : "submitted",
+      label: exam.writtenCount > 0 ? "Result Pending" : "Submitted",
+      attemptLabel: wasTerminated ? "Session Ended" : "Awaiting Review",
+      primaryActionLabel: "View Submission",
+      primaryActionHref: `/student/records/attempts/${latestCompleted.id}`,
+      canStartOrContinue: false,
+      canRetake,
+      latestAttempt: latestCompleted,
+      inProgressAttempt: null,
+      scheduledStartMs,
+      scheduledEndMs,
+    };
+  }
+
+  if (
+    (scheduledStartMs !== null && scheduledStartMs > nowMs) ||
+    exam.status === "scheduled"
+  ) {
+    return {
+      state: "upcoming",
+      label: "Upcoming",
+      attemptLabel: "Scheduled",
+      primaryActionLabel: "View Details",
+      primaryActionHref: `/student/exams/${exam.id}`,
+      canStartOrContinue: false,
+      canRetake: false,
+      latestAttempt: null,
+      inProgressAttempt: null,
+      scheduledStartMs,
+      scheduledEndMs,
+    };
+  }
+
+  if (
+    exam.status === "completed" ||
+    (scheduledEndMs !== null && scheduledEndMs < nowMs)
+  ) {
+    return {
+      state: "completed",
+      label: "Closed",
+      attemptLabel: "Not Attempted",
+      primaryActionLabel: "View Details",
+      primaryActionHref: `/student/exams/${exam.id}`,
+      canStartOrContinue: false,
+      canRetake: false,
+      latestAttempt: null,
+      inProgressAttempt: null,
+      scheduledStartMs,
+      scheduledEndMs,
+    };
+  }
+
+  return {
+    state: "available",
+    label: "Available",
+    attemptLabel: "Ready to Start",
+    primaryActionLabel: "View Details",
+    primaryActionHref: `/student/exams/${exam.id}`,
+    canStartOrContinue: true,
+    canRetake: false,
+    latestAttempt: null,
+    inProgressAttempt: null,
+    scheduledStartMs,
+    scheduledEndMs,
+  };
+}
+
+function getEffectiveAttemptTimestamp(attempt: PortalAttempt, exam?: PortalExam): number {
+  return (
+    toEpochMs(attempt.submittedAt) ??
+    toEpochMs(attempt.finalizedAt) ??
+    toEpochMs(attempt.startedAt) ??
+    toEpochMs(exam?.publishedAt) ??
+    toEpochMs(exam?.createdAt) ??
+    0
+  );
+}
+
+/**
+ * Computes normalized student analytics strictly from deduplicated, real records.
+ * Pending/missing scores are NEVER coerced to zero or mixed into finalized averages.
+ */
+export function computeStudentAnalytics({
+  assignedExams,
+  attempts,
+  filters,
+}: {
+  assignedExams: PortalExam[];
+  attempts: PortalAttempt[];
+  filters?: AnalyticsFilterOptions;
+}): StudentAnalyticsResult {
+  const nowMs = filters?.nowMs ?? Date.now();
+  const subjectFilter = filters?.subject && filters.subject !== "all" ? filters.subject : null;
+  const statusFilter = filters?.status && filters.status !== "all" ? filters.status : null;
+  const cutoffMs = getDateRangeCutoffMs(filters?.dateRange, nowMs);
+
+  const examMap = new Map<string, PortalExam>();
+  for (const exam of assignedExams) {
+    examMap.set(exam.id, exam);
+  }
+
+  const dedupedAttempts = deduplicateAttempts(attempts);
+
+  // Filter assigned exams by subject + optional date range
+  const filteredAssignedExams = assignedExams.filter((exam) => {
+    if (subjectFilter && (exam.subject || "General") !== subjectFilter) return false;
+    if (cutoffMs !== null) {
+      const refMs =
+        toEpochMs(exam.publishedAt) ??
+        toEpochMs(exam.scheduledAt) ??
+        toEpochMs(exam.createdAt);
+      const hasAttemptInWindow = dedupedAttempts.some(
+        (a) => a.examId === exam.id && getEffectiveAttemptTimestamp(a, exam) >= cutoffMs
+      );
+      if (refMs !== null && refMs < cutoffMs && !hasAttemptInWindow) return false;
+    }
+    return true;
+  });
+
+  // Include attempts linked to filtered exams (or matching filters if exam metadata is present)
+  const filteredAttempts = dedupedAttempts.filter((att) => {
+    const exam = examMap.get(att.examId);
+    const subject = exam?.subject || "General";
+    if (subjectFilter && subject !== subjectFilter) return false;
+    if (cutoffMs !== null) {
+      const ts = getEffectiveAttemptTimestamp(att, exam);
+      if (ts > 0 && ts < cutoffMs) return false;
+    }
+    if (statusFilter) {
+      const hStatus = getStudentHistoryStatus(att, exam).status;
+      if (hStatus !== statusFilter) return false;
+    }
+    return true;
+  });
+
+  const attemptedExamIds = new Set(filteredAttempts.map((a) => a.examId));
+  const submittedOrEndedAttempts = filteredAttempts.filter((a) => isAttemptSubmittedOrEnded(a));
+  const inProgressAttempts = filteredAttempts.filter((a) => a.status === "in_progress");
+  const finalizedAttempts = submittedOrEndedAttempts.filter((a) => isAttemptFinalized(a));
+  const awaitingAttempts = submittedOrEndedAttempts.filter((a) => !isAttemptFinalized(a));
+
+  const assignedNotAttempted = filteredAssignedExams.filter(
+    (e) => !attemptedExamIds.has(e.id)
+  ).length;
+
+  // Finalized metrics (strictly excluding pending / missing scores)
+  const finalizedPercentages = finalizedAttempts
+    .map((a) => a.finalPercentage as number)
+    .filter((n) => Number.isFinite(n));
+
+  const averageFinalizedPercent =
+    finalizedPercentages.length > 0
+      ? round1(
+          finalizedPercentages.reduce((sum, v) => sum + v, 0) /
+            finalizedPercentages.length
+        )
+      : null;
+  const highestFinalizedPercent =
+    finalizedPercentages.length > 0
+      ? round1(Math.max(...finalizedPercentages))
+      : null;
+  const lowestFinalizedPercent =
+    finalizedPercentages.length > 0
+      ? round1(Math.min(...finalizedPercentages))
+      : null;
+
+  let finalizedObtainedTotal = 0;
+  let finalizedMaxTotal = 0;
+  for (const att of finalizedAttempts) {
+    const exam = examMap.get(att.examId);
+    const maxMarks = (att.mcqMaxMarks || 0) + (att.writtenMaxMarks || 0) || exam?.totalMarks || 0;
+    const score = typeof att.finalScore === "number" ? att.finalScore : null;
+    if (score !== null && maxMarks > 0) {
+      finalizedObtainedTotal += score;
+      finalizedMaxTotal += maxMarks;
+    }
+  }
+
+  const totalFinalizedMarks =
+    finalizedAttempts.length > 0 && finalizedMaxTotal > 0
+      ? {
+          obtained: round1(finalizedObtainedTotal),
+          max: round1(finalizedMaxTotal),
+        }
+      : null;
+
+  const totalAssigned = filteredAssignedExams.length;
+  const totalAttempted = attemptedExamIds.size;
+  const participationRatePercent =
+    totalAssigned > 0
+      ? round1((Math.min(totalAttempted, totalAssigned) / totalAssigned) * 100)
+      : null;
+
+  // Chart 2: Chronological Exam-by-Exam Trend (finalized only)
+  const trendPoints: StudentTrendPoint[] = [...finalizedAttempts]
+    .sort(
+      (a, b) =>
+        getEffectiveAttemptTimestamp(a, examMap.get(a.examId)) -
+        getEffectiveAttemptTimestamp(b, examMap.get(b.examId))
+    )
+    .map((att) => {
+      const exam = examMap.get(att.examId);
+      const ts = getEffectiveAttemptTimestamp(att, exam);
+      const title = exam?.title || att.examTitle || "Examination";
+      const maxMarks =
+        (att.mcqMaxMarks || 0) + (att.writtenMaxMarks || 0) || exam?.totalMarks || 100;
+      const obtained = typeof att.finalScore === "number" ? att.finalScore : 0;
+      return {
+        id: att.id,
+        attemptId: att.id,
+        examId: att.examId,
+        title,
+        shortLabel: truncateLabel(title, 16),
+        dateLabel: ts > 0 ? formatShortDate(ts) : "—",
+        timestamp: ts,
+        subject: exam?.subject || "General",
+        percentage: round1(att.finalPercentage as number),
+        scoreObtained: round1(obtained),
+        scoreMax: round1(maxMarks),
+        passingPercent: exam?.passingScorePercent ?? 50,
+      };
+    });
+
+  // Chart 3: Subject-Wise Performance (normalized finalized % per subject)
+  const subjectBuckets = new Map<
+    string,
+    { finalizedPcts: number[]; pendingCount: number }
+  >();
+  for (const att of submittedOrEndedAttempts) {
+    const exam = examMap.get(att.examId);
+    const subj = (exam?.subject || "General").trim() || "General";
+    const entry = subjectBuckets.get(subj) ?? { finalizedPcts: [], pendingCount: 0 };
+    if (isAttemptFinalized(att)) {
+      entry.finalizedPcts.push(att.finalPercentage as number);
+    } else {
+      entry.pendingCount += 1;
+    }
+    subjectBuckets.set(subj, entry);
+  }
+  const subjectBars: SubjectPerformanceDatum[] = Array.from(subjectBuckets.entries())
+    .filter(([, stats]) => stats.finalizedPcts.length > 0)
+    .map(([subject, stats]) => ({
+      subject,
+      averagePercent: round1(
+        stats.finalizedPcts.reduce((s, v) => s + v, 0) / stats.finalizedPcts.length
+      ),
+      finalizedCount: stats.finalizedPcts.length,
+      pendingCount: stats.pendingCount,
+    }))
+    .sort((a, b) => b.averagePercent - a.averagePercent);
+
+  // Chart 4: Score Distribution Histogram (finalized only)
+  const distributionBuckets = bucketPercentages(finalizedPercentages);
+
+  // Chart 5: Correct / Incorrect / Unanswered MCQ Analysis (strictly MCQ items, no double counting)
+  let mcqCorrect = 0;
+  let mcqIncorrect = 0;
+  let mcqUnanswered = 0;
+  let eligibleMcqExamCount = 0;
+
+  // Chart 7: Topic / Chapter Performance (ONLY when explicit topic/section tags exist)
+  const topicTotals = new Map<string, { obtained: number; maxPossible: number; count: number }>();
+
+  for (const att of submittedOrEndedAttempts) {
+    const exam = examMap.get(att.examId);
+    if (!exam) continue;
+    const summary = evaluateAttempt({
+      questions: exam.questions,
+      answersByOptionId: att.answersByOptionId,
+      answersByIndex: att.answers,
+      writtenAnswers: att.writtenAnswers,
+      writtenGrades: att.writtenGrades,
+      passingScorePercent: exam.passingScorePercent,
+      isExplicitlyFinalized: att.gradingStatus === "finalized",
+      releasePolicy: exam.resultReleasePolicy,
+    });
+    if (summary.mcqCount > 0) {
+      mcqCorrect += summary.mcqCorrectCount;
+      mcqIncorrect += summary.mcqIncorrectCount;
+      mcqUnanswered += summary.unansweredMcqCount ?? 0;
+      eligibleMcqExamCount += 1;
+    }
+
+    // Topic breakdown uses strictly finalized attempts and explicit topic/section tags
+    if (!isAttemptFinalized(att)) continue;
+    for (const q of exam.questions) {
+      const explicitTag = (q.topic || q.section || "").trim();
+      if (!explicitTag) continue;
+      // Skip generic fallback section headings that don't represent meaningful topics
+      if (
+        /^section\s+[a-z0-9]$/i.test(explicitTag) ||
+        /^part\s+[a-z0-9]$/i.test(explicitTag) ||
+        /^general$/i.test(explicitTag)
+      ) {
+        continue;
+      }
+      const maxMarks = typeof q.marks === "number" && q.marks > 0 ? q.marks : 1;
+      const bucket = topicTotals.get(explicitTag) ?? { obtained: 0, maxPossible: 0, count: 0 };
+      if (q.type === "mcq") {
+        const selectedId = resolveSelectedOptionId(
+          q,
+          att.answersByOptionId,
+          att.answers
+        );
+        const correct = isMcqSelectionCorrect(q, selectedId);
+        bucket.obtained += correct ? maxMarks : 0;
+        bucket.maxPossible += maxMarks;
+        bucket.count += 1;
+        topicTotals.set(explicitTag, bucket);
+      } else {
+        const wg = att.writtenGrades?.[q.id];
+        if (wg && wg.status === "graded" && typeof wg.marksAwarded === "number") {
+          bucket.obtained += wg.marksAwarded;
+          bucket.maxPossible += maxMarks;
+          bucket.count += 1;
+          topicTotals.set(explicitTag, bucket);
+        }
+      }
+    }
+  }
+
+  const topicItems: TopicPerformanceDatum[] = Array.from(topicTotals.entries())
+    .filter(([, b]) => b.maxPossible > 0 && b.count > 0)
+    .map(([topic, b]) => ({
+      topic,
+      percentage: round1((b.obtained / b.maxPossible) * 100),
+      obtained: round1(b.obtained),
+      maxPossible: round1(b.maxPossible),
+      questionCount: b.count,
+    }))
+    .sort((a, b) => b.percentage - a.percentage);
+
+  // Chart 8: MCQ vs Written-Response normalized percentage comparison (finalized exams with both types)
+  let compMcqObtained = 0;
+  let compMcqMax = 0;
+  let compWrittenObtained = 0;
+  let compWrittenMax = 0;
+  let compExamCount = 0;
+
+  for (const att of finalizedAttempts) {
+    if (att.mcqMaxMarks > 0 && att.writtenMaxMarks > 0) {
+      compMcqObtained += att.mcqScore || 0;
+      compMcqMax += att.mcqMaxMarks;
+      compWrittenObtained += att.writtenMarksAwarded || 0;
+      compWrittenMax += att.writtenMaxMarks;
+      compExamCount += 1;
+    }
+  }
+
+  const mcqVsWritten: McqVsWrittenSummary = {
+    available: compExamCount > 0 && compMcqMax > 0 && compWrittenMax > 0,
+    examCount: compExamCount,
+    mcqPercent: compMcqMax > 0 ? round1((compMcqObtained / compMcqMax) * 100) : null,
+    writtenPercent:
+      compWrittenMax > 0 ? round1((compWrittenObtained / compWrittenMax) * 100) : null,
+    mcqObtained: round1(compMcqObtained),
+    mcqMax: round1(compMcqMax),
+    writtenObtained: round1(compWrittenObtained),
+    writtenMax: round1(compWrittenMax),
+  };
+
+  return {
+    totalAssigned,
+    totalAttempted,
+    finalizedCount: finalizedAttempts.length,
+    awaitingReviewCount: awaitingAttempts.length,
+    inProgressCount: inProgressAttempts.length,
+    notAttemptedCount: assignedNotAttempted,
+    averageFinalizedPercent,
+    highestFinalizedPercent,
+    lowestFinalizedPercent,
+    totalFinalizedMarks,
+    participationRatePercent,
+    overallRing: {
+      percentage: averageFinalizedPercent,
+      finalizedCount: finalizedAttempts.length,
+      obtained: round1(finalizedObtainedTotal),
+      max: round1(finalizedMaxTotal),
+    },
+    trendPoints,
+    subjectBars,
+    distributionBuckets,
+    hasEnoughDistributionData: finalizedPercentages.length >= 2,
+    mcqAnalysis: {
+      correct: mcqCorrect,
+      incorrect: mcqIncorrect,
+      unanswered: mcqUnanswered,
+      totalQuestions: mcqCorrect + mcqIncorrect + mcqUnanswered,
+      eligibleExamCount: eligibleMcqExamCount,
+    },
+    participation: {
+      assignedNotAttempted,
+      inProgress: inProgressAttempts.length,
+      awaitingGrading: awaitingAttempts.length,
+      finalized: finalizedAttempts.length,
+    },
+    topicPerformance: {
+      available: topicItems.length > 0,
+      items: topicItems,
+    },
+    mcqVsWritten,
+    recentFinalizedSpark: trendPoints.slice(-8).map((p) => p.percentage),
+  };
+}
+
+/**
+ * Shared Exam-Level Analytics for Teacher Exam Details view.
+ * Explicitly separates Provisional MCQ distribution from Finalized Result distribution.
+ */
+export function computeExamLevelAnalytics({
+  exam,
+  attempts,
+  totalAssignedCount,
+}: {
+  exam: PortalExam;
+  attempts: PortalAttempt[];
+  totalAssignedCount: number;
+}): ExamLevelAnalytics {
+  const deduped = deduplicateAttempts(attempts).filter((a) => a.examId === exam.id);
+  const inProgress = deduped.filter((a) => a.status === "in_progress");
+  const submitted = deduped.filter((a) => isAttemptSubmittedOrEnded(a));
+  const finalized = submitted.filter((a) => isAttemptFinalized(a));
+  const awaiting = submitted.filter((a) => !isAttemptFinalized(a));
+
+  const mcqPcts = submitted
+    .filter((a) => a.mcqMaxMarks > 0 && Number.isFinite(a.mcqPercentage))
+    .map((a) => a.mcqPercentage);
+
+  const finalPcts = finalized
+    .map((a) => a.finalPercentage as number)
+    .filter((n) => Number.isFinite(n));
+
+  const passedCount = finalized.filter((a) => a.finalPassed === true).length;
+
+  const uniqueStudentsAttempted = new Set(deduped.map((a) => a.studentId)).size;
+  const totalAssigned = Math.max(totalAssignedCount, uniqueStudentsAttempted);
+
+  const participationRatePercent =
+    totalAssigned > 0
+      ? round1((uniqueStudentsAttempted / totalAssigned) * 100)
+      : null;
+
+  const gradingCompletionPercent =
+    submitted.length > 0
+      ? round1((finalized.length / submitted.length) * 100)
+      : null;
+
+  // Per-question accuracy using actual submitted attempts as denominator
+  const normalizedQuestions: PortalQuestion[] = (exam.questions ?? []).map((q, idx) =>
+    normalizeQuestionToPortal(q, idx)
+  );
+  const questionAccuracy: ExamQuestionAccuracyItem[] = normalizedQuestions.map(
+    (q, idx) => {
+      const maxMarks = typeof q.marks === "number" && q.marks > 0 ? q.marks : 1;
+      if (q.type === "mcq") {
+        let answeredCount = 0;
+        let correctCount = 0;
+        for (const att of submitted) {
+          const selectedId = resolveSelectedOptionId(
+            q,
+            att.answersByOptionId,
+            att.answers
+          );
+          if (selectedId) answeredCount += 1;
+          if (isMcqSelectionCorrect(q, selectedId)) correctCount += 1;
+        }
+        const denom = submitted.length;
+        return {
+          questionId: q.id,
+          orderNumber: idx + 1,
+          type: "mcq",
+          label: `Q${idx + 1}`,
+          text: q.text,
+          maxMarks,
+          answeredCount,
+          correctOrGradedCount: correctCount,
+          accuracyPercent: denom > 0 ? round1((correctCount / denom) * 100) : null,
+          averageMarks: denom > 0 ? round1((correctCount * maxMarks) / denom) : null,
+          pendingCount: 0,
+        };
+      }
+
+      let answeredCount = 0;
+      let gradedCount = 0;
+      let pendingCount = 0;
+      let marksSum = 0;
+      for (const att of submitted) {
+        const text = (att.writtenAnswers?.[q.id] ?? "").trim();
+        if (text) answeredCount += 1;
+        const wg = att.writtenGrades?.[q.id];
+        if (wg && wg.status === "graded" && typeof wg.marksAwarded === "number") {
+          gradedCount += 1;
+          marksSum += wg.marksAwarded;
+        } else {
+          pendingCount += 1;
+        }
+      }
+      const avgMarks = gradedCount > 0 ? marksSum / gradedCount : null;
+      return {
+        questionId: q.id,
+        orderNumber: idx + 1,
+        type: "written",
+        label: `Q${idx + 1}`,
+        text: q.text,
+        maxMarks,
+        answeredCount,
+        correctOrGradedCount: gradedCount,
+        accuracyPercent:
+          avgMarks !== null && maxMarks > 0
+            ? round1((avgMarks / maxMarks) * 100)
+            : null,
+        averageMarks: avgMarks !== null ? round1(avgMarks) : null,
+        pendingCount,
+      };
+    }
+  );
+
+  // Security event counts by category (authorized teacher view only)
+  const categoryMap = new Map<string, number>();
+  let totalSecurityEvents = 0;
+  for (const att of deduped) {
+    for (const ev of att.securityEvents ?? []) {
+      const cat = ev.label || ev.category || "Event";
+      categoryMap.set(cat, (categoryMap.get(cat) ?? 0) + 1);
+      totalSecurityEvents += 1;
+    }
+  }
+  const securityByCategory = Array.from(categoryMap.entries())
+    .map(([category, count]) => ({ category, count }))
+    .sort((a, b) => b.count - a.count);
+
+  return {
+    totalAssigned,
+    totalAttempted: uniqueStudentsAttempted,
+    notAttempted: Math.max(0, totalAssigned - uniqueStudentsAttempted),
+    inProgressCount: inProgress.length,
+    awaitingGradingCount: awaiting.length,
+    finalizedCount: finalized.length,
+    participationRatePercent,
+    gradingCompletionPercent,
+    provisionalMcqAverage:
+      mcqPcts.length > 0
+        ? round1(mcqPcts.reduce((s, v) => s + v, 0) / mcqPcts.length)
+        : null,
+    finalizedAverage:
+      finalPcts.length > 0
+        ? round1(finalPcts.reduce((s, v) => s + v, 0) / finalPcts.length)
+        : null,
+    passRatePercent:
+      finalized.length > 0 ? round1((passedCount / finalized.length) * 100) : null,
+    mcqScoreDistribution: bucketPercentages(mcqPcts),
+    finalScoreDistribution: bucketPercentages(finalPcts),
+    questionAccuracy,
+    securityByCategory,
+    totalSecurityEvents,
+  };
+}
+
+/**
+ * Shared Cohort / Class Analytics for Teacher Grand Records and Class Analytics pages.
+ */
+export function computeCohortAnalytics({
+  studentsCount,
+  exams,
+  attempts,
+  filters,
+}: {
+  studentsCount: number;
+  exams: PortalExam[];
+  attempts: PortalAttempt[];
+  filters?: AnalyticsFilterOptions;
+}): CohortAnalyticsResult {
+  const nowMs = filters?.nowMs ?? Date.now();
+  const subjectFilter = filters?.subject && filters.subject !== "all" ? filters.subject : null;
+  const cutoffMs = getDateRangeCutoffMs(filters?.dateRange, nowMs);
+
+  const examMap = new Map<string, PortalExam>();
+  for (const e of exams) examMap.set(e.id, e);
+
+  const filteredExams = exams.filter((e) => {
+    if (subjectFilter && (e.subject || "General") !== subjectFilter) return false;
+    return true;
+  });
+  const allowedExamIds = new Set(filteredExams.map((e) => e.id));
+
+  const deduped = deduplicateAttempts(attempts).filter((a) => {
+    if (subjectFilter && !allowedExamIds.has(a.examId)) return false;
+    if (cutoffMs !== null) {
+      const ts = getEffectiveAttemptTimestamp(a, examMap.get(a.examId));
+      if (ts > 0 && ts < cutoffMs) return false;
+    }
+    return true;
+  });
+
+  const inProgress = deduped.filter((a) => a.status === "in_progress");
+  const submitted = deduped.filter((a) => isAttemptSubmittedOrEnded(a));
+  const finalized = submitted.filter((a) => isAttemptFinalized(a));
+  const awaiting = submitted.filter((a) => !isAttemptFinalized(a));
+
+  const finalPcts = finalized
+    .map((a) => a.finalPercentage as number)
+    .filter((n) => Number.isFinite(n));
+
+  const studentsAwaitingGrading = new Set(awaiting.map((a) => a.studentId)).size;
+
+  // Chronological average per exam for cohort trend
+  const byExam = new Map<string, { ts: number; exam: PortalExam | undefined; pcts: number[] }>();
+  for (const att of finalized) {
+    const exam = examMap.get(att.examId);
+    const ts = getEffectiveAttemptTimestamp(att, exam);
+    const cur = byExam.get(att.examId) ?? { ts, exam, pcts: [] };
+    cur.pcts.push(att.finalPercentage as number);
+    if (ts > cur.ts) cur.ts = ts;
+    byExam.set(att.examId, cur);
+  }
+  const trendPoints: StudentTrendPoint[] = Array.from(byExam.entries())
+    .sort(([, a], [, b]) => a.ts - b.ts)
+    .map(([examId, data]) => {
+      const title = data.exam?.title || "Examination";
+      const avgPct = round1(
+        data.pcts.reduce((s, v) => s + v, 0) / data.pcts.length
+      );
+      return {
+        id: examId,
+        attemptId: examId,
+        examId,
+        title,
+        shortLabel: truncateLabel(title, 16),
+        dateLabel: data.ts > 0 ? formatShortDate(data.ts) : "—",
+        timestamp: data.ts,
+        subject: data.exam?.subject || "General",
+        percentage: avgPct,
+        scoreObtained: avgPct,
+        scoreMax: 100,
+        passingPercent: data.exam?.passingScorePercent ?? 50,
+      };
+    });
+
+  // Subject bars (normalized finalized average %)
+  const subjMap = new Map<string, { pcts: number[]; pendingCount: number }>();
+  for (const att of submitted) {
+    const subj = examMap.get(att.examId)?.subject || "General";
+    const entry = subjMap.get(subj) ?? { pcts: [], pendingCount: 0 };
+    if (isAttemptFinalized(att)) {
+      entry.pcts.push(att.finalPercentage as number);
+    } else {
+      entry.pendingCount += 1;
+    }
+    subjMap.set(subj, entry);
+  }
+  const subjectBars: SubjectPerformanceDatum[] = Array.from(subjMap.entries())
+    .filter(([, s]) => s.pcts.length > 0)
+    .map(([subject, s]) => ({
+      subject,
+      averagePercent: round1(s.pcts.reduce((acc, v) => acc + v, 0) / s.pcts.length),
+      finalizedCount: s.pcts.length,
+      pendingCount: s.pendingCount,
+    }))
+    .sort((a, b) => b.averagePercent - a.averagePercent);
+
+  const expectedAssignments = studentsCount * filteredExams.length;
+  const attemptedCount = deduped.length;
+
+  return {
+    totalStudents: studentsCount,
+    examsAdministered: filteredExams.length,
+    totalAttempts: attemptedCount,
+    finalizedCount: finalized.length,
+    awaitingGradingCount: awaiting.length,
+    inProgressCount: inProgress.length,
+    gradingCompletionPercent:
+      submitted.length > 0
+        ? round1((finalized.length / submitted.length) * 100)
+        : null,
+    averageFinalizedPercent:
+      finalPcts.length > 0
+        ? round1(finalPcts.reduce((s, v) => s + v, 0) / finalPcts.length)
+        : null,
+    studentsAwaitingGrading,
+    trendPoints,
+    subjectBars,
+    participation: {
+      assignedNotAttempted: Math.max(0, expectedAssignments - attemptedCount),
+      inProgress: inProgress.length,
+      awaitingGrading: awaiting.length,
+      finalized: finalized.length,
+    },
+  };
+}
