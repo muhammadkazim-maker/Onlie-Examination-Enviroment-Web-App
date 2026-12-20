@@ -131,6 +131,43 @@ export interface StudentAnalyticsResult {
   recentFinalizedSpark: number[];
 }
 
+export interface ExamRetakePolicyView {
+  allowRetakes: boolean;
+  /** Total permitted attempts per student: 1 = no retakes, 2..21 = limited, null = unlimited. */
+  maxAttempts: number | null;
+  /** Extra re-attempts allowed after Attempt #1: 0 = none, 1..20, null = unlimited. */
+  allowedRetakes: number | null;
+  summaryText: string;
+  shortBadge: string;
+}
+
+export type StudentExamEligibilityState =
+  | "not_started"
+  | "in_progress"
+  | "retake_available"
+  | "exhausted"
+  | "upcoming"
+  | "closed";
+
+export interface StudentExamAttemptEligibility {
+  state: StudentExamEligibilityState;
+  policy: ExamRetakePolicyView;
+  usedAttempts: number;
+  maxAttempts: number | null;
+  remainingAttempts: number;
+  nextAttemptNumber: number;
+  canStart: boolean;
+  canContinue: boolean;
+  canRetake: boolean;
+  attemptsExhausted: boolean;
+  examIsOpen: boolean;
+  attemptBadgeText: string;
+  inProgressAttempt: PortalAttempt | null;
+  latestAttempt: PortalAttempt | null;
+  latestCompletedAttempt: PortalAttempt | null;
+  studentExamAttempts: PortalAttempt[];
+}
+
 export interface ExamAvailabilityView {
   state: ExamAvailabilityState;
   label: string;
@@ -139,6 +176,7 @@ export interface ExamAvailabilityView {
   primaryActionHref: string;
   canStartOrContinue: boolean;
   canRetake: boolean;
+  eligibility: StudentExamAttemptEligibility;
   latestAttempt: PortalAttempt | null;
   inProgressAttempt: PortalAttempt | null;
   scheduledStartMs: number | null;
@@ -362,16 +400,276 @@ export function isExamEligibleForStudent(
 
 /**
  * Confirmed Policy: Retakes are allowed ONLY when explicitly enabled on the exam.
+/**
+ * Normalizes teacher-configured retake settings with clean backward compatibility:
+ * older exams without allowRetakes/maxAttempts default strictly to 1 attempt (0 retakes).
  */
-export function canStudentRetakeExam(
-  exam: Pick<ExamDoc | PortalExam, "allowRetake">
-): boolean {
-  return exam.allowRetake === true;
+export function normalizeExamRetakePolicy(
+  exam: Pick<ExamDoc | PortalExam, "allowRetake" | "allowRetakes" | "maxAttempts">
+): ExamRetakePolicyView {
+  // Explicit unlimited retakes
+  if (exam.maxAttempts === null && exam.allowRetakes === true) {
+    return {
+      allowRetakes: true,
+      maxAttempts: null,
+      allowedRetakes: null,
+      summaryText: "Students can retake this exam unlimited times.",
+      shortBadge: "Unlimited Retakes",
+    };
+  }
+
+  // Explicit numeric total attempts (1..21)
+  if (typeof exam.maxAttempts === "number" && Number.isFinite(exam.maxAttempts)) {
+    const clampedTotal = Math.min(21, Math.max(1, Math.floor(exam.maxAttempts)));
+    const allow = clampedTotal > 1;
+    const retakes = clampedTotal - 1;
+    return {
+      allowRetakes: allow,
+      maxAttempts: clampedTotal,
+      allowedRetakes: retakes,
+      summaryText: !allow
+        ? "Students can take this exam 1 time (No retakes)."
+        : `Students can re-attempt ${retakes} ${retakes === 1 ? "time" : "times"} (${clampedTotal} total attempts allowed).`,
+      shortBadge: !allow
+        ? "1 Attempt Only"
+        : `Attempts Allowed: ${clampedTotal} (${retakes} ${retakes === 1 ? "Retake" : "Retakes"})`,
+    };
+  }
+
+  // Legacy allowRetake/allowRetakes boolean fallback without maxAttempts
+  if (exam.allowRetakes === true || exam.allowRetake === true) {
+    return {
+      allowRetakes: true,
+      maxAttempts: null,
+      allowedRetakes: null,
+      summaryText: "Students can retake this exam unlimited times.",
+      shortBadge: "Unlimited Retakes",
+    };
+  }
+
+  return {
+    allowRetakes: false,
+    maxAttempts: 1,
+    allowedRetakes: 0,
+    summaryText: "Students can take this exam 1 time (No retakes).",
+    shortBadge: "1 Attempt Only",
+  };
 }
 
 /**
- * Confirmed Policy: Question-by-question answer review is unlocked ONLY after
- * final result release (and never if the exam sets answerReviewPolicy to "scores_only").
+ * Computes consistent student attempt eligibility across Dashboard, Available Exams,
+ * Exam Details, Exam Room, Post-Submission Result, and Grand Previous Record.
+ */
+export function getStudentExamAttemptEligibility(
+  exam: Pick<
+    ExamDoc | PortalExam,
+    | "id"
+    | "status"
+    | "scheduledAt"
+    | "scheduledEndAt"
+    | "allowRetake"
+    | "allowRetakes"
+    | "maxAttempts"
+  >,
+  studentAttempts: PortalAttempt[],
+  studentUid?: string | null,
+  nowMs: number = Date.now()
+): StudentExamAttemptEligibility {
+  const policy = normalizeExamRetakePolicy(exam);
+  const scheduledStartMs = toEpochMs(exam.scheduledAt);
+  const scheduledEndMs = toEpochMs(exam.scheduledEndAt);
+
+  const isUpcoming =
+    (scheduledStartMs !== null && scheduledStartMs > nowMs) ||
+    exam.status === "scheduled";
+  const isClosed =
+    exam.status === "completed" ||
+    exam.status === "archived" ||
+    exam.status === "draft" ||
+    (scheduledEndMs !== null && scheduledEndMs < nowMs);
+  const examIsOpen = !isUpcoming && !isClosed;
+
+  const filtered = deduplicateAttempts(studentAttempts)
+    .filter((a) => {
+      if (a.examId !== exam.id) return false;
+      if (studentUid && a.studentId && a.studentId !== studentUid) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      const ta = toEpochMs(a.submittedAt ?? a.startedAt) ?? 0;
+      const tb = toEpochMs(b.submittedAt ?? b.startedAt) ?? 0;
+      return tb - ta;
+    });
+
+  const inProgressAttempt = filtered.find((a) => a.status === "in_progress") ?? null;
+  const completedAttempts = filtered.filter((a) => a.status !== "in_progress");
+  const latestCompletedAttempt = completedAttempts[0] ?? null;
+
+  const usedAttempts = completedAttempts.length;
+  const maxAttempts = policy.maxAttempts;
+  const remainingAttempts =
+    maxAttempts === null ? Infinity : Math.max(0, maxAttempts - usedAttempts);
+  const attemptsExhausted = maxAttempts !== null && usedAttempts >= maxAttempts;
+  const nextAttemptNumber = usedAttempts + 1;
+
+  // Always let a student resume an active in_progress attempt without consuming a new attempt
+  if (inProgressAttempt) {
+    const attemptNo =
+      typeof inProgressAttempt.attemptNumber === "number" && inProgressAttempt.attemptNumber > 0
+        ? inProgressAttempt.attemptNumber
+        : nextAttemptNumber;
+    const badge =
+      maxAttempts === null
+        ? `Attempt #${attemptNo} Active • Unlimited Retakes`
+        : `Attempt #${attemptNo} of ${maxAttempts} Active`;
+    return {
+      state: "in_progress",
+      policy,
+      usedAttempts,
+      maxAttempts,
+      remainingAttempts,
+      nextAttemptNumber: attemptNo,
+      canStart: false,
+      canContinue: true,
+      canRetake: false,
+      attemptsExhausted: false,
+      examIsOpen,
+      attemptBadgeText: badge,
+      inProgressAttempt,
+      latestAttempt: inProgressAttempt,
+      latestCompletedAttempt,
+      studentExamAttempts: filtered,
+    };
+  }
+
+  if (usedAttempts > 0) {
+    const canRetake = remainingAttempts > 0 && examIsOpen;
+    if (canRetake) {
+      const badge =
+        maxAttempts === null
+          ? `${usedAttempts} ${usedAttempts === 1 ? "Attempt" : "Attempts"} Used • Unlimited Retakes`
+          : `${usedAttempts} of ${maxAttempts} Attempts Used • ${remainingAttempts} ${remainingAttempts === 1 ? "Retake" : "Retakes"} Left`;
+      return {
+        state: "retake_available",
+        policy,
+        usedAttempts,
+        maxAttempts,
+        remainingAttempts,
+        nextAttemptNumber,
+        canStart: false,
+        canContinue: false,
+        canRetake: true,
+        attemptsExhausted: false,
+        examIsOpen,
+        attemptBadgeText: badge,
+        inProgressAttempt: null,
+        latestAttempt: latestCompletedAttempt,
+        latestCompletedAttempt,
+        studentExamAttempts: filtered,
+      };
+    }
+
+    const badge = attemptsExhausted
+      ? maxAttempts === 1
+        ? "1 of 1 Attempt Used • Limit Reached"
+        : `${usedAttempts} of ${maxAttempts} Attempts Used • Limit Reached`
+      : "Examination Closed";
+    return {
+      state: attemptsExhausted ? "exhausted" : "closed",
+      policy,
+      usedAttempts,
+      maxAttempts,
+      remainingAttempts: attemptsExhausted ? 0 : remainingAttempts,
+      nextAttemptNumber,
+      canStart: false,
+      canContinue: false,
+      canRetake: false,
+      attemptsExhausted,
+      examIsOpen,
+      attemptBadgeText: badge,
+      inProgressAttempt: null,
+      latestAttempt: latestCompletedAttempt,
+      latestCompletedAttempt,
+      studentExamAttempts: filtered,
+    };
+  }
+
+  if (isUpcoming) {
+    return {
+      state: "upcoming",
+      policy,
+      usedAttempts: 0,
+      maxAttempts,
+      remainingAttempts,
+      nextAttemptNumber: 1,
+      canStart: false,
+      canContinue: false,
+      canRetake: false,
+      attemptsExhausted: false,
+      examIsOpen: false,
+      attemptBadgeText: policy.shortBadge,
+      inProgressAttempt: null,
+      latestAttempt: null,
+      latestCompletedAttempt: null,
+      studentExamAttempts: filtered,
+    };
+  }
+
+  if (isClosed) {
+    return {
+      state: "closed",
+      policy,
+      usedAttempts: 0,
+      maxAttempts,
+      remainingAttempts: 0,
+      nextAttemptNumber: 1,
+      canStart: false,
+      canContinue: false,
+      canRetake: false,
+      attemptsExhausted: false,
+      examIsOpen: false,
+      attemptBadgeText: "Closed • Not Attempted",
+      inProgressAttempt: null,
+      latestAttempt: null,
+      latestCompletedAttempt: null,
+      studentExamAttempts: filtered,
+    };
+  }
+
+  return {
+    state: "not_started",
+    policy,
+    usedAttempts: 0,
+    maxAttempts,
+    remainingAttempts,
+    nextAttemptNumber: 1,
+    canStart: true,
+    canContinue: false,
+    canRetake: false,
+    attemptsExhausted: false,
+    examIsOpen: true,
+    attemptBadgeText: policy.shortBadge,
+    inProgressAttempt: null,
+    latestAttempt: null,
+    latestCompletedAttempt: null,
+    studentExamAttempts: filtered,
+  };
+}
+
+/**
+ * Checks whether an exam allows retakes under the normalized retake policy.
+ */
+export function canStudentRetakeExam(
+  exam: Pick<ExamDoc | PortalExam, "allowRetake" | "allowRetakes" | "maxAttempts">
+): boolean {
+  const policy = normalizeExamRetakePolicy(exam);
+  return policy.allowRetakes && (policy.maxAttempts === null || policy.maxAttempts > 1);
+}
+
+/**
+ * Strict MCQ answer-key lockout policy:
+ * Students NEVER receive or view MCQ answer keys or correct-option reveals.
+ * Returns false unconditionally for MCQ key review on student-facing views.
  */
 export function canStudentReviewAnswers(
   exam: Pick<ExamDoc | PortalExam, "answerReviewPolicy">,
@@ -380,25 +678,45 @@ export function canStudentReviewAnswers(
     "status" | "gradingStatus" | "resultReleaseStatus" | "finalPercentage" | "finalScore"
   >
 ): boolean {
-  if (exam.answerReviewPolicy === "scores_only") return false;
-  return isAttemptFinalized(attempt);
+  void exam;
+  void attempt;
+  return false;
+}
+
+function stripQuestionAnswerKeys<T extends Record<string, unknown>>(rawQuestion: T): T {
+  const q: Record<string, unknown> = { ...rawQuestion };
+  q.correctOptionIndex = -1;
+  q.correctOptionId = null;
+  q.explanation = null;
+  delete q.correctOptionLetter;
+  delete q.correctAnswer;
+  delete q.correctAnswerText;
+  delete q.answerKey;
+  delete q.expectedAnswer;
+  delete q.markingRubric;
+  delete q.reviewNotes;
+  return q as T;
 }
 
 /**
- * Ensures student active exam payloads never carry answer keys, rubrics, or teacher notes.
+ * Ensures student active exam and report payloads NEVER carry MCQ answer keys,
+ * correct option indices/IDs/letters, rubrics, explanations, or teacher notes.
  */
 export function sanitizeExamForStudentActiveAttempt(exam: ExamDoc): ExamDoc {
   return {
     ...exam,
-    questions: (exam.questions ?? []).map((q) => ({
-      ...q,
-      correctOptionIndex: -1,
-      correctOptionId: null,
-      explanation: null,
-      expectedAnswer: undefined,
-      markingRubric: undefined,
-      reviewNotes: undefined,
-    })),
+    questions: (exam.questions ?? []).map((q) =>
+      stripQuestionAnswerKeys(q as unknown as Record<string, unknown>) as unknown as ExamDoc["questions"][number]
+    ),
+  };
+}
+
+export function sanitizePortalExamForStudent(exam: PortalExam): PortalExam {
+  return {
+    ...exam,
+    questions: (exam.questions ?? []).map((q) =>
+      stripQuestionAnswerKeys(q as unknown as Record<string, unknown>) as unknown as PortalQuestion
+    ),
   };
 }
 
@@ -461,62 +779,86 @@ export function getExamAvailabilityView(
   studentAttempts: PortalAttempt[],
   nowMs: number = Date.now()
 ): ExamAvailabilityView {
-  const deduped = deduplicateAttempts(studentAttempts)
-    .filter((a) => a.examId === exam.id)
-    .sort((a, b) => {
-      const ta = toEpochMs(a.submittedAt ?? a.startedAt) ?? 0;
-      const tb = toEpochMs(b.submittedAt ?? b.startedAt) ?? 0;
-      return tb - ta;
-    });
-
-  const inProgressAttempt = deduped.find((a) => a.status === "in_progress") ?? null;
-  const latestCompleted = deduped.find((a) => a.status !== "in_progress") ?? null;
+  const eligibility = getStudentExamAttemptEligibility(
+    exam,
+    studentAttempts,
+    undefined,
+    nowMs
+  );
   const scheduledStartMs = toEpochMs(exam.scheduledAt);
   const scheduledEndMs = toEpochMs(exam.scheduledEndAt);
-  const canRetake = canStudentRetakeExam(exam);
 
-  if (inProgressAttempt) {
+  if (eligibility.state === "in_progress" && eligibility.inProgressAttempt) {
     return {
       state: "in_progress",
       label: "In Progress",
-      attemptLabel: "Attempt Active",
+      attemptLabel: eligibility.attemptBadgeText,
       primaryActionLabel: "Continue Exam",
       primaryActionHref: `/student/exam/${exam.id}`,
       canStartOrContinue: true,
       canRetake: false,
-      latestAttempt: inProgressAttempt,
-      inProgressAttempt,
+      eligibility,
+      latestAttempt: eligibility.inProgressAttempt,
+      inProgressAttempt: eligibility.inProgressAttempt,
       scheduledStartMs,
       scheduledEndMs,
     };
   }
 
-  if (latestCompleted) {
+  if (eligibility.latestCompletedAttempt) {
+    const latestCompleted = eligibility.latestCompletedAttempt;
     const finalized = isAttemptFinalized(latestCompleted);
-    if (finalized) {
+    const wasTerminated = isAttemptTerminated(latestCompleted.status, latestCompleted);
+
+    if (eligibility.canRetake) {
       return {
-        state: "completed",
-        label: "Completed",
-        attemptLabel: "Final Result Released",
-        primaryActionLabel: "View Result",
-        primaryActionHref: `/student/records/attempts/${latestCompleted.id}`,
-        canStartOrContinue: false,
-        canRetake,
+        state: "available",
+        label: finalized ? "Retake Open" : "Retake Available",
+        attemptLabel: eligibility.attemptBadgeText,
+        primaryActionLabel: "Retake Exam",
+        primaryActionHref: `/student/exams/${exam.id}?intent=retake`,
+        canStartOrContinue: true,
+        canRetake: true,
+        eligibility,
         latestAttempt: latestCompleted,
         inProgressAttempt: null,
         scheduledStartMs,
         scheduledEndMs,
       };
     }
-    const wasTerminated = isAttemptTerminated(latestCompleted.status, latestCompleted);
+
+    if (finalized) {
+      return {
+        state: "completed",
+        label: "Completed",
+        attemptLabel: eligibility.attemptsExhausted
+          ? eligibility.attemptBadgeText
+          : "Final Result Released",
+        primaryActionLabel: "View Result",
+        primaryActionHref: `/student/records/attempts/${latestCompleted.id}`,
+        canStartOrContinue: false,
+        canRetake: false,
+        eligibility,
+        latestAttempt: latestCompleted,
+        inProgressAttempt: null,
+        scheduledStartMs,
+        scheduledEndMs,
+      };
+    }
+
     return {
       state: exam.writtenCount > 0 ? "result_pending" : "submitted",
       label: exam.writtenCount > 0 ? "Result Pending" : "Submitted",
-      attemptLabel: wasTerminated ? "Session Ended" : "Awaiting Review",
+      attemptLabel: eligibility.attemptsExhausted
+        ? eligibility.attemptBadgeText
+        : wasTerminated
+          ? "Session Ended"
+          : "Awaiting Review",
       primaryActionLabel: "View Submission",
       primaryActionHref: `/student/records/attempts/${latestCompleted.id}`,
       canStartOrContinue: false,
-      canRetake,
+      canRetake: false,
+      eligibility,
       latestAttempt: latestCompleted,
       inProgressAttempt: null,
       scheduledStartMs,
@@ -524,18 +866,16 @@ export function getExamAvailabilityView(
     };
   }
 
-  if (
-    (scheduledStartMs !== null && scheduledStartMs > nowMs) ||
-    exam.status === "scheduled"
-  ) {
+  if (eligibility.state === "upcoming") {
     return {
       state: "upcoming",
       label: "Upcoming",
-      attemptLabel: "Scheduled",
+      attemptLabel: eligibility.attemptBadgeText,
       primaryActionLabel: "View Details",
       primaryActionHref: `/student/exams/${exam.id}`,
       canStartOrContinue: false,
       canRetake: false,
+      eligibility,
       latestAttempt: null,
       inProgressAttempt: null,
       scheduledStartMs,
@@ -543,10 +883,7 @@ export function getExamAvailabilityView(
     };
   }
 
-  if (
-    exam.status === "completed" ||
-    (scheduledEndMs !== null && scheduledEndMs < nowMs)
-  ) {
+  if (eligibility.state === "closed") {
     return {
       state: "completed",
       label: "Closed",
@@ -555,6 +892,7 @@ export function getExamAvailabilityView(
       primaryActionHref: `/student/exams/${exam.id}`,
       canStartOrContinue: false,
       canRetake: false,
+      eligibility,
       latestAttempt: null,
       inProgressAttempt: null,
       scheduledStartMs,
@@ -565,11 +903,12 @@ export function getExamAvailabilityView(
   return {
     state: "available",
     label: "Available",
-    attemptLabel: "Ready to Start",
+    attemptLabel: eligibility.attemptBadgeText,
     primaryActionLabel: "View Details",
     primaryActionHref: `/student/exams/${exam.id}`,
     canStartOrContinue: true,
     canRetake: false,
+    eligibility,
     latestAttempt: null,
     inProgressAttempt: null,
     scheduledStartMs,
@@ -648,14 +987,42 @@ export function computeStudentAnalytics({
   const attemptedExamIds = new Set(filteredAttempts.map((a) => a.examId));
   const submittedOrEndedAttempts = filteredAttempts.filter((a) => isAttemptSubmittedOrEnded(a));
   const inProgressAttempts = filteredAttempts.filter((a) => a.status === "in_progress");
-  const finalizedAttempts = submittedOrEndedAttempts.filter((a) => isAttemptFinalized(a));
-  const awaitingAttempts = submittedOrEndedAttempts.filter((a) => !isAttemptFinalized(a));
+  const finalizedAttemptsRaw = submittedOrEndedAttempts.filter((a) =>
+    isAttemptFinalized(a)
+  );
+  // Confirmed multi-attempt policy: select the highest finalized score per exam
+  // (ties broken by most recent timestamp) for official aggregate analytics & charts,
+  // while preserving every individual attempt in history tables.
+  const bestFinalizedByExam = new Map<string, PortalAttempt>();
+  for (const att of finalizedAttemptsRaw) {
+    const existing = bestFinalizedByExam.get(att.examId);
+    if (!existing) {
+      bestFinalizedByExam.set(att.examId, att);
+      continue;
+    }
+    const existingPct = existing.finalPercentage ?? -Infinity;
+    const nextPct = att.finalPercentage ?? -Infinity;
+    if (nextPct > existingPct) {
+      bestFinalizedByExam.set(att.examId, att);
+    } else if (nextPct === existingPct) {
+      const existingTs = getEffectiveAttemptTimestamp(existing, examMap.get(existing.examId));
+      const nextTs = getEffectiveAttemptTimestamp(att, examMap.get(att.examId));
+      if (nextTs >= existingTs) {
+        bestFinalizedByExam.set(att.examId, att);
+      }
+    }
+  }
+  const finalizedAttempts = Array.from(bestFinalizedByExam.values());
+  const finalizedExamIds = new Set(finalizedAttempts.map((a) => a.examId));
+  const awaitingAttempts = submittedOrEndedAttempts.filter(
+    (a) => !isAttemptFinalized(a) && !finalizedExamIds.has(a.examId)
+  );
 
   const assignedNotAttempted = filteredAssignedExams.filter(
     (e) => !attemptedExamIds.has(e.id)
   ).length;
 
-  // Finalized metrics (strictly excluding pending / missing scores)
+  // Finalized metrics (strictly excluding pending / missing scores; highest per exam)
   const finalizedPercentages = finalizedAttempts
     .map((a) => a.finalPercentage as number)
     .filter((n) => Number.isFinite(n));
@@ -703,7 +1070,7 @@ export function computeStudentAnalytics({
       ? round1((Math.min(totalAttempted, totalAssigned) / totalAssigned) * 100)
       : null;
 
-  // Chart 2: Chronological Exam-by-Exam Trend (finalized only)
+  // Chart 2: Chronological Exam-by-Exam Trend (best finalized score per exam)
   const trendPoints: StudentTrendPoint[] = [...finalizedAttempts]
     .sort(
       (a, b) =>
@@ -733,20 +1100,23 @@ export function computeStudentAnalytics({
       };
     });
 
-  // Chart 3: Subject-Wise Performance (normalized finalized % per subject)
+  // Chart 3: Subject-Wise Performance (best finalized % per exam, grouped by subject)
   const subjectBuckets = new Map<
     string,
     { finalizedPcts: number[]; pendingCount: number }
   >();
-  for (const att of submittedOrEndedAttempts) {
+  for (const att of finalizedAttempts) {
     const exam = examMap.get(att.examId);
     const subj = (exam?.subject || "General").trim() || "General";
     const entry = subjectBuckets.get(subj) ?? { finalizedPcts: [], pendingCount: 0 };
-    if (isAttemptFinalized(att)) {
-      entry.finalizedPcts.push(att.finalPercentage as number);
-    } else {
-      entry.pendingCount += 1;
-    }
+    entry.finalizedPcts.push(att.finalPercentage as number);
+    subjectBuckets.set(subj, entry);
+  }
+  for (const att of awaitingAttempts) {
+    const exam = examMap.get(att.examId);
+    const subj = (exam?.subject || "General").trim() || "General";
+    const entry = subjectBuckets.get(subj) ?? { finalizedPcts: [], pendingCount: 0 };
+    entry.pendingCount += 1;
     subjectBuckets.set(subj, entry);
   }
   const subjectBars: SubjectPerformanceDatum[] = Array.from(subjectBuckets.entries())
@@ -773,24 +1143,76 @@ export function computeStudentAnalytics({
   // Chart 7: Topic / Chapter Performance (ONLY when explicit topic/section tags exist)
   const topicTotals = new Map<string, { obtained: number; maxPossible: number; count: number }>();
 
-  for (const att of submittedOrEndedAttempts) {
+  // Select one representative attempt per exam for Chart 5 (best finalized if available, else latest submitted/awaiting)
+  const latestAwaitingByExam = new Map<string, PortalAttempt>();
+  for (const att of awaitingAttempts) {
+    const existing = latestAwaitingByExam.get(att.examId);
+    if (!existing) {
+      latestAwaitingByExam.set(att.examId, att);
+      continue;
+    }
+    const existingTs = getEffectiveAttemptTimestamp(existing, examMap.get(existing.examId));
+    const nextTs = getEffectiveAttemptTimestamp(att, examMap.get(att.examId));
+    if (nextTs >= existingTs) {
+      latestAwaitingByExam.set(att.examId, att);
+    }
+  }
+  const selectedAttemptsForMcq = [
+    ...finalizedAttempts,
+    ...Array.from(latestAwaitingByExam.values()),
+  ];
+
+  for (const att of selectedAttemptsForMcq) {
     const exam = examMap.get(att.examId);
     if (!exam) continue;
-    const summary = evaluateAttempt({
-      questions: exam.questions,
-      answersByOptionId: att.answersByOptionId,
-      answersByIndex: att.answers,
-      writtenAnswers: att.writtenAnswers,
-      writtenGrades: att.writtenGrades,
-      passingScorePercent: exam.passingScorePercent,
-      isExplicitlyFinalized: att.gradingStatus === "finalized",
-      releasePolicy: exam.resultReleasePolicy,
-    });
-    if (summary.mcqCount > 0) {
-      mcqCorrect += summary.mcqCorrectCount;
-      mcqIncorrect += summary.mcqIncorrectCount;
-      mcqUnanswered += summary.unansweredMcqCount ?? 0;
+    const mcqs = exam.questions.filter((q) => q.type !== "written");
+    const keysStripped = mcqs.some(
+      (q) => !q.correctOptionId && !(typeof q.correctOptionIndex === "number" && q.correctOptionIndex >= 0)
+    );
+
+    if (
+      typeof att.mcqCorrectCount === "number" &&
+      typeof att.mcqIncorrectCount === "number" &&
+      typeof att.unansweredMcqCount === "number"
+    ) {
+      const totalMcq = att.mcqCorrectCount + att.mcqIncorrectCount + att.unansweredMcqCount;
+      if (totalMcq > 0) {
+        mcqCorrect += att.mcqCorrectCount;
+        mcqIncorrect += att.mcqIncorrectCount;
+        mcqUnanswered += att.unansweredMcqCount;
+        eligibleMcqExamCount += 1;
+      }
+    } else if (keysStripped && mcqs.length > 0) {
+      // Legacy sanitized record fallback without requiring answer keys on the client
+      let answeredCount = 0;
+      for (const q of mcqs) {
+        const sel = resolveSelectedOptionId(q, att.answersByOptionId, att.answers);
+        if (sel) answeredCount += 1;
+      }
+      const correct = Math.min(Math.max(0, att.correctCount ?? 0), mcqs.length);
+      const unanswered = Math.max(0, mcqs.length - answeredCount);
+      const incorrect = Math.max(0, answeredCount - correct);
+      mcqCorrect += correct;
+      mcqIncorrect += incorrect;
+      mcqUnanswered += unanswered;
       eligibleMcqExamCount += 1;
+    } else {
+      const summary = evaluateAttempt({
+        questions: exam.questions,
+        answersByOptionId: att.answersByOptionId,
+        answersByIndex: att.answers,
+        writtenAnswers: att.writtenAnswers,
+        writtenGrades: att.writtenGrades,
+        passingScorePercent: exam.passingScorePercent,
+        isExplicitlyFinalized: att.gradingStatus === "finalized",
+        releasePolicy: exam.resultReleasePolicy,
+      });
+      if (summary.mcqCount > 0) {
+        mcqCorrect += summary.mcqCorrectCount;
+        mcqIncorrect += summary.mcqIncorrectCount;
+        mcqUnanswered += summary.unansweredMcqCount ?? 0;
+        eligibleMcqExamCount += 1;
+      }
     }
 
     // Topic breakdown uses strictly finalized attempts and explicit topic/section tags
@@ -809,6 +1231,13 @@ export function computeStudentAnalytics({
       const maxMarks = typeof q.marks === "number" && q.marks > 0 ? q.marks : 1;
       const bucket = topicTotals.get(explicitTag) ?? { obtained: 0, maxPossible: 0, count: 0 };
       if (q.type === "mcq") {
+        // Never score MCQs against stripped answer keys in the student view
+        if (
+          !q.correctOptionId &&
+          !(typeof q.correctOptionIndex === "number" && q.correctOptionIndex >= 0)
+        ) {
+          continue;
+        }
         const selectedId = resolveSelectedOptionId(
           q,
           att.answersByOptionId,

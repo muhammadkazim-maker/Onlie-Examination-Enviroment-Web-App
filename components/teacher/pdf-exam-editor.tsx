@@ -21,6 +21,10 @@ import {
   XCircle,
 } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
+import {
+  RetakePolicyControl,
+  type RetakePolicyValue,
+} from "@/components/teacher/retake-policy-control";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -34,6 +38,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { normalizeExamRetakePolicy } from "@/lib/academic-analytics";
 import { createOrUpdateExam } from "@/lib/firebase-db";
 import {
   deduplicateExamQuestions,
@@ -192,6 +197,14 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
   const [shuffleOptions, setShuffleOptions] = React.useState(
     initialExam?.shuffleOptions ?? true
   );
+  const [retakePolicy, setRetakePolicy] = React.useState<RetakePolicyValue>(() => {
+    const p = normalizeExamRetakePolicy({
+      allowRetake: initialExam?.allowRetake,
+      allowRetakes: initialExam?.allowRetakes,
+      maxAttempts: initialExam?.maxAttempts,
+    });
+    return { allowRetakes: p.allowRetakes, maxAttempts: p.maxAttempts };
+  });
   const [questions, setQuestions] = React.useState<ExamQuestion[]>(
     initialExam?.questions ?? []
   );
@@ -515,6 +528,10 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
       status: targetStatus,
       shuffleQuestions: Boolean(shuffleQuestions),
       shuffleOptions: Boolean(shuffleOptions),
+      allowRetake: retakePolicy.allowRetakes,
+      allowRetakes: retakePolicy.allowRetakes,
+      maxAttempts: retakePolicy.maxAttempts,
+      answerReviewPolicy: "scores_only",
       questions: questions.map((q) => ({
         id: q.id || generateId("q"),
         text: q.text.trim(),
@@ -760,6 +777,11 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
               Shuffle Option Order (A–D)
             </label>
           </div>
+
+          <RetakePolicyControl
+            value={retakePolicy}
+            onChange={setRetakePolicy}
+          />
         </CardContent>
       </Card>
 

@@ -6,10 +6,13 @@ import {
   computeExamLevelAnalytics,
   computeStudentAnalytics,
   deduplicateAttempts,
+  getStudentExamAttemptEligibility,
   isExamEligibleForStudent,
+  normalizeExamRetakePolicy,
   sanitizeExamForStudentActiveAttempt,
 } from "../lib/academic-analytics";
 import { normalizeQuestionToPortal } from "../lib/exam-grading";
+import { buildAntiPatternSessionLayout } from "../lib/mcq-randomizer";
 import type { ExamDoc } from "../types/exam";
 import type {
   PortalAttempt,
@@ -421,7 +424,7 @@ test("Retake policy is strict opt-in (allowRetake === true)", () => {
   assert.equal(canStudentRetakeExam({ allowRetake: true }), true);
 });
 
-test("Answer review unlocks ONLY after final result release and respects scores_only", () => {
+test("MCQ answer key review is strictly disabled for students under all policies", () => {
   const pendingAttempt = makeAttempt({
     id: "a-p",
     examId: "e-1",
@@ -441,11 +444,77 @@ test("Answer review unlocks ONLY after final result release and respects scores_
   });
 
   assert.equal(canStudentReviewAnswers({ answerReviewPolicy: "after_final_release" }, pendingAttempt), false);
-  assert.equal(canStudentReviewAnswers({ answerReviewPolicy: "after_final_release" }, releasedAttempt), true);
+  assert.equal(canStudentReviewAnswers({ answerReviewPolicy: "after_final_release" }, releasedAttempt), false);
   assert.equal(canStudentReviewAnswers({ answerReviewPolicy: "scores_only" }, releasedAttempt), false);
 });
 
-test("sanitizeExamForStudentActiveAttempt strips answer keys, rubrics, and teacher notes", () => {
+test("normalizeExamRetakePolicy backward-defaults older exams to single attempt", () => {
+  const legacy = normalizeExamRetakePolicy({});
+  assert.equal(legacy.allowRetakes, false);
+  assert.equal(legacy.maxAttempts, 1);
+
+  const limited = normalizeExamRetakePolicy({ allowRetakes: true, maxAttempts: 3 });
+  assert.equal(limited.allowRetakes, true);
+  assert.equal(limited.maxAttempts, 3);
+
+  const unlimited = normalizeExamRetakePolicy({ allowRetakes: true, maxAttempts: null });
+  assert.equal(unlimited.allowRetakes, true);
+  assert.equal(unlimited.maxAttempts, null);
+});
+
+test("getStudentExamAttemptEligibility enforces single, limited, unlimited, and active resume rules", () => {
+  const singleExam = makeExam({ id: "ex-single", allowRetakes: false, maxAttempts: 1 });
+  const a1 = makeAttempt({ id: "att-s1", examId: "ex-single", studentId: "stu-1", status: "submitted" });
+
+  const singleBefore = getStudentExamAttemptEligibility(singleExam, [], "stu-1");
+  assert.equal(singleBefore.canStart, true);
+  assert.equal(singleBefore.canRetake, false);
+
+  const singleAfter = getStudentExamAttemptEligibility(singleExam, [a1], "stu-1");
+  assert.equal(singleAfter.canStart, false);
+  assert.equal(singleAfter.canRetake, false);
+  assert.equal(singleAfter.attemptsExhausted, true);
+  assert.equal(singleAfter.usedAttempts, 1);
+
+  // Limited: maxAttempts = 3 (allows Attempt 2 and Attempt 3, blocks Attempt 4)
+  const limitedExam = makeExam({ id: "ex-lim", allowRetakes: true, maxAttempts: 3 });
+  const l1 = makeAttempt({ id: "att-l1", examId: "ex-lim", studentId: "stu-1", status: "submitted", attemptNumber: 1 });
+  const l2 = makeAttempt({ id: "att-l2", examId: "ex-lim", studentId: "stu-1", status: "submitted", attemptNumber: 2 });
+  const l3 = makeAttempt({ id: "att-l3", examId: "ex-lim", studentId: "stu-1", status: "submitted", attemptNumber: 3 });
+
+  const limAfter1 = getStudentExamAttemptEligibility(limitedExam, [l1], "stu-1");
+  assert.equal(limAfter1.canRetake, true);
+  assert.equal(limAfter1.remainingAttempts, 2);
+
+  const limAfter2 = getStudentExamAttemptEligibility(limitedExam, [l1, l2], "stu-1");
+  assert.equal(limAfter2.canRetake, true);
+  assert.equal(limAfter2.remainingAttempts, 1);
+
+  const limAfter3 = getStudentExamAttemptEligibility(limitedExam, [l1, l2, l3], "stu-1");
+  assert.equal(limAfter3.canRetake, false);
+  assert.equal(limAfter3.attemptsExhausted, true);
+  assert.equal(limAfter3.remainingAttempts, 0);
+
+  // Active in_progress resumes without burning a new attempt
+  const activeInProg = makeAttempt({ id: "att-l3-ip", examId: "ex-lim", studentId: "stu-1", status: "in_progress", attemptNumber: 3 });
+  const limActive = getStudentExamAttemptEligibility(limitedExam, [l1, l2, activeInProg], "stu-1");
+  assert.equal(limActive.canContinue, true);
+  assert.equal(limActive.canRetake, false);
+  assert.equal(limActive.usedAttempts, 2);
+  assert.equal(limActive.nextAttemptNumber, 3);
+
+  // Unlimited retakes
+  const unlimExam = makeExam({ id: "ex-unlim", allowRetakes: true, maxAttempts: null });
+  const u1 = makeAttempt({ id: "att-u1", examId: "ex-unlim", studentId: "stu-1", status: "submitted", attemptNumber: 1 });
+  const u2 = makeAttempt({ id: "att-u2", examId: "ex-unlim", studentId: "stu-1", status: "submitted", attemptNumber: 2 });
+  const u3 = makeAttempt({ id: "att-u3", examId: "ex-unlim", studentId: "stu-1", status: "submitted", attemptNumber: 3 });
+  const unlimAfter3 = getStudentExamAttemptEligibility(unlimExam, [u1, u2, u3], "stu-1");
+  assert.equal(unlimAfter3.canRetake, true);
+  assert.equal(unlimAfter3.remainingAttempts, Infinity);
+  assert.equal(unlimAfter3.attemptsExhausted, false);
+});
+
+test("sanitizeExamForStudentActiveAttempt strips all answer keys, letters, rubrics, and teacher notes", () => {
   const rawExam: ExamDoc = {
     id: "ex-sec",
     title: "Secret Exam",
@@ -469,18 +538,124 @@ test("sanitizeExamForStudentActiveAttempt strips answer keys, rubrics, and teach
         expectedAnswer: "Paris",
         markingRubric: "1 pt",
         reviewNotes: "Verified by HOD",
+        ...({
+          correctOptionLetter: "A",
+          correctAnswer: "Paris",
+          correctAnswerText: "Paris",
+          answerKey: "A",
+        } as Record<string, unknown>),
       },
     ],
   };
 
   const sanitized = sanitizeExamForStudentActiveAttempt(rawExam);
-  const q = sanitized.questions[0];
+  const q = sanitized.questions[0] as unknown as Record<string, unknown>;
   assert.equal(q.correctOptionIndex, -1);
   assert.equal(q.correctOptionId, null);
   assert.equal(q.explanation, null);
   assert.equal(q.expectedAnswer, undefined);
   assert.equal(q.markingRubric, undefined);
   assert.equal(q.reviewNotes, undefined);
+  assert.equal(q.correctOptionLetter, undefined);
+  assert.equal(q.correctAnswer, undefined);
+  assert.equal(q.correctAnswerText, undefined);
+  assert.equal(q.answerKey, undefined);
+});
+
+test("Multi-attempt student analytics selects highest finalized score per exam and preserves persisted MCQ counts", () => {
+  const rawExam = makeExam({
+    id: "ex-multi",
+    subject: "Biology",
+    allowRetakes: true,
+    maxAttempts: 3,
+    questions: [makeMcq("m1", 2, 0), makeMcq("m2", 2, 1)],
+  });
+  const sanitizedExam: PortalExam = {
+    ...rawExam,
+    questions: rawExam.questions.map((q) => ({
+      ...q,
+      correctOptionIndex: -1,
+      correctOptionId: null,
+    })),
+  };
+
+  const att1 = makeAttempt({
+    id: "att-m1",
+    examId: "ex-multi",
+    studentId: "stu-1",
+    attemptNumber: 1,
+    mcqScore: 2,
+    mcqMaxMarks: 4,
+    mcqPercentage: 50,
+    mcqCorrectCount: 1,
+    mcqIncorrectCount: 1,
+    unansweredMcqCount: 0,
+    finalScore: 2,
+    finalPercentage: 50,
+    finalPassed: true,
+    gradingStatus: "finalized",
+    resultReleaseStatus: "released",
+    submittedAt: "2026-09-10T09:00:00.000Z",
+    finalizedAt: "2026-09-10T10:00:00.000Z",
+  });
+  const att2 = makeAttempt({
+    id: "att-m2",
+    examId: "ex-multi",
+    studentId: "stu-1",
+    attemptNumber: 2,
+    mcqScore: 4,
+    mcqMaxMarks: 4,
+    mcqPercentage: 100,
+    mcqCorrectCount: 2,
+    mcqIncorrectCount: 0,
+    unansweredMcqCount: 0,
+    finalScore: 4,
+    finalPercentage: 100,
+    finalPassed: true,
+    gradingStatus: "finalized",
+    resultReleaseStatus: "released",
+    submittedAt: "2026-09-12T09:00:00.000Z",
+    finalizedAt: "2026-09-12T10:00:00.000Z",
+  });
+
+  const analytics = computeStudentAnalytics({
+    assignedExams: [sanitizedExam],
+    attempts: [att1, att2],
+  });
+  assert.equal(analytics.finalizedCount, 1);
+  assert.equal(analytics.averageFinalizedPercent, 100);
+  assert.equal(analytics.overallRing.percentage, 100);
+  assert.equal(analytics.mcqAnalysis.correct, 2);
+  assert.equal(analytics.mcqAnalysis.incorrect, 0);
+  assert.equal(analytics.mcqAnalysis.unanswered, 0);
+});
+
+test("Retake generates valid independent Two-Phase layout without mutating Attempt #1", () => {
+  const exam = makeExam({
+    id: "ex-layout",
+    shuffleQuestions: true,
+    shuffleOptions: true,
+    questions: [
+      makeMcq("m1", 1, 0),
+      makeMcq("m2", 1, 1),
+      makeMcq("m3", 1, 2),
+      makeWritten("w1", 5),
+    ],
+  });
+
+  const layout1 = buildAntiPatternSessionLayout(exam.questions, {
+    shuffleQuestions: true,
+    shuffleOptions: true,
+  });
+  const snapshot1 = [...layout1.questionOrder];
+  const layout2 = buildAntiPatternSessionLayout(exam.questions, {
+    shuffleQuestions: true,
+    shuffleOptions: true,
+  });
+
+  assert.deepEqual(layout1.questionOrder, snapshot1, "Attempt #1 layout must remain immutable");
+  assert.equal(layout2.questionOrder.length, 4);
+  assert.equal(layout2.questionOrder[3], "w1", "Phase 2 written question must remain after all Phase 1 MCQs");
 });
 
 test("isExamEligibleForStudent blocks drafts and unrelated classes", () => {

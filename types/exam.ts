@@ -66,6 +66,9 @@ export interface ExamDoc {
   totalMarks?: number;
   resultReleasePolicy?: "mcq_immediate_final_manual" | "auto_when_complete";
   allowRetake?: boolean;
+  allowRetakes?: boolean;
+  /** Total permitted attempts per student: 1 = no retakes, 2..21 = limited retakes, null = unlimited. */
+  maxAttempts?: number | null;
   answerReviewPolicy?: "after_final_release" | "scores_only";
   passingScoreVisible?: boolean;
   instructions?: string[];
@@ -156,11 +159,24 @@ export function isAttemptTerminated(
  */
 export function clearExamSessionState(
   examId: string,
-  studentUid?: string | null
+  studentUid?: string | null,
+  attemptId?: string | null
 ): void {
   if (typeof window === "undefined" || !examId) return;
   try {
     if (studentUid) {
+      if (attemptId) {
+        window.localStorage.removeItem(
+          `exam_state_${examId}_${attemptId}_${studentUid}`
+        );
+        window.localStorage.removeItem(
+          `sentelexam_backup_${examId}_${attemptId}_${studentUid}`
+        );
+        window.localStorage.removeItem(
+          `exam_offline_queue_${examId}_${attemptId}_${studentUid}`
+        );
+        return;
+      }
       window.localStorage.removeItem(
         `exam_state_${examId}_${studentUid}`
       );
@@ -213,6 +229,7 @@ export interface ExamAttempt {
   id: string;
   examId: string;
   examTitle?: string;
+  attemptNumber?: number;
   studentId: string;
   studentName?: string;
   studentEmail?: string;
@@ -239,6 +256,9 @@ export interface ExamAttempt {
   mcqScore?: number;
   mcqMaxMarks?: number;
   mcqPercentage?: number;
+  mcqCorrectCount?: number;
+  mcqIncorrectCount?: number;
+  unansweredMcqCount?: number;
   writtenMarksAwarded?: number;
   writtenMaxMarks?: number;
   gradingStatus?:

@@ -184,6 +184,8 @@ export interface PortalExam extends Omit<ExamDoc, "status" | "questions"> {
   securitySettings: ExamSecuritySettings;
   resultReleasePolicy: ResultReleasePolicy;
   allowRetake?: boolean;
+  allowRetakes?: boolean;
+  maxAttempts?: number | null;
   answerReviewPolicy?: "after_final_release" | "scores_only";
   passingScoreVisible?: boolean;
   instructions?: string[];

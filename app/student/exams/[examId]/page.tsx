@@ -80,9 +80,9 @@ export default function StudentExamDetailsPage() {
   const canLaunchExam = Boolean(
     exam &&
       view &&
-      (view.state === "available" ||
-        view.state === "in_progress" ||
-        (view.canRetake && (view.state === "completed" || view.state === "submitted" || view.state === "result_pending")))
+      (view.eligibility.canStart ||
+        view.eligibility.canContinue ||
+        view.eligibility.canRetake)
   );
 
   return (
@@ -275,23 +275,33 @@ export default function StudentExamDetailsPage() {
                 <CardTitle className="text-base">Attempt & Action</CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
-                <div className="rounded-xl bg-slate-50 p-3.5 text-xs space-y-1.5 dark:bg-slate-800/60">
-                  <div className="flex items-center justify-between">
+                <div className="rounded-xl bg-slate-50 p-3.5 text-xs space-y-2 dark:bg-slate-800/60">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-slate-500 dark:text-slate-400">Exam Status</span>
                     <span className="font-semibold text-slate-900 dark:text-white">{view.label}</span>
                   </div>
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-slate-500 dark:text-slate-400">Attempt Policy</span>
-                    <span className="font-semibold text-slate-900 dark:text-white">
-                      {view.canRetake ? "Retakes Enabled" : "Single Attempt"}
+                    <span className="font-semibold text-slate-900 dark:text-white text-right">
+                      {view.eligibility.policy.shortBadge}
                     </span>
                   </div>
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500 dark:text-slate-400">Your Attempts</span>
+                    <span
+                      className={`font-semibold text-right ${
+                        view.eligibility.attemptsExhausted
+                          ? "text-rose-600 dark:text-rose-400"
+                          : "text-indigo-700 dark:text-indigo-300"
+                      }`}
+                    >
+                      {view.eligibility.attemptBadgeText}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-slate-500 dark:text-slate-400">Answer Review</span>
                     <span className="font-semibold text-slate-900 dark:text-white">
-                      {exam.answerReviewPolicy === "scores_only"
-                        ? "Scores Only"
-                        : "After Final Release"}
+                      Score Summary (Keys Hidden)
                     </span>
                   </div>
                 </div>
@@ -302,14 +312,28 @@ export default function StudentExamDetailsPage() {
                   </div>
                 )}
 
-                {view.latestAttempt && view.state !== "in_progress" && (
-                  <Button asChild className="min-h-[46px] w-full">
-                    <Link href={`/student/records/attempts/${view.latestAttempt.id}`}>
-                      {view.state === "completed" ? "View Final Report" : "View Submission"}
-                      <ArrowRight className="h-4 w-4" />
-                    </Link>
-                  </Button>
+                {view.eligibility.attemptsExhausted && (
+                  <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-medium text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200">
+                    Maximum attempts reached ({view.eligibility.usedAttempts} of{" "}
+                    {view.eligibility.maxAttempts}). No further retakes are available.
+                  </div>
                 )}
+
+                {view.eligibility.latestCompletedAttempt &&
+                  view.eligibility.state !== "in_progress" && (
+                    <Button asChild variant={canLaunchExam ? "outline" : "default"} className="min-h-[46px] w-full">
+                      <Link
+                        href={`/student/records/attempts/${view.eligibility.latestCompletedAttempt.id}`}
+                      >
+                        {view.canRetake
+                          ? "View Last Report"
+                          : view.state === "completed"
+                            ? "View Final Report"
+                            : "View Submission"}
+                        <ArrowRight className="h-4 w-4" />
+                      </Link>
+                    </Button>
+                  )}
 
                 {canLaunchExam && (
                   <div className="space-y-3">
@@ -333,10 +357,7 @@ export default function StudentExamDetailsPage() {
                       className="min-h-[48px] w-full"
                       disabled={view.state !== "in_progress" && !readyChecked}
                       onClick={() => {
-                        const isRetake =
-                          view.state !== "available" &&
-                          view.state !== "in_progress" &&
-                          view.canRetake;
+                        const isRetake = view.eligibility.canRetake;
                         router.push(
                           isRetake
                             ? `/student/exam/${exam.id}?retake=1`
@@ -344,20 +365,22 @@ export default function StudentExamDetailsPage() {
                         );
                       }}
                     >
-                      {view.state === "in_progress" ? (
+                      {view.eligibility.canContinue ? (
                         <>
                           <Play className="h-4 w-4" />
                           Continue Exam
                         </>
-                      ) : view.state === "available" ? (
+                      ) : view.eligibility.canRetake ? (
                         <>
-                          <Play className="h-4 w-4" />
-                          Start Exam
+                          <RotateCcw className="h-4 w-4" />
+                          {view.eligibility.maxAttempts === null
+                            ? "Retake Exam (Unlimited Left)"
+                            : `Retake Exam (${view.eligibility.remainingAttempts} ${view.eligibility.remainingAttempts === 1 ? "Retake" : "Retakes"} Left)`}
                         </>
                       ) : (
                         <>
-                          <RotateCcw className="h-4 w-4" />
-                          Retake Exam
+                          <Play className="h-4 w-4" />
+                          Start Exam
                         </>
                       )}
                     </Button>

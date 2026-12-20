@@ -9,6 +9,7 @@ import { SecureExamRoom } from "@/components/student/secure-exam-room";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { ErrorBoundary } from "@/components/ui/error-boundary";
+import { sanitizeExamForStudentActiveAttempt } from "@/lib/academic-analytics";
 import { getExamById, startOrResumeAttempt } from "@/lib/firebase-db";
 import {
   clearExamSessionState,
@@ -43,11 +44,10 @@ function StudentExamPageContent() {
   const [error, setError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
-    if (isRetakeParam && params.examId) {
+    if (isRetakeParam) {
       forceNewAttemptRef.current = true;
-      clearExamSessionState(params.examId, profile?.uid);
     }
-  }, [isRetakeParam, params.examId, profile?.uid]);
+  }, [isRetakeParam]);
 
   React.useEffect(() => {
     if (!authLoading && isConfigured) {
@@ -65,14 +65,34 @@ function StudentExamPageContent() {
 
     (async () => {
       try {
-        const fetched = await getExamById(params.examId);
+        let fetched: ExamDoc | null = null;
+        // Prefer server-side sanitized endpoint so MCQ answer keys NEVER reach the browser
+        try {
+          const res = await fetch(
+            `/api/student/exams/${encodeURIComponent(params.examId)}`,
+            { cache: "no-store" }
+          );
+          if (res.ok) {
+            const data = (await res.json()) as { exam?: ExamDoc };
+            if (data.exam) fetched = data.exam;
+          } else if (res.status === 404) {
+            fetched = null;
+          } else {
+            const direct = await getExamById(params.examId, { skipCache: true });
+            fetched = direct ? sanitizeExamForStudentActiveAttempt(direct) : null;
+          }
+        } catch {
+          const direct = await getExamById(params.examId, { skipCache: true });
+          fetched = direct ? sanitizeExamForStudentActiveAttempt(direct) : null;
+        }
+
         if (!active) return;
         if (!fetched) {
           setError("Exam not found.");
-        } else if (fetched.status !== "published") {
+        } else if (fetched.status !== "published" && fetched.status !== "in_progress") {
           setError("This exam is not currently published.");
         } else {
-          setExam(fetched);
+          setExam(sanitizeExamForStudentActiveAttempt(fetched));
         }
       } catch (err) {
         if (active) {
@@ -109,15 +129,65 @@ function StudentExamPageContent() {
     setError(null);
     try {
       const shouldForceNew = forceNewAttemptRef.current || isRetakeParam;
-      if (shouldForceNew) {
-        clearExamSessionState(exam.id, profile.uid);
+      let createdAttempt: ExamAttempt | null = null;
+      let isResumed = false;
+
+      // Authoritative server-side attempt creation enforces maxAttempts & increments attemptNumber
+      try {
+        const res = await fetch(
+          `/api/student/exams/${encodeURIComponent(exam.id)}/attempts`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              studentUid: profile.uid,
+              studentName: profile.name,
+              studentEmail: profile.email,
+              studentPhotoUrl: profile.photoUrl ?? null,
+              baselineLocation: gpsBaseline,
+            }),
+          }
+        );
+        const body = (await res.json().catch(() => ({}))) as {
+          attempt?: ExamAttempt;
+          isResumed?: boolean;
+          error?: string;
+          fallback?: string;
+        };
+        if (res.status === 403) {
+          throw new Error(body.error || "Maximum attempts reached for this exam.");
+        }
+        if (res.ok && body.attempt) {
+          createdAttempt = body.attempt;
+          isResumed = Boolean(body.isResumed);
+        } else if (body.fallback !== "client" && !res.ok && res.status >= 400 && res.status < 500) {
+          throw new Error(body.error || "Unable to start exam attempt.");
+        }
+      } catch (serverErr) {
+        if (
+          serverErr instanceof Error &&
+          (serverErr.message.includes("Maximum attempts reached") ||
+            serverErr.message.includes("not currently open"))
+        ) {
+          throw serverErr;
+        }
+        // Fall through to repository fallback when server proxy env isn't configured
       }
-      const createdAttempt = await startOrResumeAttempt({
-        exam,
-        student: profile,
-        baselineLocation: gpsBaseline,
-        forceNew: shouldForceNew,
-      });
+
+      if (!createdAttempt) {
+        createdAttempt = await startOrResumeAttempt({
+          exam,
+          student: profile,
+          baselineLocation: gpsBaseline,
+          forceNew: shouldForceNew,
+        });
+      }
+
+      // Only clear previous draft storage when starting a brand-new attempt
+      if (!isResumed && shouldForceNew) {
+        clearExamSessionState(exam.id, profile.uid, createdAttempt.id);
+      }
+
       forceNewAttemptRef.current = false;
       setFullscreenSupported(fsSupported);
       setAttempt(createdAttempt);
@@ -188,7 +258,8 @@ function StudentExamPageContent() {
       fullscreenSupported={fullscreenSupported}
       preFlightFaceSnapshot={preFlightFaceSnapshot}
       onRetake={() => {
-        clearExamSessionState(exam.id, profile.uid);
+        // Clear completed attempt draft only; eligibility is re-verified server-side on unlock
+        clearExamSessionState(exam.id, profile.uid, attempt.id);
         forceNewAttemptRef.current = true;
         setAttempt(null);
         setUnlockedStream(null);

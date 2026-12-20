@@ -21,6 +21,14 @@ import {
   type MicStreamStatus,
 } from "@/lib/proctoring/audio-monitor";
 import {
+  applyIsolatedCategoryStrike,
+  buildReferenceFaceStorageKey,
+  computeAverageFaceLuma,
+  decideIdentityVerificationAction,
+  evaluateIdentityQualityGate,
+  IDENTITY_RECHECK_DELAY_MS,
+} from "@/lib/proctoring/identity-rules";
+import {
   captureVideoFrameBlobDataUrl,
   captureVideoFrameDataUrl,
   compareFaceDescriptors,
@@ -380,24 +388,23 @@ const IDENTITY_ENROLLMENT_FRAMES_REQUIRED = 6; // 6 clean frontal frames for loc
 const IDENTITY_STRIKE_COOLDOWN_MS = 8_000; // 8-second cooldown for face_mismatch strikes (3 chances)
 const IDENTITY_MISMATCH_DISTANCE_THRESHOLD = 0.56; // Adaptive baseline tolerance for glasses/lighting shifts
 const IDENTITY_COSINE_MIN_THRESHOLD = 0.69; // Adaptive cosine threshold for warm/cool room lighting
-const IDENTITY_VERIFY_COOLDOWN_MS = 4_500; // 4.5-second passive cooldown between /api/proctoring/verify-identity calls
+const IDENTITY_VERIFY_COOLDOWN_MS = 4_000; // 4.0-second passive cooldown between /api/proctoring/verify-identity calls
 const IDENTITY_PRIORITY_VERIFY_COOLDOWN_MS = 600; // Fast 600ms anti-spam guard for priority swap triggers (bypasses passive cooldown)
 const IDENTITY_VERIFY_TIMEOUT_MS = 5_000; // 5000ms AbortController timeout for /api/proctoring/verify-identity
 const IDENTITY_ANOMALY_SUPPRESS_AFTER_SAME_MS = 12_000; // Suppress local anomaly re-checks for 12s after AI confirms same person
-const IDENTITY_SAFETY_SWEEP_INTERVAL_MS = 4_500; // Continuous 4.5-second safety sweep while frontal
-const IDENTITY_ABSENCE_REENTRY_THRESHOLD_MS = 200; // >= 200ms face absence triggers immediate AI verify on re-entry
+const IDENTITY_SAFETY_SWEEP_INTERVAL_MS = 4_000; // Continuous 4.0-second safety sweep while frontal
+const IDENTITY_ABSENCE_REENTRY_THRESHOLD_MS = 150; // >= 150ms face absence triggers immediate AI verify on re-entry
 const IDENTITY_EXAM_START_CHECK_DELAY_MS = 500; // 500ms exam-start check when pre-enrolled/Pre-Flight photo is locked
-const IDENTITY_FACE_JUMP_WINDOW_MS = 800; // 800ms window to detect sudden seat/face box swap jumps
-const IDENTITY_FACE_JUMP_CENTER_THRESHOLD = 0.16; // > 16% frame center shift within 800ms
-const IDENTITY_FACE_JUMP_SIZE_THRESHOLD = 0.2; // > 20% width/height jump within 800ms
+const IDENTITY_FACE_JUMP_WINDOW_MS = 900; // 900ms window to detect sudden seat/face box swap jumps
+const IDENTITY_FACE_JUMP_CENTER_THRESHOLD = 0.14; // > 14% frame center shift within 900ms
+const IDENTITY_FACE_JUMP_SIZE_THRESHOLD = 0.18; // > 18% width/height jump within 900ms
 const IDENTITY_LOCAL_ANOMALY_HOLD_MS = 900; // >= 900ms continuous sharp 3D landmark divergence triggers AI verification
 const IDENTITY_LOCAL_ANOMALY_DISTANCE_THRESHOLD = 0.088; // Normalized 3D landmark divergence threshold for quiet anomaly hint
-const IDENTITY_AI_STRIKE_MIN_CONFIDENCE = 0.7; // Immediate strike when AI returns isSamePerson === false && confidence >= 0.70
 const TAB_SWITCH_GRACE_MS = 2000; // 2.0s grace period before logging tab_switch
 const WINDOW_BLUR_GRACE_MS = 3500; // 3.5s grace period before logging lost_focus on window.blur
 const PER_VIOLATION_STRIKE_COOLDOWN_MS = 10_000; // 10s default per-violation-type cooldown
 const SCREEN_SHIELD_COOLDOWN_MS = 10_000; // 10s cooldown for screenshot / print / tampering strikes
-const AUDIO_STRIKE_COOLDOWN_MS = 6_000; // Responsive 6-second cooldown between spoken context-word strikes (resets on question change)
+const AUDIO_STRIKE_COOLDOWN_MS = 8_000; // 8-second cooldown between voice-context violations
 const SPOKEN_STARTUP_GRACE_MS = 1500; // Brief 1.5s startup settle for speech recognition
 const CONSECUTIVE_OK_RESET_FRAMES = 1; // Immediate reset when student returns to normal posture
 const CONTINUE_COOLDOWN_MS = 3000; // 3.0s settle grace after clicking Acknowledge & Resume Exam
@@ -669,7 +676,10 @@ export function useProctoring(options: UseProctoringOptions) {
   const pendingIdentityVerifyRef = React.useRef<{
     triggerReason: string;
     isPriority: boolean;
+    isConfirmationRecheck?: boolean;
   } | null>(null);
+  const identityLumaCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
+  const identityRecheckTimerRef = React.useRef<number | null>(null);
   const suppressLocalIdentityAnomalyUntilRef = React.useRef<number>(0);
   const faceAbsenceStartedPerfRef = React.useRef<number | null>(null);
   const pendingReEntryVerifyRef = React.useRef<boolean>(false);
@@ -921,6 +931,10 @@ export function useProctoring(options: UseProctoringOptions) {
       isIdentityVerifyInFlightRef.current = false;
       isReferenceCaptureInFlightRef.current = false;
       pendingIdentityVerifyRef.current = null;
+      if (identityRecheckTimerRef.current !== null) {
+        window.clearTimeout(identityRecheckTimerRef.current);
+        identityRecheckTimerRef.current = null;
+      }
       pendingDevicePriorityRef.current = null;
       pendingFaceJumpVerifyRef.current = false;
       faceBoxHistoryRef.current = [];
@@ -1495,14 +1509,15 @@ export function useProctoring(options: UseProctoringOptions) {
 
       const now = Date.now();
       const prevMap = categoryStrikesRef.current;
-      const nextCatCount = Math.min(
-        CATEGORY_STRIKE_LIMIT,
-        (prevMap[params.category] ?? 0) + 1
+      const {
+        nextMap,
+        nextCount: nextCatCount,
+        isTerminated: isolatedTerminated,
+      } = applyIsolatedCategoryStrike(
+        prevMap,
+        params.category,
+        CATEGORY_STRIKE_LIMIT
       );
-      const nextMap: CategoryStrikeMap = {
-        ...prevMap,
-        [params.category]: nextCatCount,
-      };
       categoryStrikesRef.current = nextMap;
       setCategoryStrikes(nextMap);
 
@@ -1548,7 +1563,7 @@ export function useProctoring(options: UseProctoringOptions) {
       );
 
       const categoryTitle = PROCTORING_CATEGORY_TITLES[params.category];
-      const isTerminated = nextCatCount >= CATEGORY_STRIKE_LIMIT;
+      const isTerminated = isolatedTerminated;
       const chanceSummary = formatChanceMessage(
         nextCatCount,
         CATEGORY_STRIKE_LIMIT
@@ -1775,8 +1790,15 @@ export function useProctoring(options: UseProctoringOptions) {
         (categoryStrikesRef.current.voice_context ?? 0) + 1
       );
 
+      const reasonLabel =
+        reason === "asking_for_help"
+          ? "Help-seeking / AI assistant phrase detected"
+          : reason === "external_voice_answering"
+            ? "External voice providing answer detected"
+            : "Spoken exam word detected";
+
       setSpokenAlert({
-        message: `Spoken exam word detected: "${matchedTerm}"`,
+        message: `${reasonLabel}: "${matchedTerm}"`,
         matchedPhrase: matchedTerm,
         spokenToken: heardToken,
         matchLayer: match.matchLayer ?? null,
@@ -1797,7 +1819,7 @@ export function useProctoring(options: UseProctoringOptions) {
       await commitCategoryStrike({
         category: "voice_context",
         violationType: "spoken_question_detected",
-        detail: `Spoken exam word: "${matchedTerm}" (heard: "${shortSnippet}")`,
+        detail: `${reasonLabel}: "${matchedTerm}" (heard: "${shortSnippet}")`,
         logTypeLabel: "SPOKEN_QUESTION_DETECTED",
       });
     },
@@ -2153,7 +2175,7 @@ export function useProctoring(options: UseProctoringOptions) {
 
       try {
         console.debug(
-          "[AudioGuard] Vocal-band gate sustained >= 300ms — capturing 3s audio clip for AI context-word check"
+          "[AudioGuard] Vocal-band gate sustained >= 280ms — capturing 3s audio clip for AI speech check"
         );
         const clip = await captureMobileThreeSecondWhisperClip(
           stream,
@@ -2179,6 +2201,13 @@ export function useProctoring(options: UseProctoringOptions) {
 
         if (!response.ok) return;
         const data = (await response.json()) as {
+          isViolation?: boolean;
+          violationReason?:
+            | "spoken_exam_content"
+            | "asking_for_help"
+            | "external_voice_answering"
+            | "none";
+          matchedTerms?: string[];
           hasQuestionWordMatch?: boolean;
           matchedWord?: string;
           transcript?: string;
@@ -2187,27 +2216,48 @@ export function useProctoring(options: UseProctoringOptions) {
 
         console.debug("[AudioGuard] AI Audio check result:", data);
 
+        const isConfirmedViolation =
+          (data.isViolation === true || data.hasQuestionWordMatch === true) &&
+          (typeof data.confidence !== "number" || data.confidence >= 0.75);
+
         if (
-          data.hasQuestionWordMatch &&
+          isConfirmedViolation &&
           !cancelled &&
           !hasAnyOverlayOpen() &&
           !maxStrikeTriggeredRef.current
         ) {
-          const matchedWord =
-            (data.matchedWord || "").trim() ||
-            (data.transcript || "").trim().split(/\s+/)[0] ||
-            "question term";
+          const matchedTerms =
+            Array.isArray(data.matchedTerms) && data.matchedTerms.length > 0
+              ? data.matchedTerms
+              : [
+                  (data.matchedWord || "").trim() ||
+                    (data.transcript || "").trim().split(/\s+/)[0] ||
+                    "question term",
+                ];
+          const matchedWord = matchedTerms.join(", ");
           const transcript = (data.transcript || matchedWord).trim();
+          const matchReason: SpeechMatchReason =
+            data.violationReason === "asking_for_help"
+              ? "asking_for_help"
+              : data.violationReason === "external_voice_answering"
+                ? "external_voice_answering"
+                : "question";
 
           await recordAudioViolationStrikeRef.current({
             matched: true,
-            reason: "question",
+            reason: matchReason,
             matchedWord,
             spokenToken: matchedWord,
-            matchedWords: [matchedWord],
+            matchedWords: matchedTerms,
             matchedSnippet: transcript,
-            matchType: "exact_word",
-            matchLayer: "Layer 1 (Exact Word)",
+            matchType:
+              matchReason === "asking_for_help"
+                ? "cheating_phrase"
+                : "exact_word",
+            matchLayer:
+              matchReason === "asking_for_help"
+                ? "Layer 0 (Help-Seeking/Assistant)"
+                : "Layer 1 (Exact Word)",
             transcript,
           });
         }
@@ -2278,7 +2328,7 @@ export function useProctoring(options: UseProctoringOptions) {
     }
 
     const speechCtrl = startQuestionAwareSpeechMonitor({
-      lang: "en-IN",
+      lang: "en-US",
       getActiveQuestion: () => activeQuestionRef.current,
       onStatusChange: (status) => {
         if (status === "listening") {
@@ -2657,7 +2707,11 @@ export function useProctoring(options: UseProctoringOptions) {
       }
     };
 
-    const refFaceStorageKey = `sentinel_ref_face_${examId}_${studentId}`;
+    const refFaceStorageKey = buildReferenceFaceStorageKey(
+      examId,
+      attemptId,
+      studentId
+    );
     const lockReferenceFace = (
       sourceUrl: string,
       isPreEnrolled: boolean,
@@ -2735,7 +2789,8 @@ export function useProctoring(options: UseProctoringOptions) {
       triggerReason: string,
       liveGeomSnapshot: number[],
       isPriority: boolean,
-      bypassCooldown = false
+      bypassCooldown = false,
+      isConfirmationRecheck = false
     ) => {
       if (
         cancelled ||
@@ -2747,10 +2802,11 @@ export function useProctoring(options: UseProctoringOptions) {
       }
 
       if (isIdentityVerifyInFlightRef.current) {
-        if (isPriority) {
+        if (isPriority || isConfirmationRecheck) {
           pendingIdentityVerifyRef.current = {
             triggerReason,
             isPriority: true,
+            isConfirmationRecheck,
           };
         }
         return;
@@ -2826,28 +2882,25 @@ export function useProctoring(options: UseProctoringOptions) {
           return;
         }
 
-        const rawConf =
-          typeof data.confidence === "number" ? data.confidence : 0.9;
-        const normalizedConfidence = Number(
-          Math.max(
-            0,
-            Math.min(1, rawConf > 1 ? rawConf / 100 : rawConf)
-          ).toFixed(3)
-        );
-        const isSamePerson =
-          data.isSamePerson !== false ||
-          normalizedConfidence < IDENTITY_AI_STRIKE_MIN_CONFIDENCE;
+        const decision = decideIdentityVerificationAction({
+          isSamePerson: data.isSamePerson,
+          confidence: data.confidence,
+          isConfirmationRecheck,
+        });
+        const { normalizedConfidence, isSamePerson } = decision;
 
         const resultSummary = {
+          action: decision.action,
           isSamePerson,
           confidence: normalizedConfidence,
+          isConfirmationRecheck,
           reason: data.reason ?? "",
           triggerReason,
           model: data.model ?? "",
         };
         console.debug("[IdentityGuard] Result:", resultSummary);
 
-        if (isSamePerson) {
+        if (decision.action === "pass") {
           localIdentityAnomalyStartPerfRef.current = null;
           identityMismatchConsecutiveTicksRef.current = 0;
           if (
@@ -2873,9 +2926,29 @@ export function useProctoring(options: UseProctoringOptions) {
           return;
         }
 
-        // Confirmed different human being (isSamePerson === false && confidence >= 0.70):
-        // Immediately fire synchronous unauthorized_person strike (8s cooldown).
+        if (decision.action === "recheck") {
+          if (identityRecheckTimerRef.current !== null) {
+            window.clearTimeout(identityRecheckTimerRef.current);
+          }
+          identityRecheckTimerRef.current = window.setTimeout(() => {
+            identityRecheckTimerRef.current = null;
+            if (cancelled || maxStrikeTriggeredRef.current || hasAnyOverlayOpen()) {
+              return;
+            }
+            pendingIdentityVerifyRef.current = {
+              triggerReason: `Confirmation re-check (${normalizedConfidence}): ${triggerReason}`,
+              isPriority: true,
+              isConfirmationRecheck: true,
+            };
+          }, IDENTITY_RECHECK_DELAY_MS);
+          return;
+        }
+
         pendingIdentityVerifyRef.current = null;
+        if (identityRecheckTimerRef.current !== null) {
+          window.clearTimeout(identityRecheckTimerRef.current);
+          identityRecheckTimerRef.current = null;
+        }
         headPoseHoldStartPerfRef.current = null;
         headPoseConsecutiveTicksRef.current = 0;
         violationStartTimeRef.current = null;
@@ -2906,7 +2979,6 @@ export function useProctoring(options: UseProctoringOptions) {
         }
         isIdentityVerifyInFlightRef.current = false;
 
-        // Immediately drain queued priority swap trigger with a fresh live capture
         const queued = pendingIdentityVerifyRef.current;
         if (
           queued &&
@@ -2916,11 +2988,35 @@ export function useProctoring(options: UseProctoringOptions) {
           videoRef.current &&
           referenceFaceImgRef.current &&
           gazeTelemetryRef.current.faceCount === 1 &&
-          gazeTelemetryRef.current.primaryLandmarks
+          gazeTelemetryRef.current.primaryLandmarks &&
+          gazeTelemetryRef.current.poseGate?.isFrontalForIdentity
         ) {
-          pendingIdentityVerifyRef.current = null;
           const liveVideo = videoRef.current;
           const liveLandmarks = gazeTelemetryRef.current.primaryLandmarks;
+          const pg = gazeTelemetryRef.current.poseGate;
+          const avgLuma = computeAverageFaceLuma(
+            liveVideo,
+            liveLandmarks,
+            identityLumaCanvasRef.current
+          );
+          const gateCheck = evaluateIdentityQualityGate(
+            {
+              faceCount: gazeTelemetryRef.current.faceCount,
+              isClipped: pg.isClipped,
+              yawDeg: pg.smoothedYaw,
+              pitchDeg: pg.smoothedPitch,
+              rollDeg: pg.rollDeg,
+              faceBoxWidth: pg.faceBoxWidth ?? 0.2,
+              centerMotionDelta: pg.centerMotionDelta,
+              averageLuma: avgLuma,
+            },
+            "live"
+          );
+          if (!gateCheck.passed) {
+            return;
+          }
+
+          pendingIdentityVerifyRef.current = null;
           const refImg = referenceFaceImgRef.current;
           if (
             !identityCompositeCanvasRef.current &&
@@ -2939,7 +3035,7 @@ export function useProctoring(options: UseProctoringOptions) {
             liveVideo,
             liveLandmarks,
             identityCompositeCanvasRef.current,
-            0.76
+            0.78
           ).then((freshComposite) => {
             if (
               freshComposite &&
@@ -2952,7 +3048,8 @@ export function useProctoring(options: UseProctoringOptions) {
                 queued.triggerReason,
                 liveGeom,
                 queued.isPriority,
-                true
+                true,
+                Boolean(queued.isConfirmationRecheck)
               );
             }
           });
@@ -3547,7 +3644,7 @@ export function useProctoring(options: UseProctoringOptions) {
               Boolean(telemetry.primaryLandmarks) &&
               Boolean(telemetry.poseGate?.isFrontalForIdentity);
 
-            // Lock Reference Face Photo (Registration photo -> Pre-Flight fallback -> first frontal exam frame, never overwritten)
+            // Lock Reference Face Photo (Registration photo -> Pre-Flight fallback -> first sharp, well-lit frontal exam frame)
             if (!referenceFaceBase64Ref.current) {
               if (enrolledPhotoUrlRef.current) {
                 lockReferenceFace(enrolledPhotoUrlRef.current, true, true);
@@ -3555,36 +3652,55 @@ export function useProctoring(options: UseProctoringOptions) {
                 !isReferenceCaptureInFlightRef.current &&
                 telemetry.faceCount === 1 &&
                 telemetry.primaryLandmarks &&
-                (telemetry.poseGate?.isStrictFrontalForIdentity ||
-                  (pastGrace && isFrontalForIdentity))
+                telemetry.poseGate
               ) {
-                if (
-                  !referenceCropCanvasRef.current &&
-                  typeof document !== "undefined"
-                ) {
-                  referenceCropCanvasRef.current =
-                    document.createElement("canvas");
-                }
-                isReferenceCaptureInFlightRef.current = true;
-                void captureCroppedFace256Async(
+                const refLuma = computeAverageFaceLuma(
                   video,
                   telemetry.primaryLandmarks,
-                  referenceCropCanvasRef.current,
-                  0.8
-                )
-                  .then((capturedRefDataUrl) => {
-                    if (
-                      capturedRefDataUrl &&
-                      !cancelled &&
-                      !referenceFaceBase64Ref.current
-                    ) {
-                      lockReferenceFace(capturedRefDataUrl, false, true);
-                      lastIdentitySafetySweepAtRef.current = Date.now();
-                    }
-                  })
-                  .finally(() => {
-                    isReferenceCaptureInFlightRef.current = false;
-                  });
+                  identityLumaCanvasRef.current
+                );
+                const refGate = evaluateIdentityQualityGate(
+                  {
+                    faceCount: telemetry.faceCount,
+                    isClipped: telemetry.poseGate.isClipped,
+                    yawDeg: telemetry.poseGate.smoothedYaw,
+                    pitchDeg: telemetry.poseGate.smoothedPitch,
+                    rollDeg: telemetry.poseGate.rollDeg,
+                    faceBoxWidth: telemetry.poseGate.faceBoxWidth ?? 0.2,
+                    centerMotionDelta: telemetry.poseGate.centerMotionDelta,
+                    averageLuma: refLuma,
+                  },
+                  "reference"
+                );
+                if (refGate.passed) {
+                  if (
+                    !referenceCropCanvasRef.current &&
+                    typeof document !== "undefined"
+                  ) {
+                    referenceCropCanvasRef.current =
+                      document.createElement("canvas");
+                  }
+                  isReferenceCaptureInFlightRef.current = true;
+                  void captureCroppedFace256Async(
+                    video,
+                    telemetry.primaryLandmarks,
+                    referenceCropCanvasRef.current,
+                    0.82
+                  )
+                    .then((capturedRefDataUrl) => {
+                      if (
+                        capturedRefDataUrl &&
+                        !cancelled &&
+                        !referenceFaceBase64Ref.current
+                      ) {
+                        lockReferenceFace(capturedRefDataUrl, false, true);
+                        lastIdentitySafetySweepAtRef.current = Date.now();
+                      }
+                    })
+                    .finally(() => {
+                      isReferenceCaptureInFlightRef.current = false;
+                    });
+                }
               }
             }
 
@@ -3731,13 +3847,22 @@ export function useProctoring(options: UseProctoringOptions) {
                   let activeTriggerReason: string | null = null;
                   let isPriorityTrigger = false;
 
-                  if (trigger1ExamStartReady) {
+                  const queuedRecheck =
+                    pendingIdentityVerifyRef.current?.isConfirmationRecheck ===
+                    true
+                      ? pendingIdentityVerifyRef.current
+                      : null;
+
+                  if (queuedRecheck) {
+                    activeTriggerReason = queuedRecheck.triggerReason;
+                    isPriorityTrigger = true;
+                  } else if (trigger1ExamStartReady) {
                     activeTriggerReason =
                       "Trigger 1: Exam-start verification against registered/Pre-Flight photo";
                     isPriorityTrigger = true;
                   } else if (pastGrace && pendingReEntryVerifyRef.current) {
                     activeTriggerReason =
-                      "Trigger 2: Face re-entry after >=200ms absence";
+                      "Trigger 2: Face re-entry after >=150ms absence";
                     isPriorityTrigger = true;
                   } else if (
                     pastGrace &&
@@ -3756,17 +3881,17 @@ export function useProctoring(options: UseProctoringOptions) {
                     isPriorityTrigger = false;
                   } else if (trigger5SafetySweepReady) {
                     activeTriggerReason =
-                      "Trigger 5b: Continuous 4.5-second frontal safety sweep";
+                      "Trigger 5b: Continuous 4.0-second frontal safety sweep";
                     isPriorityTrigger = false;
                   }
 
                   if (activeTriggerReason) {
                     if (isIdentityVerifyInFlightRef.current) {
-                      // Never drop a priority swap trigger while a previous verify request is in flight
-                      if (isPriorityTrigger) {
+                      if (isPriorityTrigger || queuedRecheck) {
                         pendingIdentityVerifyRef.current = {
                           triggerReason: activeTriggerReason,
                           isPriority: true,
+                          isConfirmationRecheck: Boolean(queuedRecheck),
                         };
                         if (trigger1ExamStartReady) {
                           examStartIdentityCheckDoneRef.current = true;
@@ -3776,54 +3901,84 @@ export function useProctoring(options: UseProctoringOptions) {
                         pendingFaceJumpVerifyRef.current = false;
                       }
                     } else {
-                      const cooldownReady = isPriorityTrigger
-                        ? nowMs - lastIdentityPriorityVerifyAtRef.current >=
-                          IDENTITY_PRIORITY_VERIFY_COOLDOWN_MS
-                        : nowMs - lastIdentityVerifyAtRef.current >=
-                          IDENTITY_VERIFY_COOLDOWN_MS;
+                      const cooldownReady =
+                        Boolean(queuedRecheck) ||
+                        (isPriorityTrigger
+                          ? nowMs - lastIdentityPriorityVerifyAtRef.current >=
+                            IDENTITY_PRIORITY_VERIFY_COOLDOWN_MS
+                          : nowMs - lastIdentityVerifyAtRef.current >=
+                            IDENTITY_VERIFY_COOLDOWN_MS);
 
-                      if (cooldownReady) {
-                        if (
-                          !identityCompositeCanvasRef.current &&
-                          typeof document !== "undefined"
-                        ) {
-                          identityCompositeCanvasRef.current =
-                            document.createElement("canvas");
-                        }
-                        if (trigger1ExamStartReady) {
-                          examStartIdentityCheckDoneRef.current = true;
-                        }
-                        pendingReEntryVerifyRef.current = false;
-                        pendingPostMultiPersonVerifyRef.current = false;
-                        pendingFaceJumpVerifyRef.current = false;
-                        localIdentityAnomalyStartPerfRef.current = null;
-                        lastIdentitySafetySweepAtRef.current = nowMs;
-                        const capturedTriggerReason = activeTriggerReason;
-                        const capturedIsPriority = isPriorityTrigger;
-                        const refImg = referenceFaceImgRef.current;
-                        const liveLandmarks = telemetry.primaryLandmarks;
-
-                        void buildSideBySideIdentityCompositeAsync(
-                          refImg,
+                      if (cooldownReady && telemetry.poseGate) {
+                        const liveLuma = computeAverageFaceLuma(
                           video,
-                          liveLandmarks,
-                          identityCompositeCanvasRef.current,
-                          0.76
-                        ).then((compositeDataUrl) => {
+                          telemetry.primaryLandmarks,
+                          identityLumaCanvasRef.current
+                        );
+                        const liveGate = evaluateIdentityQualityGate(
+                          {
+                            faceCount: telemetry.faceCount,
+                            isClipped: telemetry.poseGate.isClipped,
+                            yawDeg: telemetry.poseGate.smoothedYaw,
+                            pitchDeg: telemetry.poseGate.smoothedPitch,
+                            rollDeg: telemetry.poseGate.rollDeg,
+                            faceBoxWidth: telemetry.poseGate.faceBoxWidth ?? 0.2,
+                            centerMotionDelta:
+                              telemetry.poseGate.centerMotionDelta,
+                            averageLuma: liveLuma,
+                          },
+                          "live"
+                        );
+
+                        if (liveGate.passed) {
                           if (
-                            compositeDataUrl &&
-                            !cancelled &&
-                            !maxStrikeTriggeredRef.current &&
-                            !hasAnyOverlayOpen()
+                            !identityCompositeCanvasRef.current &&
+                            typeof document !== "undefined"
                           ) {
-                            void verifyIdentityWithAi(
-                              compositeDataUrl,
-                              capturedTriggerReason,
-                              liveGeom,
-                              capturedIsPriority
-                            );
+                            identityCompositeCanvasRef.current =
+                              document.createElement("canvas");
                           }
-                        });
+                          if (queuedRecheck) {
+                            pendingIdentityVerifyRef.current = null;
+                          }
+                          if (trigger1ExamStartReady) {
+                            examStartIdentityCheckDoneRef.current = true;
+                          }
+                          pendingReEntryVerifyRef.current = false;
+                          pendingPostMultiPersonVerifyRef.current = false;
+                          pendingFaceJumpVerifyRef.current = false;
+                          localIdentityAnomalyStartPerfRef.current = null;
+                          lastIdentitySafetySweepAtRef.current = nowMs;
+                          const capturedTriggerReason = activeTriggerReason;
+                          const capturedIsPriority = isPriorityTrigger;
+                          const capturedIsRecheck = Boolean(queuedRecheck);
+                          const refImg = referenceFaceImgRef.current;
+                          const liveLandmarks = telemetry.primaryLandmarks;
+
+                          void buildSideBySideIdentityCompositeAsync(
+                            refImg,
+                            video,
+                            liveLandmarks,
+                            identityCompositeCanvasRef.current,
+                            0.78
+                          ).then((compositeDataUrl) => {
+                            if (
+                              compositeDataUrl &&
+                              !cancelled &&
+                              !maxStrikeTriggeredRef.current &&
+                              !hasAnyOverlayOpen()
+                            ) {
+                              void verifyIdentityWithAi(
+                                compositeDataUrl,
+                                capturedTriggerReason,
+                                liveGeom,
+                                capturedIsPriority,
+                                capturedIsRecheck,
+                                capturedIsRecheck
+                              );
+                            }
+                          });
+                        }
                       }
                     }
                   }
@@ -4161,6 +4316,7 @@ export function useProctoring(options: UseProctoringOptions) {
       phoneTrackerRef.current = null;
     };
   }, [
+    attemptId,
     enabled,
     examId,
     hasAnyOverlayOpen,

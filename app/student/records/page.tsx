@@ -95,6 +95,11 @@ export default function StudentGrandRecordsPage() {
     const q = historySearch.trim().toLowerCase();
     const attemptedExamIds = new Set(dataset.attempts.map((a) => a.examId));
 
+    const attemptCountByExam = new Map<string, number>();
+    for (const att of dataset.attempts) {
+      attemptCountByExam.set(att.examId, (attemptCountByExam.get(att.examId) ?? 0) + 1);
+    }
+
     const attemptRows = dataset.attempts.map((att) => {
       const exam = examMap.get(att.examId) ?? null;
       const meta = getStudentHistoryStatus(att, exam);
@@ -103,10 +108,15 @@ export default function StudentGrandRecordsPage() {
         toEpochMs(att.finalizedAt) ??
         toEpochMs(att.startedAt) ??
         0;
+      const attemptNum = att.attemptNumber ?? 1;
+      const showAttemptBadge =
+        attemptNum > 1 || (attemptCountByExam.get(att.examId) ?? 0) > 1;
       return {
         key: `att_${att.id}`,
         attemptId: att.id,
         examId: att.examId,
+        attemptNumber: attemptNum,
+        showAttemptBadge,
         title: exam?.title || att.examTitle || "Examination",
         subject: exam?.subject || "General",
         timestamp: ts,
@@ -137,6 +147,8 @@ export default function StudentGrandRecordsPage() {
           key: `un_${exam.id}`,
           attemptId: null as string | null,
           examId: exam.id,
+          attemptNumber: 0,
+          showAttemptBadge: false,
           title: exam.title,
           subject: exam.subject || "General",
           timestamp: ts,
@@ -573,6 +585,9 @@ export default function StudentGrandRecordsPage() {
                       <span className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">
                         {row.subject}
                       </span>
+                      {row.showAttemptBadge && (
+                        <Badge variant="secondary">Attempt #{row.attemptNumber}</Badge>
+                      )}
                       <Badge variant={STATUS_BADGE_VARIANT[row.status]}>
                         {row.statusLabel}
                       </Badge>

@@ -35,6 +35,7 @@ import {
   type ViolationSeverity,
   type ViolationType,
 } from "@/types/exam";
+import type { AttemptGradingSummary } from "@/types/teacher-portal";
 
 export type Unsubscribe = () => void;
 
@@ -82,10 +83,17 @@ interface ExamMetaPayload {
   assignedStudentIds?: string[];
   totalMarks?: number;
   resultReleasePolicy?: "mcq_immediate_final_manual" | "auto_when_complete";
+  allowRetake?: boolean;
+  allowRetakes?: boolean;
+  maxAttempts?: number | null;
+  answerReviewPolicy?: "after_final_release" | "scores_only";
+  passingScoreVisible?: boolean;
+  instructions?: string[];
   securitySettings?: ExamDoc["securitySettings"];
   publishedAt?: string | null;
   completedAt?: string | null;
   scheduledAt?: string | null;
+  scheduledEndAt?: string | null;
   sourcePdfMeta?: ExamDoc["sourcePdfMeta"];
 }
 
@@ -109,6 +117,7 @@ interface AttemptRow {
 
 interface AttemptAnswersMeta {
   examTitle?: string;
+  attemptNumber?: number;
   studentPhotoUrl?: string | null;
   correctCount?: number;
   totalQuestions?: number;
@@ -133,6 +142,9 @@ interface AttemptAnswersMeta {
   mcqScore?: number;
   mcqMaxMarks?: number;
   mcqPercentage?: number;
+  mcqCorrectCount?: number;
+  mcqIncorrectCount?: number;
+  unansweredMcqCount?: number;
   writtenMarksAwarded?: number;
   writtenMaxMarks?: number;
   gradingStatus?: ExamAttempt["gradingStatus"];
@@ -535,10 +547,35 @@ function mapExamRowToExamDoc(row: ExamRow): ExamDoc {
       meta.resultReleasePolicy === "auto_when_complete"
         ? "auto_when_complete"
         : "mcq_immediate_final_manual",
+    allowRetake:
+      typeof meta.allowRetakes === "boolean"
+        ? meta.allowRetakes
+        : typeof meta.allowRetake === "boolean"
+          ? meta.allowRetake
+          : false,
+    allowRetakes:
+      typeof meta.allowRetakes === "boolean"
+        ? meta.allowRetakes
+        : typeof meta.allowRetake === "boolean"
+          ? meta.allowRetake
+          : false,
+    maxAttempts:
+      meta.maxAttempts === null
+        ? null
+        : typeof meta.maxAttempts === "number" && Number.isFinite(meta.maxAttempts)
+          ? Math.min(21, Math.max(1, Math.floor(meta.maxAttempts)))
+          : meta.allowRetakes === true || meta.allowRetake === true
+            ? null
+            : 1,
+    answerReviewPolicy: "scores_only",
+    passingScoreVisible:
+      typeof meta.passingScoreVisible === "boolean" ? meta.passingScoreVisible : true,
+    instructions: Array.isArray(meta.instructions) ? meta.instructions : undefined,
     securitySettings: meta.securitySettings,
     publishedAt: meta.publishedAt ?? null,
     completedAt: meta.completedAt ?? null,
     scheduledAt: meta.scheduledAt ?? null,
+    scheduledEndAt: meta.scheduledEndAt ?? null,
     sourcePdfMeta: meta.sourcePdfMeta ?? null,
     createdBy: row.created_by ?? "",
     createdByName: meta.createdByName ?? null,
@@ -580,10 +617,34 @@ function packExamQuestionsJsonb(
     totalMarks: exam.totalMarks,
     resultReleasePolicy:
       exam.resultReleasePolicy ?? "mcq_immediate_final_manual",
+    allowRetake:
+      typeof exam.allowRetakes === "boolean"
+        ? exam.allowRetakes
+        : typeof exam.allowRetake === "boolean"
+          ? exam.allowRetake
+          : false,
+    allowRetakes:
+      typeof exam.allowRetakes === "boolean"
+        ? exam.allowRetakes
+        : typeof exam.allowRetake === "boolean"
+          ? exam.allowRetake
+          : false,
+    maxAttempts:
+      exam.maxAttempts === null
+        ? null
+        : typeof exam.maxAttempts === "number" && Number.isFinite(exam.maxAttempts)
+          ? Math.min(21, Math.max(1, Math.floor(exam.maxAttempts)))
+          : exam.allowRetakes === true || exam.allowRetake === true
+            ? null
+            : 1,
+    answerReviewPolicy: exam.answerReviewPolicy ?? "scores_only",
+    passingScoreVisible: exam.passingScoreVisible,
+    instructions: exam.instructions,
     securitySettings: exam.securitySettings,
     publishedAt: exam.publishedAt ?? null,
     completedAt: exam.completedAt ?? null,
     scheduledAt: exam.scheduledAt ?? null,
+    scheduledEndAt: exam.scheduledEndAt ?? null,
     sourcePdfMeta: exam.sourcePdfMeta ?? null,
   };
 
@@ -764,6 +825,10 @@ function mapAttemptRowToExamAttempt(row: AttemptRow): ExamAttempt {
     id: row.id,
     examId: row.exam_id,
     examTitle: meta.examTitle,
+    attemptNumber:
+      typeof meta.attemptNumber === "number" && meta.attemptNumber > 0
+        ? Math.floor(meta.attemptNumber)
+        : 1,
     studentId: row.student_uid,
     studentName: row.student_name ?? "Student",
     studentEmail: row.student_email ?? "",
@@ -801,6 +866,9 @@ function mapAttemptRowToExamAttempt(row: AttemptRow): ExamAttempt {
     mcqScore: meta.mcqScore,
     mcqMaxMarks: meta.mcqMaxMarks,
     mcqPercentage: meta.mcqPercentage,
+    mcqCorrectCount: meta.mcqCorrectCount,
+    mcqIncorrectCount: meta.mcqIncorrectCount,
+    unansweredMcqCount: meta.unansweredMcqCount,
     writtenMarksAwarded: meta.writtenMarksAwarded,
     writtenMaxMarks: meta.writtenMaxMarks,
     gradingStatus: meta.gradingStatus,
@@ -1235,22 +1303,19 @@ export async function startOrResumeAttempt(params: {
       (a) => a.status === "in_progress"
     );
 
-    if (forceNew && existingInProgressList.length > 0) {
-      const nowIso = new Date().toISOString();
-      await Promise.all(
-        existingInProgressList.map((oldAttempt) =>
-          supabase
-            .from("attempts")
-            .update({
-              status: "terminated",
-              termination_reason: "Superseded by a new Retake Exam session.",
-              submitted_at: nowIso,
-              updated_at: nowIso,
-            })
-            .eq("id", oldAttempt.id)
-        )
-      );
-    } else if (!forceNew && existingInProgressList.length > 0) {
+    const completedList = existingList.filter((a) => a.status !== "in_progress");
+    const usedAttempts = completedList.length;
+    const normalizedMaxAttempts =
+      exam.maxAttempts === null && exam.allowRetakes === true
+        ? null
+        : typeof exam.maxAttempts === "number" && Number.isFinite(exam.maxAttempts)
+          ? Math.min(21, Math.max(1, Math.floor(exam.maxAttempts)))
+          : exam.allowRetakes === true || exam.allowRetake === true
+            ? null
+            : 1;
+
+    // Always resume an existing active attempt first without burning a new attempt
+    if (existingInProgressList.length > 0) {
       const existingInProgress = existingInProgressList.sort(
         (a, b) => toEpochMs(b.startedAt) - toEpochMs(a.startedAt)
       )[0];
@@ -1274,6 +1339,11 @@ export async function startOrResumeAttempt(params: {
         }
         const normalizedExisting: ExamAttempt = {
           ...existingInProgress,
+          attemptNumber:
+            typeof existingInProgress.attemptNumber === "number" &&
+            existingInProgress.attemptNumber > 0
+              ? existingInProgress.attemptNumber
+              : usedAttempts + 1,
           questionOrder: enforcedOrder,
           currentQuestionIndex: mappedIndex,
         };
@@ -1288,6 +1358,18 @@ export async function startOrResumeAttempt(params: {
       }
     }
 
+    // Strict server-side / repository guard: NEVER exceed configured maxAttempts
+    if (normalizedMaxAttempts !== null && usedAttempts >= normalizedMaxAttempts) {
+      throw new Error(
+        normalizedMaxAttempts === 1
+          ? "Maximum attempts reached (1 of 1). Retakes are not enabled for this exam."
+          : `Maximum attempts reached (${usedAttempts} of ${normalizedMaxAttempts}). No retakes remaining.`
+      );
+    }
+
+    const attemptNumber = usedAttempts + 1;
+    void forceNew; // Completed attempts are never overwritten; active attempts resume above.
+
     const layout = buildAntiPatternSessionLayout(exam.questions, {
       shuffleQuestions: Boolean(exam.shuffleQuestions),
       shuffleOptions: Boolean(exam.shuffleOptions),
@@ -1300,6 +1382,7 @@ export async function startOrResumeAttempt(params: {
 
     const meta: AttemptAnswersMeta = {
       examTitle: exam.title,
+      attemptNumber,
       studentPhotoUrl,
       correctCount: 0,
       totalQuestions: exam.questions.length,
@@ -1443,6 +1526,18 @@ export async function finalizeAttempt(params: {
   correctCount: number;
   totalQuestions: number;
   passed: boolean;
+  mcqCount?: number;
+  writtenCount?: number;
+  mcqScore?: number;
+  mcqMaxMarks?: number;
+  mcqPercentage?: number;
+  mcqCorrectCount?: number;
+  mcqIncorrectCount?: number;
+  unansweredMcqCount?: number;
+  writtenMaxMarks?: number;
+  hasWrittenQuestions?: boolean;
+  gradingStatus?: AttemptGradingSummary["gradingStatus"];
+  resultReleaseStatus?: AttemptGradingSummary["resultReleaseStatus"];
 }> {
   const portalQuestions = params.exam.questions.map((q, idx) =>
     normalizeQuestionToPortal(q, idx)
@@ -1458,16 +1553,26 @@ export async function finalizeAttempt(params: {
     releasePolicy: params.exam.resultReleasePolicy ?? "mcq_immediate_final_manual",
   });
 
-  // Legacy return shape: for mixed/written papers, never mark ungraded written as 0 or failed
+  // Legacy return shape + full aggregate summary (never returns answer keys)
   const graded = {
-    score: evalSummary.hasWrittenQuestions
-      ? evalSummary.mcqPercentage
-      : evalSummary.mcqPercentage,
+    score: evalSummary.mcqPercentage,
     correctCount: evalSummary.mcqCorrectCount,
     totalQuestions: evalSummary.hasWrittenQuestions
       ? evalSummary.mcqCount
       : evalSummary.mcqCount || params.exam.questions.length,
     passed: evalSummary.hasWrittenQuestions ? false : Boolean(evalSummary.passed),
+    mcqCount: evalSummary.mcqCount,
+    writtenCount: evalSummary.writtenCount,
+    mcqScore: evalSummary.mcqScore,
+    mcqMaxMarks: evalSummary.mcqMaxMarks,
+    mcqPercentage: evalSummary.mcqPercentage,
+    mcqCorrectCount: evalSummary.mcqCorrectCount,
+    mcqIncorrectCount: evalSummary.mcqIncorrectCount,
+    unansweredMcqCount: evalSummary.unansweredMcqCount ?? 0,
+    writtenMaxMarks: evalSummary.writtenMaxMarks,
+    hasWrittenQuestions: evalSummary.hasWrittenQuestions,
+    gradingStatus: evalSummary.gradingStatus,
+    resultReleaseStatus: evalSummary.resultReleaseStatus,
   };
 
   try {
@@ -1485,6 +1590,9 @@ export async function finalizeAttempt(params: {
         mcqScore: evalSummary.mcqScore,
         mcqMaxMarks: evalSummary.mcqMaxMarks,
         mcqPercentage: evalSummary.mcqPercentage,
+        mcqCorrectCount: evalSummary.mcqCorrectCount,
+        mcqIncorrectCount: evalSummary.mcqIncorrectCount,
+        unansweredMcqCount: evalSummary.unansweredMcqCount ?? 0,
         writtenMarksAwarded: 0,
         writtenMaxMarks: evalSummary.writtenMaxMarks,
         gradingStatus: evalSummary.gradingStatus,

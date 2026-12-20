@@ -8,9 +8,14 @@ export type SpeechGuardStatus =
   | "unsupported"
   | "error";
 
-export type SpeechMatchReason = "question" | "option";
+export type SpeechMatchReason =
+  | "question"
+  | "option"
+  | "asking_for_help"
+  | "external_voice_answering";
 
 export type WhisperMatchLayer =
+  | "Layer 0 (Help-Seeking/Assistant)"
   | "Layer 1 (Exact Word)"
   | "Layer 2 (Exact Option/Formula)"
   | "Layer 3 (Split Whisper)"
@@ -25,6 +30,7 @@ export interface SpeechMatchResult {
   matchedWords: string[];
   matchedSnippet: string;
   matchType:
+    | "cheating_phrase"
     | "exact_word"
     | "exact_option"
     | "split_whisper"
@@ -119,7 +125,74 @@ const GLUE_STOP_WORDS = new Set([
   "correct",
   "choose",
   "select",
+  "hmm",
+  "huh",
+  "uh",
+  "um",
+  "erm",
+  "ah",
+  "oh",
+  "ok",
+  "okay",
+  "yeah",
+  "yep",
+  "nope",
+  "well",
+  "like",
+  "just",
+  "very",
+  "really",
+  "right",
+  "wait",
+  "then",
+  "here",
+  "there",
+  "please",
+  "thanks",
+  "thank",
+  "cough",
+  "sigh",
 ]);
+
+const CHEATING_OR_ASSISTANT_PHRASES: ReadonlyArray<string> = [
+  "what is the answer",
+  "whats the answer",
+  "what s the answer",
+  "tell me the answer",
+  "give me the answer",
+  "which option",
+  "what option",
+  "option a",
+  "option b",
+  "option c",
+  "option d",
+  "hey google",
+  "ok google",
+  "hey siri",
+  "alexa",
+  "chatgpt",
+  "chat gpt",
+  "gemini",
+];
+
+/**
+ * Detects explicit cheating, help-seeking, or AI-assistant wake phrases.
+ */
+export function detectCheatingOrAssistantPhrase(
+  transcript: string
+): { phrase: string; reason: SpeechMatchReason } | null {
+  const plain = normalizePlainText(transcript);
+  if (!plain) return null;
+  for (const phrase of CHEATING_OR_ASSISTANT_PHRASES) {
+    if (buildWholeWordRegex(phrase).test(plain)) {
+      return {
+        phrase,
+        reason: "asking_for_help",
+      };
+    }
+  }
+  return null;
+}
 
 /**
  * Digit -> spoken word & whisper-homophone expansions.
@@ -577,65 +650,134 @@ export function matchAlternativeAgainstDictionary(
 
   const spokenTokens = plain.split(/\s+/).filter(Boolean);
 
-  // ============================================================================
-  // LAYER 1 — Exact Single-Word Match
-  // Any spoken token matches any active question or option keyword.
-  // ============================================================================
-  for (const token of spokenTokens) {
-    const direct = dict.distinctiveWords.get(token);
-    if (direct) {
+  const cheatingPhrase = detectCheatingOrAssistantPhrase(transcript);
+  if (cheatingPhrase) {
+    return {
+      matched: true,
+      reason: cheatingPhrase.reason,
+      matchedWord: cheatingPhrase.phrase,
+      spokenToken: cheatingPhrase.phrase,
+      matchedWords: [cheatingPhrase.phrase],
+      matchedSnippet: transcript.trim(),
+      matchType: "cheating_phrase",
+      matchLayer: "Layer 0 (Help-Seeking/Assistant)",
+    };
+  }
+
+  const distinctHits = new Map<
+    string,
+    {
+      reason: SpeechMatchReason;
+      raw: string;
+      token: string;
+      matchType: NonNullable<SpeechMatchResult["matchType"]>;
+      matchLayer: NonNullable<SpeechMatchResult["matchLayer"]>;
+    }
+  >();
+
+  const recordMeaningfulHit = (
+    normalizedKey: string,
+    raw: string,
+    token: string,
+    reason: SpeechMatchReason,
+    matchType: NonNullable<SpeechMatchResult["matchType"]>,
+    matchLayer: NonNullable<SpeechMatchResult["matchLayer"]>
+  ): SpeechMatchResult | null => {
+    const cleanKey = normalizedKey.toLowerCase();
+    const isNumeric = /\d/.test(cleanKey);
+    if (!isNumeric && (cleanKey.length < 4 || GLUE_STOP_WORDS.has(cleanKey))) {
+      return null;
+    }
+    if (!distinctHits.has(cleanKey)) {
+      distinctHits.set(cleanKey, { reason, raw, token, matchType, matchLayer });
+    }
+    if (cleanKey.length >= 7 || isNumeric) {
       return {
         matched: true,
-        reason: direct.source,
-        matchedWord: direct.raw,
+        reason,
+        matchedWord: raw,
         spokenToken: token,
-        matchedWords: [direct.raw],
+        matchedWords: [raw],
         matchedSnippet: transcript.trim(),
-        matchType: "exact_word",
-        matchLayer: "Layer 1 (Exact Word)",
+        matchType,
+        matchLayer,
       };
+    }
+    if (distinctHits.size >= 2) {
+      const hits = Array.from(distinctHits.values());
+      return {
+        matched: true,
+        reason: hits[0].reason,
+        matchedWord: hits.map((h) => h.raw).join(", "),
+        spokenToken: hits.map((h) => h.token).join(" "),
+        matchedWords: hits.map((h) => h.raw),
+        matchedSnippet: transcript.trim(),
+        matchType: hits[0].matchType,
+        matchLayer: hits[0].matchLayer,
+      };
+    }
+    return null;
+  };
+
+  for (const opt of dict.exactOptions) {
+    if (opt.regex.test(plain)) {
+      const optClean = opt.normalized.trim();
+      const hasDigitOrMultiWord =
+        /\d/.test(optClean) || optClean.includes(" ") || optClean.length >= 7;
+      if (hasDigitOrMultiWord) {
+        return {
+          matched: true,
+          reason: "option",
+          matchedWord: opt.raw,
+          spokenToken: opt.normalized,
+          matchedWords: [opt.raw],
+          matchedSnippet: transcript.trim(),
+          matchType: "exact_option",
+          matchLayer: "Layer 2 (Exact Option/Formula)",
+        };
+      }
+      const hit = recordMeaningfulHit(
+        optClean,
+        opt.raw,
+        optClean,
+        "option",
+        "exact_option",
+        "Layer 2 (Exact Option/Formula)"
+      );
+      if (hit) return hit;
+    }
+  }
+
+  for (const token of spokenTokens) {
+    if (GLUE_STOP_WORDS.has(token)) continue;
+    const direct = dict.distinctiveWords.get(token);
+    if (direct) {
+      const hit = recordMeaningfulHit(
+        direct.normalized,
+        direct.raw,
+        token,
+        direct.source,
+        "exact_word",
+        "Layer 1 (Exact Word)"
+      );
+      if (hit) return hit;
+      continue;
     }
     const stem = normalizeWordStem(token);
     const stemmed = dict.distinctiveWords.get(stem);
     if (stemmed) {
-      return {
-        matched: true,
-        reason: stemmed.source,
-        matchedWord: stemmed.raw,
-        spokenToken: token,
-        matchedWords: [stemmed.raw],
-        matchedSnippet: transcript.trim(),
-        matchType: "exact_word",
-        matchLayer: "Layer 1 (Exact Word)",
-      };
+      const hit = recordMeaningfulHit(
+        stemmed.normalized,
+        stemmed.raw,
+        token,
+        stemmed.source,
+        "exact_word",
+        "Layer 1 (Exact Word)"
+      );
+      if (hit) return hit;
     }
   }
 
-  // ============================================================================
-  // LAYER 2 — Exact Option Value / Number / Symbol / Formula Match
-  // Any spoken token or phrase matches any MCQ option text or its expanded spoken
-  // number/formula form (whole-word boundary match).
-  // ============================================================================
-  for (const opt of dict.exactOptions) {
-    if (opt.regex.test(plain)) {
-      return {
-        matched: true,
-        reason: "option",
-        matchedWord: opt.raw,
-        spokenToken: opt.normalized,
-        matchedWords: [opt.raw],
-        matchedSnippet: transcript.trim(),
-        matchType: "exact_option",
-        matchLayer: "Layer 2 (Exact Option/Formula)",
-      };
-    }
-  }
-
-  // ============================================================================
-  // LAYER 3 — Joined/Split Whisper Word Match
-  // Whispers often split a single word into two ("co valent", "elec tron", "pro ton").
-  // Concatenate adjacent spoken token pairs and check against active keywords (length >= 5).
-  // ============================================================================
   if (spokenTokens.length >= 2) {
     for (let i = 0; i < spokenTokens.length - 1; i += 1) {
       const joined = `${spokenTokens[i]}${spokenTokens[i + 1]}`;
@@ -646,25 +788,19 @@ export function matchAlternativeAgainstDictionary(
         dict.distinctiveWords.get(joined) ??
         dict.distinctiveWords.get(normalizeWordStem(joined));
       if (directJoined && directJoined.normalized.length >= 5) {
-        return {
-          matched: true,
-          reason: directJoined.source,
-          matchedWord: directJoined.raw,
-          spokenToken: spokenPair,
-          matchedWords: [directJoined.raw],
-          matchedSnippet: transcript.trim(),
-          matchType: "split_whisper",
-          matchLayer: "Layer 3 (Split Whisper)",
-        };
+        const hit = recordMeaningfulHit(
+          directJoined.normalized,
+          directJoined.raw,
+          spokenPair,
+          directJoined.source,
+          "split_whisper",
+          "Layer 3 (Split Whisper)"
+        );
+        if (hit) return hit;
       }
     }
   }
 
-  // ============================================================================
-  // LAYER 4 — Fuzzy Edit-Distance & Prefix Stem Match
-  // - Keywords length 4–7: Levenshtein distance <= 1 (and same first letter for 4-letter words)
-  // - Keywords length >= 8: Levenshtein distance <= 2 OR exact same first 5 characters
-  // ============================================================================
   for (const token of spokenTokens) {
     if (token.length < 4 || GLUE_STOP_WORDS.has(token)) continue;
     for (const candidate of dict.fuzzyCandidates) {
@@ -676,16 +812,16 @@ export function matchAlternativeAgainstDictionary(
           continue;
         }
         if (levenshteinDistance(token, kw, 1) <= 1) {
-          return {
-            matched: true,
-            reason: candidate.source,
-            matchedWord: candidate.raw,
-            spokenToken: token,
-            matchedWords: [candidate.raw],
-            matchedSnippet: transcript.trim(),
-            matchType: "fuzzy_whisper",
-            matchLayer: "Layer 4 (Fuzzy/Prefix)",
-          };
+          const hit = recordMeaningfulHit(
+            kw,
+            candidate.raw,
+            token,
+            candidate.source,
+            "fuzzy_whisper",
+            "Layer 4 (Fuzzy/Prefix)"
+          );
+          if (hit) return hit;
+          break;
         }
       } else if (kwLen >= 8) {
         const sharesPrefix5 =
@@ -694,27 +830,21 @@ export function matchAlternativeAgainstDictionary(
           sharesPrefix5 ||
           (token.length >= 5 && levenshteinDistance(token, kw, 2) <= 2)
         ) {
-          return {
-            matched: true,
-            reason: candidate.source,
-            matchedWord: candidate.raw,
-            spokenToken: token,
-            matchedWords: [candidate.raw],
-            matchedSnippet: transcript.trim(),
-            matchType: "fuzzy_whisper",
-            matchLayer: "Layer 4 (Fuzzy/Prefix)",
-          };
+          const hit = recordMeaningfulHit(
+            kw,
+            candidate.raw,
+            token,
+            candidate.source,
+            "fuzzy_whisper",
+            "Layer 4 (Fuzzy/Prefix)"
+          );
+          if (hit) return hit;
+          break;
         }
       }
     }
   }
 
-  // ============================================================================
-  // LAYER 5 — Guarded Phonetic Whisper Match
-  // For spoken tokens of length >= 5 and active keywords of length >= 5:
-  // match if their Metaphone-lite phonetic codes are identical AND their character
-  // lengths differ by <= 2 AND they share the same initial sound.
-  // ============================================================================
   for (const token of spokenTokens) {
     if (token.length < 5 || GLUE_STOP_WORDS.has(token)) continue;
     const tokenPhonetic = computePhoneticCode(token);
@@ -729,16 +859,16 @@ export function matchAlternativeAgainstDictionary(
         Math.abs(token.length - candidate.normalized.length) <= 2 &&
         tokenPhonetic[0] === candidate.phoneticCode[0]
       ) {
-        return {
-          matched: true,
-          reason: candidate.source,
-          matchedWord: candidate.raw,
-          spokenToken: token,
-          matchedWords: [candidate.raw],
-          matchedSnippet: transcript.trim(),
-          matchType: "phonetic_whisper",
-          matchLayer: "Layer 5 (Phonetic Whisper)",
-        };
+        const hit = recordMeaningfulHit(
+          candidate.normalized,
+          candidate.raw,
+          token,
+          candidate.source,
+          "phonetic_whisper",
+          "Layer 5 (Phonetic Whisper)"
+        );
+        if (hit) return hit;
+        break;
       }
     }
   }

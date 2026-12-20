@@ -163,6 +163,14 @@ export default function StudentRecordPage() {
     return Array.from(set).sort();
   }, [studentAttempts, examMap]);
 
+  const attemptCountByExam = React.useMemo(() => {
+    const map = new Map<string, number>();
+    studentAttempts.forEach((a) => {
+      map.set(a.examId, (map.get(a.examId) ?? 0) + 1);
+    });
+    return map;
+  }, [studentAttempts]);
+
   const filteredHistory = React.useMemo(() => {
     return studentAttempts.filter((a) => {
       const sub = examMap.get(a.examId)?.subject || "General";
@@ -469,9 +477,17 @@ export default function StudentRecordPage() {
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <p className="text-sm font-semibold text-slate-900 dark:text-white break-words">
-                            {exam?.title || att.examTitle}
-                          </p>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="text-sm font-semibold text-slate-900 dark:text-white break-words">
+                              {exam?.title || att.examTitle}
+                            </p>
+                            {((att.attemptNumber ?? 1) > 1 ||
+                              (attemptCountByExam.get(att.examId) ?? 0) > 1) && (
+                              <span className="inline-flex shrink-0 rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                                Attempt #{att.attemptNumber ?? 1}
+                              </span>
+                            )}
+                          </div>
                           <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                             {exam?.subject || "General"} · {new Date(ts).toLocaleDateString()}
                           </p>
@@ -551,7 +567,15 @@ export default function StudentRecordPage() {
                           className="transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
                         >
                           <td className="px-5 py-3.5 font-semibold text-slate-900 dark:text-white">
-                            {exam?.title || att.examTitle}
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span>{exam?.title || att.examTitle}</span>
+                              {((att.attemptNumber ?? 1) > 1 ||
+                                (attemptCountByExam.get(att.examId) ?? 0) > 1) && (
+                                <span className="inline-flex shrink-0 rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                                  Attempt #{att.attemptNumber ?? 1}
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="px-5 py-3.5 text-slate-600 dark:text-slate-300">
                             {exam?.subject || "General"}

@@ -146,9 +146,34 @@ export function mapExamDocToPortalExam(doc: ExamDoc): PortalExam {
     shuffleOptions: Boolean(doc.shuffleOptions),
     securitySettings: getSecuritySettingsFromExam(doc),
     resultReleasePolicy: doc.resultReleasePolicy ?? "mcq_immediate_final_manual",
+    allowRetake:
+      typeof doc.allowRetakes === "boolean"
+        ? doc.allowRetakes
+        : typeof doc.allowRetake === "boolean"
+          ? doc.allowRetake
+          : false,
+    allowRetakes:
+      typeof doc.allowRetakes === "boolean"
+        ? doc.allowRetakes
+        : typeof doc.allowRetake === "boolean"
+          ? doc.allowRetake
+          : false,
+    maxAttempts:
+      doc.maxAttempts === null
+        ? null
+        : typeof doc.maxAttempts === "number" && Number.isFinite(doc.maxAttempts)
+          ? Math.min(21, Math.max(1, Math.floor(doc.maxAttempts)))
+          : doc.allowRetakes === true || doc.allowRetake === true
+            ? null
+            : 1,
+    answerReviewPolicy: "scores_only",
+    passingScoreVisible:
+      typeof doc.passingScoreVisible === "boolean" ? doc.passingScoreVisible : true,
+    instructions: doc.instructions,
     publishedAt: doc.publishedAt ?? (doc.status === "published" ? new Date(toEpochTimestamp(doc.createdAt)).toISOString() : null),
     completedAt: doc.completedAt ?? null,
     scheduledAt: doc.scheduledAt ?? null,
+    scheduledEndAt: doc.scheduledEndAt ?? null,
     sourcePdfMeta: doc.sourcePdfMeta ?? null,
     questions,
     isDemo: false,
@@ -244,6 +269,9 @@ export function hydratePortalAttempt(
     mcqScore: summary.mcqScore,
     mcqMaxMarks: summary.mcqMaxMarks,
     mcqPercentage: summary.mcqPercentage,
+    mcqCorrectCount: summary.mcqCorrectCount,
+    mcqIncorrectCount: summary.mcqIncorrectCount,
+    unansweredMcqCount: summary.unansweredMcqCount ?? 0,
     writtenMarksAwarded: summary.writtenMarksAwarded,
     writtenMaxMarks: summary.writtenMaxMarks,
     gradingStatus: summary.gradingStatus,
@@ -319,10 +347,34 @@ export async function savePortalExam(
     assignedStudentIds: payload.assignedStudentIds,
     totalMarks: payload.totalMarks,
     resultReleasePolicy: payload.resultReleasePolicy,
+    allowRetake:
+      typeof payload.allowRetakes === "boolean"
+        ? payload.allowRetakes
+        : typeof payload.allowRetake === "boolean"
+          ? payload.allowRetake
+          : false,
+    allowRetakes:
+      typeof payload.allowRetakes === "boolean"
+        ? payload.allowRetakes
+        : typeof payload.allowRetake === "boolean"
+          ? payload.allowRetake
+          : false,
+    maxAttempts:
+      payload.maxAttempts === null
+        ? null
+        : typeof payload.maxAttempts === "number" && Number.isFinite(payload.maxAttempts)
+          ? Math.min(21, Math.max(1, Math.floor(payload.maxAttempts)))
+          : payload.allowRetakes === true || payload.allowRetake === true
+            ? null
+            : 1,
+    answerReviewPolicy: payload.answerReviewPolicy ?? "scores_only",
+    passingScoreVisible: payload.passingScoreVisible,
+    instructions: payload.instructions,
     securitySettings: payload.securitySettings,
     publishedAt: payload.publishedAt,
     completedAt: payload.completedAt,
     scheduledAt: payload.scheduledAt,
+    scheduledEndAt: payload.scheduledEndAt,
     sourcePdfMeta: payload.sourcePdfMeta,
     createdBy: payload.createdBy,
     createdByName: payload.createdByName,

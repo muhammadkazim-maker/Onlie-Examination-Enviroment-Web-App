@@ -537,21 +537,10 @@ const ExamVideoPreview = React.memo(function ExamVideoPreview({
   );
 });
 
-const WATERMARK_TILE_INDICES = Array.from({ length: 28 }, (_, i) => i);
-
-function formatLiveHHMM(date = new Date()): string {
-  const hh = String(date.getHours()).padStart(2, "0");
-  const mm = String(date.getMinutes()).padStart(2, "0");
-  return `${hh}:${mm}`;
-}
-
 /**
- * LAYER 1 & LAYER 4:
+ * LAYER 1:
  * 1. Pre-Mounted Zero-Latency DOM-Ref Blackout Curtain (`position: fixed; inset: 0; z-index: 99999; background: #020617; display: none;`)
- * 2. Subtle Tiled Forensic Student Watermark (`z-index: 40; opacity: 0.08; pointer-events: none;`)
- *    that shifts `transform: translate(...)` every 30 seconds strictly via a DOM ref (zero React re-renders).
- * 3. Anti-Tampering `MutationObserver` Watchdog that immediately self-heals & logs `tampering_detected`
- *    if DevTools or an extension removes, hides, or alters the watermark or blackout curtain nodes.
+ * 2. Anti-Tampering `MutationObserver` Watchdog scoped strictly to the blackout curtain node.
  */
 const ForensicWatermarkAndBlackoutShield = React.memo(
   function ForensicWatermarkAndBlackoutShield({
@@ -559,9 +548,6 @@ const ForensicWatermarkAndBlackoutShield = React.memo(
     blackoutRef,
     isInternalOverlayUpdateRef,
     isBlackoutActiveRef,
-    studentName,
-    studentIdentifier,
-    shortExamId,
     onTamperingDetected,
   }: {
     hostContainerRef: React.RefObject<HTMLDivElement | null>;
@@ -573,16 +559,12 @@ const ForensicWatermarkAndBlackoutShield = React.memo(
     shortExamId: string;
     onTamperingDetected: (detail: string) => void;
   }) {
-    const watermarkRootRef = React.useRef<HTMLDivElement | null>(null);
-    const watermarkShiftRef = React.useRef<HTMLDivElement | null>(null);
     const isRestoringRef = React.useRef(false);
     const onTamperingRef = React.useRef(onTamperingDetected);
 
     React.useEffect(() => {
       onTamperingRef.current = onTamperingDetected;
     }, [onTamperingDetected]);
-
-    const [initialHHMM] = React.useState(() => formatLiveHHMM());
 
     const markInternalUpdate = React.useCallback(() => {
       isInternalOverlayUpdateRef.current = true;
@@ -599,48 +581,7 @@ const ForensicWatermarkAndBlackoutShield = React.memo(
       }
     }, [isInternalOverlayUpdateRef]);
 
-    // Shift watermark position via DOM ref every 30 seconds & update live HH:MM stamp (zero React re-renders)
-    React.useEffect(() => {
-      let stepIdx = 0;
-      const offsets: Array<[number, number]> = [
-        [0, 0],
-        [18, -12],
-        [-16, 14],
-        [12, 16],
-        [-14, -10],
-        [22, 8],
-      ];
-
-      const updateWatermarkDom = () => {
-        try {
-          markInternalUpdate();
-          stepIdx = (stepIdx + 1) % offsets.length;
-          const [dx, dy] = offsets[stepIdx];
-          if (watermarkShiftRef.current) {
-            watermarkShiftRef.current.style.transform = `translate3d(${dx}px, ${dy}px, 0) rotate(-22deg)`;
-          }
-          const hhmm = formatLiveHHMM();
-          const root = watermarkRootRef.current;
-          if (root) {
-            const clockNodes = root.querySelectorAll(
-              '[data-sentinel-wm-clock="true"]'
-            );
-            clockNodes.forEach((node) => {
-              if (node.textContent !== hhmm) {
-                node.textContent = hhmm;
-              }
-            });
-          }
-        } catch {
-          // Never crash exam on DOM watermark shift
-        }
-      };
-
-      const intervalId = window.setInterval(updateWatermarkDom, 30_000);
-      return () => window.clearInterval(intervalId);
-    }, [markInternalUpdate]);
-
-    // Anti-Tampering MutationObserver Watchdog (strictly scoped to watermark & blackout nodes only; ignores internal updates & browser extensions)
+    // Anti-Tampering MutationObserver Watchdog (strictly scoped to blackout curtain node only)
     React.useEffect(() => {
       if (typeof MutationObserver === "undefined") return;
       const host = hostContainerRef.current;
@@ -651,32 +592,12 @@ const ForensicWatermarkAndBlackoutShield = React.memo(
           return;
         }
         try {
-          const wm = watermarkRootRef.current;
           const bo = blackoutRef.current;
           let tamperedReason: string | null = null;
           const bodyContainsHost =
             typeof document !== "undefined" &&
             document.body &&
             document.body.contains(host);
-
-          if (wm && bodyContainsHost) {
-            if (!document.body.contains(wm)) {
-              tamperedReason =
-                "Security overlay tampering detected (forensic watermark node removed from DOM)";
-            } else {
-              const cs = window.getComputedStyle(wm);
-              const opacityVal = Number.parseFloat(cs.opacity || "0.08");
-              if (
-                wm.hidden ||
-                cs.display === "none" ||
-                cs.visibility === "hidden" ||
-                (Number.isFinite(opacityVal) && opacityVal < 0.02)
-              ) {
-                tamperedReason =
-                  "Security overlay tampering detected (forensic watermark hidden or opacity zeroed)";
-              }
-            }
-          }
 
           if (bo && bodyContainsHost) {
             if (!document.body.contains(bo)) {
@@ -700,19 +621,6 @@ const ForensicWatermarkAndBlackoutShield = React.memo(
           if (tamperedReason) {
             isRestoringRef.current = true;
             markInternalUpdate();
-            if (wm) {
-              if (!document.body.contains(wm) && bodyContainsHost) {
-                host.appendChild(wm);
-              }
-              wm.hidden = false;
-              wm.style.position = "fixed";
-              wm.style.inset = "0";
-              wm.style.zIndex = "40";
-              wm.style.pointerEvents = "none";
-              wm.style.display = "block";
-              wm.style.visibility = "visible";
-              wm.style.opacity = "0.08";
-            }
             if (bo) {
               if (!document.body.contains(bo) && bodyContainsHost) {
                 host.appendChild(bo);
@@ -742,20 +650,13 @@ const ForensicWatermarkAndBlackoutShield = React.memo(
         if (isInternalOverlayUpdateRef.current || isRestoringRef.current) {
           return;
         }
-        const wm = watermarkRootRef.current;
-        const wmShift = watermarkShiftRef.current;
         const bo = blackoutRef.current;
 
-        // Ignore all unrelated DOM mutations from React re-renders or browser extensions (Grammarly, Dark Reader, translators, password managers)
         let touchesProtectedNode = false;
         for (let i = 0; i < mutations.length; i += 1) {
           const m = mutations[i];
           if (m.type === "attributes") {
-            if (
-              m.target === wm ||
-              m.target === wmShift ||
-              m.target === bo
-            ) {
+            if (m.target === bo) {
               touchesProtectedNode = true;
               break;
             }
@@ -763,12 +664,8 @@ const ForensicWatermarkAndBlackoutShield = React.memo(
             for (let j = 0; j < m.removedNodes.length; j += 1) {
               const removed = m.removedNodes[j];
               if (
-                removed === wm ||
-                removed === wmShift ||
                 removed === bo ||
-                (removed instanceof Element &&
-                  ((wm && removed.contains(wm)) ||
-                    (bo && removed.contains(bo))))
+                (removed instanceof Element && bo && removed.contains(bo))
               ) {
                 touchesProtectedNode = true;
                 break;
@@ -809,82 +706,37 @@ const ForensicWatermarkAndBlackoutShield = React.memo(
       markInternalUpdate,
     ]);
 
-    const stampPrefix = `${studentName} • ${studentIdentifier} • EXAM-${shortExamId} • `;
-
     return (
-      <>
-        {/* LAYER 1: Pre-Mounted Zero-Latency DOM-Ref Blackout Curtain (< 1ms direct display flip) */}
-        <div
-          ref={blackoutRef}
-          data-sentinel-blackout="true"
-          style={{
-            position: "fixed",
-            inset: 0,
-            zIndex: 99999,
-            backgroundColor: "#020617",
-            display: "none",
-            alignItems: "center",
-            justifyContent: "center",
-            padding: "1.5rem",
-          }}
-          className="select-none text-center text-white"
-        >
-          <div className="max-w-md space-y-3 rounded-2xl border border-red-500/60 bg-slate-900/95 p-6 shadow-2xl">
-            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-red-500/20 text-red-400 ring-1 ring-red-500/40">
-              <ShieldAlert className="h-8 w-8" />
-            </div>
-            <p className="text-lg font-extrabold tracking-tight text-white">
-              Protected Exam Content — Screen Capture Blocked
-            </p>
-            <p className="text-xs leading-relaxed text-slate-300">
-              Screenshots, screen recording, snipping tools, printing, and OS
-              capture overlays are strictly prohibited during Online Examination System and
-              are logged immediately to the Proctor War Room.
-            </p>
+      /* LAYER 1: Pre-Mounted Zero-Latency DOM-Ref Blackout Curtain (< 1ms direct display flip) */
+      <div
+        ref={blackoutRef}
+        data-sentinel-blackout="true"
+        style={{
+          position: "fixed",
+          inset: 0,
+          zIndex: 99999,
+          backgroundColor: "#020617",
+          display: "none",
+          alignItems: "center",
+          justifyContent: "center",
+          padding: "1.5rem",
+        }}
+        className="select-none text-center text-white"
+      >
+        <div className="max-w-md space-y-3 rounded-2xl border border-red-500/60 bg-slate-900/95 p-6 shadow-2xl">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-red-500/20 text-red-400 ring-1 ring-red-500/40">
+            <ShieldAlert className="h-8 w-8" />
           </div>
+          <p className="text-lg font-extrabold tracking-tight text-white">
+            Protected Exam Content — Screen Capture Blocked
+          </p>
+          <p className="text-xs leading-relaxed text-slate-300">
+            Screenshots, screen recording, snipping tools, printing, and OS
+            capture overlays are strictly prohibited during Online Examination System and
+            are logged immediately to the Proctor War Room.
+          </p>
         </div>
-
-        {/* LAYER 4: Subtle Tiled Diagonal Forensic Watermark (z-index: 40, opacity: 0.08, pointer-events: none) */}
-        <div
-          ref={watermarkRootRef}
-          data-sentinel-watermark="true"
-          aria-hidden="true"
-          style={{
-            position: "fixed",
-            inset: 0,
-            zIndex: 40,
-            pointerEvents: "none",
-            overflow: "hidden",
-            opacity: 0.08,
-            userSelect: "none",
-          }}
-        >
-          <div
-            ref={watermarkShiftRef}
-            style={{
-              position: "absolute",
-              inset: "-35%",
-              display: "grid",
-              gridTemplateColumns: "repeat(4, minmax(260px, 1fr))",
-              gap: "4.25rem 2.75rem",
-              alignContent: "space-around",
-              justifyItems: "center",
-              transform: "translate3d(0px, 0px, 0) rotate(-22deg)",
-              transition: "transform 600ms ease-out",
-            }}
-          >
-            {WATERMARK_TILE_INDICES.map((idx) => (
-              <div
-                key={idx}
-                className="whitespace-nowrap font-mono text-xs font-bold tracking-wider text-slate-900 dark:text-slate-100"
-              >
-                <span>{stampPrefix}</span>
-                <span data-sentinel-wm-clock="true">{initialHHMM}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-      </>
+      </div>
     );
   }
 );
@@ -1739,8 +1591,8 @@ export function SecureExamRoom({
   const submitLockRef = React.useRef(false);
   const shutdownProctoringRef = React.useRef<(() => void) | null>(null);
 
-  const backupKey = `exam_state_${exam.id}_${student.uid}`;
-  const legacyBackupKey = `sentelexam_backup_${exam.id}_${student.uid}`;
+  const backupKey = `exam_state_${exam.id}_${initialAttempt.id}_${student.uid}`;
+  const legacyBackupKey = `sentelexam_backup_${exam.id}_${initialAttempt.id}_${student.uid}`;
 
   // Hydrate initial state merging localStorage recovery backup cleanly
   const [initialLocalBackup] = React.useState<LocalExamBackup | null>(() =>
@@ -2350,37 +2202,68 @@ export function SecureExamRoom({
       setSubmitError(null);
 
       try {
-        const res = await finalizeAttempt({
-          attemptId: attempt.id,
-          exam,
-          answers: answersRef.current,
-          answersByOptionId: answersByOptionIdRef.current,
-          writtenAnswers: writtenAnswersRef.current,
-          status,
-          terminatedReason: reason,
-          strikes: extra?.strikes ?? strikesRef.current.strikes,
-          faceStrikes: extra?.faceStrikes ?? strikesRef.current.faceStrikes,
-          audioStrikes: extra?.audioStrikes ?? strikesRef.current.audioStrikes,
-          deviceStrikes: extra?.deviceStrikes ?? strikesRef.current.deviceStrikes,
-          locationStrikes:
-            extra?.locationStrikes ?? strikesRef.current.locationStrikes,
-          identityStrikes:
-            extra?.identityStrikes ?? strikesRef.current.identityStrikes,
-          violationLog: extra?.violationLog,
-        });
-        const portalQuestions = exam.questions.map((q, idx) =>
-          normalizeQuestionToPortal(q, idx)
-        );
-        const evalSummary = evaluateAttempt({
-          questions: portalQuestions,
-          answersByOptionId: answersByOptionIdRef.current,
-          answersByIndex: answersRef.current,
-          writtenAnswers: writtenAnswersRef.current,
-          writtenGrades: {},
-          passingScorePercent: exam.passingScorePercent ?? 50,
-          isExplicitlyFinalized: false,
-          releasePolicy: exam.resultReleasePolicy ?? "mcq_immediate_final_manual",
-        });
+        // Authoritative server-side MCQ grading (zero answer keys ever reach browser)
+        let res: Awaited<ReturnType<typeof finalizeAttempt>> | null = null;
+        try {
+          const apiRes = await fetch(
+            `/api/student/attempts/${encodeURIComponent(attempt.id)}/submit`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                examId: exam.id,
+                studentUid: student.uid,
+                answers: answersRef.current,
+                answersByOptionId: answersByOptionIdRef.current,
+                writtenAnswers: writtenAnswersRef.current,
+                status,
+                terminatedReason: reason,
+                strikes: extra?.strikes ?? strikesRef.current.strikes,
+                faceStrikes: extra?.faceStrikes ?? strikesRef.current.faceStrikes,
+                audioStrikes: extra?.audioStrikes ?? strikesRef.current.audioStrikes,
+                deviceStrikes: extra?.deviceStrikes ?? strikesRef.current.deviceStrikes,
+                locationStrikes:
+                  extra?.locationStrikes ?? strikesRef.current.locationStrikes,
+                identityStrikes:
+                  extra?.identityStrikes ?? strikesRef.current.identityStrikes,
+                violationLog: extra?.violationLog,
+              }),
+            }
+          );
+          if (apiRes.ok) {
+            res = (await apiRes.json()) as Awaited<ReturnType<typeof finalizeAttempt>>;
+          }
+        } catch {
+          // Fall back below when server proxy isn't configured
+        }
+
+        if (!res) {
+          res = await finalizeAttempt({
+            attemptId: attempt.id,
+            exam,
+            answers: answersRef.current,
+            answersByOptionId: answersByOptionIdRef.current,
+            writtenAnswers: writtenAnswersRef.current,
+            status,
+            terminatedReason: reason,
+            strikes: extra?.strikes ?? strikesRef.current.strikes,
+            faceStrikes: extra?.faceStrikes ?? strikesRef.current.faceStrikes,
+            audioStrikes: extra?.audioStrikes ?? strikesRef.current.audioStrikes,
+            deviceStrikes: extra?.deviceStrikes ?? strikesRef.current.deviceStrikes,
+            locationStrikes:
+              extra?.locationStrikes ?? strikesRef.current.locationStrikes,
+            identityStrikes:
+              extra?.identityStrikes ?? strikesRef.current.identityStrikes,
+            violationLog: extra?.violationLog,
+          });
+        }
+
+        const mcqCountFallback = exam.questions.filter((q) => q.type !== "written").length;
+        const writtenCountFallback = exam.questions.filter((q) => q.type === "written").length;
+        const hasWritten =
+          typeof res.hasWrittenQuestions === "boolean"
+            ? res.hasWrittenQuestions
+            : writtenCountFallback > 0;
         clearLocalBackup(backupKey, legacyBackupKey);
         clearOfflineQueue(exam.id, student.uid);
         cleanupHardware();
@@ -2388,28 +2271,27 @@ export function SecureExamRoom({
         setNetworkUnstable(false);
         setFinalResult({
           status,
-          score: evalSummary.hasWrittenQuestions
-            ? evalSummary.mcqPercentage
+          score: hasWritten
+            ? (res.mcqPercentage ?? res.score)
             : res.score,
-          correctCount: evalSummary.hasWrittenQuestions
-            ? evalSummary.mcqCorrectCount
+          correctCount: hasWritten
+            ? (res.mcqCorrectCount ?? res.correctCount)
             : res.correctCount,
-          totalQuestions: evalSummary.hasWrittenQuestions
-            ? evalSummary.mcqCount
+          totalQuestions: hasWritten
+            ? (res.mcqCount ?? mcqCountFallback)
             : res.totalQuestions,
-          passed: evalSummary.hasWrittenQuestions ? false : res.passed,
+          passed: hasWritten ? false : res.passed,
           isProvisionalMixed:
-            evalSummary.hasWrittenQuestions &&
-            evalSummary.resultReleaseStatus === "pending",
-          gradingStatus: evalSummary.gradingStatus,
-          mcqCount: evalSummary.mcqCount,
-          mcqCorrectCount: evalSummary.mcqCorrectCount,
-          mcqIncorrectCount: evalSummary.mcqIncorrectCount,
-          unansweredMcqCount: evalSummary.unansweredMcqCount ?? 0,
-          mcqScore: evalSummary.mcqScore,
-          mcqMaxMarks: evalSummary.mcqMaxMarks,
-          mcqPercentage: evalSummary.mcqPercentage,
-          writtenCount: evalSummary.writtenCount,
+            hasWritten && (res.resultReleaseStatus ?? "pending") === "pending",
+          gradingStatus: res.gradingStatus ?? (hasWritten ? "awaiting_manual_grading" : "finalized"),
+          mcqCount: res.mcqCount ?? mcqCountFallback,
+          mcqCorrectCount: res.mcqCorrectCount ?? res.correctCount,
+          mcqIncorrectCount: res.mcqIncorrectCount ?? 0,
+          unansweredMcqCount: res.unansweredMcqCount ?? 0,
+          mcqScore: res.mcqScore ?? res.correctCount,
+          mcqMaxMarks: res.mcqMaxMarks ?? mcqCountFallback,
+          mcqPercentage: res.mcqPercentage ?? res.score,
+          writtenCount: res.writtenCount ?? writtenCountFallback,
           reason,
           strikes: extra?.strikes ?? strikesRef.current.strikes,
           faceStrikes: extra?.faceStrikes ?? strikesRef.current.faceStrikes,
@@ -3189,7 +3071,7 @@ export function SecureExamRoom({
               onClick={() => {
                 clearLocalBackup(backupKey, legacyBackupKey);
                 if (wasTerminated || !finalResult.passed) {
-                  clearExamSessionState(exam.id, student.uid);
+                  clearExamSessionState(exam.id, student.uid, attempt.id);
                 }
                 router.push(`/student/records/attempts/${attempt.id}`);
               }}
@@ -3197,24 +3079,51 @@ export function SecureExamRoom({
               View Result Report
             </Button>
 
-            {exam.allowRetake === true && (!finalResult.passed || wasTerminated) && (
-              <Button
-                size="lg"
-                variant="outline"
-                className="min-h-[44px] w-full"
-                onClick={() => {
-                  clearLocalBackup(backupKey, legacyBackupKey);
-                  clearExamSessionState(exam.id, student.uid);
-                  if (onRetake) {
-                    onRetake();
-                  } else {
-                    router.push(`/student/exam/${exam.id}?retake=1`);
-                  }
-                }}
-              >
-                Retake Exam
-              </Button>
-            )}
+            {(() => {
+              const usedCount =
+                typeof attempt.attemptNumber === "number" && attempt.attemptNumber > 0
+                  ? attempt.attemptNumber
+                  : 1;
+              const maxAllowed =
+                exam.maxAttempts === null && (exam.allowRetakes === true || exam.allowRetake === true)
+                  ? null
+                  : typeof exam.maxAttempts === "number" && Number.isFinite(exam.maxAttempts)
+                    ? Math.min(21, Math.max(1, Math.floor(exam.maxAttempts)))
+                    : exam.allowRetakes === true || exam.allowRetake === true
+                      ? null
+                      : 1;
+              const remaining =
+                maxAllowed === null ? Infinity : Math.max(0, maxAllowed - usedCount);
+              const canRetakeNow = remaining > 0;
+
+              if (canRetakeNow) {
+                return (
+                  <Button
+                    size="lg"
+                    variant="outline"
+                    className="min-h-[44px] w-full"
+                    onClick={() => {
+                      clearLocalBackup(backupKey, legacyBackupKey);
+                      clearExamSessionState(exam.id, student.uid, attempt.id);
+                      if (onRetake) {
+                        onRetake();
+                      } else {
+                        router.push(`/student/exam/${exam.id}?retake=1`);
+                      }
+                    }}
+                  >
+                    {maxAllowed === null
+                      ? "Retake Exam (Unlimited Left)"
+                      : `Retake Exam (${remaining} ${remaining === 1 ? "Retake" : "Retakes"} Left)`}
+                  </Button>
+                );
+              }
+              return (
+                <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-center text-xs font-medium text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
+                  Maximum attempts reached ({usedCount} of {maxAllowed ?? usedCount})
+                </p>
+              );
+            })()}
 
             <Button
               size="lg"
@@ -3223,7 +3132,7 @@ export function SecureExamRoom({
               onClick={() => {
                 clearLocalBackup(backupKey, legacyBackupKey);
                 if (wasTerminated || !finalResult.passed) {
-                  clearExamSessionState(exam.id, student.uid);
+                  clearExamSessionState(exam.id, student.uid, attempt.id);
                 }
                 router.push("/student");
               }}

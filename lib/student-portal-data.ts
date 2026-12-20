@@ -6,6 +6,7 @@ import {
   getExamAvailabilityView,
   isAttemptFinalized,
   isExamEligibleForStudent,
+  sanitizePortalExamForStudent,
   toEpochMs,
 } from "@/lib/academic-analytics";
 import {
@@ -168,6 +169,9 @@ export function useStudentPortalData(
           mcqScore: att.mcqScore ?? att.score ?? 0,
           mcqMaxMarks: att.mcqMaxMarks ?? att.totalQuestions ?? 0,
           mcqPercentage: att.mcqPercentage ?? 0,
+          mcqCorrectCount: att.mcqCorrectCount ?? att.correctCount ?? 0,
+          mcqIncorrectCount: att.mcqIncorrectCount ?? 0,
+          unansweredMcqCount: att.unansweredMcqCount ?? 0,
           writtenMarksAwarded: att.writtenMarksAwarded ?? 0,
           writtenMaxMarks: att.writtenMaxMarks ?? 0,
           gradingStatus: att.gradingStatus ?? "mcq_available",
@@ -250,8 +254,12 @@ export function useStudentPortalData(
     const hasLocalDemoData =
       eligibleExams.some((e) => e.isDemo) || attempts.some((a) => a.isDemo);
 
+    const sanitizedEligibleExams = eligibleExams.map((e) =>
+      sanitizePortalExamForStudent(e)
+    );
+
     return {
-      exams: eligibleExams,
+      exams: sanitizedEligibleExams,
       attempts,
       notifications: notifications.slice(0, 10),
       loading,

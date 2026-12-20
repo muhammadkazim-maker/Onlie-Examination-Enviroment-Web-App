@@ -3,20 +3,61 @@ import { isMobileBrowser } from "@/lib/proctoring/media";
 export type MicStreamStatus = "active" | "muted" | "ended" | "missing";
 
 export const AUDIO_SAMPLE_INTERVAL_MS = 100; // 100ms visual mic-level & local vocal gate sampling
-export const MOBILE_VOCAL_GATE_SUSTAINED_MS = 300; // 300ms sustained vocal energy above noise floor triggers 3s MediaRecorder clip
-export const MOBILE_WHISPER_CLIP_DURATION_MS = 3000; // 3-second whisper audio clip for /api/proctoring/check-speech
-export const MOBILE_AUDIO_CLIP_COOLDOWN_MS = 6000; // 6-second cooldown between AI speech checks (reset on question change)
+export const AUDIO_CALIBRATION_DURATION_MS = 2000; // 2.0s ambient vocal-band noise floor calibration
+export const VOCAL_GATE_MIN_RMS = 0.018; // Minimum speech-band RMS to avoid quiet fan/AC triggers
+export const VOCAL_GATE_FLOOR_MULTIPLIER = 2.3; // Must exceed 2.3x calibrated ambient noise floor
+export const MOBILE_VOCAL_GATE_SUSTAINED_MS = 280; // >= 280ms sustained vocal energy above threshold triggers speech gate
+export const MOBILE_WHISPER_CLIP_DURATION_MS = 3000; // 3-second audio clip for /api/proctoring/check-speech
+export const MOBILE_AUDIO_CLIP_COOLDOWN_MS = 8000; // 8-second cooldown between AI speech checks
 
 export interface AudioSampleMetrics {
   voiceEnergy: number; // 0..1 RMS energy in 300Hz-3400Hz human vocal band
   timeRms: number; // 0..1 time-domain RMS energy
   levelPercent: number; // 0..100 UI visualizer percentage
+  ambientSpeechFloor?: number;
 }
 
 /**
- * Computes time-domain RMS from Float32 or Uint8 time-domain samples and applies
- * a responsive mobile gain curve (`Math.min(100, rms * 320)`) so mobile
- * voice-optimized microphones register normal speech immediately.
+ * Pure helper: computes the speech-band activation threshold and whether current
+ * 300Hz–3400Hz RMS exceeds `Math.max(0.018, ambientSpeechFloor * 2.3)`.
+ */
+export function evaluateSpeechBandGate(
+  speechBandRms: number,
+  ambientSpeechFloor: number
+): { threshold: number; isActive: boolean } {
+  const safeFloor = Number.isFinite(ambientSpeechFloor)
+    ? Math.max(0, ambientSpeechFloor)
+    : 0;
+  const threshold = Math.max(
+    VOCAL_GATE_MIN_RMS,
+    safeFloor * VOCAL_GATE_FLOOR_MULTIPLIER
+  );
+  const isActive = Number.isFinite(speechBandRms) && speechBandRms > threshold;
+  return { threshold, isActive };
+}
+
+/**
+ * Pure helper: gentle downward-only ambient noise floor adaptation so steady
+ * speech or cheating whispers never drift the floor upward.
+ */
+export function updateAmbientSpeechFloorDownward(
+  currentFloor: number,
+  observedSpeechBandRms: number
+): number {
+  if (!Number.isFinite(currentFloor) || currentFloor <= 0) {
+    return Math.max(0, observedSpeechBandRms);
+  }
+  if (
+    !Number.isFinite(observedSpeechBandRms) ||
+    observedSpeechBandRms >= currentFloor
+  ) {
+    return currentFloor;
+  }
+  return currentFloor * 0.96 + observedSpeechBandRms * 0.04;
+}
+
+/**
+ * Computes time-domain RMS from Float32 or Uint8 time-domain samples.
  */
 export function computeTimeDomainRms(
   timeData: Uint8Array,
@@ -41,9 +82,8 @@ export function computeTimeDomainRms(
 }
 
 /**
- * Computes normalized microphone level for the DOM-ref visual indicator bar
- * and Pre-Flight Mic Test using time-domain RMS.
- * Never triggers volume or VAD strikes by itself.
+ * Computes normalized microphone level and 300Hz–3400Hz vocal-band RMS.
+ * Never triggers strikes directly.
  */
 export function computeAudioMetrics(
   freqData: Uint8Array,
@@ -76,11 +116,6 @@ export function computeAudioMetrics(
   };
 }
 
-/**
- * Selects the best supported compact audio MIME type for mobile `MediaRecorder`:
- * - `audio/webm;codecs=opus` on Android Chrome
- * - `audio/mp4` on iOS Safari
- */
 function pickSupportedMobileAudioMimeType(): string {
   if (
     typeof MediaRecorder === "undefined" ||
@@ -122,10 +157,6 @@ function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
-/**
- * Records a compact 3-second whisper audio clip (~12-25 KB) directly from the
- * already-open shared microphone `MediaStream` (zero new `getUserMedia` calls).
- */
 export async function captureMobileThreeSecondWhisperClip(
   sharedStream: MediaStream,
   durationMs: number = MOBILE_WHISPER_CLIP_DURATION_MS,
@@ -146,7 +177,6 @@ export async function captureMobileThreeSecondWhisperClip(
     return null;
   }
 
-  // Wrap existing live audio track in an audio-only MediaStream container (does NOT open a new hardware stream)
   const audioOnlyStream = new MediaStream(liveAudioTracks);
   const preferredMime = pickSupportedMobileAudioMimeType();
 
@@ -253,17 +283,18 @@ export interface AudioMonitorController {
   stop: (closeAudioContext?: boolean) => void;
   tick: (nowMs?: number) => void;
   getLevel: () => number;
+  getAmbientFloor: () => number;
+  isSpeechGateOpen: () => boolean;
   resumeContext: () => void;
   setPaused: (paused: boolean) => void;
 }
 
 /**
- * Web Audio AnalyserNode monitor used for:
- * 1. Live DOM-ref microphone health and level bar indicator (desktop + mobile).
- * 2. Local Speech Gate on Mobile (`300 Hz – 3400 Hz` vocal-band RMS vs adaptive ambient noise floor):
- *    Never fires a violation by itself; only notifies `onSustainedVocalActivity` when human
- *    vocal energy persists for `>= 350ms` above the adaptive room noise floor so mobile can
- *    capture a 3-second whisper clip for `/api/proctoring/check-speech`.
+ * Single shared Web Audio AnalyserNode monitor (`fftSize: 1024`, `smoothingTimeConstant: 0.7`):
+ * - Performs a 2.0s ambient vocal-band (300Hz–3400Hz) noise floor calibration (`ambientSpeechFloor`).
+ * - Applies gentle downward-only adaptation after calibration so steady speech never raises the floor.
+ * - Opens the speech gate only when `speechBandRms > Math.max(0.018, ambientSpeechFloor * 2.3)`
+ *   sustained for `>= 280ms`.
  */
 export function startVoiceActivityMonitor(params: {
   stream: MediaStream;
@@ -273,6 +304,7 @@ export function startVoiceActivityMonitor(params: {
   onCalibrationChange?: (calibrating: boolean) => void;
   onMicStatusChange?: (status: MicStreamStatus, reason?: string) => void;
   onSustainedVocalActivity?: (metrics: AudioSampleMetrics) => void;
+  onSpeechGateChange?: (active: boolean) => void;
 }): AudioMonitorController {
   const audioTracks = params.stream.getAudioTracks();
   if (audioTracks.length === 0 || typeof window === "undefined") {
@@ -284,6 +316,8 @@ export function startVoiceActivityMonitor(params: {
       stop: () => {},
       tick: () => {},
       getLevel: () => 0,
+      getAmbientFloor: () => 0,
+      isSpeechGateOpen: () => false,
       resumeContext: () => {},
       setPaused: () => {},
     };
@@ -310,7 +344,7 @@ export function startVoiceActivityMonitor(params: {
   const source = audioCtx.createMediaStreamSource(params.stream);
   const analyser = audioCtx.createAnalyser();
   analyser.fftSize = 1024;
-  analyser.smoothingTimeConstant = 0.5;
+  analyser.smoothingTimeConstant = 0.7;
   source.connect(analyser);
 
   const freqData = new Uint8Array(analyser.frequencyBinCount);
@@ -334,11 +368,14 @@ export function startVoiceActivityMonitor(params: {
   let paused = false;
   let lastTrackStatus: MicStreamStatus | null = null;
 
-  // Adaptive ambient noise floor & sustained vocal-band speech gate (for mobile AI context-word check)
-  let ambientVoiceFloorEma = 0.015;
-  let ambientPercentFloorEma = 4;
+  const calibrationStartedAtMs = Date.now();
+  let isCalibrating = true;
+  const calibrationSamples: number[] = [];
+  let ambientSpeechFloor = 0.008;
   let sustainedVocalMs = 0;
-  let lastTickAtMs = Date.now();
+  let speechGateOpen = false;
+  let lastSpeechGateActiveAtMs = 0;
+  let lastTickAtMs = calibrationStartedAtMs;
 
   const reportTrackStatus = (status: MicStreamStatus, reason?: string) => {
     if (lastTrackStatus !== status) {
@@ -395,7 +432,14 @@ export function startVoiceActivityMonitor(params: {
     });
   }
 
-  params.onCalibrationChange?.(false);
+  params.onCalibrationChange?.(true);
+
+  const setGateState = (open: boolean) => {
+    if (speechGateOpen !== open) {
+      speechGateOpen = open;
+      params.onSpeechGateChange?.(open);
+    }
+  };
 
   const tick = (nowMs: number = Date.now()) => {
     try {
@@ -413,6 +457,7 @@ export function startVoiceActivityMonitor(params: {
       if (!trackOk) {
         currentPercent = 0;
         sustainedVocalMs = 0;
+        setGateState(false);
         params.onVolumeChange?.(0);
         return;
       }
@@ -434,27 +479,44 @@ export function startVoiceActivityMonitor(params: {
       currentPercent = metrics.levelPercent;
       params.onVolumeChange?.(currentPercent);
 
-      // Local 300Hz-3400Hz Vocal Gate vs Adaptive Ambient Noise Floor (never triggers strikes directly)
-      if (params.onSustainedVocalActivity) {
-        const vocalThreshold = Math.max(0.022, ambientVoiceFloorEma * 1.45);
-        const percentThreshold = Math.max(8, ambientPercentFloorEma + 5);
-        const isVocalActive =
-          metrics.voiceEnergy >= vocalThreshold ||
-          metrics.levelPercent >= percentThreshold;
-
-        if (isVocalActive) {
-          sustainedVocalMs += dtMs;
-          if (sustainedVocalMs >= MOBILE_VOCAL_GATE_SUSTAINED_MS) {
-            sustainedVocalMs = 0;
-            params.onSustainedVocalActivity(metrics);
+      if (isCalibrating) {
+        calibrationSamples.push(metrics.voiceEnergy);
+        if (nowMs - calibrationStartedAtMs >= AUDIO_CALIBRATION_DURATION_MS) {
+          if (calibrationSamples.length > 0) {
+            const sorted = [...calibrationSamples].sort((a, b) => a - b);
+            const medianIdx = Math.floor(sorted.length * 0.5);
+            ambientSpeechFloor = Math.max(0.004, sorted[medianIdx] ?? 0.008);
           }
-        } else {
-          // Decay sustained vocal counter gently and update ambient room noise floor EMA
-          sustainedVocalMs = Math.max(0, sustainedVocalMs - dtMs * 0.6);
-          ambientVoiceFloorEma =
-            ambientVoiceFloorEma * 0.92 + metrics.voiceEnergy * 0.08;
-          ambientPercentFloorEma =
-            ambientPercentFloorEma * 0.92 + metrics.levelPercent * 0.08;
+          isCalibrating = false;
+          params.onCalibrationChange?.(false);
+        }
+        return;
+      }
+
+      const gate = evaluateSpeechBandGate(
+        metrics.voiceEnergy,
+        ambientSpeechFloor
+      );
+
+      if (gate.isActive) {
+        sustainedVocalMs += dtMs;
+        if (sustainedVocalMs >= MOBILE_VOCAL_GATE_SUSTAINED_MS) {
+          lastSpeechGateActiveAtMs = nowMs;
+          setGateState(true);
+          sustainedVocalMs = 0;
+          params.onSustainedVocalActivity?.({
+            ...metrics,
+            ambientSpeechFloor,
+          });
+        }
+      } else {
+        sustainedVocalMs = Math.max(0, sustainedVocalMs - dtMs * 0.5);
+        ambientSpeechFloor = updateAmbientSpeechFloorDownward(
+          ambientSpeechFloor,
+          metrics.voiceEnergy
+        );
+        if (speechGateOpen && nowMs - lastSpeechGateActiveAtMs > 1600) {
+          setGateState(false);
         }
       }
     } catch {
@@ -475,6 +537,7 @@ export function startVoiceActivityMonitor(params: {
         window.clearInterval(intervalId);
       }
       for (const unsub of cleanupListeners) unsub();
+      setGateState(false);
       try {
         source.disconnect();
         analyser.disconnect();
@@ -487,6 +550,8 @@ export function startVoiceActivityMonitor(params: {
     },
     tick,
     getLevel: () => currentPercent,
+    getAmbientFloor: () => ambientSpeechFloor,
+    isSpeechGateOpen: () => speechGateOpen,
     resumeContext: () => {
       try {
         if (audioCtx.state === "suspended") {
@@ -501,6 +566,7 @@ export function startVoiceActivityMonitor(params: {
       if (paused) {
         currentPercent = 0;
         sustainedVocalMs = 0;
+        setGateState(false);
         params.onVolumeChange?.(0);
       }
     },

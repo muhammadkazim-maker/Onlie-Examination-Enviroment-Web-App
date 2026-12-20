@@ -21,6 +21,7 @@ import { ExamAnalyticsPanel } from "@/components/teacher/teacher-analytics-panel
 import { TeacherShell } from "@/components/teacher/teacher-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { normalizeExamRetakePolicy } from "@/lib/academic-analytics";
 import {
   formatDurationReadable,
   getGradingStatusLabel,
@@ -357,6 +358,14 @@ export default function ExamDetailsPage() {
               {" · "}
               Shuffle Options: <strong>{exam.shuffleOptions ? "Enabled" : "Off"}</strong>
             </p>
+            <p className="text-slate-500">
+              Retake Policy:{" "}
+              <strong className="text-slate-800 dark:text-slate-200">
+                {normalizeExamRetakePolicy(exam).shortBadge}
+              </strong>
+              {" — "}
+              {normalizeExamRetakePolicy(exam).summaryText}
+            </p>
           </div>
 
           <div className="space-y-2">
@@ -462,9 +471,17 @@ export default function ExamDetailsPage() {
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <p className="truncate text-sm font-bold text-indigo-700 dark:text-indigo-300">
-                          {att.studentName || "Student"}
-                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                          <p className="truncate text-sm font-bold text-indigo-700 dark:text-indigo-300">
+                            {att.studentName || "Student"}
+                          </p>
+                          {((att.attemptNumber ?? 1) > 1 ||
+                            attempts.filter((x) => x.studentId === att.studentId).length > 1) && (
+                            <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
+                              Attempt #{att.attemptNumber ?? 1}
+                            </Badge>
+                          )}
+                        </div>
                         <p className="text-[11px] text-slate-500 dark:text-slate-400 break-words">
                           {att.studentCode || att.studentId}
                           {att.className ? ` · ${att.className}` : ""}
@@ -575,13 +592,21 @@ export default function ExamDetailsPage() {
                       className="hover:bg-slate-50/80 dark:hover:bg-slate-800/30 transition-colors"
                     >
                       <td className="py-3 pr-4">
-                        <Link
-                          href={`/teacher/exams/${exam.id}/attempts/${att.id}`}
-                          className="font-semibold text-indigo-700 hover:underline dark:text-indigo-300 inline-flex items-center gap-1"
-                        >
-                          {att.studentName || "Student"}
-                          <ArrowRight className="h-3 w-3" />
-                        </Link>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Link
+                            href={`/teacher/exams/${exam.id}/attempts/${att.id}`}
+                            className="font-semibold text-indigo-700 hover:underline dark:text-indigo-300 inline-flex items-center gap-1"
+                          >
+                            {att.studentName || "Student"}
+                            <ArrowRight className="h-3 w-3" />
+                          </Link>
+                          {((att.attemptNumber ?? 1) > 1 ||
+                            attempts.filter((x) => x.studentId === att.studentId).length > 1) && (
+                            <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
+                              Attempt #{att.attemptNumber ?? 1}
+                            </Badge>
+                          )}
+                        </div>
                         <p className="text-[11px] text-slate-400">
                           {att.studentCode || att.studentId}
                         </p>

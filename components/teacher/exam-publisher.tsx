@@ -21,12 +21,17 @@ import {
   Upload,
 } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
+import {
+  RetakePolicyControl,
+  type RetakePolicyValue,
+} from "@/components/teacher/retake-policy-control";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Progress } from "@/components/ui/progress";
 import { Textarea } from "@/components/ui/textarea";
+import { normalizeExamRetakePolicy } from "@/lib/academic-analytics";
 import {
   calculateExamTotals,
   formatDurationReadable,
@@ -180,6 +185,14 @@ export function ExamPublisher({
   const [shuffleOptions, setShuffleOptions] = React.useState(
     initialExam?.shuffleOptions ?? false
   );
+  const [retakePolicy, setRetakePolicy] = React.useState<RetakePolicyValue>(() => {
+    const p = normalizeExamRetakePolicy({
+      allowRetake: initialExam?.allowRetake,
+      allowRetakes: initialExam?.allowRetakes,
+      maxAttempts: initialExam?.maxAttempts,
+    });
+    return { allowRetakes: p.allowRetakes, maxAttempts: p.maxAttempts };
+  });
   const [securitySettings, setSecuritySettings] =
     React.useState<ExamSecuritySettings>(
       initialExam?.securitySettings ?? { ...DEFAULT_SECURITY_SETTINGS }
@@ -451,6 +464,10 @@ export function ExamPublisher({
         status: targetStatus,
         shuffleQuestions,
         shuffleOptions,
+        allowRetake: retakePolicy.allowRetakes,
+        allowRetakes: retakePolicy.allowRetakes,
+        maxAttempts: retakePolicy.maxAttempts,
+        answerReviewPolicy: "scores_only",
         securitySettings,
         resultReleasePolicy: "mcq_immediate_final_manual",
         totalMarks: totals.totalMarks,
@@ -1452,6 +1469,11 @@ export function ExamPublisher({
                   </div>
                 </label>
               </div>
+
+              <RetakePolicyControl
+                value={retakePolicy}
+                onChange={setRetakePolicy}
+              />
             </section>
           )}
 
@@ -1552,6 +1574,13 @@ export function ExamPublisher({
                   </p>
                   <p className="text-xs text-slate-600 dark:text-slate-400">
                     Shuffle Questions: <strong>{shuffleQuestions ? "On" : "Off"}</strong> · Shuffle Options: <strong>{shuffleOptions ? "On" : "Off"}</strong>
+                  </p>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    Retake Policy:{" "}
+                    <strong>
+                      {normalizeExamRetakePolicy(retakePolicy).shortBadge}
+                    </strong>{" "}
+                    — {normalizeExamRetakePolicy(retakePolicy).summaryText}
                   </p>
                 </div>
 

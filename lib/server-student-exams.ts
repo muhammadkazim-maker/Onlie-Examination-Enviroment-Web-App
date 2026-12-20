@@ -1,0 +1,612 @@
+import {
+  normalizeExamRetakePolicy,
+  sanitizeExamForStudentActiveAttempt,
+} from "@/lib/academic-analytics";
+import { evaluateAttempt, normalizeQuestionToPortal } from "@/lib/exam-grading";
+import { buildAntiPatternSessionLayout, enforceTwoPhaseOnSavedOrder } from "@/lib/mcq-randomizer";
+import type { AttemptStatus, ExamAttempt, ExamDoc, ExamQuestion } from "@/types/exam";
+import { isAttemptTerminated } from "@/types/exam";
+
+const SAFE_ID_RE = /^[a-zA-Z0-9_.-]{1,128}$/;
+
+export function isValidRecordId(id: unknown): id is string {
+  return typeof id === "string" && SAFE_ID_RE.test(id.trim());
+}
+
+function cleanEnvValue(raw?: string): string {
+  return (raw ?? "").trim().replace(/^['"]|['"]$/g, "");
+}
+
+function getSupabaseServerConfig(): { url: string; key: string } | null {
+  const url = cleanEnvValue(process.env.NEXT_PUBLIC_SUPABASE_URL).replace(/\/+$/, "");
+  const key =
+    cleanEnvValue(process.env.SUPABASE_SERVICE_ROLE_KEY) ||
+    cleanEnvValue(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
+  if (!url || !key) return null;
+  return { url, key };
+}
+
+export function isSupabaseServerConfigured(): boolean {
+  return getSupabaseServerConfig() !== null;
+}
+
+async function supabaseRest(
+  pathAndQuery: string,
+  init?: RequestInit
+): Promise<Response> {
+  const cfg = getSupabaseServerConfig();
+  if (!cfg) {
+    throw new Error("Supabase server environment is not configured.");
+  }
+  const headers = new Headers(init?.headers);
+  headers.set("apikey", cfg.key);
+  headers.set("Authorization", `Bearer ${cfg.key}`);
+  if (init?.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  return fetch(`${cfg.url}/rest/v1/${pathAndQuery}`, {
+    ...init,
+    headers,
+    cache: "no-store",
+  });
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+interface RawExamRow {
+  id: string;
+  title: string;
+  description: string | null;
+  duration_minutes: number | null;
+  questions: unknown;
+  created_by: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+interface RawAttemptRow {
+  id: string;
+  exam_id: string;
+  student_uid: string;
+  student_name: string | null;
+  student_email: string | null;
+  status: string | null;
+  strikes: number | null;
+  identity_strikes: number | null;
+  answers: unknown;
+  score: number | string | null;
+  termination_reason: string | null;
+  teacher_command: string | null;
+  started_at: string | null;
+  submitted_at: string | null;
+  updated_at: string | null;
+}
+
+function unpackExamRow(row: RawExamRow): ExamDoc {
+  const rawList = Array.isArray(row.questions)
+    ? row.questions
+    : isPlainObject(row.questions) && Array.isArray(row.questions.questions)
+      ? row.questions.questions
+      : [];
+
+  let meta: Record<string, unknown> = {};
+  if (isPlainObject(row.questions) && isPlainObject(row.questions._examMeta)) {
+    meta = row.questions._examMeta;
+  } else if (rawList.length > 0 && isPlainObject(rawList[0]) && isPlainObject(rawList[0]._examMeta)) {
+    meta = rawList[0]._examMeta;
+  }
+
+  const questions: ExamQuestion[] = rawList
+    .filter(isPlainObject)
+    .map((q, idx) => {
+      const cleaned: Record<string, unknown> = { ...q };
+      delete cleaned._examMeta;
+      return {
+        ...cleaned,
+        id: typeof cleaned.id === "string" && cleaned.id ? cleaned.id : `q_${idx + 1}`,
+        text: typeof cleaned.text === "string" ? cleaned.text : "",
+        options: Array.isArray(cleaned.options) ? cleaned.options.map(String) : [],
+        correctOptionIndex:
+          typeof cleaned.correctOptionIndex === "number" ? cleaned.correctOptionIndex : -1,
+      } as ExamQuestion;
+    });
+
+  const policy = normalizeExamRetakePolicy({
+    allowRetakes:
+      typeof meta.allowRetakes === "boolean"
+        ? meta.allowRetakes
+        : typeof meta.allowRetake === "boolean"
+          ? meta.allowRetake
+          : undefined,
+    allowRetake: typeof meta.allowRetake === "boolean" ? meta.allowRetake : undefined,
+    maxAttempts:
+      meta.maxAttempts === null
+        ? null
+        : typeof meta.maxAttempts === "number"
+          ? meta.maxAttempts
+          : undefined,
+  });
+
+  return {
+    id: row.id,
+    title: row.title || "Untitled Exam",
+    description: row.description ?? "",
+    subject: typeof meta.subject === "string" ? meta.subject : "",
+    syllabus: typeof meta.syllabus === "string" ? meta.syllabus : "",
+    assignedClassIds: Array.isArray(meta.assignedClassIds)
+      ? meta.assignedClassIds.map(String)
+      : [],
+    assignedStudentIds: Array.isArray(meta.assignedStudentIds)
+      ? meta.assignedStudentIds.map(String)
+      : [],
+    totalMarks: typeof meta.totalMarks === "number" ? meta.totalMarks : undefined,
+    resultReleasePolicy:
+      meta.resultReleasePolicy === "auto_when_complete"
+        ? "auto_when_complete"
+        : "mcq_immediate_final_manual",
+    allowRetake: policy.allowRetakes,
+    allowRetakes: policy.allowRetakes,
+    maxAttempts: policy.maxAttempts,
+    answerReviewPolicy: "scores_only",
+    passingScoreVisible:
+      typeof meta.passingScoreVisible === "boolean" ? meta.passingScoreVisible : true,
+    instructions: Array.isArray(meta.instructions)
+      ? meta.instructions.map(String)
+      : undefined,
+    securitySettings: isPlainObject(meta.securitySettings)
+      ? (meta.securitySettings as unknown as ExamDoc["securitySettings"])
+      : undefined,
+    publishedAt: typeof meta.publishedAt === "string" ? meta.publishedAt : null,
+    completedAt: typeof meta.completedAt === "string" ? meta.completedAt : null,
+    scheduledAt: typeof meta.scheduledAt === "string" ? meta.scheduledAt : null,
+    scheduledEndAt: typeof meta.scheduledEndAt === "string" ? meta.scheduledEndAt : null,
+    sourcePdfMeta: isPlainObject(meta.sourcePdfMeta)
+      ? (meta.sourcePdfMeta as unknown as ExamDoc["sourcePdfMeta"])
+      : null,
+    createdBy: row.created_by ?? "",
+    createdByName: typeof meta.createdByName === "string" ? meta.createdByName : null,
+    durationMinutes:
+      typeof row.duration_minutes === "number" && row.duration_minutes > 0
+        ? row.duration_minutes
+        : 30,
+    passingScorePercent:
+      typeof meta.passingScorePercent === "number" ? meta.passingScorePercent : 50,
+    maxStrikes: typeof meta.maxStrikes === "number" ? meta.maxStrikes : 3,
+    gracePeriodSec: typeof meta.gracePeriodSec === "number" ? meta.gracePeriodSec : 12,
+    status: (typeof meta.status === "string" ? meta.status : "published") as ExamDoc["status"],
+    shuffleQuestions:
+      typeof meta.shuffleQuestions === "boolean" ? meta.shuffleQuestions : true,
+    shuffleOptions:
+      typeof meta.shuffleOptions === "boolean" ? meta.shuffleOptions : true,
+    questions,
+    createdAt: row.created_at ?? Date.now(),
+    updatedAt: row.updated_at ?? row.created_at ?? Date.now(),
+  };
+}
+
+function unpackAttemptRow(row: RawAttemptRow): {
+  attempt: ExamAttempt;
+  meta: Record<string, unknown>;
+} {
+  const answers: Record<string, number> = {};
+  let meta: Record<string, unknown> = {};
+  if (isPlainObject(row.answers)) {
+    for (const [k, v] of Object.entries(row.answers)) {
+      if (k === "_meta" && isPlainObject(v)) {
+        meta = v;
+      } else if (typeof v === "number" && Number.isFinite(v)) {
+        answers[k] = v;
+      }
+    }
+  }
+
+  const attempt: ExamAttempt = {
+    id: row.id,
+    examId: row.exam_id,
+    examTitle: typeof meta.examTitle === "string" ? meta.examTitle : undefined,
+    attemptNumber:
+      typeof meta.attemptNumber === "number" && meta.attemptNumber > 0
+        ? Math.floor(meta.attemptNumber)
+        : 1,
+    studentId: row.student_uid,
+    studentName: row.student_name ?? "Student",
+    studentEmail: row.student_email ?? "",
+    studentPhotoUrl:
+      typeof meta.studentPhotoUrl === "string" ? meta.studentPhotoUrl : null,
+    status: (row.status || "in_progress") as AttemptStatus,
+    answers,
+    answersByOptionId: isPlainObject(meta.answersByOptionId)
+      ? (meta.answersByOptionId as Record<string, string>)
+      : undefined,
+    writtenAnswers: isPlainObject(meta.writtenAnswers)
+      ? (meta.writtenAnswers as Record<string, string>)
+      : undefined,
+    writtenGrades: isPlainObject(meta.writtenGrades)
+      ? (meta.writtenGrades as ExamAttempt["writtenGrades"])
+      : undefined,
+    mcqScore: typeof meta.mcqScore === "number" ? meta.mcqScore : undefined,
+    mcqMaxMarks: typeof meta.mcqMaxMarks === "number" ? meta.mcqMaxMarks : undefined,
+    mcqPercentage: typeof meta.mcqPercentage === "number" ? meta.mcqPercentage : undefined,
+    mcqCorrectCount:
+      typeof meta.mcqCorrectCount === "number" ? meta.mcqCorrectCount : undefined,
+    mcqIncorrectCount:
+      typeof meta.mcqIncorrectCount === "number" ? meta.mcqIncorrectCount : undefined,
+    unansweredMcqCount:
+      typeof meta.unansweredMcqCount === "number" ? meta.unansweredMcqCount : undefined,
+    writtenMarksAwarded:
+      typeof meta.writtenMarksAwarded === "number" ? meta.writtenMarksAwarded : undefined,
+    writtenMaxMarks:
+      typeof meta.writtenMaxMarks === "number" ? meta.writtenMaxMarks : undefined,
+    gradingStatus: meta.gradingStatus as ExamAttempt["gradingStatus"],
+    resultReleaseStatus: meta.resultReleaseStatus as ExamAttempt["resultReleaseStatus"],
+    finalScore:
+      typeof meta.finalScore === "number" || meta.finalScore === null
+        ? (meta.finalScore as number | null)
+        : undefined,
+    finalPercentage:
+      typeof meta.finalPercentage === "number" || meta.finalPercentage === null
+        ? (meta.finalPercentage as number | null)
+        : undefined,
+    finalPassed:
+      typeof meta.finalPassed === "boolean" || meta.finalPassed === null
+        ? (meta.finalPassed as boolean | null)
+        : undefined,
+    score:
+      typeof row.score === "number"
+        ? row.score
+        : typeof row.score === "string" && row.score.trim()
+          ? Number(row.score) || 0
+          : 0,
+    correctCount: typeof meta.correctCount === "number" ? meta.correctCount : 0,
+    totalQuestions: typeof meta.totalQuestions === "number" ? meta.totalQuestions : 0,
+    passed: typeof meta.passed === "boolean" ? meta.passed : false,
+    strikeCount: typeof row.strikes === "number" ? row.strikes : 0,
+    strikes: typeof row.strikes === "number" ? row.strikes : 0,
+    faceStrikes: typeof meta.faceStrikes === "number" ? meta.faceStrikes : 0,
+    audioStrikes: typeof meta.audioStrikes === "number" ? meta.audioStrikes : 0,
+    deviceStrikes: typeof meta.deviceStrikes === "number" ? meta.deviceStrikes : 0,
+    locationStrikes: typeof meta.locationStrikes === "number" ? meta.locationStrikes : 0,
+    identityStrikes: typeof row.identity_strikes === "number" ? row.identity_strikes : 0,
+    baselineLocation: isPlainObject(meta.baselineLocation)
+      ? (meta.baselineLocation as unknown as ExamAttempt["baselineLocation"])
+      : null,
+    currentQuestionIndex:
+      typeof meta.currentQuestionIndex === "number" ? meta.currentQuestionIndex : 0,
+    markedForReview: Array.isArray(meta.markedForReview)
+      ? meta.markedForReview.map(String)
+      : [],
+    questionOrder: Array.isArray(meta.questionOrder)
+      ? meta.questionOrder.map(String)
+      : undefined,
+    optionOrders: isPlainObject(meta.optionOrders)
+      ? (meta.optionOrders as Record<string, number[]>)
+      : undefined,
+    optionOrderByQuestionId: isPlainObject(meta.optionOrderByQuestionId)
+      ? (meta.optionOrderByQuestionId as Record<string, string[]>)
+      : undefined,
+    proctoringStatus: (meta.proctoringStatus as ExamAttempt["proctoringStatus"]) ?? "safe",
+    violationLog: Array.isArray(meta.violationLog)
+      ? (meta.violationLog as ExamAttempt["violationLog"])
+      : [],
+    terminationReason: row.termination_reason,
+    terminatedReason: row.termination_reason ?? undefined,
+    startedAt: row.started_at ?? Date.now(),
+    submittedAt: row.submitted_at,
+  };
+
+  return { attempt, meta };
+}
+
+export async function fetchAuthoritativeExamById(examId: string): Promise<ExamDoc | null> {
+  if (!isValidRecordId(examId)) return null;
+  const res = await supabaseRest(
+    `exams?id=eq.${encodeURIComponent(examId)}&select=id,title,description,duration_minutes,questions,created_by,created_at,updated_at&limit=1`
+  );
+  if (!res.ok) {
+    throw new Error(`Database returned status ${res.status} while loading exam.`);
+  }
+  const rows = (await res.json()) as RawExamRow[];
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  return unpackExamRow(rows[0]);
+}
+
+export async function fetchSanitizedExamForStudent(examId: string): Promise<ExamDoc | null> {
+  const exam = await fetchAuthoritativeExamById(examId);
+  if (!exam) return null;
+  if (
+    exam.status !== "published" &&
+    exam.status !== "scheduled" &&
+    exam.status !== "in_progress" &&
+    exam.status !== "completed"
+  ) {
+    return null;
+  }
+  return sanitizeExamForStudentActiveAttempt(exam);
+}
+
+export async function startOrResumeStudentAttemptServer(params: {
+  examId: string;
+  studentUid: string;
+  studentName?: string;
+  studentEmail?: string;
+  studentPhotoUrl?: string | null;
+  baselineLocation?: ExamAttempt["baselineLocation"];
+}): Promise<{ attempt: ExamAttempt; isResumed: boolean; attemptNumber: number }> {
+  const exam = await fetchAuthoritativeExamById(params.examId);
+  if (!exam) {
+    throw new Error("Examination not found.");
+  }
+  if (exam.status !== "published" && exam.status !== "in_progress") {
+    throw new Error("This examination is not currently open.");
+  }
+
+  const attemptsRes = await supabaseRest(
+    `attempts?student_uid=eq.${encodeURIComponent(params.studentUid)}&exam_id=eq.${encodeURIComponent(params.examId)}&select=*&order=started_at.desc`
+  );
+  if (!attemptsRes.ok) {
+    throw new Error(`Unable to verify attempt history (status ${attemptsRes.status}).`);
+  }
+  const rows = (await attemptsRes.json()) as RawAttemptRow[];
+  const existing = (Array.isArray(rows) ? rows : []).map((r) => unpackAttemptRow(r).attempt);
+
+  const inProgress = existing.find((a) => a.status === "in_progress");
+  const completedCount = existing.filter((a) => a.status !== "in_progress").length;
+
+  // Always resume an existing active attempt without consuming a new attempt
+  if (inProgress) {
+    const enforcedOrder = enforceTwoPhaseOnSavedOrder(exam.questions, inProgress.questionOrder);
+    const attemptNumber =
+      typeof inProgress.attemptNumber === "number" && inProgress.attemptNumber > 0
+        ? inProgress.attemptNumber
+        : completedCount + 1;
+    return {
+      attempt: {
+        ...inProgress,
+        attemptNumber,
+        questionOrder: enforcedOrder,
+      },
+      isResumed: true,
+      attemptNumber,
+    };
+  }
+
+  const policy = normalizeExamRetakePolicy(exam);
+  if (policy.maxAttempts !== null && completedCount >= policy.maxAttempts) {
+    const err = new Error(
+      policy.maxAttempts === 1
+        ? "Maximum attempts reached (1 of 1). Retakes are not enabled for this exam."
+        : `Maximum attempts reached (${completedCount} of ${policy.maxAttempts}). No retakes remaining.`
+    ) as Error & { status?: number };
+    err.status = 403;
+    throw err;
+  }
+
+  const attemptNumber = completedCount + 1;
+  const layout = buildAntiPatternSessionLayout(exam.questions, {
+    shuffleQuestions: Boolean(exam.shuffleQuestions),
+    shuffleOptions: Boolean(exam.shuffleOptions),
+  });
+
+  const attemptId = `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+  const nowIso = new Date().toISOString();
+  const safePhoto =
+    typeof params.studentPhotoUrl === "string" && params.studentPhotoUrl.length <= 200_000
+      ? params.studentPhotoUrl
+      : null;
+
+  const meta: Record<string, unknown> = {
+    examTitle: exam.title,
+    attemptNumber,
+    studentPhotoUrl: safePhoto,
+    correctCount: 0,
+    totalQuestions: exam.questions.length,
+    passed: false,
+    faceStrikes: 0,
+    audioStrikes: 0,
+    deviceStrikes: 0,
+    locationStrikes: 0,
+    baselineLocation: params.baselineLocation ?? null,
+    currentQuestionIndex: 0,
+    markedForReview: [],
+    questionOrder: layout.questionOrder,
+    optionOrders: layout.optionOrders,
+    optionOrderByQuestionId: layout.optionOrderByQuestionId,
+    proctoringStatus: "safe",
+    liveFrameDataUrl: null,
+    liveFrameUpdatedAt: null,
+    violationLog: [],
+  };
+
+  const insertRow = {
+    id: attemptId,
+    exam_id: exam.id,
+    student_uid: params.studentUid,
+    student_name: (params.studentName || "Student").slice(0, 120),
+    student_email: (params.studentEmail || "").slice(0, 180),
+    status: "in_progress",
+    strikes: 0,
+    identity_strikes: 0,
+    answers: { _meta: meta },
+    score: 0,
+    termination_reason: null,
+    teacher_command: null,
+    started_at: nowIso,
+    submitted_at: null,
+    updated_at: nowIso,
+  };
+
+  const insertRes = await supabaseRest("attempts", {
+    method: "POST",
+    headers: { Prefer: "return=representation" },
+    body: JSON.stringify(insertRow),
+  });
+  if (!insertRes.ok) {
+    throw new Error(`Unable to create attempt (status ${insertRes.status}).`);
+  }
+
+  return {
+    attempt: unpackAttemptRow(insertRow as unknown as RawAttemptRow).attempt,
+    isResumed: false,
+    attemptNumber,
+  };
+}
+
+export async function gradeAndSubmitStudentAttemptServer(params: {
+  attemptId: string;
+  examId: string;
+  studentUid: string;
+  answers: Record<string, number>;
+  answersByOptionId?: Record<string, string>;
+  writtenAnswers?: Record<string, string>;
+  status: Extract<AttemptStatus, "submitted" | "terminated" | "terminated_violation">;
+  terminatedReason?: string;
+  strikes?: number;
+  faceStrikes?: number;
+  audioStrikes?: number;
+  deviceStrikes?: number;
+  locationStrikes?: number;
+  identityStrikes?: number;
+  violationLog?: ExamAttempt["violationLog"];
+}) {
+  const attemptRes = await supabaseRest(
+    `attempts?id=eq.${encodeURIComponent(params.attemptId)}&select=*&limit=1`
+  );
+  if (!attemptRes.ok) {
+    throw new Error(`Unable to load attempt for grading (status ${attemptRes.status}).`);
+  }
+  const attemptRows = (await attemptRes.json()) as RawAttemptRow[];
+  if (!Array.isArray(attemptRows) || attemptRows.length === 0) {
+    const err = new Error("Attempt not found.") as Error & { status?: number };
+    err.status = 404;
+    throw err;
+  }
+  const row = attemptRows[0];
+  if (row.student_uid !== params.studentUid) {
+    const err = new Error("Forbidden: attempt belongs to another student.") as Error & {
+      status?: number;
+    };
+    err.status = 403;
+    throw err;
+  }
+  if (row.exam_id !== params.examId) {
+    const err = new Error("Exam ID does not match this attempt.") as Error & {
+      status?: number;
+    };
+    err.status = 400;
+    throw err;
+  }
+
+  const exam = await fetchAuthoritativeExamById(params.examId);
+  if (!exam) {
+    throw new Error("Authoritative exam record not found.");
+  }
+
+  const portalQuestions = exam.questions.map((q, idx) =>
+    normalizeQuestionToPortal(q, idx)
+  );
+  const evalSummary = evaluateAttempt({
+    questions: portalQuestions,
+    answersByOptionId: params.answersByOptionId,
+    answersByIndex: params.answers,
+    writtenAnswers: params.writtenAnswers,
+    writtenGrades: {},
+    passingScorePercent: exam.passingScorePercent ?? 50,
+    isExplicitlyFinalized: false,
+    releasePolicy: exam.resultReleasePolicy ?? "mcq_immediate_final_manual",
+  });
+
+  const { meta: existingMeta } = unpackAttemptRow(row);
+  const nowIso = new Date().toISOString();
+
+  const updatedMeta: Record<string, unknown> = {
+    ...existingMeta,
+    examTitle: exam.title,
+    correctCount: evalSummary.mcqCorrectCount,
+    totalQuestions: evalSummary.hasWrittenQuestions
+      ? evalSummary.mcqCount
+      : evalSummary.mcqCount || exam.questions.length,
+    passed: evalSummary.hasWrittenQuestions ? false : Boolean(evalSummary.passed),
+    mcqScore: evalSummary.mcqScore,
+    mcqMaxMarks: evalSummary.mcqMaxMarks,
+    mcqPercentage: evalSummary.mcqPercentage,
+    mcqCorrectCount: evalSummary.mcqCorrectCount,
+    mcqIncorrectCount: evalSummary.mcqIncorrectCount,
+    unansweredMcqCount: evalSummary.unansweredMcqCount ?? 0,
+    writtenMarksAwarded: 0,
+    writtenMaxMarks: evalSummary.writtenMaxMarks,
+    gradingStatus: evalSummary.gradingStatus,
+    resultReleaseStatus: evalSummary.resultReleaseStatus,
+    finalScore: evalSummary.finalScore,
+    finalPercentage: evalSummary.finalPercentage,
+    finalPassed: evalSummary.passed,
+    proctoringStatus: isAttemptTerminated(params.status) ? "violation" : "safe",
+    liveFrameDataUrl: null,
+    ...(params.answersByOptionId ? { answersByOptionId: params.answersByOptionId } : {}),
+    ...(params.writtenAnswers ? { writtenAnswers: params.writtenAnswers } : {}),
+    ...(typeof params.faceStrikes === "number" ? { faceStrikes: params.faceStrikes } : {}),
+    ...(typeof params.audioStrikes === "number" ? { audioStrikes: params.audioStrikes } : {}),
+    ...(typeof params.deviceStrikes === "number" ? { deviceStrikes: params.deviceStrikes } : {}),
+    ...(typeof params.locationStrikes === "number"
+      ? { locationStrikes: params.locationStrikes }
+      : {}),
+    ...(Array.isArray(params.violationLog) ? { violationLog: params.violationLog } : {}),
+  };
+
+  const packedAnswers: Record<string, unknown> = { _meta: updatedMeta };
+  for (const [k, v] of Object.entries(params.answers ?? {})) {
+    if (typeof v === "number" && Number.isFinite(v)) {
+      packedAnswers[k] = v;
+    }
+  }
+
+  const updatePayload: Record<string, unknown> = {
+    answers: packedAnswers,
+    status: params.status,
+    score: evalSummary.hasWrittenQuestions
+      ? (evalSummary.finalPercentage ?? evalSummary.mcqPercentage)
+      : evalSummary.mcqPercentage,
+    termination_reason: params.terminatedReason ?? null,
+    submitted_at: nowIso,
+    updated_at: nowIso,
+    ...(typeof params.strikes === "number" ? { strikes: params.strikes } : {}),
+    ...(typeof params.identityStrikes === "number"
+      ? { identity_strikes: params.identityStrikes }
+      : {}),
+  };
+
+  const patchRes = await supabaseRest(
+    `attempts?id=eq.${encodeURIComponent(params.attemptId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(updatePayload),
+    }
+  );
+  if (!patchRes.ok) {
+    throw new Error(`Unable to save graded attempt (status ${patchRes.status}).`);
+  }
+
+  // Strictly return ONLY aggregate score summary — ZERO answer keys!
+  return {
+    score: evalSummary.mcqPercentage,
+    correctCount: evalSummary.mcqCorrectCount,
+    totalQuestions: evalSummary.hasWrittenQuestions
+      ? evalSummary.mcqCount
+      : evalSummary.mcqCount || exam.questions.length,
+    passed: evalSummary.hasWrittenQuestions ? false : Boolean(evalSummary.passed),
+    mcqScore: evalSummary.mcqScore,
+    mcqMaxMarks: evalSummary.mcqMaxMarks,
+    mcqPercentage: evalSummary.mcqPercentage,
+    mcqCorrectCount: evalSummary.mcqCorrectCount,
+    mcqIncorrectCount: evalSummary.mcqIncorrectCount,
+    unansweredMcqCount: evalSummary.unansweredMcqCount ?? 0,
+    writtenMaxMarks: evalSummary.writtenMaxMarks,
+    hasWrittenQuestions: evalSummary.hasWrittenQuestions,
+    gradingStatus: evalSummary.gradingStatus,
+    resultReleaseStatus: evalSummary.resultReleaseStatus,
+    finalScore: evalSummary.finalScore,
+    finalPercentage: evalSummary.finalPercentage,
+    finalPassed: evalSummary.passed,
+  };
+}

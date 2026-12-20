@@ -7,12 +7,12 @@ import {
   AlertCircle,
   ArrowLeft,
   CheckCircle2,
-  Clock,
+  FileText,
   Loader2,
-  Lock,
   MessageSquare,
   Printer,
-  XCircle,
+  RotateCcw,
+  ShieldCheck,
 } from "lucide-react";
 import { ScoreRingChart } from "@/components/analytics/academic-charts";
 import { useAuth } from "@/components/providers/auth-provider";
@@ -21,20 +21,12 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
-  canStudentReviewAnswers,
+  getStudentExamAttemptEligibility,
   getStudentHistoryStatus,
   isAttemptFinalized,
   toEpochMs,
 } from "@/lib/academic-analytics";
-import {
-  evaluateAttempt,
-  isMcqSelectionCorrect,
-  resolveSelectedOptionId,
-} from "@/lib/exam-grading";
-import {
-  enforceTwoPhaseOnSavedOrder,
-  resolveDisplayedOptionIndices,
-} from "@/lib/mcq-randomizer";
+import { enforceTwoPhaseOnSavedOrder } from "@/lib/mcq-randomizer";
 import { useStudentPortalData } from "@/lib/student-portal-data";
 import { formatDateTime } from "@/lib/utils";
 import type { PortalQuestion } from "@/types/teacher-portal";
@@ -62,24 +54,28 @@ export default function StudentAttemptReportPage() {
     [dataset.exams, attempt]
   );
 
-  const summary = React.useMemo(() => {
-    if (!attempt || !exam) return null;
-    return evaluateAttempt({
-      questions: exam.questions,
-      answersByOptionId: attempt.answersByOptionId,
-      answersByIndex: attempt.answers,
-      writtenAnswers: attempt.writtenAnswers,
-      writtenGrades: attempt.writtenGrades,
-      passingScorePercent: exam.passingScorePercent,
-      isExplicitlyFinalized: attempt.gradingStatus === "finalized",
-      releasePolicy: exam.resultReleasePolicy,
-    });
-  }, [attempt, exam]);
+  const sameExamAttempts = React.useMemo(
+    () =>
+      attempt
+        ? dataset.attempts.filter((a) => a.examId === attempt.examId)
+        : [],
+    [dataset.attempts, attempt]
+  );
+
+  const eligibility = React.useMemo(() => {
+    if (!exam) return null;
+    return getStudentExamAttemptEligibility(
+      exam,
+      sameExamAttempts,
+      profile?.uid,
+      dataset.nowMs
+    );
+  }, [exam, sameExamAttempts, profile?.uid, dataset.nowMs]);
+
+  const attemptNumber = attempt?.attemptNumber ?? 1;
+  const showAttemptBadge = attemptNumber > 1 || sameExamAttempts.length > 1;
 
   const finalized = Boolean(attempt && isAttemptFinalized(attempt));
-  const reviewUnlocked = Boolean(
-    exam && attempt && canStudentReviewAnswers(exam, attempt)
-  );
   const statusMeta = attempt ? getStudentHistoryStatus(attempt, exam) : null;
 
   const orderedQuestions = React.useMemo<PortalQuestion[]>(() => {
@@ -97,14 +93,51 @@ export default function StudentAttemptReportPage() {
     return out.length > 0 ? out : exam.questions;
   }, [exam, attempt]);
 
-  const phase1Mcqs = React.useMemo(
-    () => orderedQuestions.filter((q) => q.type !== "written"),
+  const phase1McqCount = React.useMemo(
+    () => orderedQuestions.filter((q) => q.type !== "written").length,
     [orderedQuestions]
   );
   const phase2Written = React.useMemo(
     () => orderedQuestions.filter((q) => q.type === "written"),
     [orderedQuestions]
   );
+
+  // Authoritative persisted MCQ summary counts (NEVER re-grades against answer keys on client!)
+  const mcqSummary = React.useMemo(() => {
+    if (!attempt) return null;
+    const correct =
+      typeof attempt.mcqCorrectCount === "number"
+        ? attempt.mcqCorrectCount
+        : attempt.correctCount ?? 0;
+    const incorrect =
+      typeof attempt.mcqIncorrectCount === "number"
+        ? attempt.mcqIncorrectCount
+        : Math.max(0, phase1McqCount - correct);
+    const unanswered =
+      typeof attempt.unansweredMcqCount === "number"
+        ? attempt.unansweredMcqCount
+        : Math.max(0, phase1McqCount - correct - incorrect);
+    const mcqScore = attempt.mcqScore ?? 0;
+    const mcqMaxMarks = attempt.mcqMaxMarks ?? 0;
+    const mcqPercentage =
+      typeof attempt.mcqPercentage === "number"
+        ? attempt.mcqPercentage
+        : mcqMaxMarks > 0
+          ? (mcqScore / mcqMaxMarks) * 100
+          : 0;
+    const writtenMarksAwarded = attempt.writtenMarksAwarded ?? 0;
+    const writtenMaxMarks = attempt.writtenMaxMarks ?? 0;
+    return {
+      mcqCorrectCount: correct,
+      mcqIncorrectCount: incorrect,
+      unansweredMcqCount: unanswered,
+      mcqScore,
+      mcqMaxMarks,
+      mcqPercentage,
+      writtenMarksAwarded,
+      writtenMaxMarks,
+    };
+  }, [attempt, phase1McqCount]);
 
   const releasedFeedbackItems = React.useMemo(() => {
     if (!finalized || !attempt || !exam) return [];
@@ -114,12 +147,12 @@ export default function StudentAttemptReportPage() {
         if (!grade || !grade.feedback?.trim()) return null;
         return {
           questionId: q.id,
-          label: `Q${phase1Mcqs.length + idx + 1}`,
+          label: `Q${phase1McqCount + idx + 1}`,
           feedback: grade.feedback.trim(),
         };
       })
       .filter((x): x is { questionId: string; label: string; feedback: string } => Boolean(x));
-  }, [finalized, attempt, exam, phase2Written, phase1Mcqs.length]);
+  }, [finalized, attempt, exam, phase2Written, phase1McqCount]);
 
   const hasWritten = (exam?.writtenCount ?? 0) > 0 || (attempt?.writtenMaxMarks ?? 0) > 0;
   const submittedMs = attempt
@@ -219,6 +252,9 @@ export default function StudentAttemptReportPage() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  {showAttemptBadge && (
+                    <Badge variant="secondary">Attempt #{attemptNumber}</Badge>
+                  )}
                   <Badge variant={finalized ? "success" : "warning"}>
                     {statusMeta?.label || (finalized ? "Final Result Released" : "Pending")}
                   </Badge>
@@ -324,7 +360,33 @@ export default function StudentAttemptReportPage() {
                   </div>
                 )}
 
+                {eligibility && (
+                  <div className="print-hide rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-300">
+                    {eligibility.canRetake ? (
+                      <p className="font-medium text-indigo-700 dark:text-indigo-300">
+                        {eligibility.maxAttempts === null
+                          ? `Attempt ${attemptNumber} · Retakes are enabled (Unlimited attempts).`
+                          : `Attempt ${eligibility.usedAttempts} of ${eligibility.maxAttempts} used · ${eligibility.remainingAttempts} ${eligibility.remainingAttempts === 1 ? "retake" : "retakes"} remaining.`}
+                      </p>
+                    ) : eligibility.attemptsExhausted && eligibility.maxAttempts !== null ? (
+                      <p className="font-medium text-slate-600 dark:text-slate-300">
+                        Maximum attempts reached ({eligibility.usedAttempts} of {eligibility.maxAttempts}).
+                      </p>
+                    ) : null}
+                  </div>
+                )}
+
                 <div className="print-hide flex flex-wrap gap-2">
+                  {eligibility?.canRetake && exam && (
+                    <Button asChild className="min-h-[44px] bg-indigo-600 hover:bg-indigo-700 text-white">
+                      <Link href={`/student/exam/${exam.id}?retake=1`}>
+                        <RotateCcw className="h-4 w-4" />
+                        {eligibility.maxAttempts === null
+                          ? "Retake Exam (Unlimited)"
+                          : `Retake Exam (${eligibility.remainingAttempts} ${eligibility.remainingAttempts === 1 ? "Retake" : "Retakes"} Left)`}
+                      </Link>
+                    </Button>
+                  )}
                   <Button
                     type="button"
                     variant="outline"
@@ -346,28 +408,28 @@ export default function StudentAttemptReportPage() {
           </Card>
 
           {/* Detailed Score Breakdown Cards */}
-          {summary && (
+          {mcqSummary && (
             <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6 tabular-nums report-page-break">
               <BreakdownCard
                 label="Correct MCQs"
-                value={String(summary.mcqCorrectCount)}
+                value={String(mcqSummary.mcqCorrectCount)}
                 tone="emerald"
               />
               <BreakdownCard
                 label="Incorrect MCQs"
-                value={String(summary.mcqIncorrectCount)}
+                value={String(mcqSummary.mcqIncorrectCount)}
                 tone="rose"
               />
               <BreakdownCard
                 label="Unanswered MCQs"
-                value={String(summary.unansweredMcqCount ?? 0)}
+                value={String(mcqSummary.unansweredMcqCount)}
                 tone="slate"
               />
               <BreakdownCard
                 label="MCQ Marks"
                 value={
-                  summary.mcqMaxMarks > 0
-                    ? `${summary.mcqScore}/${summary.mcqMaxMarks}`
+                  mcqSummary.mcqMaxMarks > 0
+                    ? `${mcqSummary.mcqScore}/${mcqSummary.mcqMaxMarks}`
                     : "—"
                 }
                 tone="indigo"
@@ -375,26 +437,80 @@ export default function StudentAttemptReportPage() {
               <BreakdownCard
                 label="Written Marks"
                 value={
-                  summary.writtenMaxMarks === 0
+                  mcqSummary.writtenMaxMarks === 0
                     ? "—"
                     : finalized
-                      ? `${summary.writtenMarksAwarded}/${summary.writtenMaxMarks}`
+                      ? `${mcqSummary.writtenMarksAwarded}/${mcqSummary.writtenMaxMarks}`
                       : "Pending Review"
                 }
-                tone={summary.writtenMaxMarks > 0 && !finalized ? "amber" : "teal"}
+                tone={mcqSummary.writtenMaxMarks > 0 && !finalized ? "amber" : "teal"}
               />
               <BreakdownCard
                 label="Written Status"
                 value={
-                  summary.writtenMaxMarks === 0
+                  mcqSummary.writtenMaxMarks === 0
                     ? "N/A"
                     : finalized
                       ? "Graded"
                       : "Awaiting Review"
                 }
-                tone={finalized || summary.writtenMaxMarks === 0 ? "emerald" : "amber"}
+                tone={finalized || mcqSummary.writtenMaxMarks === 0 ? "emerald" : "amber"}
               />
             </section>
+          )}
+
+          {/* Objective Score Summary Only — MCQ Keys Strictly Hidden */}
+          {mcqSummary && mcqSummary.mcqMaxMarks > 0 && (
+            <Card className="report-page-break">
+              <CardHeader className="pb-3">
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <ShieldCheck className="h-4 w-4 text-indigo-600" />
+                  Objective (MCQ) Score Summary
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  Aggregate results only. Question keys and individual option solutions remain confidential.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-4 tabular-nums">
+                  <div className="rounded-xl border border-indigo-100 bg-indigo-50/70 p-3.5 dark:border-indigo-900/50 dark:bg-indigo-950/30">
+                    <p className="text-[11px] font-medium text-indigo-700 dark:text-indigo-300">
+                      MCQ Score
+                    </p>
+                    <p className="portal-display mt-1 text-xl font-bold text-indigo-900 dark:text-indigo-100">
+                      {mcqSummary.mcqScore} / {mcqSummary.mcqMaxMarks}
+                    </p>
+                    <p className="text-[11px] text-indigo-700/80 dark:text-indigo-300/80">
+                      {Math.round(mcqSummary.mcqPercentage)}% objective accuracy
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-emerald-100 bg-emerald-50/70 p-3.5 dark:border-emerald-900/50 dark:bg-emerald-950/30">
+                    <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                      Correct
+                    </p>
+                    <p className="portal-display mt-1 text-xl font-bold text-emerald-900 dark:text-emerald-100">
+                      {mcqSummary.mcqCorrectCount}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-rose-100 bg-rose-50/70 p-3.5 dark:border-rose-900/50 dark:bg-rose-950/30">
+                    <p className="text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                      Incorrect
+                    </p>
+                    <p className="portal-display mt-1 text-xl font-bold text-rose-900 dark:text-rose-100">
+                      {mcqSummary.mcqIncorrectCount}
+                    </p>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 dark:border-slate-800 dark:bg-slate-900/50">
+                    <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                      Unanswered
+                    </p>
+                    <p className="portal-display mt-1 text-xl font-bold text-slate-900 dark:text-white">
+                      {mcqSummary.unansweredMcqCount}
+                    </p>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
           )}
 
           {/* Authorized Teacher Feedback (Released only) */}
@@ -427,197 +543,78 @@ export default function StudentAttemptReportPage() {
             </Card>
           )}
 
-          {/* Policy-Gated Question-by-Question Review */}
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-base">
-                {reviewUnlocked ? (
-                  <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                ) : (
-                  <Lock className="h-4 w-4 text-amber-600" />
-                )}
-                Question-by-Question Review
-              </CardTitle>
-              <CardDescription className="text-xs">
-                {reviewUnlocked
-                  ? "Your submitted responses, released grading, and question breakdown."
-                  : exam?.answerReviewPolicy === "scores_only"
-                    ? "Detailed answer review is disabled by your school's examination policy."
-                    : "Answer review unlocks automatically once your final examination result is released."}
-              </CardDescription>
-            </CardHeader>
-
-            <CardContent>
-              {!reviewUnlocked ? (
-                <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-6 py-10 text-center dark:border-slate-800 dark:bg-slate-900/40">
-                  <Clock className="mb-3 h-8 w-8 text-amber-500" />
-                  <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
-                    {exam?.answerReviewPolicy === "scores_only"
-                      ? "Scores-only report policy"
-                      : "Waiting for final result release"}
-                  </p>
-                  <p className="mt-1 max-w-md text-xs text-slate-500 dark:text-slate-400">
-                    {exam?.answerReviewPolicy === "scores_only"
-                      ? "Only released summary scores are shown for this examination."
-                      : "To protect examination integrity, correct answers and full question review are withheld until final grading is released."}
-                  </p>
-                </div>
-              ) : (
-                <div className="space-y-6">
-                  {phase1Mcqs.length > 0 && (
-                    <div className="space-y-3">
-                      <h3 className="portal-display text-sm font-bold text-slate-900 dark:text-white">
-                        Phase 1 · Multiple-Choice Questions ({phase1Mcqs.length})
-                      </h3>
-                      {phase1Mcqs.map((q, idx) => {
-                        const selectedId = resolveSelectedOptionId(
-                          q,
-                          attempt.answersByOptionId,
-                          attempt.answers
-                        );
-                        const isCorrect = isMcqSelectionCorrect(q, selectedId);
-                        const isUnanswered = !selectedId;
-                        const displayedIndices = resolveDisplayedOptionIndices(
-                          q,
-                          attempt.optionOrderByQuestionId,
-                          attempt.optionOrders
-                        );
-                        const maxMarks = q.marks ?? 1;
-
-                        return (
-                          <div
-                            key={q.id}
-                            className="report-page-break rounded-2xl border border-slate-200 p-4 space-y-3 dark:border-slate-800"
-                          >
-                            <div className="flex flex-wrap items-start justify-between gap-2">
-                              <p className="text-sm font-semibold text-slate-900 dark:text-white flex-1 min-w-0 break-words">
-                                <span className="text-slate-500 mr-1.5">Q{idx + 1}.</span>
-                                {q.text}
-                              </p>
-                              <div className="flex items-center gap-2 shrink-0">
-                                <Badge
-                                  variant={
-                                    isUnanswered
-                                      ? "secondary"
-                                      : isCorrect
-                                        ? "success"
-                                        : "destructive"
-                                  }
-                                >
-                                  {isUnanswered ? (
-                                    "Unanswered"
-                                  ) : isCorrect ? (
-                                    <>
-                                      <CheckCircle2 className="h-3 w-3" /> Correct
-                                    </>
-                                  ) : (
-                                    <>
-                                      <XCircle className="h-3 w-3" /> Incorrect
-                                    </>
-                                  )}
-                                </Badge>
-                                <span className="text-xs font-bold text-slate-700 dark:text-slate-300 tabular-nums">
-                                  {isCorrect ? maxMarks : 0}/{maxMarks}
-                                </span>
-                              </div>
-                            </div>
-
-                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                              {displayedIndices.map((origIdx, dispIdx) => {
-                                const opt = q.optionObjects[origIdx];
-                                if (!opt) return null;
-                                const letter = String.fromCharCode(65 + dispIdx);
-                                const isSelected = opt.id === selectedId;
-                                const isKey =
-                                  opt.id === q.correctOptionId ||
-                                  origIdx === q.correctOptionIndex;
-
-                                const cls = isKey
-                                  ? "border-emerald-400 bg-emerald-50 text-emerald-900 dark:border-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-200"
-                                  : isSelected && !isCorrect
-                                    ? "border-rose-400 bg-rose-50 text-rose-900 dark:border-rose-700 dark:bg-rose-950/40 dark:text-rose-200"
-                                    : "border-slate-200 bg-slate-50/60 text-slate-700 dark:border-slate-800 dark:bg-slate-900/40 dark:text-slate-300";
-
-                                return (
-                                  <div
-                                    key={opt.id}
-                                    className={`flex items-start gap-2 rounded-xl border px-3 py-2 text-xs ${cls}`}
-                                  >
-                                    <span className="font-bold shrink-0">{letter}.</span>
-                                    <span className="flex-1 break-words">{opt.text}</span>
-                                    {isSelected && (
-                                      <span className="shrink-0 font-semibold">(Your answer)</span>
-                                    )}
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
+          {/* Written Responses (Student's own text, marks, & released feedback only) */}
+          {phase2Written.length > 0 && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-base">
+                  {finalized ? (
+                    <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                  ) : (
+                    <FileText className="h-4 w-4 text-amber-600" />
                   )}
+                  {phase1McqCount > 0 ? "Phase 2 · Written Responses" : "Written Responses"} ({phase2Written.length})
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  Your submitted written answers, review status, and marks once released by your teacher.
+                </CardDescription>
+              </CardHeader>
 
-                  {phase2Written.length > 0 && (
-                    <div className="space-y-3">
-                      <h3 className="portal-display text-sm font-bold text-slate-900 dark:text-white">
-                        {phase1Mcqs.length > 0 ? "Phase 2 · Written Responses" : "Written Responses"} ({phase2Written.length})
-                      </h3>
-                      {phase2Written.map((q, idx) => {
-                        const grade = attempt.writtenGrades?.[q.id];
-                        const responseText = (attempt.writtenAnswers?.[q.id] ?? "").trim();
-                        const maxMarks = q.marks ?? 1;
-                        const isGraded =
-                          grade?.status === "graded" && typeof grade.marksAwarded === "number";
+              <CardContent className="space-y-3">
+                {phase2Written.map((q, idx) => {
+                  const grade = attempt.writtenGrades?.[q.id];
+                  const responseText = (attempt.writtenAnswers?.[q.id] ?? "").trim();
+                  const maxMarks = q.marks ?? 1;
+                  const isGraded =
+                    finalized &&
+                    grade?.status === "graded" &&
+                    typeof grade.marksAwarded === "number";
 
-                        return (
-                          <div
-                            key={q.id}
-                            className="report-page-break rounded-2xl border border-slate-200 p-4 space-y-3 dark:border-slate-800"
-                          >
-                            <div className="flex flex-wrap items-start justify-between gap-2">
-                              <p className="text-sm font-semibold text-slate-900 dark:text-white flex-1 min-w-0 break-words">
-                                <span className="text-slate-500 mr-1.5">
-                                  Q{phase1Mcqs.length + idx + 1}.
-                                </span>
-                                {q.text}
-                              </p>
-                              <div className="flex items-center gap-2 shrink-0">
-                                <Badge variant={isGraded ? "success" : "warning"}>
-                                  {isGraded ? "Graded" : "Pending Review"}
-                                </Badge>
-                                <span className="text-xs font-bold text-slate-700 dark:text-slate-300 tabular-nums">
-                                  {isGraded ? `${grade.marksAwarded}/${maxMarks}` : `—/${maxMarks}`}
-                                </span>
-                              </div>
-                            </div>
+                  return (
+                    <div
+                      key={q.id}
+                      className="report-page-break rounded-2xl border border-slate-200 p-4 space-y-3 dark:border-slate-800"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <p className="text-sm font-semibold text-slate-900 dark:text-white flex-1 min-w-0 break-words">
+                          <span className="text-slate-500 mr-1.5">
+                            Q{phase1McqCount + idx + 1}.
+                          </span>
+                          {q.text}
+                        </p>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <Badge variant={isGraded ? "success" : "warning"}>
+                            {isGraded ? "Graded" : "Pending Review"}
+                          </Badge>
+                          <span className="text-xs font-bold text-slate-700 dark:text-slate-300 tabular-nums">
+                            {isGraded ? `${grade.marksAwarded}/${maxMarks}` : `—/${maxMarks}`}
+                          </span>
+                        </div>
+                      </div>
 
-                            <div className="rounded-xl bg-slate-50 p-3 text-xs text-slate-700 dark:bg-slate-900/60 dark:text-slate-200 whitespace-pre-wrap break-words">
-                              <p className="mb-1 text-[11px] font-semibold text-slate-500">
-                                Your Submitted Response
-                              </p>
-                              {responseText || (
-                                <span className="italic text-slate-400">No response entered.</span>
-                              )}
-                            </div>
+                      <div className="rounded-xl bg-slate-50 p-3 text-xs text-slate-700 dark:bg-slate-900/60 dark:text-slate-200 whitespace-pre-wrap break-words">
+                        <p className="mb-1 text-[11px] font-semibold text-slate-500">
+                          Your Submitted Response
+                        </p>
+                        {responseText || (
+                          <span className="italic text-slate-400">No response entered.</span>
+                        )}
+                      </div>
 
-                            {grade?.feedback?.trim() && (
-                              <div className="rounded-xl bg-indigo-50/70 p-3 text-xs text-indigo-900 dark:bg-indigo-950/30 dark:text-indigo-200">
-                                <p className="mb-1 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
-                                  Teacher Feedback
-                                </p>
-                                {grade.feedback}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
+                      {finalized && grade?.feedback?.trim() && (
+                        <div className="rounded-xl bg-indigo-50/70 p-3 text-xs text-indigo-900 dark:bg-indigo-950/30 dark:text-indigo-200">
+                          <p className="mb-1 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
+                            Teacher Feedback
+                          </p>
+                          {grade.feedback}
+                        </div>
+                      )}
                     </div>
-                  )}
-                </div>
-              )}
-            </CardContent>
-          </Card>
+                  );
+                })}
+              </CardContent>
+            </Card>
+          )}
         </div>
       )}
     </StudentShell>

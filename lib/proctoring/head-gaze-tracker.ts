@@ -60,12 +60,12 @@ export const HEAD_YAW_MAX_MOTION_JUMP = 0.16; // Ignore corrupted/unstable frame
 export const HEAD_PITCH_UP_THRESHOLD_DEG = 30.0; // Relaxed UPWARD relief: smoothedPitchUp >= 30° (UNTOUCHED)
 export const HEAD_PITCH_DOWN_THRESHOLD_DEG = 33.0; // Relaxed DOWNWARD relief: smoothedPitchDown >= 33° (UNTOUCHED)
 
-// Relaxed Frontal Gate for AI Identity Verification ONLY (|yaw| <= 26° and |pitch| <= 24°; Head Posture untouched)
-export const IDENTITY_GATE_MAX_YAW_DEG = 26.0;
-export const IDENTITY_GATE_MAX_PITCH_UP_DEG = 24.0;
-export const IDENTITY_GATE_MAX_PITCH_DOWN_DEG = 24.0;
-export const IDENTITY_GATE_MAX_ROLL_DEG = 24.0;
-export const IDENTITY_GATE_MAX_CENTER_MOTION = 0.05;
+// Clean Frontal Gate for AI Identity Verification ONLY (|yaw| <= 22°, |pitch| <= 20°, |roll| <= 18°, motion < 0.03; Head Posture untouched)
+export const IDENTITY_GATE_MAX_YAW_DEG = 22.0;
+export const IDENTITY_GATE_MAX_PITCH_UP_DEG = 20.0;
+export const IDENTITY_GATE_MAX_PITCH_DOWN_DEG = 20.0;
+export const IDENTITY_GATE_MAX_ROLL_DEG = 18.0;
+export const IDENTITY_GATE_MAX_CENTER_MOTION = 0.03;
 
 // Multi-Person Real-Human Face Filter Constants
 export const MULTI_FACE_DUPLICATE_IOU_THRESHOLD = 0.35; // Duplicate-box IoU > 0.35 rejection
@@ -840,8 +840,9 @@ export function evaluateFacePoseQualityGate(
   // Strict centered frontal gate for initial 256x256 reference face capture at exam start
   const isStrictFrontalForIdentity =
     isFrontalForIdentity &&
-    Math.abs(smoothedYaw) <= 14 &&
-    Math.abs(smoothedPitch) <= 14 &&
+    faceBoxWidth >= 0.14 &&
+    Math.abs(smoothedYaw) <= 12 &&
+    Math.abs(smoothedPitch) <= 12 &&
     centerMotionDelta < 0.025;
 
   let skipReason: string | null = null;
@@ -1455,7 +1456,7 @@ export function captureCroppedFace256DataUrl(
   video: HTMLVideoElement,
   landmarks: NormalizedLandmark[],
   reusableCanvas?: HTMLCanvasElement | null,
-  quality = 0.8
+  quality = 0.82
 ): string | null {
   if (
     typeof document === "undefined" ||
@@ -1489,13 +1490,13 @@ export function captureCroppedFace256DataUrl(
 }
 
 /**
- * Non-blocking async version of 256x256 reference face crop (quality 0.80, 45% padding) via canvas.toBlob.
+ * Non-blocking async version of 256x256 reference face crop (quality 0.82, 45% padding) via canvas.toBlob.
  */
 export async function captureCroppedFace256Async(
   video: HTMLVideoElement,
   landmarks: NormalizedLandmark[],
   reusableCanvas?: HTMLCanvasElement | null,
-  quality = 0.8
+  quality = 0.82
 ): Promise<string | null> {
   if (
     typeof document === "undefined" ||
@@ -1570,10 +1571,15 @@ function renderSideBySideIdentityCanvas(
     ctx.fillStyle = "#0f172a";
     ctx.fillRect(0, 0, WIDTH, HEIGHT);
 
-    // Left Half (0..256): Registered Student reference face (aspect-preserving centered cover crop)
+    const prevFilter = ctx.filter;
+    try {
+      ctx.filter = "contrast(1.08) brightness(1.04)";
+    } catch {
+      // Ignore if browser does not support canvas filter
+    }
+
     drawCoverSquare(ctx, referenceImageElement, 0, 0, HALF);
 
-    // Right Half (256..512): Live cropped face with generous 45% padding
     const { sx, sy, sSize } = computePaddedFaceCropRect(
       liveLandmarks,
       video.videoWidth,
@@ -1581,6 +1587,12 @@ function renderSideBySideIdentityCanvas(
       0.45
     );
     ctx.drawImage(video, sx, sy, sSize, sSize, HALF, 0, HALF, HEIGHT);
+
+    try {
+      ctx.filter = prevFilter || "none";
+    } catch {
+      // Ignore filter restore errors
+    }
 
     // Center divider line
     ctx.strokeStyle = "#38bdf8";
@@ -1610,7 +1622,7 @@ function renderSideBySideIdentityCanvas(
 }
 
 /**
- * Builds the crisp 512x256 side-by-side JPEG (quality 0.76, 45% padding):
+ * Builds the crisp 512x256 side-by-side JPEG (quality 0.78, 45% padding):
  * - Left Half (256x256, labeled "REGISTERED STUDENT"): Enrolled / locked reference face photo.
  * - Right Half (256x256, labeled "LIVE CANDIDATE"): Live cropped face from webcam.
  */
@@ -1619,7 +1631,7 @@ export function buildSideBySideIdentityCompositeDataUrl(
   video: HTMLVideoElement,
   liveLandmarks: NormalizedLandmark[],
   reusableCompositeCanvas?: HTMLCanvasElement | null,
-  quality = 0.76
+  quality = 0.78
 ): string | null {
   const canvas = renderSideBySideIdentityCanvas(
     referenceImageElement,
@@ -1636,7 +1648,7 @@ export function buildSideBySideIdentityCompositeDataUrl(
 }
 
 /**
- * Non-blocking async 512x256 side-by-side identity composite builder via canvas.toBlob (JPEG 0.76).
+ * Non-blocking async 512x256 side-by-side identity composite builder via canvas.toBlob (JPEG 0.78).
  * Preserves 60fps UI smoothness with zero synchronous encoding stalls.
  */
 export async function buildSideBySideIdentityCompositeAsync(
@@ -1644,7 +1656,7 @@ export async function buildSideBySideIdentityCompositeAsync(
   video: HTMLVideoElement,
   liveLandmarks: NormalizedLandmark[],
   reusableCompositeCanvas?: HTMLCanvasElement | null,
-  quality = 0.76
+  quality = 0.78
 ): Promise<string | null> {
   const canvas = renderSideBySideIdentityCanvas(
     referenceImageElement,

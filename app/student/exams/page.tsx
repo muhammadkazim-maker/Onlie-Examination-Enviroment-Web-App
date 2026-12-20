@@ -308,11 +308,19 @@ export default function StudentAvailableExamsPage() {
                     )}
                   </div>
 
-                  {view.attemptLabel && (
-                    <p className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                      Status: {view.attemptLabel}
-                    </p>
-                  )}
+                  <div className="pt-0.5">
+                    <span
+                      className={`inline-flex items-center rounded-md px-2 py-1 text-[11px] font-semibold ${
+                        view.eligibility.attemptsExhausted
+                          ? "bg-rose-50 text-rose-700 dark:bg-rose-950/50 dark:text-rose-300"
+                          : view.canRetake
+                            ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300"
+                            : "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                      }`}
+                    >
+                      {view.eligibility.attemptBadgeText}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="flex flex-col gap-2 border-t border-slate-100 p-4 dark:border-slate-800">
@@ -326,21 +334,24 @@ export default function StudentAvailableExamsPage() {
                     }
                   >
                     <Link href={view.primaryActionHref}>
+                      {view.canRetake && <RotateCcw className="h-4 w-4" />}
                       {view.primaryActionLabel}
-                      <ArrowRight className="h-4 w-4" />
+                      {!view.canRetake && <ArrowRight className="h-4 w-4" />}
                     </Link>
                   </Button>
 
-                  {view.canRetake && (
+                  {view.canRetake && view.eligibility.latestCompletedAttempt && (
                     <Button
                       asChild
-                      variant="ghost"
+                      variant="outline"
                       size="sm"
-                      className="min-h-[40px] w-full text-xs text-slate-600 dark:text-slate-300"
+                      className="min-h-[44px] w-full text-xs text-slate-700 dark:text-slate-200"
                     >
-                      <Link href={`/student/exam/${exam.id}?retake=1`}>
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        Retake Exam (Allowed)
+                      <Link
+                        href={`/student/records/attempts/${view.eligibility.latestCompletedAttempt.id}`}
+                      >
+                        View Last Report
+                        <ArrowRight className="h-3.5 w-3.5" />
                       </Link>
                     </Button>
                   )}
