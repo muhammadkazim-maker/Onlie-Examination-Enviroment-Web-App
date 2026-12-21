@@ -531,7 +531,7 @@ export function PreFlightCheck({
               )}
 
               {similarityPercent !== null && (
-                <div className="absolute bottom-3 left-3 rounded-full bg-slate-950/80 px-3 py-1 text-xs font-semibold text-white backdrop-blur-sm">
+                <div className="absolute bottom-3 left-3 rounded-full bg-slate-950/80 px-3 py-1 text-xs font-semibold text-white glass-chrome tabular-nums">
                   Face Similarity: {similarityPercent}%
                 </div>
               )}

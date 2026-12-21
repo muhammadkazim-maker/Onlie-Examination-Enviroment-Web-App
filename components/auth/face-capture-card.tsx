@@ -501,7 +501,7 @@ export function FaceCaptureCard({
             </div>
             {cameraReady && modelsReady && (
               <div className="pointer-events-none absolute inset-x-3 bottom-3 flex flex-col items-center">
-                <div className="rounded-xl bg-slate-950/80 px-3.5 py-2 text-center backdrop-blur-sm">
+                <div className="rounded-xl bg-slate-950/80 px-3.5 py-2 text-center glass-chrome tabular-nums">
                   <p className="text-xs font-semibold text-emerald-300">
                     Step {poseIndex + 1} of {POSE_STEPS.length}: {currentPose.title} ({overallPercent}%)
                   </p>
@@ -514,7 +514,7 @@ export function FaceCaptureCard({
           </>
         )}
 
-        <div className="absolute left-3 top-3 flex items-center gap-1.5 rounded-full bg-slate-950/75 px-3 py-1 text-xs font-medium text-white backdrop-blur-sm">
+        <div className="absolute left-3 top-3 flex items-center gap-1.5 rounded-full bg-slate-950/75 px-3 py-1 text-xs font-medium text-white glass-chrome">
           {capturedPreview ? (
             <>
               <Check className="h-3.5 w-3.5 text-emerald-400" />

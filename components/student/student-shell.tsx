@@ -159,7 +159,7 @@ export function StudentShell({
       {/* Desktop Midnight Navy Sidebar */}
       <aside
         className={cn(
-          "print-hide hidden lg:flex flex-col shrink-0 bg-[#0f172a] text-slate-200 border-r border-slate-800/80 transition-[width] duration-200 ease-out sticky top-0 h-[100dvh]",
+          "print-hide hidden lg:flex flex-col shrink-0 bg-gradient-to-b from-[#0b1224] via-[#0f172a] to-[#111936] text-slate-200 border-r border-slate-800/80 transition-[width] duration-200 ease-out sticky top-0 h-[100dvh]",
           collapsed ? "w-[76px]" : "w-[256px]"
         )}
       >
@@ -206,7 +206,7 @@ export function StudentShell({
 
         <nav
           aria-label="Student portal navigation"
-          className="flex-1 space-y-1 p-3 overflow-y-auto"
+          className="flex-1 space-y-1 p-3 overflow-y-auto overscroll-y-contain"
         >
           {STUDENT_NAV_ITEMS.map((item) => {
             const active = isNavActive(item.href);
@@ -217,10 +217,10 @@ export function StudentShell({
                 title={collapsed ? item.label : undefined}
                 aria-current={active ? "page" : undefined}
                 className={cn(
-                  "flex min-h-[44px] items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400",
+                  "flex min-h-[44px] items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-[background-color,border-color,box-shadow,color] duration-150 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400",
                   active
-                    ? "bg-indigo-600/25 text-white border border-indigo-400/30"
-                    : "text-slate-300 border border-transparent hover:bg-slate-800/80 hover:text-white",
+                    ? "bg-gradient-to-r from-indigo-500/30 to-violet-500/20 text-white border border-indigo-400/35 shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_4px_14px_-6px_rgba(99,102,241,0.5)]"
+                    : "text-slate-300 border border-transparent hover:bg-slate-800/75 hover:text-white",
                   collapsed && "justify-center px-2"
                 )}
               >
@@ -292,10 +292,10 @@ export function StudentShell({
           aria-label="Student navigation menu"
         >
           <div
-            className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs"
+            className="fixed inset-0 bg-slate-950/60 glass-chrome"
             onClick={closeDrawer}
           />
-          <div className="fixed inset-y-0 left-0 flex w-[280px] max-w-[85vw] flex-col bg-[#0f172a] text-slate-100 shadow-2xl portal-safe-top portal-safe-bottom">
+          <div className="fixed inset-y-0 left-0 flex w-[280px] max-w-[85vw] flex-col bg-gradient-to-b from-[#0b1224] via-[#0f172a] to-[#111936] text-slate-100 shadow-2xl portal-safe-top portal-safe-bottom">
             <div className="flex h-14 shrink-0 items-center justify-between border-b border-slate-800 px-4">
               <div className="flex items-center gap-2.5 min-w-0">
                 <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white p-0.5 shadow-sm">
@@ -330,7 +330,7 @@ export function StudentShell({
 
             <nav
               aria-label="Mobile drawer navigation"
-              className="flex-1 overflow-y-auto space-y-1 p-3"
+              className="flex-1 overflow-y-auto overscroll-y-contain space-y-1 p-3"
             >
               {STUDENT_NAV_ITEMS.map((item) => {
                 const active = isNavActive(item.href);
@@ -404,7 +404,7 @@ export function StudentShell({
             : "pb-[calc(4.75rem+env(safe-area-inset-bottom,0px))]"
         )}
       >
-        <header className="print-hide sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur-md portal-safe-top dark:border-slate-800/80 dark:bg-slate-950/95">
+        <header className="print-hide sticky top-0 z-30 border-b border-slate-200/80 bg-white/88 glass-chrome portal-safe-top dark:border-slate-800/80 dark:bg-slate-950/88">
           <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-2 px-3 sm:px-6 lg:h-auto lg:min-h-[64px] lg:gap-4 lg:py-3 lg:px-8">
             <div className="flex items-center gap-2.5 min-w-0 flex-1">
               <button
@@ -643,7 +643,7 @@ export function StudentShell({
       {!hideBottomNav && (
         <nav
           aria-label="Primary student mobile navigation"
-          className="print-hide fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200/90 bg-white/95 backdrop-blur-md portal-safe-bottom dark:border-slate-800/90 dark:bg-slate-950/95 lg:hidden"
+          className="print-hide fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200/85 bg-white/90 glass-chrome portal-safe-bottom dark:border-slate-800/85 dark:bg-slate-950/90 lg:hidden"
         >
           <div className="grid h-16 grid-cols-3">
             {STUDENT_NAV_ITEMS.map((item) => {
@@ -654,12 +654,18 @@ export function StudentShell({
                   href={item.href}
                   aria-current={active ? "page" : undefined}
                   className={cn(
-                    "flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors min-h-[44px]",
+                    "relative flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors min-h-[44px]",
                     active
-                      ? "text-indigo-600 dark:text-indigo-400"
+                      ? "text-indigo-600 dark:text-indigo-400 font-semibold"
                       : "text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
                   )}
                 >
+                  {active && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-0 h-0.5 w-8 rounded-full bg-indigo-600 dark:bg-indigo-400"
+                    />
+                  )}
                   <item.icon className="h-5 w-5" />
                   <span className="truncate">{item.shortLabel}</span>
                 </Link>

@@ -137,7 +137,7 @@ export default function TeacherDashboardPage() {
       {/* Two Primary Balanced Cards */}
       <section className="grid grid-cols-1 gap-5 sm:gap-6 lg:grid-cols-2 items-stretch">
         {/* CARD 1: Published Exams — valid non-nested sibling links */}
-        <article className="group relative flex flex-col justify-between overflow-hidden rounded-2xl border border-indigo-200/80 bg-white p-5 sm:p-7 shadow-xs transition-[transform,box-shadow,border-color] duration-200 ease-out hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-lg dark:border-indigo-900/60 dark:bg-slate-900 dark:hover:border-indigo-700">
+        <article className="group relative flex flex-col justify-between overflow-hidden rounded-2xl border border-indigo-200/85 bg-white/95 p-5 sm:p-7 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_2px_6px_rgba(15,23,42,0.04),0_12px_32px_-16px_rgba(79,70,229,0.16)] transition-[transform,box-shadow,border-color] duration-200 ease-out hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-[0_18px_40px_-18px_rgba(79,70,229,0.24)] dark:border-indigo-900/60 dark:bg-slate-900/92 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_12px_34px_-16px_rgba(0,0,0,0.65)] dark:hover:border-indigo-700">
           {/* Subtle Top Accent Gradient Wash */}
           <div
             aria-hidden="true"
@@ -197,7 +197,7 @@ export default function TeacherDashboardPage() {
           <div className="relative z-10 mt-6 sm:mt-7">
             <Link
               href="/teacher/exams/new"
-              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#1e1b4b] via-[#4f46e5] to-[#2563eb] px-5 py-3 text-sm font-semibold text-white shadow-sm transition-[opacity,transform,box-shadow] duration-150 hover:opacity-95 hover:shadow-md active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-900 whitespace-nowrap"
+              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-indigo-700/20 bg-gradient-to-b from-indigo-500 via-indigo-600 to-violet-600 px-5 py-3 text-sm font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_2px_4px_rgba(79,70,229,0.24),0_10px_22px_-6px_rgba(79,70,229,0.42)] transition-[transform,box-shadow,filter] duration-150 hover:-translate-y-px hover:brightness-105 hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.34),0_14px_26px_-8px_rgba(99,102,241,0.5)] active:translate-y-0 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 dark:border-indigo-400/25 dark:focus-visible:ring-offset-slate-900 whitespace-nowrap"
             >
               <Plus className="h-4 w-4" />
               Publish Exam
@@ -209,7 +209,7 @@ export default function TeacherDashboardPage() {
         <Link
           href="/teacher/records"
           aria-label="Open Grand Records"
-          className="group relative flex flex-col justify-between overflow-hidden rounded-2xl border border-teal-200/80 bg-white p-5 sm:p-7 shadow-xs transition-[transform,box-shadow,border-color] duration-200 ease-out hover:-translate-y-0.5 hover:border-teal-300 hover:shadow-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 dark:border-teal-900/60 dark:bg-slate-900 dark:hover:border-teal-700"
+          className="group relative flex flex-col justify-between overflow-hidden rounded-2xl border border-teal-200/85 bg-white/95 p-5 sm:p-7 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_2px_6px_rgba(15,23,42,0.04),0_12px_32px_-16px_rgba(13,148,136,0.16)] transition-[transform,box-shadow,border-color] duration-200 ease-out hover:-translate-y-0.5 hover:border-teal-300 hover:shadow-[0_18px_40px_-18px_rgba(13,148,136,0.24)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 dark:border-teal-900/60 dark:bg-slate-900/92 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_12px_34px_-16px_rgba(0,0,0,0.65)] dark:hover:border-teal-700"
         >
           <div
             aria-hidden="true"
@@ -272,7 +272,7 @@ export default function TeacherDashboardPage() {
             </div>
           </div>
 
-          <div className="relative mt-6 sm:mt-7 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-teal-600/30 bg-teal-50 px-5 py-3 text-sm font-semibold text-teal-800 transition-colors group-hover:bg-teal-600 group-hover:text-white dark:border-teal-500/40 dark:bg-teal-950/50 dark:text-teal-200 dark:group-hover:bg-teal-600 dark:group-hover:text-white">
+          <div className="relative mt-6 sm:mt-7 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-teal-500/30 bg-gradient-to-b from-teal-50 to-emerald-50/80 px-5 py-3 text-sm font-semibold text-teal-800 shadow-[inset_0_1px_0_rgba(255,255,255,0.85),0_2px_6px_-2px_rgba(13,148,136,0.14)] transition-[transform,box-shadow,background-color,color,border-color] duration-150 group-hover:border-teal-600/30 group-hover:from-teal-500 group-hover:to-emerald-600 group-hover:text-white group-hover:shadow-[0_10px_22px_-6px_rgba(13,148,136,0.38)] dark:border-teal-500/35 dark:from-teal-950/60 dark:to-emerald-950/40 dark:text-teal-200 dark:shadow-none dark:group-hover:from-teal-500 dark:group-hover:to-emerald-600 dark:group-hover:text-white">
             Open Grand Records
             <ArrowRight className="h-4 w-4" />
           </div>

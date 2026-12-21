@@ -234,8 +234,8 @@ export default function DebugFirebasePage() {
   }, [userId, userEmail, userName, userRole]);
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950">
-      <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/85 backdrop-blur-md dark:border-slate-800/80 dark:bg-slate-950/85">
+    <div className="min-h-[100dvh] bg-slate-50 dark:bg-[#020617]">
+      <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/85 glass-chrome portal-safe-top dark:border-slate-800/80 dark:bg-slate-950/85">
         <div className="mx-auto flex max-w-5xl items-center justify-between gap-2 px-3 py-2.5 sm:px-6">
           <div className="flex min-w-0 items-center gap-2">
             <Button asChild variant="ghost" size="default" className="min-h-[42px] shrink-0 px-2.5">

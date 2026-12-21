@@ -16,7 +16,7 @@ const SelectTrigger = React.forwardRef<
   <SelectPrimitive.Trigger
     ref={ref}
     className={cn(
-      "flex h-10 w-full items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm text-slate-900 shadow-xs focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 cursor-pointer",
+      "flex min-h-[44px] sm:min-h-0 h-10 w-full items-center justify-between rounded-xl border border-slate-200/95 bg-white px-3.5 py-2 text-base sm:text-sm text-slate-900 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_1px_2px_rgba(15,23,42,0.04)] transition-[border-color,box-shadow,background-color] duration-150 hover:border-slate-300 focus:border-indigo-500 focus:outline-none focus:ring-3 focus:ring-indigo-500/15 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700/85 dark:bg-slate-950/85 dark:text-slate-100 dark:hover:border-slate-600 dark:focus:border-indigo-400 dark:focus:ring-indigo-400/20 cursor-pointer",
       className
     )}
     {...props}
@@ -37,14 +37,14 @@ const SelectContent = React.forwardRef<
     <SelectPrimitive.Content
       ref={ref}
       className={cn(
-        "relative z-50 max-h-96 min-w-[8rem] overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-900 shadow-lg dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100",
+        "relative z-50 max-h-96 min-w-[8rem] overflow-hidden overscroll-y-contain rounded-xl border border-slate-200/90 bg-white/98 glass-chrome text-slate-900 shadow-[0_14px_34px_-12px_rgba(15,23,42,0.22)] dark:border-slate-800 dark:bg-slate-900/98 dark:text-slate-100 dark:shadow-[0_16px_40px_-14px_rgba(0,0,0,0.7)]",
         position === "popper" && "translate-y-1",
         className
       )}
       position={position}
       {...props}
     >
-      <SelectPrimitive.Viewport className="p-1">
+      <SelectPrimitive.Viewport className="p-1 overscroll-y-contain">
         {children}
       </SelectPrimitive.Viewport>
     </SelectPrimitive.Content>

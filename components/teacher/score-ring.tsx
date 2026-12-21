@@ -9,6 +9,7 @@ export function ScoreRingChart({
   tone = "indigo",
   size = 168,
   strokeWidth = 14,
+  onDark = false,
 }: {
   percentage: number | null;
   label: string;
@@ -16,6 +17,7 @@ export function ScoreRingChart({
   tone?: "emerald" | "indigo" | "amber" | "rose";
   size?: number;
   strokeWidth?: number;
+  onDark?: boolean;
 }) {
   const [displayPct, setDisplayPct] = React.useState(0);
   const targetPct =
@@ -66,12 +68,12 @@ export function ScoreRingChart({
 
   const strokeColor =
     tone === "emerald"
-      ? "#059669"
+      ? "#10b981"
       : tone === "amber"
         ? "#d97706"
         : tone === "rose"
           ? "#e11d48"
-          : "#4f46e5";
+          : "#6366f1";
 
   return (
     <div
@@ -95,7 +97,7 @@ export function ScoreRingChart({
           fill="none"
           stroke="currentColor"
           strokeWidth={strokeWidth}
-          className="text-slate-200 dark:text-slate-800"
+          className={onDark ? "text-white/20" : "text-slate-200 dark:text-slate-800"}
         />
         {percentage !== null && (
           <circle
@@ -112,14 +114,26 @@ export function ScoreRingChart({
         )}
       </svg>
       <div className="absolute inset-0 flex flex-col items-center justify-center px-3 text-center">
-        <span className="portal-display text-3xl font-bold tracking-tight text-slate-900 dark:text-white tabular-nums">
+        <span
+          className={`portal-display text-3xl font-bold tracking-tight tabular-nums ${
+            onDark ? "text-white" : "text-slate-900 dark:text-white"
+          }`}
+        >
           {percentage !== null ? `${Math.round(displayPct)}%` : "—"}
         </span>
-        <span className="mt-0.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 leading-tight">
+        <span
+          className={`mt-0.5 text-[11px] font-semibold leading-tight ${
+            onDark ? "text-indigo-100" : "text-slate-700 dark:text-slate-200"
+          }`}
+        >
           {label}
         </span>
         {sublabel && (
-          <span className="mt-0.5 text-[10px] text-slate-500 dark:text-slate-400 leading-tight">
+          <span
+            className={`mt-0.5 text-[10px] leading-tight ${
+              onDark ? "text-indigo-200/80" : "text-slate-500 dark:text-slate-400"
+            }`}
+          >
             {sublabel}
           </span>
         )}

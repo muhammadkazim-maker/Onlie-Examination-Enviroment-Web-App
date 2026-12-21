@@ -1639,7 +1639,7 @@ export function ExamPublisher({
         <div
           role="region"
           aria-label="Exam builder actions"
-          className="fixed inset-x-0 bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] z-30 border-t border-slate-200/90 bg-white/95 px-3 py-2.5 backdrop-blur-md shadow-[0_-4px_16px_-8px_rgba(15,23,42,0.12)] dark:border-slate-800 dark:bg-slate-950/95 lg:sticky lg:bottom-0 lg:inset-x-auto lg:mt-6 lg:rounded-2xl lg:border lg:px-5 lg:py-3.5 lg:shadow-sm"
+          className="fixed inset-x-0 bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] z-30 border-t border-slate-200/85 bg-white/90 px-3 py-2.5 glass-chrome shadow-[0_-4px_18px_-8px_rgba(15,23,42,0.14)] dark:border-slate-800/85 dark:bg-slate-950/90 lg:sticky lg:bottom-0 lg:inset-x-auto lg:mt-6 lg:rounded-2xl lg:border lg:px-5 lg:py-3.5 lg:shadow-[0_10px_28px_-14px_rgba(15,23,42,0.16)]"
         >
           <div className="mx-auto flex max-w-7xl items-center justify-between gap-2">
             {previewMode ? (

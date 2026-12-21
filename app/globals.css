@@ -72,13 +72,69 @@
 
 html {
   scroll-behavior: smooth;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
 body {
   background-color: var(--background);
+  background-image: radial-gradient(
+      900px 360px at 50% -120px,
+      rgba(99, 102, 241, 0.08),
+      transparent 70%
+    ),
+    radial-gradient(
+      700px 280px at 100% -60px,
+      rgba(139, 92, 246, 0.05),
+      transparent 70%
+    );
+  background-repeat: no-repeat;
   color: var(--foreground);
   font-family: var(--font-sans);
+  -webkit-tap-highlight-color: transparent;
   transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+.dark body {
+  background-image: radial-gradient(
+      900px 380px at 50% -120px,
+      rgba(99, 102, 241, 0.14),
+      transparent 70%
+    ),
+    radial-gradient(
+      700px 280px at 100% -60px,
+      rgba(124, 58, 237, 0.09),
+      transparent 70%
+    );
+}
+
+a,
+button,
+[role="button"],
+input,
+select,
+textarea,
+label {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+@media (max-width: 639px) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]),
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+
+.overscroll-y-contain {
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.glass-chrome {
+  -webkit-backdrop-filter: saturate(180%) blur(12px);
+  backdrop-filter: saturate(180%) blur(12px);
 }
 
 .exam-lockdown-surface {
@@ -108,6 +164,12 @@ body {
   aside.print-hide,
   nav.print-hide {
     display: none !important;
+  }
+
+  body,
+  .dark body {
+    background-image: none !important;
+    background-color: #ffffff !important;
   }
 
   .report-printable {
@@ -152,24 +214,6 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
-.portal-shell a,
-.portal-shell button,
-.portal-shell [role="button"],
-.portal-shell input,
-.portal-shell select,
-.portal-shell textarea,
-.portal-shell label {
-  touch-action: manipulation;
-}
-
-@media (max-width: 639px) {
-  .portal-shell input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
-  .portal-shell select,
-  .portal-shell textarea {
-    font-size: 16px;
-  }
-}
-
 .portal-display {
   font-family: var(--font-plus-jakarta), var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
 }
@@ -195,11 +239,12 @@ body {
   html {
     scroll-behavior: auto;
   }
-  .portal-shell *,
-  .portal-shell *::before,
-  .portal-shell *::after {
+  *,
+  *::before,
+  *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

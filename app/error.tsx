@@ -17,9 +17,9 @@ export default function AppErrorBoundary({
   }, [error]);
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-50 px-4 py-12 dark:bg-slate-950">
-      <div className="w-full max-w-md space-y-5 rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-xl dark:border-slate-800 dark:bg-slate-900">
-        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-red-100 text-red-600 dark:bg-red-950/60 dark:text-red-400">
+    <div className="min-h-[100dvh] flex items-center justify-center bg-slate-50 px-4 py-12 portal-safe-top portal-safe-bottom dark:bg-[#020617]">
+      <div className="w-full max-w-md space-y-5 rounded-2xl border border-slate-200/90 bg-white p-6 text-center shadow-[0_12px_40px_-16px_rgba(15,23,42,0.2)] dark:border-slate-800/90 dark:bg-slate-900/95">
+        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-rose-200/80 bg-gradient-to-br from-rose-50 to-red-100/80 text-rose-600 shadow-xs dark:border-rose-500/25 dark:from-rose-500/15 dark:to-red-500/10 dark:text-rose-400">
           <AlertTriangle className="h-7 w-7" />
         </div>
         <div className="space-y-2">

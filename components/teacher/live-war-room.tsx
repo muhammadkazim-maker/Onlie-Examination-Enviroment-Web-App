@@ -215,7 +215,7 @@ function StudentLiveVideo({
             unoptimized
             className="object-cover opacity-45"
           />
-          <div className="absolute inset-x-2 bottom-2 flex flex-col gap-0.5 rounded-lg border border-slate-700/80 bg-slate-950/85 px-2.5 py-1.5 text-[10px] text-slate-200 backdrop-blur-sm">
+          <div className="absolute inset-x-2 bottom-2 flex flex-col gap-0.5 rounded-lg border border-slate-700/80 bg-slate-950/85 px-2.5 py-1.5 text-[10px] text-slate-200 glass-chrome">
             <span className="font-semibold text-amber-300">
               {livekitConnected
                 ? "Waiting for Student WebRTC Track..."

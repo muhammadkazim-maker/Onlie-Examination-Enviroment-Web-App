@@ -228,13 +228,14 @@ export default function StudentDashboardPage() {
               </div>
 
               {analytics.overallRing.percentage !== null && (
-                <div className="flex shrink-0 flex-col items-center rounded-2xl bg-white/10 p-4 backdrop-blur-xs ring-1 ring-white/15">
+                <div className="flex shrink-0 flex-col items-center rounded-2xl bg-white/10 p-4 glass-chrome ring-1 ring-white/20 shadow-[inset_0_1px_0_rgba(255,255,255,0.2)]">
                   <ScoreRingChart
                     percentage={analytics.overallRing.percentage}
                     label="Finalized Avg"
                     tone="emerald"
                     size={122}
                     strokeWidth={11}
+                    onDark
                   />
                   <p className="mt-2 text-[11px] text-indigo-100/90 tabular-nums">
                     Across {analytics.overallRing.finalizedCount} finalized{" "}
@@ -248,7 +249,7 @@ export default function StudentDashboardPage() {
           {/* Two Primary Signature Feature Cards */}
           <section className="grid grid-cols-1 gap-6 md:grid-cols-2 items-stretch">
             {/* CARD 1 — New Exam Available */}
-            <div className="group relative flex flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-md dark:border-slate-800 dark:bg-slate-900 dark:hover:border-indigo-700">
+            <div className="group relative flex flex-col overflow-hidden rounded-3xl border border-slate-200/90 bg-white/95 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_2px_8px_rgba(15,23,42,0.04),0_14px_34px_-18px_rgba(79,70,229,0.16)] transition-[transform,box-shadow,border-color] duration-200 ease-out hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-[0_18px_40px_-18px_rgba(79,70,229,0.24)] dark:border-slate-800/90 dark:bg-slate-900/92 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_14px_36px_-18px_rgba(0,0,0,0.65)] dark:hover:border-indigo-700">
               <div className="bg-gradient-to-r from-[#2563eb] via-[#4f46e5] to-[#7c3aed] px-6 py-5 text-white">
                 <div className="flex items-start justify-between gap-4">
                   <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-white/15 ring-1 ring-white/25">
@@ -328,7 +329,7 @@ export default function StudentDashboardPage() {
                 <Button
                   asChild
                   size="lg"
-                  className="min-h-[48px] w-full rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 text-white hover:from-blue-500 hover:to-indigo-500"
+                  className="min-h-[48px] w-full"
                 >
                   <Link href="/student/exams">
                     View Available Exams
@@ -339,7 +340,7 @@ export default function StudentDashboardPage() {
             </div>
 
             {/* CARD 2 — Grand Previous Record */}
-            <div className="group relative flex flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-teal-300 hover:shadow-md dark:border-slate-800 dark:bg-slate-900 dark:hover:border-teal-700">
+            <div className="group relative flex flex-col overflow-hidden rounded-3xl border border-slate-200/90 bg-white/95 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_2px_8px_rgba(15,23,42,0.04),0_14px_34px_-18px_rgba(13,148,136,0.16)] transition-[transform,box-shadow,border-color] duration-200 ease-out hover:-translate-y-0.5 hover:border-teal-300 hover:shadow-[0_18px_40px_-18px_rgba(13,148,136,0.24)] dark:border-slate-800/90 dark:bg-slate-900/92 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_14px_36px_-18px_rgba(0,0,0,0.65)] dark:hover:border-teal-700">
               <div className="bg-gradient-to-r from-[#0d9488] via-[#4f46e5] to-[#2563eb] px-6 py-5 text-white">
                 <div className="flex items-start justify-between gap-4">
                   <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-white/15 ring-1 ring-white/25">

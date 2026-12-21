@@ -1104,18 +1104,18 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
       </div>
 
       {/* Sticky Action Bar */}
-      <div className="sticky bottom-16 z-20 space-y-3 rounded-2xl border border-slate-200 bg-white/95 p-4 shadow-lg backdrop-blur-md dark:border-slate-800 dark:bg-slate-900/95 lg:bottom-4">
+      <div className="sticky bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] z-20 space-y-3 rounded-2xl border border-slate-200/90 bg-white/90 p-4 shadow-[0_12px_32px_-12px_rgba(15,23,42,0.18)] glass-chrome dark:border-slate-800/90 dark:bg-slate-900/90 lg:bottom-4">
         {publishError && (
           <div
             role="alert"
-            className="flex items-start gap-2.5 rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:border-red-900/70 dark:bg-red-950/60 dark:text-red-300"
+            className="flex items-start gap-2.5 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:border-rose-900/70 dark:bg-rose-950/60 dark:text-rose-300"
           >
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>{publishError}</span>
           </div>
         )}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="text-xs text-slate-500 dark:text-slate-400">
+          <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
             <strong className="font-mono text-slate-800 dark:text-slate-200">
               {questions.length.toLocaleString()}
             </strong>{" "}
