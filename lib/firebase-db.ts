@@ -302,6 +302,18 @@ export function setStoredUserRole(uid: string, role: UserRole): void {
   }
 }
 
+export function clearStoredUserRole(uid?: string | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (uid) {
+      window.localStorage.removeItem(`${ROLE_STORAGE_PREFIX}${uid}`);
+    }
+    window.localStorage.removeItem(ACTIVE_ROLE_STORAGE_KEY);
+  } catch {
+    // Ignore storage restrictions
+  }
+}
+
 export function parseFaceDescriptorVector(raw: unknown): number[] | null {
   if (!raw) return null;
 

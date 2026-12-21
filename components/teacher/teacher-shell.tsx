@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { createPortal } from "react-dom";
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -42,6 +43,8 @@ export interface BreadcrumbItem {
   href?: string;
 }
 
+const emptySubscribe = () => () => {};
+
 const NAV_ITEMS = [
   { href: "/teacher", label: "Dashboard", shortLabel: "Home", icon: LayoutDashboard },
   { href: "/teacher/exams", label: "Published Exams", shortLabel: "Exams", icon: BookOpenCheck },
@@ -78,25 +81,60 @@ export function TeacherShell({
   const [notifications, setNotifications] = React.useState<PortalNotification[]>([]);
   const [demoLoaded, setDemoLoaded] = React.useState(false);
 
+  const portalReady = React.useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false
+  );
+  const [isSigningOut, setIsSigningOut] = React.useState(false);
+
   const mobileMenuOpen = activeOverlay.kind === "drawer" && activeOverlay.path === pathname;
   const notifOpen = activeOverlay.kind === "notif" && activeOverlay.path === pathname;
   const helpOpen = activeOverlay.kind === "help" && activeOverlay.path === pathname;
   const profileOpen = activeOverlay.kind === "profile" && activeOverlay.path === pathname;
 
   const setMobileMenuOpen = React.useCallback(
-    (next: boolean) => setActiveOverlay({ kind: next ? "drawer" : "none", path: pathname }),
+    (next: boolean) =>
+      setActiveOverlay((prev) =>
+        next
+          ? { kind: "drawer", path: pathname }
+          : prev.kind === "drawer"
+            ? { kind: "none", path: pathname }
+            : prev
+      ),
     [pathname]
   );
   const setNotifOpen = React.useCallback(
-    (next: boolean) => setActiveOverlay({ kind: next ? "notif" : "none", path: pathname }),
+    (next: boolean) =>
+      setActiveOverlay((prev) =>
+        next
+          ? { kind: "notif", path: pathname }
+          : prev.kind === "notif"
+            ? { kind: "none", path: pathname }
+            : prev
+      ),
     [pathname]
   );
   const setHelpOpen = React.useCallback(
-    (next: boolean) => setActiveOverlay({ kind: next ? "help" : "none", path: pathname }),
+    (next: boolean) =>
+      setActiveOverlay((prev) =>
+        next
+          ? { kind: "help", path: pathname }
+          : prev.kind === "help"
+            ? { kind: "none", path: pathname }
+            : prev
+      ),
     [pathname]
   );
   const setProfileOpen = React.useCallback(
-    (next: boolean) => setActiveOverlay({ kind: next ? "profile" : "none", path: pathname }),
+    (next: boolean) =>
+      setActiveOverlay((prev) =>
+        next
+          ? { kind: "profile", path: pathname }
+          : prev.kind === "profile"
+            ? { kind: "none", path: pathname }
+            : prev
+      ),
     [pathname]
   );
 
@@ -115,12 +153,23 @@ export function TeacherShell({
     return subscribeLocalDevStore(sync);
   }, []);
 
+  // Only watch outside pointerdown when the profile menu itself is open so taps inside
+  // the portaled mobile drawer, Notifications, or Help never unmount active overlays.
   React.useEffect(() => {
-    const handleOutside = (e: MouseEvent) => {
+    if (!profileOpen) return;
+    const handleOutside = (e: PointerEvent) => {
       if (profileRef.current && !profileRef.current.contains(e.target as Node)) {
         setProfileOpen(false);
       }
     };
+    document.addEventListener("pointerdown", handleOutside);
+    return () => {
+      document.removeEventListener("pointerdown", handleOutside);
+    };
+  }, [profileOpen, setProfileOpen]);
+
+  React.useEffect(() => {
+    if (!profileOpen && !mobileMenuOpen) return;
     const handleEscape = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setProfileOpen(false);
@@ -130,33 +179,83 @@ export function TeacherShell({
         }
       }
     };
-    document.addEventListener("pointerdown", handleOutside);
     document.addEventListener("keydown", handleEscape);
     return () => {
-      document.removeEventListener("pointerdown", handleOutside);
       document.removeEventListener("keydown", handleEscape);
     };
-  }, [mobileMenuOpen, setMobileMenuOpen, setProfileOpen]);
+  }, [profileOpen, mobileMenuOpen, setMobileMenuOpen, setProfileOpen]);
+
+  // Guarantee body scroll & pointer locks reset on route changes or drawer close
+  React.useEffect(() => {
+    document.body.style.overflow = "";
+    document.body.style.pointerEvents = "";
+  }, [pathname]);
 
   // Body scroll lock & focus management when mobile drawer is open
   React.useEffect(() => {
-    if (!mobileMenuOpen) return;
-    const prevOverflow = document.body.style.overflow;
+    if (!mobileMenuOpen) {
+      document.body.style.overflow = "";
+      document.body.style.pointerEvents = "";
+      return;
+    }
     document.body.style.overflow = "hidden";
     const raf = window.requestAnimationFrame(() => {
       closeDrawerButtonRef.current?.focus();
     });
     return () => {
       window.cancelAnimationFrame(raf);
-      document.body.style.overflow = prevOverflow;
+      document.body.style.overflow = "";
       document.body.style.pointerEvents = "";
     };
   }, [mobileMenuOpen]);
 
-  const closeDrawer = () => {
+  const closeDrawer = React.useCallback(() => {
     setMobileMenuOpen(false);
+    document.body.style.overflow = "";
+    document.body.style.pointerEvents = "";
     window.requestAnimationFrame(() => menuButtonRef.current?.focus());
-  };
+  }, [setMobileMenuOpen]);
+
+  const handleMobileNav = React.useCallback(
+    (e: React.MouseEvent<HTMLButtonElement>, href: string) => {
+      e.stopPropagation();
+      setMobileMenuOpen(false);
+      document.body.style.overflow = "";
+      document.body.style.pointerEvents = "";
+      if (pathname !== href) {
+        router.push(href);
+      }
+    },
+    [pathname, router, setMobileMenuOpen]
+  );
+
+  const handleSignOut = React.useCallback(
+    async (e?: React.MouseEvent<HTMLButtonElement>) => {
+      e?.stopPropagation();
+      if (isSigningOut) return;
+      setMobileMenuOpen(false);
+      setProfileOpen(false);
+      document.body.style.overflow = "";
+      document.body.style.pointerEvents = "";
+      setIsSigningOut(true);
+      try {
+        await signOut();
+      } catch (err) {
+        console.warn("[TeacherShell] Sign out fallback triggered:", err);
+      } finally {
+        setIsSigningOut(false);
+        router.replace("/");
+        if (typeof window !== "undefined") {
+          window.setTimeout(() => {
+            if (window.location.pathname !== "/") {
+              window.location.assign("/");
+            }
+          }, 250);
+        }
+      }
+    },
+    [isSigningOut, router, setMobileMenuOpen, setProfileOpen, signOut]
+  );
 
   const effectiveRole =
     (profile ? getStoredUserRole(profile.uid) : null) ?? profile?.role;
@@ -290,130 +389,145 @@ export function TeacherShell({
           )}
           <button
             type="button"
-            onClick={signOut}
+            disabled={isSigningOut}
+            onClick={(e) => void handleSignOut(e)}
             className={cn(
-              "flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border border-slate-700/80 bg-slate-800/50 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800 hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer",
+              "flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-slate-700/80 bg-slate-800/50 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800 hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer touch-manipulation disabled:opacity-60",
               collapsed && "px-2"
             )}
             title="Sign out"
           >
-            <LogOut className="h-4 w-4 shrink-0" />
-            {!collapsed && <span>Sign Out</span>}
+            {isSigningOut ? (
+              <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+            ) : (
+              <LogOut className="h-4 w-4 shrink-0" />
+            )}
+            {!collapsed && <span>{isSigningOut ? "Signing Out..." : "Sign Out"}</span>}
           </button>
         </div>
       </aside>
 
-      {/* Mobile Slide-In Drawer */}
-      {mobileMenuOpen && (
-        <div
-          className="fixed inset-0 z-[70] lg:hidden"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Navigation menu"
-        >
-          <div
-            className="fixed inset-0 z-[60] bg-slate-950/60 dark:bg-black/80 glass-chrome"
-            onClick={closeDrawer}
-          />
-          <div className="fixed inset-y-0 left-0 z-[70] flex w-[280px] max-w-[85vw] flex-col bg-gradient-to-b from-[#0b1224] via-[#0f172a] to-[#111936] dark:from-[#06060A] dark:via-[#09090F] dark:to-[#0A0A12] dark:border-r dark:border-white/[0.08] text-slate-100 shadow-2xl portal-safe-top portal-safe-bottom">
-            <div className="flex h-14 shrink-0 items-center justify-between border-b border-slate-800 dark:border-white/[0.08] px-4">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white p-0.5 shadow-sm">
-                  <Image
-                    src="/assets/exam-logo.jpg"
-                    alt="Online Examination System logo"
-                    width={36}
-                    height={36}
-                    unoptimized
-                    className="h-full w-full object-contain"
-                  />
-                </div>
-                <div className="min-w-0">
-                  <p className="portal-display text-[13px] font-bold leading-tight text-white">
-                    Online Examination System
-                  </p>
-                  <p className="truncate text-[11px] text-slate-400">
-                    Teacher Portal
-                  </p>
-                </div>
-              </div>
-              <button
-                ref={closeDrawerButtonRef}
-                type="button"
-                onClick={closeDrawer}
-                aria-label="Close navigation menu"
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-300 hover:bg-slate-800 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <nav
-              aria-label="Mobile drawer navigation"
-              className="flex-1 overflow-y-auto overscroll-y-contain space-y-1 p-3"
+      {/* Mobile Slide-In Drawer rendered directly in document.body to bypass backdrop-blur stacking contexts */}
+      {portalReady &&
+        mobileMenuOpen &&
+        createPortal(
+          <>
+            <div
+              aria-hidden="true"
+              className="print-hide fixed inset-0 z-[90] bg-black/70 lg:hidden"
+              onClick={closeDrawer}
+            />
+            <aside
+              role="dialog"
+              aria-modal="true"
+              aria-label="Teacher navigation menu"
+              onClick={(e) => e.stopPropagation()}
+              className="print-hide fixed inset-y-0 left-0 z-[100] flex h-[100dvh] w-[280px] max-w-[85vw] flex-col bg-gradient-to-b from-[#0b1224] via-[#0f172a] to-[#111936] dark:from-[#06060A] dark:via-[#09090F] dark:to-[#0A0A12] dark:border-r dark:border-white/[0.08] text-slate-100 shadow-2xl pointer-events-auto portal-safe-top lg:hidden"
             >
-              {NAV_ITEMS.map((item) => {
-                const active = isNavActive(item.href);
-                return (
-                  <Link
-                    key={item.href}
-                    href={item.href}
-                    onClick={() => setMobileMenuOpen(false)}
-                    aria-current={active ? "page" : undefined}
-                    className={cn(
-                      "min-h-[48px] flex items-center gap-3 rounded-xl px-3.5 py-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400",
-                      active
-                        ? "bg-indigo-600/25 text-white border border-indigo-400/30"
-                        : "text-slate-300 border border-transparent hover:bg-slate-800"
-                    )}
-                  >
-                    <item.icon
-                      className={cn(
-                        "h-[18px] w-[18px] shrink-0",
-                        active ? "text-indigo-300" : "text-slate-400"
-                      )}
+              <div className="flex h-14 shrink-0 items-center justify-between border-b border-slate-800 dark:border-white/[0.08] px-4">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white p-0.5 shadow-sm">
+                    <Image
+                      src="/assets/exam-logo.jpg"
+                      alt="Online Examination System logo"
+                      width={36}
+                      height={36}
+                      unoptimized
+                      className="h-full w-full object-contain"
                     />
-                    <span className="truncate">{item.label}</span>
-                  </Link>
-                );
-              })}
-            </nav>
-
-            <div className="shrink-0 border-t border-slate-800 dark:border-white/[0.08] p-4 space-y-3">
-              {demoLoaded && (
-                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-                  Local Dev Mode demo data active
+                  </div>
+                  <div className="min-w-0">
+                    <p className="portal-display text-[13px] font-bold leading-tight text-white">
+                      Online Examination System
+                    </p>
+                    <p className="truncate text-[11px] text-slate-400">
+                      Teacher Portal
+                    </p>
+                  </div>
                 </div>
-              )}
-              <div className="flex items-center gap-3 rounded-xl border border-slate-800 bg-slate-900/90 dark:border-white/[0.08] dark:bg-[#0E0E14] px-3 py-2.5">
-                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-500/20 text-indigo-300">
-                  <User className="h-4 w-4" />
-                </span>
-                <div className="min-w-0">
-                  <p className="truncate text-xs font-semibold text-white">
-                    {profile?.name || "Teacher"}
-                  </p>
-                  <p className="truncate text-[11px] text-slate-400">
-                    {profile?.email || "Authenticated Faculty"}
-                  </p>
-                </div>
+                <button
+                  ref={closeDrawerButtonRef}
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    closeDrawer();
+                  }}
+                  aria-label="Close navigation menu"
+                  className="flex h-12 w-12 min-h-[48px] min-w-[48px] -mr-2 shrink-0 items-center justify-center rounded-xl text-slate-300 hover:bg-slate-800 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer touch-manipulation"
+                >
+                  <X className="h-5 w-5" />
+                </button>
               </div>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  void signOut();
-                }}
-                className="w-full min-h-[44px] border-slate-700 bg-slate-800 text-white hover:bg-slate-700"
+
+              <nav
+                aria-label="Mobile drawer navigation"
+                className="flex-1 overflow-y-auto overscroll-contain space-y-1.5 p-3"
               >
-                <LogOut className="h-4 w-4" />
-                Sign Out
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
+                {NAV_ITEMS.map((item) => {
+                  const active = isNavActive(item.href);
+                  return (
+                    <button
+                      key={item.href}
+                      type="button"
+                      onClick={(e) => handleMobileNav(e, item.href)}
+                      aria-current={active ? "page" : undefined}
+                      className={cn(
+                        "min-h-[48px] w-full flex items-center gap-3 rounded-xl px-3.5 py-3 text-left text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer touch-manipulation",
+                        active
+                          ? "bg-indigo-600/25 text-white border border-indigo-400/30"
+                          : "text-slate-300 border border-transparent hover:bg-slate-800 active:bg-slate-800"
+                      )}
+                    >
+                      <item.icon
+                        className={cn(
+                          "h-[18px] w-[18px] shrink-0",
+                          active ? "text-indigo-300" : "text-slate-400"
+                        )}
+                      />
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </nav>
+
+              <div className="shrink-0 border-t border-slate-800 dark:border-white/[0.08] p-4 pb-[max(1rem,env(safe-area-inset-bottom))] space-y-3">
+                {demoLoaded && (
+                  <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                    Local Dev Mode demo data active
+                  </div>
+                )}
+                <div className="flex items-center gap-3 rounded-xl border border-slate-800 bg-slate-900/90 dark:border-white/[0.08] dark:bg-[#0E0E14] px-3 py-2.5">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-500/20 text-indigo-300">
+                    <User className="h-4 w-4" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-semibold text-white">
+                      {profile?.name || "Teacher"}
+                    </p>
+                    <p className="truncate text-[11px] text-slate-400">
+                      {profile?.email || "Authenticated Faculty"}
+                    </p>
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={isSigningOut}
+                  onClick={(e) => void handleSignOut(e)}
+                  className="w-full min-h-[48px] border-slate-700 bg-slate-800 text-white hover:bg-slate-700 touch-manipulation cursor-pointer"
+                >
+                  {isSigningOut ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <LogOut className="h-4 w-4" />
+                  )}
+                  {isSigningOut ? "Signing Out..." : "Sign Out"}
+                </Button>
+              </div>
+            </aside>
+          </>,
+          document.body
+        )}
 
       {/* Main Content Area */}
       <div
@@ -636,14 +750,16 @@ export function TeacherShell({
                     </div>
                     <button
                       type="button"
-                      onClick={() => {
-                        setProfileOpen(false);
-                        void signOut();
-                      }}
-                      className="mt-1 flex min-h-[44px] sm:min-h-[40px] w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40 transition-colors cursor-pointer touch-manipulation"
+                      disabled={isSigningOut}
+                      onClick={(e) => void handleSignOut(e)}
+                      className="mt-1 flex min-h-[48px] w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40 transition-colors cursor-pointer touch-manipulation disabled:opacity-60"
                     >
-                      <LogOut className="h-3.5 w-3.5" />
-                      Sign Out
+                      {isSigningOut ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <LogOut className="h-3.5 w-3.5" />
+                      )}
+                      {isSigningOut ? "Signing Out..." : "Sign Out"}
                     </button>
                   </div>
                 )}

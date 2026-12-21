@@ -16,6 +16,7 @@ import {
   resetFirebaseDbInstance,
 } from "@/lib/firebase";
 import {
+  clearStoredUserRole,
   formatAuthError,
   getStoredUserRole,
   getUserProfile,
@@ -319,11 +320,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signOut = React.useCallback(async () => {
-    if (!isFirebaseConfigured) return;
-    await firebaseSignOut(getFirebaseAuth());
-    setFirebaseUser(null);
-    setProfile(null);
-  }, []);
+    const activeUid = firebaseUser?.uid ?? profile?.uid ?? null;
+    authGenRef.current += 1;
+    try {
+      if (isFirebaseConfigured) {
+        await Promise.race([
+          firebaseSignOut(getFirebaseAuth()),
+          new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+        ]);
+      }
+    } catch (err) {
+      console.warn(
+        "[Auth] Remote signOut failed; completing local sign-out:",
+        err instanceof Error ? err.message : err
+      );
+    } finally {
+      clearStoredUserRole(activeUid);
+      setFirebaseUser(null);
+      setProfile(null);
+      setProfileError(null);
+    }
+  }, [firebaseUser, profile]);
 
   const clearLocalSession = React.useCallback(async () => {
     if (isFirebaseConfigured) {
