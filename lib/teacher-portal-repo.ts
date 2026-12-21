@@ -4,6 +4,8 @@ import {
   createOrUpdateExam,
   deleteExam as deleteRemoteExam,
   getAttemptViolations,
+  getExamAttemptCount,
+  getExamAttemptIds,
   getExamById,
   persistAttemptGradingUpdate,
   subscribeExamAttempts,
@@ -408,16 +410,78 @@ export async function loadPortalExamById(
   }
 }
 
-export async function deletePortalExam(exam: PortalExam): Promise<void> {
-  if (exam.isDemo) {
-    const store = readLocalDevStore();
-    store.demoExams = store.demoExams.filter((e) => e.id !== exam.id);
-    store.demoAttempts = store.demoAttempts.filter((a) => a.examId !== exam.id);
-    store.demoViolations = store.demoViolations.filter((v) => v.examId !== exam.id);
-    writeLocalDevStore(store);
-    return;
+export function purgeExamFromLocalStore(
+  store: LocalDevStoreData,
+  examId: string,
+  extraAttemptIds: string[] = []
+): LocalDevStoreData {
+  const removedAttemptIds = new Set<string>(extraAttemptIds);
+  for (const att of store.demoAttempts) {
+    if (att.examId === examId) {
+      removedAttemptIds.add(att.id);
+    }
   }
-  await deleteRemoteExam(exam.id);
+
+  const nextWrittenGrades = { ...store.writtenGradesByAttempt };
+  const nextFinalizations = { ...store.attemptFinalizations };
+  for (const attId of removedAttemptIds) {
+    delete nextWrittenGrades[attId];
+    delete nextFinalizations[attId];
+  }
+
+  const teacherExamPath = `/teacher/exams/${examId}`;
+  const studentExamPath = `/student/exam/${examId}`;
+
+  return {
+    ...store,
+    demoExams: store.demoExams.filter((e) => e.id !== examId),
+    demoAttempts: store.demoAttempts.filter((a) => a.examId !== examId),
+    demoViolations: store.demoViolations.filter((v) => v.examId !== examId),
+    writtenGradesByAttempt: nextWrittenGrades,
+    attemptFinalizations: nextFinalizations,
+    notifications: store.notifications.filter((n) => {
+      if (!n.href) return true;
+      return (
+        !n.href.includes(teacherExamPath) &&
+        !n.href.includes(studentExamPath)
+      );
+    }),
+  };
+}
+
+export async function fetchPortalExamAttemptCount(
+  exam: PortalExam
+): Promise<number> {
+  const store = readLocalDevStore();
+  const localCount = store.demoAttempts.filter((a) => a.examId === exam.id).length;
+  if (exam.isDemo) return localCount;
+  const remoteCount = await getExamAttemptCount(exam.id);
+  return remoteCount;
+}
+
+export async function deletePortalExam(
+  exam: PortalExam,
+  knownAttemptIds: string[] = []
+): Promise<void> {
+  let attemptIdsToPurge = [...knownAttemptIds];
+
+  if (!exam.isDemo) {
+    // Capture remote attempt IDs first so cached local grades/finalizations are purged cleanly
+    const remoteAttemptIds = await getExamAttemptIds(exam.id);
+    attemptIdsToPurge = Array.from(
+      new Set([...attemptIdsToPurge, ...remoteAttemptIds])
+    );
+    // Remote child-first deletion MUST succeed before local state is removed (no false optimistic delete)
+    await deleteRemoteExam(exam.id);
+  }
+
+  const currentStore = readLocalDevStore();
+  const nextStore = purgeExamFromLocalStore(
+    currentStore,
+    exam.id,
+    attemptIdsToPurge
+  );
+  writeLocalDevStore(nextStore);
 }
 
 export function subscribeAllPortalExams(

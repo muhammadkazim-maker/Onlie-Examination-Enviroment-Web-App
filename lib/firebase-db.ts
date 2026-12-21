@@ -1076,12 +1076,58 @@ export async function createOrUpdateExam(
   }
 }
 
+export async function getExamAttemptIds(examId: string): Promise<string[]> {
+  try {
+    const { data, error } = await supabase
+      .from("attempts")
+      .select("id")
+      .eq("exam_id", examId);
+    if (error || !Array.isArray(data)) return [];
+    return data
+      .map((row) => (row as { id?: unknown }).id)
+      .filter((id): id is string => typeof id === "string" && id.length > 0);
+  } catch {
+    return [];
+  }
+}
+
+export async function getExamAttemptCount(examId: string): Promise<number> {
+  const { count, error } = await supabase
+    .from("attempts")
+    .select("id", { count: "exact", head: true })
+    .eq("exam_id", examId);
+  if (error) {
+    throw formatSupabaseError(error, "counting exam attempts");
+  }
+  return typeof count === "number" ? count : 0;
+}
+
 export async function deleteExam(examId: string): Promise<void> {
   try {
     await withExponentialBackoff(async () => {
-      const { error } = await supabase.from("exams").delete().eq("id", examId);
-      if (error) {
-        throw error;
+      // Child-first foreign-key-safe cleanup: violations -> attempts -> exams
+      const { error: vioErr } = await supabase
+        .from("violations")
+        .delete()
+        .eq("exam_id", examId);
+      if (vioErr) {
+        throw vioErr;
+      }
+
+      const { error: attErr } = await supabase
+        .from("attempts")
+        .delete()
+        .eq("exam_id", examId);
+      if (attErr) {
+        throw attErr;
+      }
+
+      const { error: examErr } = await supabase
+        .from("exams")
+        .delete()
+        .eq("id", examId);
+      if (examErr) {
+        throw examErr;
       }
     });
     invalidateCachedExam(examId);

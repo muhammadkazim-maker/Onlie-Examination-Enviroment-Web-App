@@ -438,11 +438,24 @@ export function useProctoring(options: UseProctoringOptions) {
     securitySettings: rawSecuritySettings,
   } = options;
 
+  const legacySecurity = rawSecuritySettings as
+    | (Partial<ExamSecuritySettings> & {
+        voiceViolationDetection?: boolean;
+        voiceMonitoring?: boolean;
+      })
+    | undefined;
+  const resolvedVoiceDetection =
+    typeof legacySecurity?.enableVoiceDetection === "boolean"
+      ? legacySecurity.enableVoiceDetection
+      : typeof legacySecurity?.voiceViolationDetection === "boolean"
+        ? legacySecurity.voiceViolationDetection
+        : typeof legacySecurity?.voiceMonitoring === "boolean"
+          ? legacySecurity.voiceMonitoring
+          : DEFAULT_SECURITY_SETTINGS.enableVoiceDetection;
+
   const resolvedSecurity: ExamSecuritySettings = React.useMemo(
     () => ({
-      enableVoiceDetection:
-        rawSecuritySettings?.enableVoiceDetection ??
-        DEFAULT_SECURITY_SETTINGS.enableVoiceDetection,
+      enableVoiceDetection: resolvedVoiceDetection,
       enableInFrameFace:
         rawSecuritySettings?.enableInFrameFace ??
         DEFAULT_SECURITY_SETTINGS.enableInFrameFace,
@@ -457,7 +470,7 @@ export function useProctoring(options: UseProctoringOptions) {
         DEFAULT_SECURITY_SETTINGS.enableUnauthorizedAccess,
     }),
     [
-      rawSecuritySettings?.enableVoiceDetection,
+      resolvedVoiceDetection,
       rawSecuritySettings?.enableInFrameFace,
       rawSecuritySettings?.enableFaceTurn,
       rawSecuritySettings?.enableMultiplePeople,
@@ -2103,9 +2116,15 @@ export function useProctoring(options: UseProctoringOptions) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeQuestionSignature]);
 
+  // Always keep activeQuestionRef synchronously fresh before paint so SpeechRecognition
+  // and /api/proctoring/check-speech never read a stale question immediately after navigation.
+  React.useLayoutEffect(() => {
+    activeQuestionRef.current = activeQuestion;
+  });
+
   React.useEffect(() => {
     activeQuestionRef.current = activeQuestion;
-    // Reset 6-second audio cooldown (both desktop & mobile) and clear any pending alert timer on question change
+    // Reset audio cooldown (both desktop & mobile) and clear any pending alert timer on question change
     lastSpokenStrikeAtRef.current = 0;
     lastMobileAudioClipAtRef.current = 0;
     if (spokenAlertTimerRef.current !== null) {
@@ -2205,7 +2224,20 @@ export function useProctoring(options: UseProctoringOptions) {
           signal: abortCtrl.signal,
         });
 
-        if (!response.ok) return;
+        if (!response.ok) {
+          let errDetail = "";
+          try {
+            const errJson = (await response.json()) as { error?: string };
+            errDetail = errJson?.error || "";
+          } catch {
+            // Non-JSON error body
+          }
+          console.warn("[VoiceGuard] API error:", {
+            status: response.status,
+            error: errDetail || response.statusText,
+          });
+          return;
+        }
         const data = (await response.json()) as {
           isViolation?: boolean;
           reason?: string;
@@ -2226,7 +2258,7 @@ export function useProctoring(options: UseProctoringOptions) {
 
         const isConfirmedViolation =
           data.isViolation === true &&
-          (typeof data.confidence !== "number" || data.confidence >= 0.7);
+          (typeof data.confidence !== "number" || data.confidence >= 0.68);
 
         if (
           isConfirmedViolation &&
@@ -2263,8 +2295,15 @@ export function useProctoring(options: UseProctoringOptions) {
             transcript,
           });
         }
-      } catch {
-        // Ignore transient network or aborted audio clip errors
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+          console.debug("[VoiceGuard] Audio check aborted.");
+        } else {
+          console.warn(
+            "[VoiceGuard] Audio check request failed:",
+            err instanceof Error ? err.message : String(err)
+          );
+        }
       } finally {
         window.clearTimeout(timeoutId);
         if (mobileAudioAbortRef.current === abortCtrl) {
@@ -2296,8 +2335,8 @@ export function useProctoring(options: UseProctoringOptions) {
           void triggerAiAudioSpeechCheck(false);
           return;
         }
-        // Soft-voice parallel fallback: if SpeechRecognition produces no transcript within 2.5s
-        // of sustained whisper energy, automatically send a 3.2s clip to /api/proctoring/check-speech.
+        // Parallel soft-voice fallback on desktop: if SpeechRecognition produces no transcript
+        // within 1.5s of sustained whisper energy, send a standalone 3.2s clip to /api/proctoring/check-speech.
         const voiceDetectedAt = Date.now();
         if (softVoiceFallbackTimerRef.current !== null) return;
         softVoiceFallbackTimerRef.current = window.setTimeout(() => {
@@ -2306,11 +2345,16 @@ export function useProctoring(options: UseProctoringOptions) {
           if (lastSpeechTranscriptAtRef.current < voiceDetectedAt) {
             void triggerAiAudioSpeechCheck(true);
           }
-        }, 2500);
+        }, 1500);
       },
     });
     audioControllerRef.current = controller;
     controller.setPaused(hasAnyOverlayOpen());
+    console.info("[VoiceGuard] Active & listening", {
+      mode: isAiAudioFallbackActiveRef.current ? "ai_audio_clip" : "dual_path",
+      micTrackLabel: stream.getAudioTracks()[0]?.label || "microphone",
+      audioCtxState: audioContext?.state ?? "managed",
+    });
 
     return () => {
       cancelled = true;

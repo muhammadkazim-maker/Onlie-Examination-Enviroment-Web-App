@@ -29,7 +29,6 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { HelpSupportButton } from "@/components/shared/help-support-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -3705,9 +3704,8 @@ export function SecureExamRoom({
               </div>
             </div>
 
-            {/* Timer + Help + Palette toggle stay pinned & accessible right on mobile top row */}
+            {/* Timer + Palette toggle stay pinned & accessible right on mobile top row */}
             <div className="flex items-center gap-1.5 md:hidden">
-              <HelpSupportButton />
               <ExamTimer
                 startedAtMs={startedAtMs}
                 durationMinutes={exam.durationMinutes}
@@ -3729,10 +3727,6 @@ export function SecureExamRoom({
           </div>
 
           <div className="flex items-center gap-2">
-            <div className="hidden md:block">
-              <HelpSupportButton />
-            </div>
-
           <ProctoringStatusBar
             visionStatus={proctoring.visionStatus}
             categoryStrikes={proctoring.categoryStrikes}

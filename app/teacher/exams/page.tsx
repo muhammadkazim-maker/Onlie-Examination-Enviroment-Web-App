@@ -8,7 +8,6 @@ import {
   ChevronDown,
   Clock,
   FilePlus2,
-  Loader2,
   Plus,
   RefreshCw,
   Search,
@@ -16,20 +15,14 @@ import {
   Trash2,
 } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
+import { DeleteExamDialog } from "@/components/teacher/delete-exam-dialog";
 import { TeacherShell } from "@/components/teacher/teacher-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
 import { formatDurationReadable } from "@/lib/exam-grading";
 import {
   deletePortalExam,
+  fetchPortalExamAttemptCount,
   readLocalDevStore,
   subscribeAllPortalExams,
   subscribeLocalDevStore,
@@ -101,7 +94,40 @@ export default function PublishedExamsListPage() {
   const [mobileFiltersOpen, setMobileFiltersOpen] = React.useState(false);
 
   const [pendingDelete, setPendingDelete] = React.useState<PortalExam | null>(null);
+  const [pendingDeleteAttemptCount, setPendingDeleteAttemptCount] = React.useState(0);
+  const [loadingDeleteCount, setLoadingDeleteCount] = React.useState(false);
+  const [deleteDialogError, setDeleteDialogError] = React.useState<string | null>(null);
   const [deleting, setDeleting] = React.useState(false);
+  const [toast, setToast] = React.useState<{
+    type: "success" | "error";
+    message: string;
+  } | null>(null);
+
+  React.useEffect(() => {
+    const raf = window.requestAnimationFrame(() => {
+      try {
+        const deletedTitle = window.sessionStorage.getItem(
+          "sentinelexam_deleted_exam_toast"
+        );
+        if (deletedTitle) {
+          window.sessionStorage.removeItem("sentinelexam_deleted_exam_toast");
+          setToast({
+            type: "success",
+            message: `Deleted "${deletedTitle}" and synced all exam lists.`,
+          });
+        }
+      } catch {
+        // Ignore storage restrictions
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, []);
+
+  React.useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 4500);
+    return () => window.clearTimeout(t);
+  }, [toast]);
 
   React.useEffect(() => {
     const syncLocal = () => {
@@ -188,15 +214,45 @@ export default function PublishedExamsListPage() {
     return list;
   }, [exams, search, statusFilter, subjectFilter, classFilter, sortBy, demoAttemptStats]);
 
+  const openDeleteDialog = async (exam: PortalExam) => {
+    setPendingDelete(exam);
+    setDeleteDialogError(null);
+    const localFallback = demoAttemptStats[exam.id]?.attempted ?? 0;
+    setPendingDeleteAttemptCount(localFallback);
+    if (!exam.isDemo && isConfigured) {
+      setLoadingDeleteCount(true);
+      try {
+        const exactCount = await fetchPortalExamAttemptCount(exam);
+        setPendingDeleteAttemptCount(exactCount);
+      } catch {
+        setPendingDeleteAttemptCount(localFallback);
+      } finally {
+        setLoadingDeleteCount(false);
+      }
+    } else {
+      setLoadingDeleteCount(false);
+    }
+  };
+
   const confirmDelete = async () => {
     if (!pendingDelete || deleting) return;
+    const target = pendingDelete;
     setDeleting(true);
+    setDeleteDialogError(null);
     try {
-      await deletePortalExam(pendingDelete);
+      await deletePortalExam(target);
       setPendingDelete(null);
+      setToast({
+        type: "success",
+        message: `Deleted "${target.title}" and synced all exam lists.`,
+      });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete exam.");
-      setPendingDelete(null);
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Failed to delete exam. Please check your connection and try again.";
+      setDeleteDialogError(msg);
+      setToast({ type: "error", message: msg });
     } finally {
       setDeleting(false);
     }
@@ -452,10 +508,14 @@ export default function PublishedExamsListPage() {
                     </div>
                     <button
                       type="button"
-                      onClick={() => setPendingDelete(exam)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        e.preventDefault();
+                        void openDeleteDialog(exam);
+                      }}
                       title="Delete exam"
                       aria-label={`Delete ${exam.title}`}
-                      className="relative z-10 -mr-2 -mt-2 flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-rose-50 hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 dark:hover:bg-rose-950/40 transition-colors cursor-pointer sm:h-9 sm:w-9 sm:-mr-1 sm:-mt-1"
+                      className="relative z-10 -mr-2 -mt-2 flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-rose-50 hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 dark:hover:bg-rose-950/40 transition-colors cursor-pointer sm:h-9 sm:w-9 sm:-mr-1 sm:-mt-1 touch-manipulation"
                     >
                       <Trash2 className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                     </button>
@@ -551,56 +611,35 @@ export default function PublishedExamsListPage() {
         </div>
       )}
 
-      {/* Accessible In-App Delete Confirmation Dialog */}
-      <Dialog
-        open={Boolean(pendingDelete)}
-        onOpenChange={(open) => {
-          if (!open && !deleting) setPendingDelete(null);
+      {toast && (
+        <div
+          role={toast.type === "error" ? "alert" : "status"}
+          className={cn(
+            "fixed bottom-20 left-3 right-3 z-50 mx-auto max-w-md rounded-2xl border px-4 py-3 text-sm font-medium shadow-xl lg:bottom-6 lg:left-auto lg:right-6",
+            toast.type === "success"
+              ? "border-emerald-300/80 bg-emerald-50 text-emerald-900 dark:border-emerald-500/35 dark:bg-[#0D1A15] dark:text-emerald-200"
+              : "border-rose-300/80 bg-rose-50 text-rose-900 dark:border-rose-500/35 dark:bg-[#1A0D10] dark:text-rose-200"
+          )}
+        >
+          {toast.message}
+        </div>
+      )}
+
+      {/* Accessible Portal Delete Confirmation Dialog */}
+      <DeleteExamDialog
+        exam={pendingDelete}
+        attemptCount={pendingDeleteAttemptCount}
+        loadingAttemptCount={loadingDeleteCount}
+        deleting={deleting}
+        error={deleteDialogError}
+        onClose={() => {
+          if (!deleting) {
+            setPendingDelete(null);
+            setDeleteDialogError(null);
+          }
         }}
-      >
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle className="pr-8">Delete Examination?</DialogTitle>
-            <DialogDescription className="break-words">
-              This will permanently remove{" "}
-              <strong className="text-slate-900 dark:text-white">
-                {pendingDelete?.title}
-              </strong>
-              . This action cannot be undone.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter className="gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              disabled={deleting}
-              onClick={() => setPendingDelete(null)}
-              className="min-h-[44px] w-full sm:w-auto"
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              disabled={deleting}
-              onClick={() => void confirmDelete()}
-              className="min-h-[44px] w-full sm:w-auto"
-            >
-              {deleting ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Deleting...
-                </>
-              ) : (
-                <>
-                  <Trash2 className="h-4 w-4" />
-                  Delete Exam
-                </>
-              )}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+        onConfirm={() => void confirmDelete()}
+      />
     </TeacherShell>
   );
 }

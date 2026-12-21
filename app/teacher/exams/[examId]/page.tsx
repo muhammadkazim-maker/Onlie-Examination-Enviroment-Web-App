@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import {
   ArrowRight,
   CheckCircle2,
@@ -13,9 +13,11 @@ import {
   Radio,
   Search,
   ShieldCheck,
+  Trash2,
   Users,
 } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
+import { DeleteExamDialog } from "@/components/teacher/delete-exam-dialog";
 import { ExamPublisher } from "@/components/teacher/exam-publisher";
 import { ExamAnalyticsPanel } from "@/components/teacher/teacher-analytics-panels";
 import { TeacherShell } from "@/components/teacher/teacher-shell";
@@ -28,6 +30,7 @@ import {
 } from "@/lib/exam-grading";
 import { partitionQuestionsTwoPhase } from "@/lib/mcq-randomizer";
 import {
+  deletePortalExam,
   loadPortalExamById,
   readLocalDevStore,
   subscribeLocalDevStore,
@@ -43,6 +46,7 @@ import type {
 
 export default function ExamDetailsPage() {
   const params = useParams<{ examId: string }>();
+  const router = useRouter();
   const examId = params.examId;
   const { isConfigured } = useAuth();
 
@@ -54,11 +58,45 @@ export default function ExamDetailsPage() {
   const [error, setError] = React.useState<string | null>(null);
   const [editingDraft, setEditingDraft] = React.useState(false);
 
+  const [deleteOpen, setDeleteOpen] = React.useState(false);
+  const [deleting, setDeleting] = React.useState(false);
+  const [deleteError, setDeleteError] = React.useState<string | null>(null);
+  const [toastError, setToastError] = React.useState<string | null>(null);
+
   const [attemptSearch, setAttemptSearch] = React.useState("");
   const [attemptFilter, setAttemptFilter] = React.useState<
     "all" | "attempted" | "not_attempted" | "mcq_available" | "awaiting_grading" | "finalized"
   >("all");
   const [attemptSort, setAttemptSort] = React.useState<"name" | "submitted" | "mcq" | "final">("submitted");
+
+  const handleConfirmDelete = async () => {
+    if (!exam || deleting) return;
+    setDeleting(true);
+    setDeleteError(null);
+    setToastError(null);
+    try {
+      await deletePortalExam(
+        exam,
+        attempts.map((a) => a.id)
+      );
+      setDeleteOpen(false);
+      try {
+        window.sessionStorage.setItem("sentinelexam_deleted_exam_toast", exam.title);
+      } catch {
+        // Ignore storage restrictions
+      }
+      router.replace("/teacher/exams");
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Failed to delete exam. Please check your connection and try again.";
+      setDeleteError(msg);
+      setToastError(msg);
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   React.useEffect(() => {
     let active = true;
@@ -273,6 +311,18 @@ export default function ExamDetailsPage() {
               </Link>
             </Button>
           )}
+          <Button
+            type="button"
+            variant="destructive"
+            onClick={() => {
+              setDeleteError(null);
+              setDeleteOpen(true);
+            }}
+            className="min-h-[44px] lg:h-9 lg:min-h-0 lg:px-3 lg:text-xs"
+          >
+            <Trash2 className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
+            Delete Exam
+          </Button>
         </div>
       }
     >
@@ -829,6 +879,29 @@ export default function ExamDetailsPage() {
           );
         })()}
       </section>
+
+      {toastError && (
+        <div
+          role="alert"
+          className="fixed bottom-20 left-3 right-3 z-50 mx-auto max-w-md rounded-2xl border border-rose-300/80 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-900 shadow-xl dark:border-rose-500/35 dark:bg-[#1A0D10] dark:text-rose-200 lg:bottom-6 lg:left-auto lg:right-6"
+        >
+          {toastError}
+        </div>
+      )}
+
+      <DeleteExamDialog
+        exam={deleteOpen ? exam : null}
+        attemptCount={attempts.length}
+        deleting={deleting}
+        error={deleteError}
+        onClose={() => {
+          if (!deleting) {
+            setDeleteOpen(false);
+            setDeleteError(null);
+          }
+        }}
+        onConfirm={() => void handleConfirmDelete()}
+      />
     </TeacherShell>
   );
 }

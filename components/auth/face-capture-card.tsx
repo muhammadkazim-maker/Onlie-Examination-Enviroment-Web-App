@@ -3,8 +3,10 @@
 import * as React from "react";
 import {
   AlertCircle,
+  ArrowDown,
   Camera,
   Check,
+  CheckCircle2,
   Loader2,
   RefreshCw,
   ShieldAlert,
@@ -12,11 +14,26 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
-  extractSingleFaceDescriptor,
+  type CapturedFrontalCandidate,
+  REGISTRATION_STEPS,
+  type RegistrationStepId,
+  captureBestFrontalFrame,
+  computePoseFromLandmarks,
+  createRegistrationState,
+  detectFacesFast,
+  getFastFaceDetector,
+  requestFastCameraStream,
+  saveLocalEnrolledFace,
+  startAdaptiveFaceLoop,
+  stepRegistrationProgress,
+  stopMediaStream,
+  waitForVideoFrameReady,
+} from "@/lib/fast-face-engine";
+import {
+  extractFastFaceDescriptor,
   extractSingleFaceDescriptorFromFile,
   loadFaceApiModels,
 } from "@/lib/proctoring/face-recognition";
-import { loadHeadGazeTracker } from "@/lib/proctoring/head-gaze-tracker";
 
 interface FaceCaptureCardProps {
   onCaptured: (result: {
@@ -26,114 +43,211 @@ interface FaceCaptureCardProps {
   }) => void;
   capturedPreview?: string | null;
   onReset?: () => void;
+  userId?: string | null;
+  onContinue?: () => void;
+  continueLabel?: string;
+  continuing?: boolean;
 }
 
 type CameraPermState = "granted" | "denied" | "prompt" | "unknown";
 
-interface PoseStep {
-  id: "center" | "up" | "down" | "left" | "right";
-  title: string;
-  instruction: string;
+function MiniHeadIcon({ pose, active, done }: { pose: RegistrationStepId; active?: boolean; done?: boolean }) {
+  const stroke = done
+    ? "stroke-emerald-600 dark:stroke-emerald-400"
+    : active
+      ? "stroke-indigo-600 dark:stroke-indigo-400"
+      : "stroke-slate-500 dark:stroke-zinc-400";
+
+  const shiftX = pose === "left" ? -3.5 : pose === "right" ? 3.5 : 0;
+
+  return (
+    <svg viewBox="0 0 36 36" className="h-8 w-8" fill="none" aria-hidden="true">
+      <circle
+        cx="18"
+        cy="18"
+        r="14"
+        className={stroke}
+        strokeWidth="1.75"
+        strokeDasharray={pose === "center" ? undefined : "3 2"}
+      />
+      <ellipse
+        cx={18 + shiftX * 0.25}
+        cy="18"
+        rx="7.5"
+        ry="9.5"
+        className={stroke}
+        strokeWidth="1.75"
+      />
+      <circle cx={15.2 + shiftX} cy="16.5" r="1.1" className={done ? "fill-emerald-600 dark:fill-emerald-400" : active ? "fill-indigo-600 dark:fill-indigo-400" : "fill-slate-500 dark:fill-zinc-400"} />
+      <circle cx={20.8 + shiftX} cy="16.5" r="1.1" className={done ? "fill-emerald-600 dark:fill-emerald-400" : active ? "fill-indigo-600 dark:fill-indigo-400" : "fill-slate-500 dark:fill-zinc-400"} />
+      <path
+        d={`M ${15.5 + shiftX * 0.85} 21.8 Q ${18 + shiftX * 0.9} 23.5 ${20.5 + shiftX * 0.85} 21.8`}
+        className={stroke}
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
 }
 
-const POSE_STEPS: PoseStep[] = [
-  {
-    id: "center",
-    title: "Look Straight",
-    instruction: "Center your face inside the oval",
-  },
-  {
-    id: "up",
-    title: "Look Slightly Up",
-    instruction: "Slowly tilt your head slightly up",
-  },
-  {
-    id: "down",
-    title: "Look Slightly Down",
-    instruction: "Slowly tilt your head slightly down",
-  },
-  {
-    id: "left",
-    title: "Turn Head Left",
-    instruction: "Slowly turn your head slightly left",
-  },
-  {
-    id: "right",
-    title: "Turn Head Right",
-    instruction: "Slowly turn your head slightly right",
-  },
-];
+function GestureCoachBanner({
+  pose,
+  inZone,
+}: {
+  pose: RegistrationStepId;
+  inZone: boolean;
+}) {
+  const animClass =
+    pose === "left"
+      ? "animate-face-guide-left"
+      : pose === "right"
+        ? "animate-face-guide-right"
+        : "animate-face-guide-center";
 
-const POSE_HOLD_MS = 500;
+  const accent = inZone
+    ? "text-emerald-600 dark:text-emerald-400"
+    : "text-indigo-600 dark:text-indigo-400";
 
-function averageAndNormalizeDescriptors(descriptors: number[][]): number[] {
-  if (descriptors.length === 0) return [];
-  const len = descriptors[0].length;
-  const avg = new Array<number>(len).fill(0);
-  for (const desc of descriptors) {
-    for (let i = 0; i < len; i += 1) {
-      avg[i] += desc[i] ?? 0;
-    }
-  }
-  let normSq = 0;
-  for (let i = 0; i < len; i += 1) {
-    avg[i] /= descriptors.length;
-    normSq += avg[i] * avg[i];
-  }
-  const norm = Math.sqrt(normSq) || 1;
-  return avg.map((v) => v / norm);
+  return (
+    <div
+      className={`flex items-center justify-center gap-3 rounded-2xl border px-4 py-2.5 transition-colors duration-200 ${
+        inZone
+          ? "border-emerald-200 bg-emerald-50/90 dark:border-emerald-500/30 dark:bg-emerald-950/35"
+          : "border-slate-200/90 bg-slate-50/90 dark:border-white/10 dark:bg-[#12121A]"
+      }`}
+    >
+      <div className="flex h-11 w-20 shrink-0 items-center justify-center">
+        <svg viewBox="0 0 88 44" className="h-11 w-20" fill="none" aria-hidden="true">
+          {pose === "left" && (
+            <path
+              d="M22 22H8M8 22L14 16M8 22L14 28"
+              className={`${accent} animate-face-guide-left`}
+              stroke="currentColor"
+              strokeWidth="2.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          )}
+          <g className={animClass}>
+            <ellipse
+              cx="44"
+              cy="22"
+              rx="12"
+              ry="15"
+              className={accent}
+              stroke="currentColor"
+              strokeWidth="2.2"
+            />
+            <circle
+              cx={pose === "left" ? 39.5 : pose === "right" ? 48.5 : 40}
+              cy="19"
+              r="1.6"
+              fill="currentColor"
+              className={accent}
+            />
+            <circle
+              cx={pose === "left" ? 45.5 : pose === "right" ? 54.5 : 48}
+              cy="19"
+              r="1.6"
+              fill="currentColor"
+              className={accent}
+            />
+            <path
+              d={
+                pose === "left"
+                  ? "M40 27.5 Q42.5 29.8 45 27.5"
+                  : pose === "right"
+                    ? "M43 27.5 Q45.5 29.8 48 27.5"
+                    : "M40 27.5 Q44 30.2 48 27.5"
+              }
+              className={accent}
+              stroke="currentColor"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+            />
+          </g>
+          {pose === "right" && (
+            <path
+              d="M66 22H80M80 22L74 16M80 22L74 28"
+              className={`${accent} animate-face-guide-right`}
+              stroke="currentColor"
+              strokeWidth="2.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          )}
+        </svg>
+      </div>
+      <div className="min-w-0 text-left">
+        <p className={`text-sm font-bold leading-tight ${inZone ? "text-emerald-700 dark:text-emerald-300" : "text-slate-900 dark:text-white"}`}>
+          {pose === "center"
+            ? "Look Straight"
+            : pose === "left"
+              ? "← Turn Left"
+              : "Turn Right →"}
+        </p>
+        <p className="mt-0.5 text-xs text-slate-600 dark:text-zinc-400">
+          {pose === "center"
+            ? "Face the camera straight ahead"
+            : pose === "left"
+              ? "Slowly turn slightly to your left"
+              : "Slowly turn slightly to your right"}
+        </p>
+      </div>
+    </div>
+  );
 }
 
-function matchesPose(
-  pose: PoseStep["id"],
-  landmarks: Array<{ x: number; y: number }>
-): boolean {
-  const nose = landmarks[1];
-  const leftEye = landmarks[33];
-  const rightEye = landmarks[263];
-  const forehead = landmarks[10];
-  const chin = landmarks[152];
-  if (!nose || !leftEye || !rightEye || !forehead || !chin) return false;
-
-  const eyeSpan = Math.max(0.05, Math.abs(rightEye.x - leftEye.x));
-  const faceHeight = Math.max(0.05, chin.y - forehead.y);
-  const eyeMidY = (leftEye.y + rightEye.y) / 2;
-  const yawRatio = (nose.x - Math.min(leftEye.x, rightEye.x)) / eyeSpan;
-  const pitchRatio = (nose.y - eyeMidY) / faceHeight;
-
-  switch (pose) {
-    case "center":
-      return (
-        nose.x >= 0.38 &&
-        nose.x <= 0.62 &&
-        yawRatio >= 0.38 &&
-        yawRatio <= 0.62 &&
-        pitchRatio >= 0.16 &&
-        pitchRatio <= 0.35
-      );
-    case "up":
-      return pitchRatio < 0.20;
-    case "down":
-      return pitchRatio > 0.30;
-    case "left":
-      // Mirrored front camera: physical left shifts nose toward right in raw video
-      return yawRatio > 0.59;
-    case "right":
-      return yawRatio < 0.41;
-    default:
-      return false;
-  }
+async function dataUrlToFile(dataUrl: string, filename = "face-ref.jpg"): Promise<File> {
+  const res = await fetch(dataUrl);
+  const blob = await res.blob();
+  return new File([blob], filename, { type: blob.type || "image/jpeg" });
 }
 
 export function FaceCaptureCard({
   onCaptured,
   capturedPreview,
   onReset,
+  userId,
+  onContinue,
+  continueLabel = "Save & Continue",
+  continuing = false,
 }: FaceCaptureCardProps) {
   const videoRef = React.useRef<HTMLVideoElement | null>(null);
   const streamRef = React.useRef<MediaStream | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const mountedRef = React.useRef(true);
+  const progressCircleRef = React.useRef<SVGCircleElement | null>(null);
+  const targetPctRef = React.useRef(0);
+  const renderedPctRef = React.useRef(0);
+
+  const [cameraReady, setCameraReady] = React.useState(false);
+  const [startingCamera, setStartingCamera] = React.useState(false);
+  const [processingSelfie, setProcessingSelfie] = React.useState(false);
+  const [permissionState, setPermissionState] =
+    React.useState<CameraPermState>("unknown");
+  const [detectorReady, setDetectorReady] = React.useState(false);
+  const [detectorStatus, setDetectorStatus] = React.useState(
+    "Preparing fast face scanner..."
+  );
+
+  const [stepIndex, setStepIndex] = React.useState<0 | 1 | 2>(0);
+  const [displayPercent, setDisplayPercent] = React.useState(0);
+  const [inTargetZone, setInTargetZone] = React.useState(false);
+  const [coachHint, setCoachHint] = React.useState(
+    "Center your face inside the circle"
+  );
+  const [finalizing, setFinalizing] = React.useState(false);
+  const [error, setError] = React.useState<string | null>(null);
+
+  const regStateRef = React.useRef(createRegistrationState());
+  const bestFrontalRef = React.useRef<CapturedFrontalCandidate | null>(null);
+  const frontalDescriptorPromiseRef = React.useRef<Promise<number[] | null> | null>(null);
+  const frontalDescriptorRef = React.useRef<number[] | null>(null);
+  const lastLoopTimeRef = React.useRef<number>(0);
+
+  const ringRadius = 142;
+  const ringCircumference = 2 * Math.PI * ringRadius;
 
   React.useEffect(() => {
     mountedRef.current = true;
@@ -142,85 +256,34 @@ export function FaceCaptureCard({
     };
   }, []);
 
-  const [cameraReady, setCameraReady] = React.useState(false);
-  const [startingCamera, setStartingCamera] = React.useState(false);
-  const [processingSelfie, setProcessingSelfie] = React.useState(false);
-  const [permissionState, setPermissionState] =
-    React.useState<CameraPermState>("unknown");
-  const [modelStatus, setModelStatus] = React.useState<string>(
-    "Loading AI face models..."
-  );
-  const [modelsReady, setModelsReady] = React.useState(false);
-  const [poseIndex, setPoseIndex] = React.useState(0);
-  const [poseHoldProgress, setPoseHoldProgress] = React.useState(0);
-  const [finalizing, setFinalizing] = React.useState(false);
-  const [error, setError] = React.useState<string | null>(null);
-
-  const collectedDescriptorsRef = React.useRef<number[][]>([]);
-  const lastPhotoRef = React.useRef<string>("");
-  const lastConfidenceRef = React.useRef<number>(0.9);
-  const poseHoldStartRef = React.useRef<number | null>(null);
-  const capturingAngleRef = React.useRef(false);
-
-  const stopCamera = React.useCallback(() => {
-    if (streamRef.current) {
-      for (const track of streamRef.current.getTracks()) {
-        try {
-          track.stop();
-        } catch {
-          // Ignore track stop errors
-        }
-      }
-      streamRef.current = null;
-    }
-    if (videoRef.current) {
-      videoRef.current.srcObject = null;
-    }
-    setCameraReady(false);
-  }, []);
-
-  const queryCameraPermission = React.useCallback(async (): Promise<CameraPermState> => {
-    if (typeof navigator === "undefined" || !navigator.permissions?.query) {
-      return "unknown";
-    }
-    try {
-      const status = await navigator.permissions.query({
-        name: "camera" as PermissionName,
-      });
-      const state = status.state as CameraPermState;
-      setPermissionState(state);
-      return state;
-    } catch {
-      return "unknown";
-    }
-  }, []);
-
+  // Preload shared singleton detector & face-api recognition weights in background
   React.useEffect(() => {
     let active = true;
     let permStatusObj: PermissionStatus | null = null;
 
-    (async () => {
-      try {
-        await Promise.all([
-          loadFaceApiModels((msg) => {
-            if (active) setModelStatus(msg);
-          }),
-          loadHeadGazeTracker().catch(() => null),
-        ]);
+    getFastFaceDetector((msg) => {
+      if (active) setDetectorStatus(msg);
+    })
+      .then(() => {
         if (active) {
-          setModelsReady(true);
-          setModelStatus("AI face models ready");
+          setDetectorReady(true);
+          setDetectorStatus("Fast scanner ready");
         }
-      } catch (err) {
+      })
+      .catch((err) => {
         if (active) {
           setError(
             err instanceof Error
               ? err.message
-              : "Failed to load face recognition models."
+              : "Failed to load face detection engine."
           );
         }
-      }
-    })();
+      });
+
+    // Load TF.js descriptor model in parallel without blocking camera startup
+    loadFaceApiModels().catch(() => {
+      // Handled gracefully during finalization if offline/slow
+    });
 
     (async () => {
       try {
@@ -237,7 +300,7 @@ export function FaceCaptureCard({
           };
         }
       } catch {
-        // Ignore on Safari
+        // Safari does not always implement camera permissions query
       }
     })();
 
@@ -246,156 +309,291 @@ export function FaceCaptureCard({
       if (permStatusObj) {
         permStatusObj.onchange = null;
       }
-      stopCamera();
+      stopMediaStream(streamRef.current);
+      streamRef.current = null;
     };
-  }, [stopCamera]);
+  }, []);
+
+  const stopCamera = React.useCallback(() => {
+    stopMediaStream(streamRef.current);
+    streamRef.current = null;
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setCameraReady(false);
+  }, []);
+
+  // Re-attach live stream to video element whenever cameraReady flips true
+  React.useEffect(() => {
+    if (cameraReady && videoRef.current && streamRef.current) {
+      const video = videoRef.current;
+      video.srcObject = streamRef.current;
+      video.play().catch(() => {});
+    }
+  }, [cameraReady]);
+
+  // Smooth 60fps decoupled SVG progress ring animation via requestAnimationFrame
+  React.useEffect(() => {
+    if (!cameraReady || capturedPreview) return;
+    let rafId = 0;
+
+    const animate = () => {
+      const diff = targetPctRef.current - renderedPctRef.current;
+      if (Math.abs(diff) > 0.05) {
+        renderedPctRef.current += diff * 0.22;
+      } else {
+        renderedPctRef.current = targetPctRef.current;
+      }
+      if (progressCircleRef.current) {
+        const offset =
+          ringCircumference * (1 - Math.max(0, Math.min(100, renderedPctRef.current)) / 100);
+        progressCircleRef.current.style.strokeDashoffset = String(offset);
+      }
+      rafId = window.requestAnimationFrame(animate);
+    };
+
+    rafId = window.requestAnimationFrame(animate);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [cameraReady, capturedPreview, ringCircumference]);
+
+  const resetEnrollmentBuffers = React.useCallback(() => {
+    regStateRef.current = createRegistrationState();
+    bestFrontalRef.current = null;
+    frontalDescriptorPromiseRef.current = null;
+    frontalDescriptorRef.current = null;
+    targetPctRef.current = 0;
+    renderedPctRef.current = 0;
+    lastLoopTimeRef.current = 0;
+    setStepIndex(0);
+    setDisplayPercent(0);
+    setInTargetZone(false);
+    setCoachHint("Center your face inside the circle");
+    setError(null);
+  }, []);
 
   const handleStartCamera = async () => {
-    setError(null);
+    resetEnrollmentBuffers();
     setStartingCamera(true);
-    setPoseIndex(0);
-    setPoseHoldProgress(0);
-    collectedDescriptorsRef.current = [];
-    poseHoldStartRef.current = null;
-    capturingAngleRef.current = false;
-
     try {
-      if (
-        typeof navigator === "undefined" ||
-        !navigator.mediaDevices ||
-        !navigator.mediaDevices.getUserMedia
-      ) {
-        throw new Error(
-          "Live camera streaming is unavailable here. Use 'Use Phone Camera App (Selfie)' below."
-        );
-      }
-
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "user" },
-        audio: false,
-      });
-
+      const stream = await requestFastCameraStream();
       if (!mountedRef.current) {
-        stream.getTracks().forEach((t) => t.stop());
+        stopMediaStream(stream);
         return;
       }
-
+      stopMediaStream(streamRef.current);
       streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play().catch(() => {});
-      }
       setCameraReady(true);
       setPermissionState("granted");
     } catch (err) {
-      const perm = await queryCameraPermission();
-      const errName = err instanceof DOMException ? err.name : "";
-      if (perm === "denied" || errName === "NotAllowedError") {
+      const errCode =
+        err && typeof err === "object" && "code" in err
+          ? String((err as { code?: unknown }).code)
+          : "";
+      if (errCode === "PERMISSION_DENIED") {
         setPermissionState("denied");
-        setError(
-          "Camera permission is blocked. Tap the lock/site icon in your browser address bar -> Permissions -> Camera -> Allow, or use 'Use Phone Camera App (Selfie)' below."
-        );
-      } else {
-        setError(
-          err instanceof Error
-            ? err.message
-            : "Could not access camera. Use 'Use Phone Camera App (Selfie)' below."
-        );
       }
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Could not access camera. Try the selfie upload option below."
+      );
     } finally {
-      setStartingCamera(false);
+      if (mountedRef.current) setStartingCamera(false);
     }
   };
 
-  // Guided 5-step auto-capture loop using MediaPipe FaceLandmarker
+  // Adaptive non-overlapping detection & cumulative 3-step capture loop
   React.useEffect(() => {
-    if (!cameraReady || !modelsReady || capturedPreview || finalizing) return;
+    if (!cameraReady || capturedPreview || finalizing) return;
     let active = true;
-    let rafId = 0;
-    let lastTick = 0;
-    const landmarkerPromise = loadHeadGazeTracker().catch(() => null);
+    let cancelLoop: (() => void) | null = null;
+    let completed = false;
 
-    const loop = async (now: number) => {
-      if (!active) return;
-      rafId = window.requestAnimationFrame(loop);
-
-      if (now - lastTick < 110) return;
-      lastTick = now;
-
-      const video = videoRef.current;
-      if (!video || video.readyState < 2 || video.videoWidth <= 0) return;
-      if (capturingAngleRef.current) return;
-
-      const landmarker = await landmarkerPromise;
-      if (!active || !landmarker) return;
+    const finalizeEnrollment = async () => {
+      if (completed || !active) return;
+      completed = true;
+      setFinalizing(true);
+      targetPctRef.current = 100;
+      setDisplayPercent(100);
+      setCoachHint("Saving your Face ID...");
 
       try {
-        const res = landmarker.detectForVideo(video, performance.now());
-        const face = res.faceLandmarks?.[0];
-        const currentStep = POSE_STEPS[poseIndex];
-        if (!face || !currentStep) {
-          poseHoldStartRef.current = null;
-          setPoseHoldProgress(0);
-          return;
+        const bestPhoto = bestFrontalRef.current;
+        if (!bestPhoto?.dataUrl) {
+          throw new Error(
+            "Could not capture a clear front-facing photo. Please retry in better lighting."
+          );
         }
 
-        if (matchesPose(currentStep.id, face)) {
-          if (poseHoldStartRef.current === null) {
-            poseHoldStartRef.current = now;
-          }
-          const heldMs = now - poseHoldStartRef.current;
-          setPoseHoldProgress(Math.min(1, heldMs / POSE_HOLD_MS));
+        // Wait for background Step 1 descriptor (or extract from the sharp frontal JPEG)
+        let descriptor: number[] | null = frontalDescriptorRef.current;
+        if (!descriptor && frontalDescriptorPromiseRef.current) {
+          descriptor = await Promise.race([
+            frontalDescriptorPromiseRef.current,
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000)),
+          ]);
+        }
 
-          if (heldMs >= POSE_HOLD_MS) {
-            capturingAngleRef.current = true;
-            try {
-              const extracted = await extractSingleFaceDescriptor(video);
-              if (!active) return;
-              collectedDescriptorsRef.current.push(extracted.descriptor);
-              lastPhotoRef.current = extracted.snapshotDataUrl;
-              lastConfidenceRef.current = extracted.confidence;
-
-              const nextIndex = poseIndex + 1;
-              if (nextIndex >= POSE_STEPS.length) {
-                setFinalizing(true);
-                const combined = averageAndNormalizeDescriptors(
-                  collectedDescriptorsRef.current
-                );
-                stopCamera();
-                onCaptured({
-                  photoDataUrl: lastPhotoRef.current,
-                  faceDescriptor: combined,
-                  confidence: lastConfidenceRef.current,
-                });
-                setFinalizing(false);
-              } else {
-                poseHoldStartRef.current = null;
-                setPoseHoldProgress(0);
-                setPoseIndex(nextIndex);
-              }
-            } catch {
-              // Retry same pose cleanly on brief blur
-              poseHoldStartRef.current = null;
-              setPoseHoldProgress(0);
-            } finally {
-              capturingAngleRef.current = false;
+        if (!descriptor || descriptor.length !== 128) {
+          try {
+            const file = await dataUrlToFile(bestPhoto.dataUrl);
+            const extracted = await Promise.race([
+              extractSingleFaceDescriptorFromFile(file),
+              new Promise<null>((resolve) => setTimeout(() => resolve(null), 7000)),
+            ]);
+            if (extracted?.descriptor?.length === 128) {
+              descriptor = extracted.descriptor;
             }
+          } catch {
+            // Keep empty descriptor only if TF.js fails completely; photo is still saved!
           }
-        } else {
-          poseHoldStartRef.current = null;
-          setPoseHoldProgress(0);
         }
-      } catch {
-        // Ignore transient frame errors
+
+        const safeDescriptor =
+          descriptor && descriptor.length === 128 ? descriptor : [];
+        const confidence = Math.min(
+          0.99,
+          Math.max(0.75, Number((0.78 + bestPhoto.qualityScore * 0.2).toFixed(2)))
+        );
+
+        saveLocalEnrolledFace(userId, {
+          photoDataUrl: bestPhoto.dataUrl,
+          faceDescriptor: safeDescriptor.length === 128 ? safeDescriptor : null,
+          confidence,
+        });
+
+        stopCamera();
+        if (active) {
+          onCaptured({
+            photoDataUrl: bestPhoto.dataUrl,
+            faceDescriptor: safeDescriptor,
+            confidence,
+          });
+        }
+      } catch (err) {
+        completed = false;
+        if (active) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Could not complete registration. Please try again."
+          );
+          resetEnrollmentBuffers();
+        }
+      } finally {
+        if (active) setFinalizing(false);
       }
     };
 
-    rafId = window.requestAnimationFrame(loop);
+    (async () => {
+      const video = videoRef.current;
+      if (!video) return;
+
+      await waitForVideoFrameReady(video, {
+        timeoutMs: 4500,
+        requireNonBlack: false,
+      });
+      if (!active) return;
+
+      const detector = await getFastFaceDetector().catch(() => null);
+      if (!active || !detector) return;
+      setDetectorReady(true);
+
+      lastLoopTimeRef.current = performance.now();
+
+      cancelLoop = startAdaptiveFaceLoop(async () => {
+        if (!active || completed) return 120;
+        const liveVideo = videoRef.current;
+        if (!liveVideo || liveVideo.readyState < 2 || liveVideo.videoWidth <= 0) {
+          return 120;
+        }
+
+        const now = performance.now();
+        const elapsedMs = Math.max(16, Math.min(250, now - lastLoopTimeRef.current));
+        lastLoopTimeRef.current = now;
+
+        const detection = await detectFacesFast(liveVideo, detector);
+        if (!active || completed || !detection) return 140;
+
+        const faces = detection.faceLandmarks;
+        const multipleFaces = faces.length > 1;
+        const primary = faces[0];
+        const poseReading = primary
+          ? computePoseFromLandmarks(
+              primary,
+              detection.facialTransformationMatrixes?.[0]?.data ?? null,
+              liveVideo.videoWidth,
+              liveVideo.videoHeight
+            )
+          : null;
+
+        const result = stepRegistrationProgress(
+          regStateRef.current,
+          poseReading,
+          elapsedMs,
+          { multipleFaces }
+        );
+        regStateRef.current = result.state;
+
+        // Smoothly drive 60fps ring ref + throttled React text state
+        targetPctRef.current = result.overallPercent;
+        setDisplayPercent(result.overallPercent);
+        setStepIndex(result.state.stepIndex);
+        setInTargetZone(result.inTargetZone);
+        if (result.state.coachHint) {
+          setCoachHint(result.state.coachHint);
+        }
+
+        // During Step 1 ("Look Straight"), keep the sharpest, brightest frontal crop
+        if (result.shouldCaptureFrontalCandidate && poseReading) {
+          const candidate = captureBestFrontalFrame(liveVideo, poseReading.box);
+          if (
+            candidate &&
+            (!bestFrontalRef.current ||
+              candidate.qualityScore > bestFrontalRef.current.qualityScore)
+          ) {
+            bestFrontalRef.current = candidate;
+          }
+        }
+
+        // Fire non-blocking 128-D descriptor extraction the moment Step 1 finishes
+        if (
+          result.justCompletedStep === "center" &&
+          !frontalDescriptorPromiseRef.current
+        ) {
+          frontalDescriptorPromiseRef.current = extractFastFaceDescriptor(liveVideo)
+            .then((desc) => {
+              if (desc && desc.length === 128) {
+                frontalDescriptorRef.current = desc;
+              }
+              return desc;
+            })
+            .catch(() => null);
+        }
+
+        if (result.state.allCompleted) {
+          void finalizeEnrollment();
+        }
+
+        return detection.inferenceMs;
+      }, 75);
+    })();
+
     return () => {
       active = false;
-      if (rafId) window.cancelAnimationFrame(rafId);
+      cancelLoop?.();
     };
-  }, [cameraReady, modelsReady, capturedPreview, finalizing, poseIndex, onCaptured, stopCamera]);
+  }, [
+    cameraReady,
+    capturedPreview,
+    finalizing,
+    onCaptured,
+    resetEnrollmentBuffers,
+    stopCamera,
+    userId,
+  ]);
 
   const handleSelfieFileChange = async (
     e: React.ChangeEvent<HTMLInputElement>
@@ -408,6 +606,11 @@ export function FaceCaptureCard({
     setError(null);
     try {
       const res = await extractSingleFaceDescriptorFromFile(file);
+      saveLocalEnrolledFace(userId, {
+        photoDataUrl: res.snapshotDataUrl,
+        faceDescriptor: res.descriptor,
+        confidence: res.confidence,
+      });
       stopCamera();
       onCaptured({
         photoDataUrl: res.snapshotDataUrl,
@@ -426,23 +629,78 @@ export function FaceCaptureCard({
   };
 
   const handleRetake = () => {
-    setError(null);
-    setPoseIndex(0);
-    setPoseHoldProgress(0);
-    collectedDescriptorsRef.current = [];
+    resetEnrollmentBuffers();
     onReset?.();
   };
 
-  const overallPercent = capturedPreview
-    ? 100
-    : Math.round(((poseIndex + poseHoldProgress * 0.9) / POSE_STEPS.length) * 100);
-  const currentPose = POSE_STEPS[poseIndex] ?? POSE_STEPS[0];
-  const ringRadius = 86;
-  const ringCircumference = 2 * Math.PI * ringRadius;
-  const ringOffset = ringCircumference * (1 - overallPercent / 100);
+  const activeStep = REGISTRATION_STEPS[stepIndex] ?? REGISTRATION_STEPS[0];
+
+  // SCREEN 3: Completion Screen
+  if (capturedPreview) {
+    return (
+      <div className="space-y-4 rounded-3xl border border-emerald-200/90 bg-white p-5 text-center shadow-sm dark:border-emerald-500/25 dark:bg-[#0A0A0E]">
+        <div className="relative mx-auto w-fit">
+          <div className="h-32 w-32 overflow-hidden rounded-full border-4 border-emerald-500/80 shadow-[0_0_24px_rgba(16,185,129,0.28)] sm:h-36 sm:w-36">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={capturedPreview}
+              alt="Registered student reference photo"
+              className="h-full w-full -scale-x-100 object-cover"
+            />
+          </div>
+          <div className="absolute -bottom-1 -right-1 flex h-10 w-10 items-center justify-center rounded-full border-2 border-white bg-gradient-to-b from-emerald-500 to-teal-600 text-white shadow-md dark:border-[#0A0A0E]">
+            <Check className="h-5 w-5 stroke-[3]" />
+          </div>
+        </div>
+
+        <div className="space-y-1">
+          <h3 className="portal-display text-lg font-bold text-slate-900 dark:text-white">
+            Face Registration Complete!
+          </h3>
+          <p className="text-xs leading-relaxed text-slate-600 dark:text-zinc-400">
+            All set! Press the button below to continue.
+          </p>
+        </div>
+
+        <div className="flex flex-col gap-2.5 pt-1">
+          {onContinue && (
+            <Button
+              type="button"
+              variant="success"
+              size="lg"
+              disabled={continuing}
+              onClick={onContinue}
+              className="min-h-[48px] w-full"
+            >
+              {continuing ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Saving...
+                </>
+              ) : (
+                <>
+                  <CheckCircle2 className="h-4 w-4" />
+                  {continueLabel}
+                </>
+              )}
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant="outline"
+            onClick={handleRetake}
+            className="min-h-[44px] w-full"
+          >
+            <RefreshCw className="h-4 w-4" />
+            Redo Setup
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-4">
       <input
         ref={fileInputRef}
         type="file"
@@ -453,156 +711,85 @@ export function FaceCaptureCard({
         aria-label="Capture selfie with phone camera app"
       />
 
-      <div className="relative aspect-[4/3] w-full overflow-hidden rounded-2xl border border-slate-200 bg-slate-950 dark:border-slate-800">
-        {capturedPreview ? (
-          <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-emerald-950/30 p-6 text-center">
-            <div className="flex h-20 w-20 items-center justify-center rounded-full bg-emerald-500/20 ring-4 ring-emerald-500/40 animate-in zoom-in-75 duration-300">
-              <Check className="h-10 w-10 text-emerald-400 stroke-[3]" />
-            </div>
-            <p className="text-base font-semibold text-emerald-300">
-              Face data saved
-            </p>
-            <p className="text-xs text-slate-400">
-              Multi-angle biometric profile encrypted and ready
-            </p>
-          </div>
-        ) : (
-          <>
-            <video
-              ref={videoRef}
-              autoPlay
-              playsInline
-              muted
-              className="h-full w-full -scale-x-100 object-cover"
-            />
-            <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-              <svg className="h-52 w-52 -rotate-90" viewBox="0 0 200 200">
-                <circle
-                  cx="100"
-                  cy="100"
-                  r={ringRadius}
-                  fill="none"
-                  stroke="rgba(148, 163, 184, 0.28)"
-                  strokeWidth="6"
-                />
-                <circle
-                  cx="100"
-                  cy="100"
-                  r={ringRadius}
-                  fill="none"
-                  stroke="#34d399"
-                  strokeWidth="6"
-                  strokeLinecap="round"
-                  strokeDasharray={ringCircumference}
-                  strokeDashoffset={ringOffset}
-                  className="transition-all duration-150 ease-out"
-                />
-              </svg>
-            </div>
-            {cameraReady && modelsReady && (
-              <div className="pointer-events-none absolute inset-x-3 bottom-3 flex flex-col items-center">
-                <div className="rounded-xl bg-slate-950/80 px-3.5 py-2 text-center glass-chrome tabular-nums">
-                  <p className="text-xs font-semibold text-emerald-300">
-                    Step {poseIndex + 1} of {POSE_STEPS.length}: {currentPose.title} ({overallPercent}%)
-                  </p>
-                  <p className="text-[11px] text-slate-200">
-                    {currentPose.instruction}
-                  </p>
-                </div>
-              </div>
-            )}
-          </>
-        )}
-
-        <div className="absolute left-3 top-3 flex items-center gap-1.5 rounded-full bg-slate-950/75 px-3 py-1 text-xs font-medium text-white glass-chrome">
-          {capturedPreview ? (
-            <>
-              <Check className="h-3.5 w-3.5 text-emerald-400" />
-              Face data saved
-            </>
-          ) : modelsReady ? (
-            <>
-              <span
-                className={`h-2 w-2 rounded-full ${
-                  cameraReady
-                    ? "bg-emerald-400"
-                    : permissionState === "denied"
-                      ? "bg-red-400"
-                      : "bg-amber-400"
-                }`}
-              />
-              {cameraReady
-                ? "Auto-capturing angles..."
-                : permissionState === "denied"
-                  ? "Camera blocked in browser"
-                  : "Tap 'Allow / Start Camera' below"}
-            </>
-          ) : (
-            <>
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-400" />
-              {modelStatus}
-            </>
-          )}
-        </div>
-      </div>
-
-      {permissionState === "denied" && !capturedPreview && (
-        <div className="flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-300">
-          <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
-          <div>
-            <p className="font-semibold">Camera permission is blocked</p>
-            <p className="mt-0.5 leading-relaxed">
-              Tap the lock/site icon in your browser address bar →{" "}
-              <strong>Permissions</strong> → <strong>Camera</strong> →{" "}
-              <strong>Allow</strong>, or use{" "}
-              <strong>Use Phone Camera App (Selfie)</strong> below.
-            </p>
-          </div>
-        </div>
-      )}
-
-      {error && (
-        <div className="flex items-start gap-2 rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-600 dark:text-red-400">
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-          <span>{error}</span>
-        </div>
-      )}
-
-      <div className="flex flex-col gap-2">
-        {!capturedPreview ? (
-          <>
-            {!cameraReady && (
-              <Button
-                type="button"
-                onClick={handleStartCamera}
-                disabled={startingCamera}
-                className="w-full min-h-[44px] bg-indigo-600 text-white hover:bg-indigo-500"
+      {/* SCREEN 1: Step 0 Guided Start Screen */}
+      {!cameraReady ? (
+        <div className="space-y-5 rounded-3xl border border-slate-200/90 bg-white p-5 shadow-sm dark:border-white/[0.10] dark:bg-[#0A0A0E] sm:p-6">
+          <div className="grid grid-cols-3 gap-2.5">
+            {REGISTRATION_STEPS.map((step, idx) => (
+              <div
+                key={step.id}
+                className="flex flex-col items-center gap-1.5 rounded-2xl border border-slate-200/80 bg-slate-50/90 px-2 py-3 text-center dark:border-white/[0.08] dark:bg-[#12121A]"
               >
-                {startingCamera ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    Requesting Camera...
-                  </>
-                ) : (
-                  <>
-                    <Camera className="h-4 w-4" />
-                    Allow / Start Camera
-                  </>
-                )}
-              </Button>
-            )}
+                <MiniHeadIcon pose={step.id} active={idx === 0} />
+                <span className="text-[11px] font-semibold text-slate-700 dark:text-zinc-200">
+                  {idx + 1}. {step.shortLabel}
+                </span>
+              </div>
+            ))}
+          </div>
+
+          <div className="flex flex-col items-center gap-2 text-center">
+            <div className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200/80 bg-indigo-50 px-3 py-1 text-xs font-medium text-indigo-700 dark:border-indigo-400/25 dark:bg-indigo-500/15 dark:text-indigo-200">
+              <ArrowDown className="h-3.5 w-3.5 shrink-0" />
+              Step 1: Press the button below to turn on your camera
+            </div>
+            <p className="max-w-xs text-xs leading-relaxed text-slate-500 dark:text-zinc-400">
+              {detectorReady
+                ? "Takes under 5 seconds — we automatically capture your face from 3 quick angles."
+                : detectorStatus}
+            </p>
+          </div>
+
+          {permissionState === "denied" && (
+            <div className="flex items-start gap-2.5 rounded-2xl border border-amber-300/70 bg-amber-50 px-3.5 py-3 text-left text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-950/35 dark:text-amber-200">
+              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+              <p className="leading-relaxed">
+                <strong>Camera permission is blocked.</strong> Tap the lock icon in
+                your browser address bar, set <strong>Camera → Allow</strong>, then
+                press the button below.
+              </p>
+            </div>
+          )}
+
+          {error && (
+            <div className="flex items-start gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-left text-xs text-rose-700 dark:border-rose-500/30 dark:bg-rose-950/35 dark:text-rose-300">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          <div className="flex flex-col gap-2.5">
+            <Button
+              type="button"
+              size="lg"
+              onClick={handleStartCamera}
+              disabled={startingCamera}
+              className="animate-face-cta-glow min-h-[48px] w-full text-sm sm:text-[15px]"
+            >
+              {startingCamera ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Turning on Camera...
+                </>
+              ) : (
+                <>
+                  <Camera className="h-4 w-4" />
+                  Start Camera &amp; Begin Setup
+                </>
+              )}
+            </Button>
 
             <Button
               type="button"
               variant="outline"
               onClick={() => fileInputRef.current?.click()}
-              disabled={!modelsReady || processingSelfie}
-              className="w-full min-h-[44px]"
+              disabled={processingSelfie}
+              className="min-h-[44px] w-full text-xs sm:text-sm"
             >
               {processingSelfie ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  Processing Selfie...
+                  Analyzing Selfie...
                 </>
               ) : (
                 <>
@@ -611,19 +798,183 @@ export function FaceCaptureCard({
                 </>
               )}
             </Button>
-          </>
-        ) : (
-          <Button
-            type="button"
-            variant="outline"
-            onClick={handleRetake}
-            className="w-full min-h-[44px]"
-          >
-            <RefreshCw className="h-4 w-4" />
-            Re-enroll Face Data
-          </Button>
-        )}
-      </div>
+          </div>
+        </div>
+      ) : (
+        /* SCREEN 2: Apple Face ID–Style Live Capture Screen */
+        <div className="space-y-4 rounded-3xl border border-slate-200/90 bg-white p-4 shadow-sm dark:border-white/[0.10] dark:bg-[#0A0A0E] sm:p-5">
+          {/* 3-Step Top Progress Stepper */}
+          <div className="grid grid-cols-3 gap-2">
+            {REGISTRATION_STEPS.map((step, idx) => {
+              const isDone = idx < stepIndex || displayPercent >= 100;
+              const isCurrent = idx === stepIndex && !isDone;
+              return (
+                <div
+                  key={step.id}
+                  className={`flex items-center justify-center gap-1.5 rounded-xl border px-2 py-2 text-[11px] font-semibold transition-colors duration-200 ${
+                    isDone
+                      ? "border-emerald-300/80 bg-emerald-50 text-emerald-700 dark:border-emerald-500/35 dark:bg-emerald-950/35 dark:text-emerald-300"
+                      : isCurrent
+                        ? "border-indigo-300 bg-indigo-50 text-indigo-700 dark:border-indigo-400/40 dark:bg-indigo-500/15 dark:text-indigo-200"
+                        : "border-slate-200/80 bg-slate-50/70 text-slate-500 dark:border-white/[0.08] dark:bg-[#12121A] dark:text-zinc-500"
+                  }`}
+                >
+                  {isDone ? (
+                    <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-white dark:bg-emerald-500">
+                      <Check className="h-2.5 w-2.5 stroke-[3]" />
+                    </span>
+                  ) : (
+                    <span
+                      className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${
+                        isCurrent
+                          ? "bg-indigo-600 text-white dark:bg-indigo-500"
+                          : "bg-slate-200 text-slate-600 dark:bg-white/10 dark:text-zinc-400"
+                      }`}
+                    >
+                      {idx + 1}
+                    </span>
+                  )}
+                  <span className="truncate">{step.shortLabel}</span>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Circular Live Camera Frame + 60fps SVG Progress Ring */}
+          <div className="relative mx-auto aspect-square w-full max-w-[260px] sm:max-w-[300px]">
+            <svg
+              className="pointer-events-none absolute inset-0 z-10 h-full w-full -rotate-90"
+              viewBox="0 0 300 300"
+              aria-hidden="true"
+            >
+              <defs>
+                <linearGradient id="faceRingActive" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stopColor="#6366f1" />
+                  <stop offset="100%" stopColor="#8b5cf6" />
+                </linearGradient>
+                <linearGradient id="faceRingDone" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stopColor="#10b981" />
+                  <stop offset="100%" stopColor="#14b8a6" />
+                </linearGradient>
+              </defs>
+              <circle
+                cx="150"
+                cy="150"
+                r={ringRadius}
+                fill="none"
+                className="stroke-slate-200 dark:stroke-white/10"
+                strokeWidth="8"
+              />
+              <circle
+                ref={progressCircleRef}
+                cx="150"
+                cy="150"
+                r={ringRadius}
+                fill="none"
+                stroke={
+                  inTargetZone || displayPercent >= 100
+                    ? "url(#faceRingDone)"
+                    : "url(#faceRingActive)"
+                }
+                strokeWidth="8"
+                strokeLinecap="round"
+                strokeDasharray={ringCircumference}
+                strokeDashoffset={ringCircumference}
+                style={{
+                  filter: inTargetZone
+                    ? "drop-shadow(0 0 6px rgba(16,185,129,0.5))"
+                    : undefined,
+                }}
+              />
+            </svg>
+
+            <div className="absolute inset-[10px] overflow-hidden rounded-full border border-slate-200/80 bg-slate-950 dark:border-white/10">
+              <video
+                ref={videoRef}
+                autoPlay
+                playsInline
+                muted
+                className="h-full w-full -scale-x-100 object-cover"
+              />
+              {/* Subtle face alignment oval guide */}
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                <div
+                  className={`h-[70%] w-[54%] rounded-[50%] border-2 border-dashed transition-colors duration-200 ${
+                    inTargetZone
+                      ? "border-emerald-400/85"
+                      : "border-white/45"
+                  }`}
+                />
+              </div>
+
+              {finalizing && (
+                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-950/70 text-white glass-chrome">
+                  <Loader2 className="h-7 w-7 animate-spin text-emerald-400" />
+                  <span className="text-xs font-semibold">Finalizing Face ID...</span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Animated Custom SVG Gesture Coach Banner */}
+          <GestureCoachBanner pose={activeStep.id} inZone={inTargetZone} />
+
+          {/* Smart Coaching Pill (fixed min-height -> zero layout shift) */}
+          <div className="flex min-h-[42px] items-center justify-between gap-3 rounded-xl border border-slate-200/80 bg-slate-50/90 px-3.5 py-2 dark:border-white/[0.08] dark:bg-[#12121A]">
+            <span
+              className={`min-w-0 truncate text-xs font-medium ${
+                inTargetZone
+                  ? "text-emerald-700 dark:text-emerald-300"
+                  : "text-slate-700 dark:text-zinc-200"
+              }`}
+            >
+              {coachHint}
+            </span>
+            <span className="shrink-0 font-mono text-xs font-bold text-slate-900 tabular-nums dark:text-white">
+              {displayPercent}%
+            </span>
+          </div>
+
+          {error && (
+            <div className="flex items-start gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700 dark:border-rose-500/30 dark:bg-rose-950/35 dark:text-rose-300">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between gap-2 pt-0.5">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={stopCamera}
+              className="text-xs text-slate-600 dark:text-zinc-400"
+            >
+              Cancel Camera
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={processingSelfie}
+              className="text-xs"
+            >
+              {processingSelfie ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Analyzing...
+                </>
+              ) : (
+                <>
+                  <Smartphone className="h-3.5 w-3.5" />
+                  Upload Selfie Instead
+                </>
+              )}
+            </Button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

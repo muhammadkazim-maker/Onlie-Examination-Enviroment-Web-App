@@ -33,6 +33,7 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { saveLocalEnrolledFace } from "@/lib/fast-face-engine";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
 import {
@@ -236,6 +237,13 @@ export function AuthPortal() {
         photoDataUrl: capturedFace?.photoDataUrl,
         faceDescriptor: capturedFace?.faceDescriptor,
       });
+      if (role === "student" && capturedFace?.photoDataUrl) {
+        saveLocalEnrolledFace(created.uid, {
+          photoDataUrl: capturedFace.photoDataUrl,
+          faceDescriptor: capturedFace.faceDescriptor,
+          confidence: capturedFace.confidence,
+        });
+      }
       router.push(created.role === "teacher" ? "/teacher" : "/student");
     } catch (err) {
       const msg =

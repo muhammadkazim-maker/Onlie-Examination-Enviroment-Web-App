@@ -21,6 +21,7 @@ import {
   X,
 } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
+import { AnchoredPortalOverlay } from "@/components/shared/anchored-portal-overlay";
 import { HelpSupportButton } from "@/components/shared/help-support-button";
 import { SetupBanner } from "@/components/shared/setup-banner";
 import { Button } from "@/components/ui/button";
@@ -64,12 +65,35 @@ export function StudentShell({
   const { profile, loading, isConfigured, signOut } = useAuth();
 
   const [collapsed, setCollapsed] = React.useState(false);
-  const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
-  const [notifOpen, setNotifOpen] = React.useState(false);
-  const [profileOpen, setProfileOpen] = React.useState(false);
+  const [activeOverlay, setActiveOverlay] = React.useState<{
+    kind: "none" | "notif" | "help" | "profile" | "drawer";
+    path: string;
+  }>({ kind: "none", path: pathname });
   const [dismissedIds, setDismissedIds] = React.useState<Set<string>>(() => new Set());
 
-  const notifRef = React.useRef<HTMLDivElement | null>(null);
+  const mobileMenuOpen = activeOverlay.kind === "drawer" && activeOverlay.path === pathname;
+  const notifOpen = activeOverlay.kind === "notif" && activeOverlay.path === pathname;
+  const helpOpen = activeOverlay.kind === "help" && activeOverlay.path === pathname;
+  const profileOpen = activeOverlay.kind === "profile" && activeOverlay.path === pathname;
+
+  const setMobileMenuOpen = React.useCallback(
+    (next: boolean) => setActiveOverlay({ kind: next ? "drawer" : "none", path: pathname }),
+    [pathname]
+  );
+  const setNotifOpen = React.useCallback(
+    (next: boolean) => setActiveOverlay({ kind: next ? "notif" : "none", path: pathname }),
+    [pathname]
+  );
+  const setHelpOpen = React.useCallback(
+    (next: boolean) => setActiveOverlay({ kind: next ? "help" : "none", path: pathname }),
+    [pathname]
+  );
+  const setProfileOpen = React.useCallback(
+    (next: boolean) => setActiveOverlay({ kind: next ? "profile" : "none", path: pathname }),
+    [pathname]
+  );
+
+  const notifButtonRef = React.useRef<HTMLButtonElement | null>(null);
   const profileRef = React.useRef<HTMLDivElement | null>(null);
   const menuButtonRef = React.useRef<HTMLButtonElement | null>(null);
   const closeDrawerButtonRef = React.useRef<HTMLButtonElement | null>(null);
@@ -89,16 +113,12 @@ export function StudentShell({
 
   React.useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
-      if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
-        setNotifOpen(false);
-      }
       if (profileRef.current && !profileRef.current.contains(e.target as Node)) {
         setProfileOpen(false);
       }
     };
     const handleEscape = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        setNotifOpen(false);
         setProfileOpen(false);
         if (mobileMenuOpen) {
           setMobileMenuOpen(false);
@@ -112,7 +132,7 @@ export function StudentShell({
       document.removeEventListener("mousedown", handleOutside);
       document.removeEventListener("keydown", handleEscape);
     };
-  }, [mobileMenuOpen]);
+  }, [mobileMenuOpen, setMobileMenuOpen, setProfileOpen]);
 
   React.useEffect(() => {
     if (!mobileMenuOpen) return;
@@ -407,12 +427,12 @@ export function StudentShell({
       >
         <header className="print-hide sticky top-0 z-30 border-b border-slate-200/80 bg-white/88 glass-chrome portal-safe-top dark:border-white/[0.10] dark:bg-[#0A0A0E]/92">
           <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-2 px-3 sm:px-6 lg:h-auto lg:min-h-[64px] lg:gap-4 lg:py-3 lg:px-8">
-            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
               <button
                 ref={menuButtonRef}
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-white/[0.12] dark:bg-[#12121A] dark:text-zinc-200 dark:hover:bg-[#1C1C26] lg:hidden cursor-pointer"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-white/[0.12] dark:bg-[#12121A] dark:text-zinc-200 dark:hover:bg-[#1C1C26] lg:hidden cursor-pointer touch-manipulation"
                 aria-label="Open navigation menu"
                 aria-expanded={mobileMenuOpen}
               >
@@ -476,104 +496,118 @@ export function StudentShell({
                 </div>
               )}
 
-              {/* Real Notifications Popover */}
-              <div className="relative" ref={notifRef}>
+              {/* Real Notifications Portal Overlay */}
+              <div className="relative">
                 <button
+                  ref={notifButtonRef}
                   type="button"
-                  onClick={() => {
-                    setNotifOpen((o) => !o);
-                    setProfileOpen(false);
-                  }}
+                  onClick={() => setNotifOpen(!notifOpen)}
                   aria-label={`Notifications${unreadCount > 0 ? ` (${unreadCount} new)` : ""}`}
                   aria-expanded={notifOpen}
-                  className="relative flex h-11 w-11 sm:h-10 sm:w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:border-white/[0.12] dark:bg-[#12121A] dark:text-zinc-300 dark:hover:bg-[#1C1C26] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer"
+                  aria-haspopup="dialog"
+                  className="relative flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:border-white/[0.12] dark:bg-[#12121A] dark:text-zinc-300 dark:hover:bg-[#1C1C26] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer touch-manipulation"
                 >
                   <Bell className="h-[18px] w-[18px] sm:h-4 sm:w-4" />
                   {unreadCount > 0 && (
-                    <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-indigo-600 px-1 text-[10px] font-bold text-white tabular-nums">
+                    <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-indigo-600 px-1 text-[10px] font-bold text-white tabular-nums">
                       {unreadCount > 9 ? "9+" : unreadCount}
                     </span>
                   )}
                 </button>
 
-                {notifOpen && (
-                  <div className="absolute right-0 mt-2 w-[300px] sm:w-[340px] max-w-[calc(100vw-24px)] rounded-2xl border border-slate-200 bg-white shadow-xl dark:border-white/[0.12] dark:bg-[#0E0E14] dark:shadow-[0_24px_60px_-16px_rgba(0,0,0,0.95)] z-50 overflow-hidden">
-                    <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3 dark:border-white/[0.08]">
-                      <p className="text-sm font-bold text-slate-900 dark:text-white">
-                        Notifications
-                      </p>
+                <AnchoredPortalOverlay
+                  open={notifOpen}
+                  onClose={() => setNotifOpen(false)}
+                  triggerRef={notifButtonRef}
+                  align="right"
+                  ariaLabel="Notifications"
+                  desktopWidthPx={340}
+                >
+                  <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-4 py-3 dark:border-white/[0.08]">
+                    <p className="text-sm font-bold text-slate-900 dark:text-white">
+                      Notifications
+                    </p>
+                    <div className="flex items-center gap-1.5">
                       {unreadCount > 0 && (
                         <button
                           type="button"
                           onClick={() =>
                             setDismissedIds(new Set(notifications.map((n) => n.id)))
                           }
-                          className="text-xs font-medium text-indigo-600 hover:text-indigo-500 dark:text-indigo-400 cursor-pointer"
+                          className="min-h-[36px] rounded-lg px-2 text-xs font-medium text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950/40 cursor-pointer touch-manipulation"
                         >
-                          Mark all seen
+                          Mark seen
                         </button>
                       )}
-                    </div>
-                    <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-white/[0.08]">
-                      {notifications.length === 0 ? (
-                        <p className="px-4 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
-                          No new notifications right now.
-                        </p>
-                      ) : (
-                        notifications.map((n) => {
-                          const isUnread = !n.read && !dismissedIds.has(n.id);
-                          const inner = (
-                            <div
-                              className={cn(
-                                "px-4 py-3 transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/60",
-                                isUnread && "bg-indigo-50/50 dark:bg-indigo-950/20"
-                              )}
-                            >
-                              <p className="text-xs font-semibold text-slate-900 dark:text-white">
-                                {n.title}
-                              </p>
-                              <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
-                                {n.message}
-                              </p>
-                              <p className="mt-1 text-[10px] text-slate-400 tabular-nums">
-                                {formatDateTime(n.createdAt)}
-                              </p>
-                            </div>
-                          );
-                          return n.href ? (
-                            <Link
-                              key={n.id}
-                              href={n.href}
-                              onClick={() => setNotifOpen(false)}
-                              className="block"
-                            >
-                              {inner}
-                            </Link>
-                          ) : (
-                            <div key={n.id}>{inner}</div>
-                          );
-                        })
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => setNotifOpen(false)}
+                        aria-label="Close notifications"
+                        className="flex h-11 w-11 sm:h-8 sm:w-8 -mr-2 sm:-mr-1 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:hover:bg-white/10 dark:hover:text-zinc-100 cursor-pointer touch-manipulation"
+                      >
+                        <X className="h-5 w-5 sm:h-4 sm:w-4" />
+                      </button>
                     </div>
                   </div>
-                )}
+                  <div className="flex-1 overflow-y-auto overscroll-y-contain sm:max-h-72 divide-y divide-slate-100 dark:divide-white/[0.08]">
+                    {notifications.length === 0 ? (
+                      <p className="px-4 py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                        No new notifications right now.
+                      </p>
+                    ) : (
+                      notifications.map((n) => {
+                        const isUnread = !n.read && !dismissedIds.has(n.id);
+                        const inner = (
+                          <div
+                            className={cn(
+                              "px-4 py-3 transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/60",
+                              isUnread && "bg-indigo-50/50 dark:bg-indigo-950/20"
+                            )}
+                          >
+                            <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                              {n.title}
+                            </p>
+                            <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
+                              {n.message}
+                            </p>
+                            <p className="mt-1 text-[10px] text-slate-400 tabular-nums">
+                              {formatDateTime(n.createdAt)}
+                            </p>
+                          </div>
+                        );
+                        return n.href ? (
+                          <Link
+                            key={n.id}
+                            href={n.href}
+                            onClick={() => setNotifOpen(false)}
+                            className="block"
+                          >
+                            {inner}
+                          </Link>
+                        ) : (
+                          <div key={n.id}>{inner}</div>
+                        );
+                      })
+                    )}
+                  </div>
+                </AnchoredPortalOverlay>
               </div>
 
-              <HelpSupportButton />
+              <HelpSupportButton
+                open={helpOpen}
+                onOpenChange={(next) => setHelpOpen(next)}
+              />
 
-              <ThemeToggle />
+              <ThemeToggle className="h-10 w-10 rounded-xl shrink-0" />
 
-              {/* Account Menu */}
-              <div className="relative" ref={profileRef}>
+              {/* Account Menu (Phones access full account & sign out via Drawer too) */}
+              <div className="relative hidden sm:block" ref={profileRef}>
                 <button
                   type="button"
-                  onClick={() => {
-                    setProfileOpen((o) => !o);
-                    setNotifOpen(false);
-                  }}
+                  onClick={() => setProfileOpen(!profileOpen)}
                   aria-label="Account menu"
                   aria-expanded={profileOpen}
-                  className="flex h-11 sm:h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-2 sm:px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-white/[0.12] dark:bg-[#12121A] dark:text-zinc-200 dark:hover:bg-[#1C1C26] cursor-pointer"
+                  className="flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-white/[0.12] dark:bg-[#12121A] dark:text-zinc-200 dark:hover:bg-[#1C1C26] cursor-pointer"
                 >
                   {profile?.photoUrl ? (
                     <Image

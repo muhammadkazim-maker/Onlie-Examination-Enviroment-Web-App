@@ -6,9 +6,7 @@ import {
   ArrowRight,
   BarChart3,
   BookOpenCheck,
-  CheckCircle2,
   Clock,
-  Loader2,
   Play,
   ScanFace,
   ShieldCheck,
@@ -33,6 +31,7 @@ import {
   computeStudentAnalytics,
   getExamAvailabilityView,
 } from "@/lib/academic-analytics";
+import { saveLocalEnrolledFace } from "@/lib/fast-face-engine";
 import { updateUserFaceProfile } from "@/lib/firebase-db";
 import { useStudentPortalData } from "@/lib/student-portal-data";
 import { formatDateTime } from "@/lib/utils";
@@ -62,6 +61,10 @@ export default function StudentDashboardPage() {
         pendingFace.photoDataUrl,
         pendingFace.faceDescriptor
       );
+      saveLocalEnrolledFace(profile.uid, {
+        photoDataUrl: pendingFace.photoDataUrl,
+        faceDescriptor: pendingFace.faceDescriptor,
+      });
       await refreshProfile();
       setPendingFace(null);
     } catch (err) {
@@ -165,6 +168,7 @@ export default function StudentDashboardPage() {
               </div>
             )}
             <FaceCaptureCard
+              userId={profile.uid}
               capturedPreview={pendingFace?.photoDataUrl ?? null}
               onCaptured={(res) =>
                 setPendingFace({
@@ -173,25 +177,10 @@ export default function StudentDashboardPage() {
                 })
               }
               onReset={() => setPendingFace(null)}
+              onContinue={pendingFace ? handleSaveMissingFace : undefined}
+              continueLabel="Save & Continue"
+              continuing={savingFace}
             />
-            <Button
-              type="button"
-              className="min-h-[46px] w-full"
-              disabled={!pendingFace || savingFace}
-              onClick={handleSaveMissingFace}
-            >
-              {savingFace ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Saving Biometric Profile...
-                </>
-              ) : (
-                <>
-                  <CheckCircle2 className="h-4 w-4" />
-                  Save Face ID & Unlock Portal
-                </>
-              )}
-            </Button>
           </CardContent>
         </Card>
       ) : (

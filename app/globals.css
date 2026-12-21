@@ -240,6 +240,42 @@ label {
   animation: pulse-ring 2s cubic-bezier(0.215, 0.61, 0.355, 1) infinite;
 }
 
+@keyframes face-guide-center {
+  0%, 100% { transform: scale(1); opacity: 0.92; }
+  50% { transform: scale(1.045); opacity: 1; }
+}
+
+@keyframes face-guide-left {
+  0%, 100% { transform: translateX(4px); }
+  50% { transform: translateX(-8px); }
+}
+
+@keyframes face-guide-right {
+  0%, 100% { transform: translateX(-4px); }
+  50% { transform: translateX(8px); }
+}
+
+@keyframes face-cta-glow {
+  0%, 100% { box-shadow: inset 0 1px 0 rgba(255,255,255,0.28), 0 0 0 0 rgba(99, 102, 241, 0.42), 0 8px 20px -6px rgba(79,70,229,0.4); }
+  50% { box-shadow: inset 0 1px 0 rgba(255,255,255,0.34), 0 0 0 7px rgba(99, 102, 241, 0), 0 10px 24px -6px rgba(79,70,229,0.52); }
+}
+
+.animate-face-guide-center {
+  animation: face-guide-center 2.2s ease-in-out infinite;
+}
+
+.animate-face-guide-left {
+  animation: face-guide-left 1.8s ease-in-out infinite;
+}
+
+.animate-face-guide-right {
+  animation: face-guide-right 1.8s ease-in-out infinite;
+}
+
+.animate-face-cta-glow {
+  animation: face-cta-glow 2.4s ease-in-out infinite;
+}
+
 .portal-shell {
   font-family: var(--font-dm-sans), var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
   -webkit-tap-highlight-color: transparent;

@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
+import { AnchoredPortalOverlay } from "@/components/shared/anchored-portal-overlay";
 import { HelpSupportButton } from "@/components/shared/help-support-button";
 import { SetupBanner } from "@/components/shared/setup-banner";
 import { Button } from "@/components/ui/button";
@@ -70,13 +71,36 @@ export function TeacherShell({
   const { profile, loading, isConfigured, signOut } = useAuth();
 
   const [collapsed, setCollapsed] = React.useState(false);
-  const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
-  const [notifOpen, setNotifOpen] = React.useState(false);
-  const [profileOpen, setProfileOpen] = React.useState(false);
+  const [activeOverlay, setActiveOverlay] = React.useState<{
+    kind: "none" | "notif" | "help" | "profile" | "drawer";
+    path: string;
+  }>({ kind: "none", path: pathname });
   const [notifications, setNotifications] = React.useState<PortalNotification[]>([]);
   const [demoLoaded, setDemoLoaded] = React.useState(false);
 
-  const notifRef = React.useRef<HTMLDivElement | null>(null);
+  const mobileMenuOpen = activeOverlay.kind === "drawer" && activeOverlay.path === pathname;
+  const notifOpen = activeOverlay.kind === "notif" && activeOverlay.path === pathname;
+  const helpOpen = activeOverlay.kind === "help" && activeOverlay.path === pathname;
+  const profileOpen = activeOverlay.kind === "profile" && activeOverlay.path === pathname;
+
+  const setMobileMenuOpen = React.useCallback(
+    (next: boolean) => setActiveOverlay({ kind: next ? "drawer" : "none", path: pathname }),
+    [pathname]
+  );
+  const setNotifOpen = React.useCallback(
+    (next: boolean) => setActiveOverlay({ kind: next ? "notif" : "none", path: pathname }),
+    [pathname]
+  );
+  const setHelpOpen = React.useCallback(
+    (next: boolean) => setActiveOverlay({ kind: next ? "help" : "none", path: pathname }),
+    [pathname]
+  );
+  const setProfileOpen = React.useCallback(
+    (next: boolean) => setActiveOverlay({ kind: next ? "profile" : "none", path: pathname }),
+    [pathname]
+  );
+
+  const notifButtonRef = React.useRef<HTMLButtonElement | null>(null);
   const profileRef = React.useRef<HTMLDivElement | null>(null);
   const menuButtonRef = React.useRef<HTMLButtonElement | null>(null);
   const closeDrawerButtonRef = React.useRef<HTMLButtonElement | null>(null);
@@ -93,16 +117,12 @@ export function TeacherShell({
 
   React.useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
-      if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
-        setNotifOpen(false);
-      }
       if (profileRef.current && !profileRef.current.contains(e.target as Node)) {
         setProfileOpen(false);
       }
     };
     const handleEscape = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        setNotifOpen(false);
         setProfileOpen(false);
         if (mobileMenuOpen) {
           setMobileMenuOpen(false);
@@ -116,7 +136,7 @@ export function TeacherShell({
       document.removeEventListener("mousedown", handleOutside);
       document.removeEventListener("keydown", handleEscape);
     };
-  }, [mobileMenuOpen]);
+  }, [mobileMenuOpen, setMobileMenuOpen, setProfileOpen]);
 
   // Body scroll lock & focus management when mobile drawer is open
   React.useEffect(() => {
@@ -410,12 +430,12 @@ export function TeacherShell({
         {/* Slim Sticky Top Bar (< 1024px) & Full Header (1024px+) */}
         <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/88 glass-chrome portal-safe-top dark:border-white/[0.10] dark:bg-[#0A0A0E]/92">
           <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-2 px-3 sm:px-6 lg:h-auto lg:min-h-[64px] lg:gap-4 lg:py-3 lg:px-8">
-            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
               <button
                 ref={menuButtonRef}
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-white/[0.12] dark:bg-[#12121A] dark:text-zinc-200 dark:hover:bg-[#1C1C26] lg:hidden cursor-pointer"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-white/[0.12] dark:bg-[#12121A] dark:text-zinc-200 dark:hover:bg-[#1C1C26] lg:hidden cursor-pointer touch-manipulation"
                 aria-label="Open navigation menu"
                 aria-expanded={mobileMenuOpen}
               >
@@ -470,122 +490,126 @@ export function TeacherShell({
                 </div>
               )}
 
-              {/* Notifications Popover */}
-              <div className="relative" ref={notifRef}>
+              {/* Notifications Portal Overlay */}
+              <div className="relative">
                 <button
+                  ref={notifButtonRef}
                   type="button"
-                  onClick={() => {
-                    setNotifOpen((o) => !o);
-                    setProfileOpen(false);
-                  }}
+                  onClick={() => setNotifOpen(!notifOpen)}
                   aria-label={`Notifications${unreadCount > 0 ? ` (${unreadCount} unread)` : ""}`}
                   aria-expanded={notifOpen}
-                  className="relative flex h-11 w-11 sm:h-10 sm:w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:border-white/[0.12] dark:bg-[#12121A] dark:text-zinc-300 dark:hover:bg-[#1C1C26] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer"
+                  aria-haspopup="dialog"
+                  className="relative flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:border-white/[0.12] dark:bg-[#12121A] dark:text-zinc-300 dark:hover:bg-[#1C1C26] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer touch-manipulation"
                 >
                   <Bell className="h-[18px] w-[18px] sm:h-4 sm:w-4" />
                   {unreadCount > 0 && (
-                    <span className="absolute right-1 top-1 sm:-top-1 sm:-right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold text-white tabular-nums">
+                    <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold text-white tabular-nums">
                       {unreadCount > 9 ? "9+" : unreadCount}
                     </span>
                   )}
                 </button>
 
-                {notifOpen && (
-                  <div className="fixed left-3 right-3 top-[calc(env(safe-area-inset-top,0px)+3.875rem)] z-50 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl sm:absolute sm:left-auto sm:right-0 sm:top-auto sm:mt-2 sm:w-80 sm:max-w-[calc(100vw-2rem)] dark:border-white/[0.12] dark:bg-[#0E0E14] dark:shadow-[0_24px_60px_-16px_rgba(0,0,0,0.95)]">
-                    <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3 dark:border-white/[0.08]">
-                      <span className="text-sm font-semibold text-slate-900 dark:text-white">
-                        Notifications
-                      </span>
-                      <div className="flex items-center gap-2">
-                        {unreadCount > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => markAllNotificationsRead()}
-                            className="inline-flex min-h-[32px] items-center gap-1 rounded-lg px-2 text-xs font-medium text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950/40 cursor-pointer"
-                          >
-                            <CheckCheck className="h-3.5 w-3.5" />
-                            Mark read
-                          </button>
-                        )}
+                <AnchoredPortalOverlay
+                  open={notifOpen}
+                  onClose={() => setNotifOpen(false)}
+                  triggerRef={notifButtonRef}
+                  align="right"
+                  ariaLabel="Notifications"
+                  desktopWidthPx={336}
+                >
+                  <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-4 py-3 dark:border-white/[0.08]">
+                    <span className="text-sm font-semibold text-slate-900 dark:text-white">
+                      Notifications
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {unreadCount > 0 && (
                         <button
                           type="button"
-                          onClick={() => setNotifOpen(false)}
-                          aria-label="Close notifications"
-                          className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 sm:hidden dark:hover:bg-slate-800"
+                          onClick={() => markAllNotificationsRead()}
+                          className="inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950/40 cursor-pointer touch-manipulation"
                         >
-                          <X className="h-4 w-4" />
+                          <CheckCheck className="h-3.5 w-3.5" />
+                          Mark read
                         </button>
-                      </div>
-                    </div>
-                    <div className="max-h-[min(22rem,calc(100dvh-9rem))] overflow-y-auto divide-y divide-slate-100 dark:divide-white/[0.08]">
-                      {notifications.length === 0 ? (
-                        <div className="px-4 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
-                          No notifications yet. Pending grading alerts and result releases will appear here.
-                        </div>
-                      ) : (
-                        notifications.slice(0, 15).map((n) => (
-                          <div
-                            key={n.id}
-                            className={cn(
-                              "px-4 py-3 text-left transition-colors",
-                              !n.read && "bg-indigo-50/50 dark:bg-indigo-950/25"
-                            )}
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <p className="text-xs font-semibold text-slate-900 dark:text-white">
-                                {n.title}
-                              </p>
-                              {!n.read && (
-                                <button
-                                  type="button"
-                                  onClick={() => markNotificationRead(n.id)}
-                                  className="shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-indigo-600 hover:underline dark:text-indigo-400 cursor-pointer"
-                                >
-                                  Read
-                                </button>
-                              )}
-                            </div>
-                            <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed break-words">
-                              {n.message}
-                            </p>
-                            <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-400 tabular-nums">
-                              <span className="truncate">
-                                {formatDateTime(n.createdAt)}
-                                {n.isDemo ? " · Demo" : ""}
-                              </span>
-                              {n.href && (
-                                <Link
-                                  href={n.href}
-                                  onClick={() => {
-                                    markNotificationRead(n.id);
-                                    setNotifOpen(false);
-                                  }}
-                                  className="shrink-0 font-medium text-indigo-600 hover:underline dark:text-indigo-400"
-                                >
-                                  Open
-                                </Link>
-                              )}
-                            </div>
-                          </div>
-                        ))
                       )}
+                      <button
+                        type="button"
+                        onClick={() => setNotifOpen(false)}
+                        aria-label="Close notifications"
+                        className="flex h-11 w-11 sm:h-8 sm:w-8 -mr-2 sm:-mr-1 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:hover:bg-white/10 dark:hover:text-zinc-100 cursor-pointer touch-manipulation"
+                      >
+                        <X className="h-5 w-5 sm:h-4 sm:w-4" />
+                      </button>
                     </div>
                   </div>
-                )}
+                  <div className="flex-1 overflow-y-auto overscroll-y-contain sm:max-h-[22rem] divide-y divide-slate-100 dark:divide-white/[0.08]">
+                    {notifications.length === 0 ? (
+                      <div className="px-4 py-10 text-center text-xs text-slate-500 dark:text-slate-400">
+                        No notifications yet. Pending grading alerts and result releases will appear here.
+                      </div>
+                    ) : (
+                      notifications.slice(0, 15).map((n) => (
+                        <div
+                          key={n.id}
+                          className={cn(
+                            "px-4 py-3 text-left transition-colors",
+                            !n.read && "bg-indigo-50/50 dark:bg-indigo-950/25"
+                          )}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                              {n.title}
+                            </p>
+                            {!n.read && (
+                              <button
+                                type="button"
+                                onClick={() => markNotificationRead(n.id)}
+                                className="shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-indigo-600 hover:underline dark:text-indigo-400 cursor-pointer"
+                              >
+                                Read
+                              </button>
+                            )}
+                          </div>
+                          <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed break-words">
+                            {n.message}
+                          </p>
+                          <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-400 tabular-nums">
+                            <span className="truncate">
+                              {formatDateTime(n.createdAt)}
+                              {n.isDemo ? " · Demo" : ""}
+                            </span>
+                            {n.href && (
+                              <Link
+                                href={n.href}
+                                onClick={() => {
+                                  markNotificationRead(n.id);
+                                  setNotifOpen(false);
+                                }}
+                                className="shrink-0 font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                              >
+                                Open
+                              </Link>
+                            )}
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </AnchoredPortalOverlay>
               </div>
 
-              <HelpSupportButton />
+              <HelpSupportButton
+                open={helpOpen}
+                onOpenChange={(next) => setHelpOpen(next)}
+              />
 
-              <ThemeToggle className="h-11 w-11 sm:h-10 sm:w-10 rounded-xl" />
+              <ThemeToggle className="h-10 w-10 rounded-xl shrink-0" />
 
               {/* Desktop / Tablet Profile Menu (Phones access account & sign out via Drawer) */}
               <div className="relative hidden sm:block" ref={profileRef}>
                 <button
                   type="button"
-                  onClick={() => {
-                    setProfileOpen((o) => !o);
-                    setNotifOpen(false);
-                  }}
+                  onClick={() => setProfileOpen(!profileOpen)}
                   aria-label="Teacher profile menu"
                   aria-expanded={profileOpen}
                   className="flex min-h-[40px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-white/[0.12] dark:bg-[#12121A] dark:text-zinc-200 dark:hover:bg-[#1C1C26] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer whitespace-nowrap"

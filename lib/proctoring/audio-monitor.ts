@@ -5,9 +5,9 @@ export type MicStreamStatus = "active" | "muted" | "ended" | "missing";
 export const AUDIO_SAMPLE_INTERVAL_MS = 100; // 100ms visual mic-level & local vocal gate sampling
 export const AUDIO_CALIBRATION_DURATION_MS = 1500; // 1.5s ambient vocal-band noise floor calibration
 export const AUDIO_AMBIENT_FLOOR_MAX = 0.015; // Clamp ambient calibration low so whispers are never masked
-export const VOCAL_GATE_MIN_RMS = 0.003; // Ultra-sensitive speech-band RMS for whisper detection
-export const VOCAL_GATE_FLOOR_MULTIPLIER = 1.40; // Must exceed 1.40x calibrated ambient noise floor
-export const MOBILE_VOCAL_GATE_SUSTAINED_MS = 100; // >= 100ms sustained vocal energy above threshold triggers speech gate
+export const VOCAL_GATE_MIN_RMS = 0.0025; // Ultra-sensitive speech-band RMS for whisper detection
+export const VOCAL_GATE_FLOOR_MULTIPLIER = 1.35; // Must exceed 1.35x calibrated ambient noise floor
+export const MOBILE_VOCAL_GATE_SUSTAINED_MS = 90; // >= 90ms sustained vocal energy above threshold triggers speech gate
 export const MOBILE_WHISPER_CLIP_DURATION_MS = 3200; // 3.2-second audio clip for /api/proctoring/check-speech
 export const MOBILE_AUDIO_CLIP_COOLDOWN_MS = 8000; // 8-second cooldown between AI speech checks
 export const WHISPER_HIGHPASS_HZ = 120;
@@ -181,7 +181,19 @@ export async function captureMobileThreeSecondWhisperClip(
     return null;
   }
 
-  const audioOnlyStream = new MediaStream(liveAudioTracks);
+  // Clone audio tracks when supported so stopping/erroring MediaRecorder never disrupts
+  // the shared exam webcam/mic stream on iOS Safari or Android Chrome.
+  const clonedTracks: MediaStreamTrack[] = [];
+  const recorderTracks = liveAudioTracks.map((t) => {
+    try {
+      const cloned = t.clone();
+      clonedTracks.push(cloned);
+      return cloned;
+    } catch {
+      return t;
+    }
+  });
+  const audioOnlyStream = new MediaStream(recorderTracks);
   const preferredMime = pickSupportedMobileAudioMimeType();
 
   return new Promise((resolve) => {
@@ -196,6 +208,13 @@ export async function captureMobileThreeSecondWhisperClip(
       if (stopTimer !== null) {
         window.clearTimeout(stopTimer);
         stopTimer = null;
+      }
+      for (const ct of clonedTracks) {
+        try {
+          ct.stop();
+        } catch {
+          // Ignore track stop errors
+        }
       }
       resolve(res);
     };
@@ -245,9 +264,9 @@ export async function captureMobileThreeSecondWhisperClip(
         finish(null);
         return;
       }
-      const effectiveMime =
-        recorder?.mimeType || preferredMime || "audio/webm";
-      const blob = new Blob(chunks, { type: effectiveMime });
+      const rawMime = recorder?.mimeType || preferredMime || "audio/webm";
+      const cleanMime = rawMime.split(";")[0].trim().toLowerCase() || "audio/webm";
+      const blob = new Blob(chunks, { type: rawMime });
       if (blob.size < 256) {
         finish(null);
         return;
@@ -256,7 +275,7 @@ export async function captureMobileThreeSecondWhisperClip(
         .then((dataUrl) => {
           finish({
             audioBase64: dataUrl,
-            mimeType: effectiveMime,
+            mimeType: cleanMime,
           });
         })
         .catch(() => {
@@ -345,6 +364,30 @@ export function startVoiceActivityMonitor(params: {
   if (audioCtx.state === "suspended") {
     void audioCtx.resume().catch(() => {});
   }
+
+  // Lightweight one-time pointerdown listener ensures Chrome/Safari unlock a suspended AudioContext
+  const handleOneTimeUnlock = () => {
+    try {
+      if (audioCtx.state === "suspended") {
+        void audioCtx.resume().catch(() => {});
+      }
+    } catch {
+      // Ignore resume errors
+    }
+  };
+  document.addEventListener("pointerdown", handleOneTimeUnlock, {
+    once: true,
+    passive: true,
+  });
+
+  console.info("[VoiceGuard] Audio monitor initialized", {
+    audioCtxState: audioCtx.state,
+    sampleRate: audioCtx.sampleRate,
+    trackLabel: audioTracks[0]?.label || "microphone",
+    trackEnabled: audioTracks[0]?.enabled,
+    trackMuted: audioTracks[0]?.muted,
+    mobile: isMobileBrowser(),
+  });
 
   const source = audioCtx.createMediaStreamSource(params.stream);
   const highpass =
@@ -593,6 +636,7 @@ export function startVoiceActivityMonitor(params: {
         window.clearInterval(intervalId);
       }
       for (const unsub of cleanupListeners) unsub();
+      document.removeEventListener("pointerdown", handleOneTimeUnlock);
       setGateState(false);
       try {
         source.disconnect();

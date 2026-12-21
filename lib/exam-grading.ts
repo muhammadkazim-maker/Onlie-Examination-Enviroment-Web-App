@@ -677,15 +677,29 @@ export function getGradingStatusLabel(status: GradingStatus): string {
 }
 
 export function getSecuritySettingsFromExam(
-  exam?: { securitySettings?: Partial<ExamSecuritySettings> | null } | null
+  exam?: {
+    securitySettings?:
+      | (Partial<ExamSecuritySettings> & {
+          voiceViolationDetection?: boolean;
+          voiceMonitoring?: boolean;
+        })
+      | null;
+  } | null
 ): ExamSecuritySettings {
   const s = exam?.securitySettings;
   if (!s || typeof s !== "object") {
     return { ...DEFAULT_SECURITY_SETTINGS };
   }
+  const resolvedVoice =
+    typeof s.enableVoiceDetection === "boolean"
+      ? s.enableVoiceDetection
+      : typeof s.voiceViolationDetection === "boolean"
+        ? s.voiceViolationDetection
+        : typeof s.voiceMonitoring === "boolean"
+          ? s.voiceMonitoring
+          : true;
   return {
-    enableVoiceDetection:
-      typeof s.enableVoiceDetection === "boolean" ? s.enableVoiceDetection : true,
+    enableVoiceDetection: resolvedVoice,
     enableInFrameFace:
       typeof s.enableInFrameFace === "boolean" ? s.enableInFrameFace : true,
     enableFaceTurn: typeof s.enableFaceTurn === "boolean" ? s.enableFaceTurn : true,

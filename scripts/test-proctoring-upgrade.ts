@@ -205,25 +205,25 @@ function run() {
     assert.equal(res.isTerminated, true);
   });
 
-  check("whisper speech-band gate uses max(0.003, floor * 1.40) and ultra-fast timing", () => {
-    assert.equal(VOCAL_GATE_MIN_RMS, 0.003);
-    assert.equal(VOCAL_GATE_FLOOR_MULTIPLIER, 1.4);
-    assert.equal(MOBILE_VOCAL_GATE_SUSTAINED_MS, 100);
+  check("whisper speech-band gate uses max(0.0025, floor * 1.35) and ultra-fast timing", () => {
+    assert.equal(VOCAL_GATE_MIN_RMS, 0.0025);
+    assert.equal(VOCAL_GATE_FLOOR_MULTIPLIER, 1.35);
+    assert.equal(MOBILE_VOCAL_GATE_SUSTAINED_MS, 90);
     assert.equal(AUDIO_CALIBRATION_DURATION_MS, 1500);
     assert.equal(MOBILE_WHISPER_CLIP_DURATION_MS, 3200);
 
-    const lowFloor = evaluateSpeechBandGate(0.0029, 0.001);
+    const lowFloor = evaluateSpeechBandGate(0.0024, 0.001);
     assert.equal(lowFloor.threshold, VOCAL_GATE_MIN_RMS);
     assert.equal(lowFloor.isActive, false);
 
-    const lowFloorActive = evaluateSpeechBandGate(0.0035, 0.001);
+    const lowFloorActive = evaluateSpeechBandGate(0.0029, 0.001);
     assert.equal(lowFloorActive.isActive, true);
 
     const higherFloor = evaluateSpeechBandGate(0.013, 0.01);
     assert.ok(Math.abs(higherFloor.threshold - 0.01 * VOCAL_GATE_FLOOR_MULTIPLIER) < 1e-6);
     assert.equal(higherFloor.isActive, false);
 
-    const higherFloorActive = evaluateSpeechBandGate(0.015, 0.01);
+    const higherFloorActive = evaluateSpeechBandGate(0.014, 0.01);
     assert.equal(higherFloorActive.isActive, true);
   });
 

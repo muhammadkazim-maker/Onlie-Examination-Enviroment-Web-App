@@ -33,7 +33,7 @@ interface CheckSpeechRequestBody {
   options?: string[];
 }
 
-const AI_SPEECH_MIN_CONFIDENCE = 0.7;
+const AI_SPEECH_MIN_CONFIDENCE = 0.68;
 
 const MODEL_CANDIDATES = [
   "gemini-3.5-flash-lite",
@@ -185,7 +185,7 @@ ${formattedOptions}
 
 STRICT EXAM-CONTENT-ONLY RULES:
 1. Transcribe any clear English speech or soft whisper accurately (even low-volume whispers).
-2. Set "isViolation": true ONLY if the speaker speaks or whispers content from ACTIVE_QUESTION or ACTIVE_OPTIONS with confidence >= 0.70:
+2. Set "isViolation": true ONLY if the speaker speaks or whispers content from ACTIVE_QUESTION or ACTIVE_OPTIONS with confidence >= 0.68:
    - At least 2 meaningful words (>= 3 chars, ignoring stop words like the/is/are/what/which/and/or/not/of/to/in/on/at/for/by/with/from/that/this/all/none/above/following), OR
    - At least 1 distinctive keyword (>= 6 chars) from ACTIVE_QUESTION or ACTIVE_OPTIONS, OR
    - An exact short option, number, or formula from ACTIVE_OPTIONS / ACTIVE_QUESTION.
@@ -332,13 +332,15 @@ STRICT EXAM-CONTENT-ONLY RULES:
       matchedWord: isViolation ? primaryMatchedWord : "",
     } satisfies CheckSpeechResponsePayload);
   } catch (err) {
-    console.warn("[/api/proctoring/check-speech] error:", err);
+    const message =
+      err instanceof Error
+        ? err.message
+        : "Failed to analyze speech audio clip.";
+    console.warn("[VoiceGuard] /api/proctoring/check-speech error:", message);
     return NextResponse.json(
       {
-        error:
-          err instanceof Error
-            ? err.message
-            : "Failed to analyze speech audio clip.",
+        error: message,
+        code: "SPEECH_CHECK_FAILED",
       },
       { status: 500 }
     );

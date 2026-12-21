@@ -1,0 +1,1188 @@
+import type { FaceLandmarker, NormalizedLandmark } from "@mediapipe/tasks-vision";
+import {
+  computeBlendedFaceTurnRatio,
+  extractEulerAnglesFromMatrix,
+  loadHeadGazeTracker,
+  reloadHeadGazeTrackerCpuFallback,
+} from "@/lib/proctoring/head-gaze-tracker";
+
+// ---------------------------------------------------------------------------
+// Constants — Tuned for fast, smooth enrollment & pre-flight verification
+// across older phones, iPads, Macs, and low-end laptops (active exam untouched)
+// ---------------------------------------------------------------------------
+
+export const FAST_FRAME_MAX_WIDTH = 320;
+export const FAST_FRAME_MAX_HEIGHT = 240;
+export const FAST_MIN_BRIGHTNESS = 22;
+export const FAST_SLOW_INFERENCE_MS = 400;
+export const FAST_SLOW_TICK_WINDOW = 3;
+
+export const REGISTRATION_STEPS = [
+  {
+    id: "center",
+    title: "Look Straight",
+    shortLabel: "Straight",
+    instruction: "Center your face inside the oval and look at the camera",
+  },
+  {
+    id: "left",
+    title: "Turn Left",
+    shortLabel: "Left",
+    instruction: "Slowly turn your head slightly to the left",
+  },
+  {
+    id: "right",
+    title: "Turn Right",
+    shortLabel: "Right",
+    instruction: "Slowly turn your head slightly to the right",
+  },
+] as const;
+
+export type RegistrationStepId = (typeof REGISTRATION_STEPS)[number]["id"];
+
+export const REGISTRATION_STEP_TARGET_MS = 850;
+export const REGISTRATION_PAUSE_GRACE_MS = 650;
+export const REGISTRATION_DECAY_DELAY_MS = 900;
+export const REGISTRATION_DECAY_PCT_PER_SEC = 15; // gentle -15%/sec after >900ms away
+export const REGISTRATION_CALIBRATION_FRAMES = 4;
+export const REGISTRATION_MAX_NEUTRAL_CLAMP_DEG = 12;
+export const REGISTRATION_MAX_NEUTRAL_RATIO_CLAMP = 0.14;
+
+// Forgiving mirror-aware tolerances
+export const STRAIGHT_MAX_YAW_DEG = 18;
+export const STRAIGHT_MAX_PITCH_DEG = 20;
+export const STRAIGHT_MAX_RATIO_DELTA = 0.16;
+export const STRAIGHT_MIN_FACE_WIDTH = 0.14;
+export const TURN_MIN_YAW_DEG = 10;
+export const TURN_MAX_YAW_DEG = 45;
+export const TURN_MIN_RATIO_DELTA = 0.095;
+export const TURN_MAX_RATIO_DELTA = 0.58;
+
+export const ENROLLED_FACE_STORAGE_PREFIX = "sentinelexam_enrolled_face_v1:";
+
+// ---------------------------------------------------------------------------
+// Local Storage Reference Backup (keyed consistently by userId)
+// ---------------------------------------------------------------------------
+
+export interface LocalEnrolledFaceRecord {
+  photoDataUrl: string;
+  faceDescriptor: number[] | null;
+  confidence: number;
+  updatedAt: string;
+}
+
+function getStorageKey(userId: string): string {
+  return `${ENROLLED_FACE_STORAGE_PREFIX}${userId.trim()}`;
+}
+
+export function saveLocalEnrolledFace(
+  userId: string | null | undefined,
+  payload: {
+    photoDataUrl: string;
+    faceDescriptor?: number[] | null;
+    confidence?: number;
+  }
+): boolean {
+  if (!userId || !userId.trim() || !payload.photoDataUrl) return false;
+  if (typeof window === "undefined" || typeof window.localStorage === "undefined") {
+    return false;
+  }
+  try {
+    const record: LocalEnrolledFaceRecord = {
+      photoDataUrl: payload.photoDataUrl,
+      faceDescriptor:
+        Array.isArray(payload.faceDescriptor) && payload.faceDescriptor.length > 0
+          ? payload.faceDescriptor
+          : null,
+      confidence:
+        typeof payload.confidence === "number" && Number.isFinite(payload.confidence)
+          ? Number(payload.confidence.toFixed(3))
+          : 0.9,
+      updatedAt: new Date().toISOString(),
+    };
+    window.localStorage.setItem(getStorageKey(userId), JSON.stringify(record));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function loadLocalEnrolledFace(
+  userId: string | null | undefined
+): LocalEnrolledFaceRecord | null {
+  if (!userId || !userId.trim()) return null;
+  if (typeof window === "undefined" || typeof window.localStorage === "undefined") {
+    return null;
+  }
+  try {
+    const raw = window.localStorage.getItem(getStorageKey(userId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LocalEnrolledFaceRecord>;
+    if (!parsed || typeof parsed.photoDataUrl !== "string" || !parsed.photoDataUrl) {
+      return null;
+    }
+    const faceDescriptor =
+      Array.isArray(parsed.faceDescriptor) &&
+      parsed.faceDescriptor.length === 128 &&
+      parsed.faceDescriptor.every((n) => typeof n === "number" && Number.isFinite(n))
+        ? parsed.faceDescriptor
+        : null;
+    return {
+      photoDataUrl: parsed.photoDataUrl,
+      faceDescriptor,
+      confidence:
+        typeof parsed.confidence === "number" && Number.isFinite(parsed.confidence)
+          ? parsed.confidence
+          : 0.9,
+      updatedAt:
+        typeof parsed.updatedAt === "string"
+          ? parsed.updatedAt
+          : new Date().toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function clearLocalEnrolledFace(userId: string | null | undefined): void {
+  if (!userId || !userId.trim()) return;
+  if (typeof window === "undefined" || typeof window.localStorage === "undefined") {
+    return;
+  }
+  try {
+    window.localStorage.removeItem(getStorageKey(userId));
+  } catch {
+    // Ignore storage removal errors
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Hardware-Friendly Camera Stream + Frame Readiness
+// ---------------------------------------------------------------------------
+
+function isCameraPermissionDenied(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const name = "name" in err ? String((err as { name?: unknown }).name) : "";
+  return (
+    name === "NotAllowedError" ||
+    name === "PermissionDeniedError" ||
+    name === "SecurityError"
+  );
+}
+
+export function stopMediaStream(stream: MediaStream | null | undefined): void {
+  if (!stream) return;
+  for (const track of stream.getTracks()) {
+    try {
+      track.stop();
+    } catch {
+      // Ignore already stopped tracks
+    }
+  }
+}
+
+/**
+ * Lightweight, older-device-safe front camera stream with automatic fallback:
+ * 480x360 ideal / 640x480 max / 24-30fps -> { facingMode: "user" } -> { video: true }.
+ */
+export async function requestFastCameraStream(): Promise<MediaStream> {
+  if (typeof window !== "undefined" && !window.isSecureContext) {
+    throw new Error(
+      "Camera requires a secure HTTPS connection. Open this link over https:// in Chrome or Safari."
+    );
+  }
+  if (
+    typeof navigator === "undefined" ||
+    !navigator.mediaDevices ||
+    typeof navigator.mediaDevices.getUserMedia !== "function"
+  ) {
+    throw new Error(
+      "Live camera streaming is unavailable in this browser. Open in Chrome or Safari, or use the selfie upload option."
+    );
+  }
+
+  const attempts: MediaStreamConstraints[] = [
+    {
+      video: {
+        facingMode: "user",
+        width: { ideal: 480, max: 640 },
+        height: { ideal: 360, max: 480 },
+        frameRate: { ideal: 24, max: 30 },
+      },
+      audio: false,
+    },
+    { video: { facingMode: "user" }, audio: false },
+    { video: true, audio: false },
+  ];
+
+  let lastError: unknown;
+  for (const constraints of attempts) {
+    try {
+      return await navigator.mediaDevices.getUserMedia(constraints);
+    } catch (err) {
+      lastError = err;
+      if (isCameraPermissionDenied(err)) {
+        const deniedErr = new Error(
+          "Camera permission is blocked. Tap the lock icon in your browser address bar, set Camera to Allow, and try again."
+        );
+        (deniedErr as Error & { code?: string }).code = "PERMISSION_DENIED";
+        throw deniedErr;
+      }
+    }
+  }
+
+  throw new Error(
+    lastError instanceof Error
+      ? lastError.message
+      : "Could not start the camera. Close any other app using it and try again."
+  );
+}
+
+let sharedWorkCanvas: HTMLCanvasElement | null = null;
+let sharedMetricCanvas: HTMLCanvasElement | null = null;
+
+function getWorkCanvas(width: number, height: number): HTMLCanvasElement | null {
+  if (typeof document === "undefined") return null;
+  if (!sharedWorkCanvas) {
+    sharedWorkCanvas = document.createElement("canvas");
+  }
+  if (sharedWorkCanvas.width !== width) sharedWorkCanvas.width = width;
+  if (sharedWorkCanvas.height !== height) sharedWorkCanvas.height = height;
+  return sharedWorkCanvas;
+}
+
+function getMetricCanvas(width: number, height: number): HTMLCanvasElement | null {
+  if (typeof document === "undefined") return null;
+  if (!sharedMetricCanvas) {
+    sharedMetricCanvas = document.createElement("canvas");
+  }
+  if (sharedMetricCanvas.width !== width) sharedMetricCanvas.width = width;
+  if (sharedMetricCanvas.height !== height) sharedMetricCanvas.height = height;
+  return sharedMetricCanvas;
+}
+
+export function drawVideoToOffscreenCanvas(
+  video: HTMLVideoElement,
+  maxWidth = FAST_FRAME_MAX_WIDTH,
+  maxHeight = FAST_FRAME_MAX_HEIGHT
+): HTMLCanvasElement | null {
+  if (!video || video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
+    return null;
+  }
+  const scale = Math.min(1, maxWidth / video.videoWidth, maxHeight / video.videoHeight);
+  const targetW = Math.max(64, Math.round(video.videoWidth * scale));
+  const targetH = Math.max(48, Math.round(video.videoHeight * scale));
+  const canvas = getWorkCanvas(targetW, targetH);
+  if (!canvas) return null;
+  const ctx = canvas.getContext("2d", { willReadFrequently: false });
+  if (!ctx) return null;
+  ctx.drawImage(video, 0, 0, targetW, targetH);
+  return canvas;
+}
+
+export interface FrameQualityMetrics {
+  brightness: number; // 0..255 mean luminance
+  sharpness: number; // edge gradient score (higher = sharper)
+}
+
+/**
+ * Pure pixel-buffer brightness & sharpness estimator (safe to unit-test in Node/Bun).
+ */
+export function computeBrightnessAndSharpnessFromRgba(
+  data: ArrayLike<number>,
+  width: number,
+  height: number
+): FrameQualityMetrics {
+  if (width < 2 || height < 2 || data.length < width * height * 4) {
+    return { brightness: 0, sharpness: 0 };
+  }
+
+  let lumSum = 0;
+  let pixelCount = 0;
+  let gradSum = 0;
+  let gradCount = 0;
+
+  // Step by 2 pixels for <0.2ms execution on older phones
+  for (let y = 0; y < height - 1; y += 2) {
+    const rowOffset = y * width * 4;
+    const nextRowOffset = (y + 1) * width * 4;
+    for (let x = 0; x < width - 1; x += 2) {
+      const idx = rowOffset + x * 4;
+      const lum =
+        0.299 * (data[idx] ?? 0) +
+        0.587 * (data[idx + 1] ?? 0) +
+        0.114 * (data[idx + 2] ?? 0);
+      lumSum += lum;
+      pixelCount += 1;
+
+      const rightIdx = idx + 4;
+      const downIdx = nextRowOffset + x * 4;
+      const lumRight =
+        0.299 * (data[rightIdx] ?? 0) +
+        0.587 * (data[rightIdx + 1] ?? 0) +
+        0.114 * (data[rightIdx + 2] ?? 0);
+      const lumDown =
+        0.299 * (data[downIdx] ?? 0) +
+        0.587 * (data[downIdx + 1] ?? 0) +
+        0.114 * (data[downIdx + 2] ?? 0);
+
+      gradSum += Math.abs(lum - lumRight) + Math.abs(lum - lumDown);
+      gradCount += 1;
+    }
+  }
+
+  return {
+    brightness: pixelCount > 0 ? Number((lumSum / pixelCount).toFixed(1)) : 0,
+    sharpness: gradCount > 0 ? Number((gradSum / gradCount).toFixed(2)) : 0,
+  };
+}
+
+export function measureVideoFrameQuality(video: HTMLVideoElement): FrameQualityMetrics {
+  if (!video || video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
+    return { brightness: 0, sharpness: 0 };
+  }
+  const w = 96;
+  const h = Math.max(54, Math.round((video.videoHeight / video.videoWidth) * w));
+  const canvas = getMetricCanvas(w, h);
+  if (!canvas) return { brightness: 0, sharpness: 0 };
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return { brightness: 0, sharpness: 0 };
+  try {
+    ctx.drawImage(video, 0, 0, w, h);
+    const img = ctx.getImageData(0, 0, w, h);
+    return computeBrightnessAndSharpnessFromRgba(img.data, w, h);
+  } catch {
+    return { brightness: 0, sharpness: 0 };
+  }
+}
+
+export async function waitForVideoFrameReady(
+  video: HTMLVideoElement,
+  options?: {
+    timeoutMs?: number;
+    minBrightness?: number;
+    requireNonBlack?: boolean;
+  }
+): Promise<{ ready: boolean; brightness: number; width: number; height: number }> {
+  const timeoutMs = options?.timeoutMs ?? 5000;
+  const minBrightness = options?.minBrightness ?? FAST_MIN_BRIGHTNESS;
+  const requireNonBlack = options?.requireNonBlack ?? true;
+  const startedAt = Date.now();
+
+  while (Date.now() - startedAt < timeoutMs) {
+    if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+      if (!requireNonBlack) {
+        return {
+          ready: true,
+          brightness: 128,
+          width: video.videoWidth,
+          height: video.videoHeight,
+        };
+      }
+      const { brightness } = measureVideoFrameQuality(video);
+      if (brightness >= minBrightness) {
+        return {
+          ready: true,
+          brightness,
+          width: video.videoWidth,
+          height: video.videoHeight,
+        };
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 80));
+  }
+
+  const finalQuality = measureVideoFrameQuality(video);
+  return {
+    ready:
+      video.readyState >= 2 &&
+      video.videoWidth > 0 &&
+      video.videoHeight > 0 &&
+      (!requireNonBlack || finalQuality.brightness >= minBrightness),
+    brightness: finalQuality.brightness,
+    width: video.videoWidth,
+    height: video.videoHeight,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Singleton Fast Face Detector with Automatic GPU -> CPU Fallback
+// ---------------------------------------------------------------------------
+
+interface DetectorState {
+  instance: FaceLandmarker | null;
+  loadingPromise: Promise<FaceLandmarker> | null;
+  cpuFallbackUsed: boolean;
+  cpuReloadPromise: Promise<FaceLandmarker | null> | null;
+  recentInferenceMs: number[];
+}
+
+const detectorState: DetectorState = {
+  instance: null,
+  loadingPromise: null,
+  cpuFallbackUsed: false,
+  cpuReloadPromise: null,
+  recentInferenceMs: [],
+};
+
+export function computeAdaptiveLoopDelay(inferenceMs: number): number {
+  const safeMs = Number.isFinite(inferenceMs) && inferenceMs > 0 ? inferenceMs : 40;
+  return Math.max(65, Math.min(220, Math.round(safeMs * 1.35)));
+}
+
+export async function getFastFaceDetector(
+  onProgress?: (status: string) => void
+): Promise<FaceLandmarker> {
+  if (detectorState.instance) return detectorState.instance;
+  if (detectorState.loadingPromise) return detectorState.loadingPromise;
+
+  detectorState.loadingPromise = (async () => {
+    try {
+      const detector = await loadHeadGazeTracker(onProgress);
+      detectorState.instance = detector;
+      return detector;
+    } catch (err) {
+      detectorState.loadingPromise = null;
+      throw err;
+    }
+  })();
+
+  return detectorState.loadingPromise;
+}
+
+export async function switchFastDetectorToCpu(): Promise<FaceLandmarker | null> {
+  if (detectorState.cpuFallbackUsed && detectorState.instance) {
+    return detectorState.instance;
+  }
+  if (detectorState.cpuReloadPromise) return detectorState.cpuReloadPromise;
+
+  detectorState.cpuFallbackUsed = true;
+  detectorState.recentInferenceMs = [];
+  detectorState.cpuReloadPromise = (async () => {
+    try {
+      const cpuDetector = await reloadHeadGazeTrackerCpuFallback();
+      detectorState.instance = cpuDetector;
+      detectorState.loadingPromise = Promise.resolve(cpuDetector);
+      return cpuDetector;
+    } catch {
+      return detectorState.instance;
+    } finally {
+      detectorState.cpuReloadPromise = null;
+    }
+  })();
+
+  return detectorState.cpuReloadPromise;
+}
+
+/**
+ * Tracks per-tick inference latency; if 3 consecutive ticks average > 400ms,
+ * automatically switches the shared singleton detector to CPU delegate.
+ */
+export function recordDetectorInferenceTime(durationMs: number): boolean {
+  if (detectorState.cpuFallbackUsed || !Number.isFinite(durationMs)) {
+    return false;
+  }
+  detectorState.recentInferenceMs.push(durationMs);
+  if (detectorState.recentInferenceMs.length > FAST_SLOW_TICK_WINDOW) {
+    detectorState.recentInferenceMs.shift();
+  }
+  if (detectorState.recentInferenceMs.length === FAST_SLOW_TICK_WINDOW) {
+    const avg =
+      detectorState.recentInferenceMs.reduce((sum, v) => sum + v, 0) /
+      FAST_SLOW_TICK_WINDOW;
+    if (avg > FAST_SLOW_INFERENCE_MS) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export interface AdaptiveFaceDetectionTick {
+  faceLandmarks: NormalizedLandmark[][];
+  facialTransformationMatrixes?: Array<{ data: number[] | Float32Array }>;
+  inferenceMs: number;
+}
+
+/**
+ * Runs a single downscaled detection pass via the singleton detector,
+ * auto-falling back GPU -> CPU on runtime throw or sustained >400ms latency.
+ */
+export async function detectFacesFast(
+  video: HTMLVideoElement,
+  detector: FaceLandmarker
+): Promise<AdaptiveFaceDetectionTick | null> {
+  const offscreen = drawVideoToOffscreenCanvas(video);
+  const input = offscreen ?? video;
+  const startedAt = performance.now();
+
+  try {
+    // Use detectForVideo on the downscaled canvas (accepted in MediaPipe browser runtime)
+    const raw = detector.detectForVideo(
+      input as unknown as HTMLVideoElement,
+      startedAt
+    );
+    const inferenceMs = Math.max(1, performance.now() - startedAt);
+    if (recordDetectorInferenceTime(inferenceMs)) {
+      void switchFastDetectorToCpu();
+    }
+    return {
+      faceLandmarks: raw.faceLandmarks ?? [],
+      facialTransformationMatrixes: raw.facialTransformationMatrixes,
+      inferenceMs,
+    };
+  } catch {
+    if (!detectorState.cpuFallbackUsed) {
+      const cpu = await switchFastDetectorToCpu();
+      if (cpu) {
+        try {
+          const retryStart = performance.now();
+          const raw = cpu.detectForVideo(
+            input as unknown as HTMLVideoElement,
+            retryStart
+          );
+          return {
+            faceLandmarks: raw.faceLandmarks ?? [],
+            facialTransformationMatrixes: raw.facialTransformationMatrixes,
+            inferenceMs: Math.max(1, performance.now() - retryStart),
+          };
+        } catch {
+          return null;
+        }
+      }
+    }
+    return null;
+  }
+}
+
+/**
+ * Non-overlapping adaptive `setTimeout` runner wrapped in `try/finally`.
+ * Guarantees zero frame stacking or UI starvation on slow hardware.
+ */
+export function startAdaptiveFaceLoop(
+  tick: () => Promise<number | void> | number | void,
+  initialDelayMs = 80
+): () => void {
+  let stopped = false;
+  let timerId: number | null = null;
+
+  const schedule = (delay: number) => {
+    if (stopped) return;
+    timerId = window.setTimeout(runOnce, delay);
+  };
+
+  const runOnce = async () => {
+    if (stopped) return;
+    let nextDelay = initialDelayMs;
+    try {
+      const res = await tick();
+      if (typeof res === "number" && Number.isFinite(res)) {
+        nextDelay = computeAdaptiveLoopDelay(res);
+      }
+    } catch {
+      nextDelay = 160;
+    } finally {
+      schedule(nextDelay);
+    }
+  };
+
+  schedule(Math.min(40, initialDelayMs));
+
+  return () => {
+    stopped = true;
+    if (timerId !== null) {
+      window.clearTimeout(timerId);
+      timerId = null;
+    }
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Pose Estimation (3D Matrix + 2D Landmark Symmetry Fallback)
+// ---------------------------------------------------------------------------
+
+export interface FaceBoxNormalized {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  width: number;
+  height: number;
+  centerX: number;
+  centerY: number;
+}
+
+export interface PoseReading {
+  yawDeg: number; // physical: negative = left, positive = right
+  pitchDeg: number; // positive = up, negative = down
+  faceTurnRatio: number; // physical: negative = left, positive = right
+  used3DMatrix: boolean;
+  box: FaceBoxNormalized;
+}
+
+export function computeFaceBox(landmarks: NormalizedLandmark[]): FaceBoxNormalized {
+  let minX = 1;
+  let minY = 1;
+  let maxX = 0;
+  let maxY = 0;
+  for (let i = 0; i < landmarks.length; i += 1) {
+    const p = landmarks[i];
+    if (!p) continue;
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+  if (minX > maxX || minY > maxY) {
+    return {
+      minX: 0.25,
+      minY: 0.2,
+      maxX: 0.75,
+      maxY: 0.8,
+      width: 0.5,
+      height: 0.6,
+      centerX: 0.5,
+      centerY: 0.5,
+    };
+  }
+  const width = Math.max(0.01, maxX - minX);
+  const height = Math.max(0.01, maxY - minY);
+  return {
+    minX,
+    minY,
+    maxX,
+    maxY,
+    width,
+    height,
+    centerX: (minX + maxX) * 0.5,
+    centerY: (minY + maxY) * 0.5,
+  };
+}
+
+/**
+ * Pure 2D nose-to-cheek symmetry ratio fallback when 3D matrix is unavailable.
+ * Sign convention matches `head-gaze-tracker.ts`: negative = physical left, positive = physical right.
+ */
+export function compute2DSymmetryYawRatio(landmarks: NormalizedLandmark[]): number {
+  const nose = landmarks[1];
+  const leftCheekRaw = landmarks[234]; // viewer left in raw frame
+  const rightCheekRaw = landmarks[454]; // viewer right in raw frame
+  if (!nose || !leftCheekRaw || !rightCheekRaw) return 0;
+
+  const dLeft = Math.hypot(nose.x - leftCheekRaw.x, nose.y - leftCheekRaw.y);
+  const dRight = Math.hypot(nose.x - rightCheekRaw.x, nose.y - rightCheekRaw.y);
+  const denom = Math.max(1e-4, dLeft + dRight);
+  return Number(((dRight - dLeft) / denom).toFixed(4));
+}
+
+export function compute2DPitchDegFallback(landmarks: NormalizedLandmark[]): number {
+  const nose = landmarks[1];
+  const leftEye = landmarks[33];
+  const rightEye = landmarks[263];
+  const forehead = landmarks[10];
+  const chin = landmarks[152];
+  if (!nose || !leftEye || !rightEye || !forehead || !chin) return 0;
+  const eyeMidY = (leftEye.y + rightEye.y) * 0.5;
+  const faceH = Math.max(0.05, chin.y - forehead.y);
+  const ratio = (nose.y - eyeMidY) / faceH;
+  // Neutral straight ratio is ~0.27; smaller ratio = tilted UP (+), larger = DOWN (-)
+  return Number(((0.27 - ratio) * 140).toFixed(1));
+}
+
+export function computePoseFromLandmarks(
+  landmarks: NormalizedLandmark[],
+  matrixData?: number[] | Float32Array | null,
+  videoWidth = 320,
+  videoHeight = 240
+): PoseReading {
+  const box = computeFaceBox(landmarks);
+  const blended = computeBlendedFaceTurnRatio(landmarks, videoWidth, videoHeight);
+  const ratioFallback = compute2DSymmetryYawRatio(landmarks);
+  const faceTurnRatio =
+    Math.abs(blended.faceTurnRatio) > 0.001 ? blended.faceTurnRatio : ratioFallback;
+
+  const euler = extractEulerAnglesFromMatrix(
+    matrixData,
+    landmarks,
+    videoWidth,
+    videoHeight
+  );
+
+  if (euler) {
+    return {
+      yawDeg: euler.yawDeg,
+      pitchDeg: euler.pitchDeg,
+      faceTurnRatio,
+      used3DMatrix: true,
+      box,
+    };
+  }
+
+  return {
+    yawDeg: Number((faceTurnRatio * 88).toFixed(1)),
+    pitchDeg: compute2DPitchDegFallback(landmarks),
+    faceTurnRatio,
+    used3DMatrix: false,
+    box,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Smooth 3-Step Cumulative Registration State Machine (Zero Hard-Reset Drops)
+// ---------------------------------------------------------------------------
+
+export interface RegistrationProgressState {
+  stepIndex: 0 | 1 | 2;
+  capturedMs: number;
+  pausedMs: number;
+  absentMs: number;
+  neutralYawSamples: number[];
+  neutralPitchSamples: number[];
+  neutralRatioSamples: number[];
+  neutralYawDeg: number;
+  neutralPitchDeg: number;
+  neutralRatio: number;
+  calibrated: boolean;
+  stepCompleted: boolean;
+  allCompleted: boolean;
+  coachHint: string;
+}
+
+export function createRegistrationState(): RegistrationProgressState {
+  return {
+    stepIndex: 0,
+    capturedMs: 0,
+    pausedMs: 0,
+    absentMs: 0,
+    neutralYawSamples: [],
+    neutralPitchSamples: [],
+    neutralRatioSamples: [],
+    neutralYawDeg: 0,
+    neutralPitchDeg: 0,
+    neutralRatio: 0,
+    calibrated: false,
+    stepCompleted: false,
+    allCompleted: false,
+    coachHint: "",
+  };
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+function mean(values: number[]): number {
+  if (values.length === 0) return 0;
+  return values.reduce((acc, v) => acc + v, 0) / values.length;
+}
+
+export interface StepRegistrationResult {
+  state: RegistrationProgressState;
+  stepProgress: number; // 0..1
+  overallPercent: number; // 0..100
+  justCompletedStep: RegistrationStepId | null;
+  shouldCaptureFrontalCandidate: boolean;
+  inTargetZone: boolean;
+}
+
+/**
+ * Pure, deterministic registration progress engine:
+ * - Advances smoothly while in forgiving target zone (`850ms` per step).
+ * - Holds steady (no drop!) on brief blinks/wobbles (`< 650ms`).
+ * - Gently decays (`-15%/sec`) ONLY after `> 900ms` away or wrong direction.
+ * - Never hard-resets to `< 2%` on a single missed frame.
+ */
+export function stepRegistrationProgress(
+  prev: RegistrationProgressState,
+  reading: PoseReading | null,
+  elapsedMsRaw: number,
+  options?: { multipleFaces?: boolean }
+): StepRegistrationResult {
+  const dt = clamp(Number.isFinite(elapsedMsRaw) ? elapsedMsRaw : 100, 16, 250);
+  const next: RegistrationProgressState = {
+    ...prev,
+    neutralYawSamples: prev.neutralYawSamples.slice(),
+    neutralPitchSamples: prev.neutralPitchSamples.slice(),
+    neutralRatioSamples: prev.neutralRatioSamples.slice(),
+    stepCompleted: false,
+  };
+
+  if (prev.allCompleted) {
+    return {
+      state: next,
+      stepProgress: 1,
+      overallPercent: 100,
+      justCompletedStep: null,
+      shouldCaptureFrontalCandidate: false,
+      inTargetZone: true,
+    };
+  }
+
+  const currentStep = REGISTRATION_STEPS[next.stepIndex];
+  const computeOverall = (s: RegistrationProgressState) => {
+    const stepFrac = clamp(s.capturedMs / REGISTRATION_STEP_TARGET_MS, 0, 1);
+    return Math.round(((s.stepIndex + stepFrac) / REGISTRATION_STEPS.length) * 100);
+  };
+
+  const applyNotInZone = (hint: string): StepRegistrationResult => {
+    next.pausedMs += dt;
+    next.absentMs += dt;
+    next.coachHint = hint;
+
+    // Gentle decay only when away/wrong direction > 900ms; hold steady under 650ms!
+    if (next.absentMs > REGISTRATION_DECAY_DELAY_MS && next.capturedMs > 0) {
+      const decayMs = (REGISTRATION_DECAY_PCT_PER_SEC / 100) * REGISTRATION_STEP_TARGET_MS * (dt / 1000);
+      next.capturedMs = Math.max(0, next.capturedMs - decayMs);
+    }
+
+    return {
+      state: next,
+      stepProgress: clamp(next.capturedMs / REGISTRATION_STEP_TARGET_MS, 0, 1),
+      overallPercent: computeOverall(next),
+      justCompletedStep: null,
+      shouldCaptureFrontalCandidate: false,
+      inTargetZone: false,
+    };
+  };
+
+  if (options?.multipleFaces) {
+    return applyNotInZone("Only one person should be in frame");
+  }
+
+  if (!reading) {
+    return applyNotInZone("Center your face inside the circle");
+  }
+
+  // Distance/size check (forgiving)
+  if (reading.box.width < STRAIGHT_MIN_FACE_WIDTH) {
+    return applyNotInZone("Move slightly closer to the camera");
+  }
+
+  // Auto-calibrate neutral center during first 4 detected frames of Step 1 (clamped ±12°)
+  if (
+    next.stepIndex === 0 &&
+    !next.calibrated &&
+    Math.abs(reading.yawDeg) <= 22 &&
+    Math.abs(reading.pitchDeg) <= 24
+  ) {
+    next.neutralYawSamples.push(reading.yawDeg);
+    next.neutralPitchSamples.push(reading.pitchDeg);
+    next.neutralRatioSamples.push(reading.faceTurnRatio);
+    if (next.neutralYawSamples.length >= REGISTRATION_CALIBRATION_FRAMES) {
+      next.neutralYawDeg = clamp(
+        mean(next.neutralYawSamples),
+        -REGISTRATION_MAX_NEUTRAL_CLAMP_DEG,
+        REGISTRATION_MAX_NEUTRAL_CLAMP_DEG
+      );
+      next.neutralPitchDeg = clamp(
+        mean(next.neutralPitchSamples),
+        -REGISTRATION_MAX_NEUTRAL_CLAMP_DEG,
+        REGISTRATION_MAX_NEUTRAL_CLAMP_DEG
+      );
+      next.neutralRatio = clamp(
+        mean(next.neutralRatioSamples),
+        -REGISTRATION_MAX_NEUTRAL_RATIO_CLAMP,
+        REGISTRATION_MAX_NEUTRAL_RATIO_CLAMP
+      );
+      next.calibrated = true;
+    }
+  }
+
+  const yawDelta = reading.yawDeg - next.neutralYawDeg;
+  const pitchDelta = reading.pitchDeg - next.neutralPitchDeg;
+  const ratioDelta = reading.faceTurnRatio - next.neutralRatio;
+
+  let inTargetZone = false;
+  let hint = "";
+
+  if (currentStep.id === "center") {
+    const yawOk = reading.used3DMatrix
+      ? Math.abs(yawDelta) <= STRAIGHT_MAX_YAW_DEG
+      : Math.abs(ratioDelta) <= STRAIGHT_MAX_RATIO_DELTA;
+    const pitchOk = Math.abs(pitchDelta) <= STRAIGHT_MAX_PITCH_DEG;
+    const centeredOk =
+      reading.box.centerX >= 0.22 &&
+      reading.box.centerX <= 0.78 &&
+      reading.box.centerY >= 0.16 &&
+      reading.box.centerY <= 0.84;
+
+    if (yawOk && pitchOk && centeredOk) {
+      inTargetZone = true;
+      hint = "Hold still — capturing straight view";
+    } else if (!centeredOk) {
+      hint = "Center your face inside the circle";
+    } else if (!yawOk) {
+      hint = "Look straight ahead at the camera";
+    } else {
+      hint = pitchDelta > 0 ? "Lower your chin slightly" : "Lift your chin slightly";
+    }
+  } else if (currentStep.id === "left") {
+    // Physical LEFT = negative yawDelta / negative ratioDelta
+    const mag = reading.used3DMatrix ? -yawDelta : -ratioDelta;
+    const min = reading.used3DMatrix ? TURN_MIN_YAW_DEG : TURN_MIN_RATIO_DELTA;
+    const max = reading.used3DMatrix ? TURN_MAX_YAW_DEG : TURN_MAX_RATIO_DELTA;
+    if (mag >= min && mag <= max) {
+      inTargetZone = true;
+      hint = "Great — hold left briefly";
+    } else if (mag > max) {
+      hint = "Turn back slightly toward the camera";
+    } else if (mag < -min) {
+      hint = "Turn the other way — slightly to your left";
+    } else {
+      hint = "Slowly turn slightly to your left";
+    }
+  } else {
+    // Physical RIGHT = positive yawDelta / positive ratioDelta
+    const mag = reading.used3DMatrix ? yawDelta : ratioDelta;
+    const min = reading.used3DMatrix ? TURN_MIN_YAW_DEG : TURN_MIN_RATIO_DELTA;
+    const max = reading.used3DMatrix ? TURN_MAX_YAW_DEG : TURN_MAX_RATIO_DELTA;
+    if (mag >= min && mag <= max) {
+      inTargetZone = true;
+      hint = "Great — hold right briefly";
+    } else if (mag > max) {
+      hint = "Turn back slightly toward the camera";
+    } else if (mag < -min) {
+      hint = "Turn the other way — slightly to your right";
+    } else {
+      hint = "Slowly turn slightly to your right";
+    }
+  }
+
+  if (!inTargetZone) {
+    return applyNotInZone(hint);
+  }
+
+  next.pausedMs = 0;
+  next.absentMs = 0;
+  next.capturedMs = Math.min(REGISTRATION_STEP_TARGET_MS, next.capturedMs + dt);
+  next.coachHint = hint;
+
+  const shouldCaptureFrontalCandidate =
+    currentStep.id === "center" && next.capturedMs >= 160;
+
+  if (next.capturedMs >= REGISTRATION_STEP_TARGET_MS) {
+    const completedId = currentStep.id;
+    next.stepCompleted = true;
+    if (next.stepIndex < 2) {
+      next.stepIndex = (next.stepIndex + 1) as 0 | 1 | 2;
+      next.capturedMs = 0;
+      next.pausedMs = 0;
+      next.absentMs = 0;
+      next.coachHint =
+        REGISTRATION_STEPS[next.stepIndex].id === "left"
+          ? "Now slowly turn slightly left"
+          : "Now slowly turn slightly right";
+      return {
+        state: next,
+        stepProgress: 0,
+        overallPercent: computeOverall(next),
+        justCompletedStep: completedId,
+        shouldCaptureFrontalCandidate,
+        inTargetZone: true,
+      };
+    }
+
+    next.allCompleted = true;
+    next.coachHint = "Face registration complete!";
+    return {
+      state: next,
+      stepProgress: 1,
+      overallPercent: 100,
+      justCompletedStep: completedId,
+      shouldCaptureFrontalCandidate: false,
+      inTargetZone: true,
+    };
+  }
+
+  return {
+    state: next,
+    stepProgress: clamp(next.capturedMs / REGISTRATION_STEP_TARGET_MS, 0, 1),
+    overallPercent: computeOverall(next),
+    justCompletedStep: null,
+    shouldCaptureFrontalCandidate,
+    inTargetZone: true,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// High-Quality Padded Frontal Frame Capture + Side-by-Side Composite Builder
+// ---------------------------------------------------------------------------
+
+export interface CapturedFrontalCandidate {
+  dataUrl: string;
+  brightness: number;
+  sharpness: number;
+  centeredScore: number;
+  qualityScore: number;
+}
+
+/**
+ * Captures a crisp `256x256` JPEG (`0.82`) with generous `45%` head padding
+ * around the detected face box, scored for sharpness, brightness, and centering.
+ */
+export function captureBestFrontalFrame(
+  video: HTMLVideoElement,
+  faceBox?: FaceBoxNormalized | null
+): CapturedFrontalCandidate | null {
+  if (
+    typeof document === "undefined" ||
+    !video ||
+    video.readyState < 2 ||
+    video.videoWidth <= 0 ||
+    video.videoHeight <= 0
+  ) {
+    return null;
+  }
+
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  const size = 256;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return null;
+
+  let sx = 0;
+  let sy = 0;
+  let sw = Math.min(vw, vh);
+  let sh = sw;
+
+  if (faceBox) {
+    const bw = faceBox.width * vw;
+    const bh = faceBox.height * vh;
+    const baseSide = Math.max(bw, bh);
+    // Generous 45% padding around head & hairline
+    const paddedSide = Math.min(Math.max(vw, vh), baseSide * 1.45);
+    const side = Math.max(Math.min(vw, vh) * 0.45, Math.min(paddedSide, Math.min(vw, vh)));
+    const cx = faceBox.centerX * vw;
+    const cy = faceBox.centerY * vh - bh * 0.06; // slightly lift crop for forehead
+    sx = clamp(cx - side * 0.5, 0, Math.max(0, vw - side));
+    sy = clamp(cy - side * 0.5, 0, Math.max(0, vh - side));
+    sw = side;
+    sh = side;
+  } else {
+    sx = (vw - sw) * 0.5;
+    sy = (vh - sh) * 0.5;
+  }
+
+  ctx.fillStyle = "#0f172a";
+  ctx.fillRect(0, 0, size, size);
+  ctx.drawImage(video, sx, sy, sw, sh, 0, 0, size, size);
+
+  let brightness = 120;
+  let sharpness = 10;
+  try {
+    const img = ctx.getImageData(0, 0, size, size);
+    const metrics = computeBrightnessAndSharpnessFromRgba(img.data, size, size);
+    brightness = metrics.brightness;
+    sharpness = metrics.sharpness;
+  } catch {
+    // Ignore taint errors
+  }
+
+  const centeredScore = faceBox
+    ? Math.max(
+        0,
+        1 - (Math.abs(faceBox.centerX - 0.5) + Math.abs(faceBox.centerY - 0.5))
+      )
+    : 0.7;
+  // Reward ideal balanced brightness around 115-165 and sharp edges
+  const brightnessScore = Math.max(0, 1 - Math.abs(brightness - 135) / 135);
+  const sharpnessScore = Math.min(1, sharpness / 18);
+  const qualityScore = Number(
+    (sharpnessScore * 0.45 + brightnessScore * 0.35 + centeredScore * 0.2).toFixed(4)
+  );
+
+  return {
+    dataUrl: canvas.toDataURL("image/jpeg", 0.82),
+    brightness,
+    sharpness,
+    centeredScore: Number(centeredScore.toFixed(3)),
+    qualityScore,
+  };
+}
+
+function loadImageElement(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("Could not decode face image."));
+    img.src = src;
+  });
+}
+
+function drawCoverWithLabel(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  dx: number,
+  dy: number,
+  dw: number,
+  dh: number,
+  label: string
+) {
+  const iw = img.naturalWidth || img.width || dw;
+  const ih = img.naturalHeight || img.height || dh;
+  const scale = Math.max(dw / iw, dh / ih);
+  const sw = dw / scale;
+  const sh = dh / scale;
+  const sx = Math.max(0, (iw - sw) * 0.5);
+  const sy = Math.max(0, (ih - sh) * 0.5);
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(dx, dy, dw, dh);
+  ctx.clip();
+
+  // Mild lighting normalization so dark/backlit webcams compare fairly
+  if (typeof ctx.filter === "string") {
+    ctx.filter = "contrast(1.06) brightness(1.04)";
+  }
+  ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh);
+  if (typeof ctx.filter === "string") {
+    ctx.filter = "none";
+  }
+
+  // Subtle top label strip matching verify-identity server prompt
+  ctx.fillStyle = "rgba(15, 23, 42, 0.72)";
+  ctx.fillRect(dx, dy, dw, 22);
+  ctx.fillStyle = "#f8fafc";
+  ctx.font = "600 11px ui-sans-serif, system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, dx + dw * 0.5, dy + 11);
+  ctx.restore();
+}
+
+/**
+ * Builds a sharp `512x256` side-by-side lighting-equalized JPEG composite
+ * for `/api/proctoring/verify-identity`.
+ */
+export async function buildSideBySideComposite(
+  referenceDataUrl: string,
+  liveDataUrl: string
+): Promise<string> {
+  const [refImg, liveImg] = await Promise.all([
+    loadImageElement(referenceDataUrl),
+    loadImageElement(liveDataUrl),
+  ]);
+
+  const canvas = document.createElement("canvas");
+  canvas.width = 512;
+  canvas.height = 256;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) {
+    throw new Error("Unable to initialize verification canvas.");
+  }
+
+  ctx.fillStyle = "#0f172a";
+  ctx.fillRect(0, 0, 512, 256);
+  drawCoverWithLabel(ctx, refImg, 0, 0, 256, 256, "REGISTERED STUDENT");
+  drawCoverWithLabel(ctx, liveImg, 256, 0, 256, 256, "LIVE CANDIDATE");
+
+  // Crisp divider line
+  ctx.fillStyle = "rgba(255,255,255,0.65)";
+  ctx.fillRect(255, 0, 2, 256);
+
+  return canvas.toDataURL("image/jpeg", 0.84);
+}
