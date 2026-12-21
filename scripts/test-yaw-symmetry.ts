@@ -89,22 +89,22 @@ function test(name: string, fn: () => void) {
 
 // 1. Untouched Up/Down pitch & updated symmetric yaw constants
 test("Constants match exact symmetric yaw spec and leave Up/Down pitch 100% untouched", () => {
-  // Yaw constants
-  assert.equal(HEAD_POSE_CALIBRATION_FRAMES, 8);
-  assert.equal(MAX_CAMERA_YAW_OFFSET_DEG, 7);
-  assert.equal(MAX_CHEEK_BALANCE_OFFSET, 0.08);
+  // Yaw constants (shadow-immune direct 3D yaw, zero-bias 10-frame ±12° calibration)
+  assert.equal(HEAD_POSE_CALIBRATION_FRAMES, 10);
+  assert.equal(MAX_CAMERA_YAW_OFFSET_DEG, 12);
+  assert.equal(MAX_CHEEK_BALANCE_OFFSET, 0.12);
   assert.equal(HEAD_POSE_YAW_EMA_ALPHA, 0.85);
-  assert.equal(HEAD_YAW_SAFE_ZONE_DEG, 11.5);
-  assert.equal(HEAD_RATIO_SAFE_ZONE, 0.11);
-  assert.equal(HEAD_YAW_HYSTERESIS_EXIT_DEG, 9.5);
-  assert.equal(HEAD_YAW_CHEEK_COMBO_DEG, 12.0);
-  assert.equal(HEAD_CHEEK_DELTA_THRESHOLD, 0.115);
-  assert.equal(HEAD_YAW_CLEAR_FAST_DEG, 15.5);
-  assert.equal(HEAD_YAW_DIRECT_TURN_DEG, 15.5);
+  assert.equal(HEAD_YAW_SAFE_ZONE_DEG, 9.0);
+  assert.equal(HEAD_RATIO_SAFE_ZONE, 0.1);
+  assert.equal(HEAD_YAW_HYSTERESIS_EXIT_DEG, 9.0);
+  assert.equal(HEAD_YAW_CHEEK_COMBO_DEG, 11.5);
+  assert.equal(HEAD_CHEEK_DELTA_THRESHOLD, 0.13);
+  assert.equal(HEAD_YAW_CLEAR_FAST_DEG, 11.5);
+  assert.equal(HEAD_YAW_DIRECT_TURN_DEG, 11.5);
   assert.equal(HEAD_POSE_YAW_CLEAR_TICKS, 2);
-  assert.equal(HEAD_POSE_YAW_CLEAR_HOLD_MS, 150);
-  assert.equal(HEAD_POSE_YAW_SLIGHT_TICKS, 3);
-  assert.equal(HEAD_POSE_YAW_SLIGHT_HOLD_MS, 220);
+  assert.equal(HEAD_POSE_YAW_CLEAR_HOLD_MS, 140);
+  assert.equal(HEAD_POSE_YAW_SLIGHT_TICKS, 2);
+  assert.equal(HEAD_POSE_YAW_SLIGHT_HOLD_MS, 150);
 
   // Up/Down pitch constants UNTOUCHED
   assert.equal(HEAD_PITCH_UP_THRESHOLD_DEG, 30.0);
@@ -116,14 +116,15 @@ test("Constants match exact symmetric yaw spec and leave Up/Down pitch 100% unto
 
 // 2. Median calibration rejects startup outlier glance and clamps properly
 test("computeMedian rejects outlier glance and clamps baseline bounds", () => {
-  // One wild 13° startup glance among 7 steady 0.5° frames
-  const yawSamples = [0.4, 0.5, 0.6, 0.5, 13.0, 0.4, 0.5, 0.6];
+  // One wild 14° startup glance among 9 steady 0.5° frames
+  const yawSamples = [0.4, 0.5, 0.6, 0.5, 14.0, 0.4, 0.5, 0.6, 0.5, 0.5];
   const medianYaw = computeMedian(yawSamples);
   assert.equal(medianYaw, 0.5);
-  assert.equal(clampCameraYawOffset(12), 7);
-  assert.equal(clampCameraYawOffset(-12), -7);
-  assert.equal(clampCheekBalanceOffset(0.15), 0.08);
-  assert.equal(clampCheekBalanceOffset(-0.15), -0.08);
+  assert.equal(clampCameraYawOffset(15), 12);
+  assert.equal(clampCameraYawOffset(-15), -12);
+  assert.equal(clampCameraYawOffset(9.5), 9.5);
+  assert.equal(clampCheekBalanceOffset(0.18), 0.12);
+  assert.equal(clampCheekBalanceOffset(-0.18), -0.12);
   assert.equal(clampCameraPitchOffset(20), 12); // untouched ±12°
 });
 
@@ -171,7 +172,7 @@ test("Left and Right produce exact mirror values with matching sign parity", () 
     cameraPitchOffsetDeg: 0,
     baselineCheekBalance: 0,
     baselineTurnRatio: 0,
-    sampleCount: 8,
+    sampleCount: 10,
     locked: true,
   };
   const rightGate = evaluateFacePoseQualityGate(
@@ -211,7 +212,7 @@ test("Straight centered face produces yawDelta ≈ 0 and turnRatioDelta ≈ 0", 
     cameraPitchOffsetDeg: 0,
     baselineCheekBalance: 0,
     baselineTurnRatio: 0,
-    sampleCount: 8,
+    sampleCount: 10,
     locked: true,
   };
   const gate = evaluateFacePoseQualityGate(

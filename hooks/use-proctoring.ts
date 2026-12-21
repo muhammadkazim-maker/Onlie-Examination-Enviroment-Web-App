@@ -2135,16 +2135,21 @@ export function useProctoring(options: UseProctoringOptions) {
       : true
   );
 
-  // 2A. Web Audio AnalyserNode Mic Level Bar (Dedicated 100ms Timer) + Vocal-Band Gate (300ms sustained -> 3s clip -> /api/proctoring/check-speech)
-  // Active on Mobile AND automatically activated on Laptop if browser SpeechRecognition is unavailable or fails 3 consecutive times.
+  // 2A. Web Audio AnalyserNode Mic Level Bar (Dedicated 100ms Timer) + Whisper Vocal-Band Gate (>=100ms sustained -> 3.2s clip -> /api/proctoring/check-speech)
+  // Fires on Mobile, when SpeechRecognition is unsupported/blocked, OR when VAD detects soft voice
+  // that SpeechRecognition fails to transcribe within 2.5s.
+  const lastSpeechTranscriptAtRef = React.useRef<number>(0);
+  const softVoiceFallbackTimerRef = React.useRef<number | null>(null);
+
   React.useEffect(() => {
     if (!enabled || !stream || !resolvedSecurity.enableVoiceDetection) {
       return;
     }
     let cancelled = false;
 
-    const triggerAiAudioSpeechCheck = async () => {
-      if (cancelled || !isAiAudioFallbackActiveRef.current) return;
+    const triggerAiAudioSpeechCheck = async (forceParallelCheck = false) => {
+      if (cancelled) return;
+      if (!forceParallelCheck && !isAiAudioFallbackActiveRef.current) return;
       const now = Date.now();
       if (now - examStartedAtRef.current < SPOKEN_STARTUP_GRACE_MS) return;
       if (now < continueCooldownUntilRef.current) return;
@@ -2171,15 +2176,16 @@ export function useProctoring(options: UseProctoringOptions) {
         } catch {
           // Ignore abort error
         }
-      }, 7500);
+      }, 8000);
 
       try {
         console.debug(
-          "[AudioGuard] Vocal-band gate sustained >= 280ms — capturing 3s audio clip for AI speech check"
+          "[VoiceGuard] Capturing 3.2s whisper clip for /api/proctoring/check-speech",
+          { parallelFallback: forceParallelCheck }
         );
         const clip = await captureMobileThreeSecondWhisperClip(
           stream,
-          3000,
+          3200,
           abortCtrl.signal
         );
         if (!clip || cancelled || abortCtrl.signal.aborted) {
@@ -2202,6 +2208,8 @@ export function useProctoring(options: UseProctoringOptions) {
         if (!response.ok) return;
         const data = (await response.json()) as {
           isViolation?: boolean;
+          reason?: string;
+          matchedContent?: string[];
           violationReason?:
             | "spoken_exam_content"
             | "asking_for_help"
@@ -2214,11 +2222,11 @@ export function useProctoring(options: UseProctoringOptions) {
           confidence?: number;
         };
 
-        console.debug("[AudioGuard] AI Audio check result:", data);
+        console.debug("[VoiceGuard] AI Audio check result:", data);
 
         const isConfirmedViolation =
-          (data.isViolation === true || data.hasQuestionWordMatch === true) &&
-          (typeof data.confidence !== "number" || data.confidence >= 0.75);
+          data.isViolation === true &&
+          (typeof data.confidence !== "number" || data.confidence >= 0.7);
 
         if (
           isConfirmedViolation &&
@@ -2226,9 +2234,15 @@ export function useProctoring(options: UseProctoringOptions) {
           !hasAnyOverlayOpen() &&
           !maxStrikeTriggeredRef.current
         ) {
+          const rawMatched =
+            Array.isArray(data.matchedContent) && data.matchedContent.length > 0
+              ? data.matchedContent
+              : Array.isArray(data.matchedTerms) && data.matchedTerms.length > 0
+                ? data.matchedTerms
+                : [];
           const matchedTerms =
-            Array.isArray(data.matchedTerms) && data.matchedTerms.length > 0
-              ? data.matchedTerms
+            rawMatched.length > 0
+              ? rawMatched
               : [
                   (data.matchedWord || "").trim() ||
                     (data.transcript || "").trim().split(/\s+/)[0] ||
@@ -2236,28 +2250,16 @@ export function useProctoring(options: UseProctoringOptions) {
                 ];
           const matchedWord = matchedTerms.join(", ");
           const transcript = (data.transcript || matchedWord).trim();
-          const matchReason: SpeechMatchReason =
-            data.violationReason === "asking_for_help"
-              ? "asking_for_help"
-              : data.violationReason === "external_voice_answering"
-                ? "external_voice_answering"
-                : "question";
 
           await recordAudioViolationStrikeRef.current({
             matched: true,
-            reason: matchReason,
+            reason: "question",
             matchedWord,
             spokenToken: matchedWord,
             matchedWords: matchedTerms,
             matchedSnippet: transcript,
-            matchType:
-              matchReason === "asking_for_help"
-                ? "cheating_phrase"
-                : "exact_word",
-            matchLayer:
-              matchReason === "asking_for_help"
-                ? "Layer 0 (Help-Seeking/Assistant)"
-                : "Layer 1 (Exact Word)",
+            matchType: "exact_word",
+            matchLayer: "Layer 1 (Exact Word)",
             transcript,
           });
         }
@@ -2275,7 +2277,7 @@ export function useProctoring(options: UseProctoringOptions) {
     const controller = startVoiceActivityMonitor({
       stream,
       existingAudioContext: audioContext,
-      useExternalScheduler: false, // Dedicated 100ms timer guarantees live RMS meter & vocal gate never stall
+      useExternalScheduler: false,
       onVolumeChange: (level) => {
         if (micLevelRef.current !== level) {
           micLevelRef.current = level;
@@ -2291,8 +2293,20 @@ export function useProctoring(options: UseProctoringOptions) {
       },
       onSustainedVocalActivity: () => {
         if (isAiAudioFallbackActiveRef.current) {
-          void triggerAiAudioSpeechCheck();
+          void triggerAiAudioSpeechCheck(false);
+          return;
         }
+        // Soft-voice parallel fallback: if SpeechRecognition produces no transcript within 2.5s
+        // of sustained whisper energy, automatically send a 3.2s clip to /api/proctoring/check-speech.
+        const voiceDetectedAt = Date.now();
+        if (softVoiceFallbackTimerRef.current !== null) return;
+        softVoiceFallbackTimerRef.current = window.setTimeout(() => {
+          softVoiceFallbackTimerRef.current = null;
+          if (cancelled) return;
+          if (lastSpeechTranscriptAtRef.current < voiceDetectedAt) {
+            void triggerAiAudioSpeechCheck(true);
+          }
+        }, 2500);
       },
     });
     audioControllerRef.current = controller;
@@ -2300,6 +2314,10 @@ export function useProctoring(options: UseProctoringOptions) {
 
     return () => {
       cancelled = true;
+      if (softVoiceFallbackTimerRef.current !== null) {
+        window.clearTimeout(softVoiceFallbackTimerRef.current);
+        softVoiceFallbackTimerRef.current = null;
+      }
       audioControllerRef.current = null;
       controller.stop(false);
     };
@@ -2312,11 +2330,9 @@ export function useProctoring(options: UseProctoringOptions) {
     stream,
   ]);
 
-  // 2B. Desktop Ultra-Sensitive Context Lock Voice Guard (Web Speech API, maxAlternatives=10, en-IN)
-  // - On Desktop (`!isMobileBrowser()`): Runs 5-Layer SpeechRecognition primary engine and automatically
-  //   activates the AI Audio fallback (`isAiAudioFallbackActiveRef.current = true`) if SpeechRecognition
-  //   is unavailable or fails 3 consecutive times (`network`, `service-not-allowed`, `not-allowed`, `audio-capture`).
-  // - On Mobile (`isMobileBrowser() === true`): Uses AI Audio directly so mobile hardware mic never conflicts.
+  // 2B. Continuous Exam-Content Voice Guard (Web Speech API, maxAlternatives=10, 250ms auto-restart)
+  // - On Desktop: Always active + paired with parallel 3.2s MediaRecorder fallback on silent VAD hits.
+  // - On Mobile: Uses AI Audio directly so mobile hardware mic never conflicts.
   React.useEffect(() => {
     if (!enabled || !resolvedSecurity.enableVoiceDetection) {
       return;
@@ -2330,6 +2346,9 @@ export function useProctoring(options: UseProctoringOptions) {
     const speechCtrl = startQuestionAwareSpeechMonitor({
       lang: "en-US",
       getActiveQuestion: () => activeQuestionRef.current,
+      onTranscriptHeard: () => {
+        lastSpeechTranscriptAtRef.current = Date.now();
+      },
       onStatusChange: (status) => {
         if (status === "listening") {
           isAiAudioFallbackActiveRef.current = false;
@@ -2343,7 +2362,7 @@ export function useProctoring(options: UseProctoringOptions) {
       },
       onFallbackToAiAudio: (reason) => {
         console.debug(
-          "[AudioGuard] Activating self-healing AI Audio fallback on laptop:",
+          "[VoiceGuard] Activating self-healing AI Audio fallback on laptop:",
           reason
         );
         isAiAudioFallbackActiveRef.current = true;
@@ -3584,13 +3603,13 @@ export function useProctoring(options: UseProctoringOptions) {
               }
             }
 
-            // Neutral Straight-Ahead Median Calibration (First 8 Clean Frontal Frames: yaw ±7° max, turnRatio ±0.08 max, pitch ±12° max UNTOUCHED)
+            // Neutral Straight-Ahead Median Calibration (First 10 Clean Frontal Frames: yaw ±12° max, turnRatio ±0.12 max, pitch ±12° max UNTOUCHED)
             if (
               !headPoseBaselineRef.current.locked &&
               telemetry.faceCount === 1 &&
               telemetry.poseGate &&
               !telemetry.poseGate.isClipped &&
-              Math.abs(telemetry.poseGate.rawYawDeg) <= 14 &&
+              Math.abs(telemetry.poseGate.rawYawDeg) <= 16 &&
               Math.abs(telemetry.poseGate.rawPitchDeg) <= 16 &&
               Math.abs(telemetry.poseGate.rollDeg) <= 16 &&
               telemetry.poseGate.centerMotionDelta < 0.035
@@ -3625,7 +3644,7 @@ export function useProctoring(options: UseProctoringOptions) {
                   locked: true,
                 };
                 console.debug(
-                  "[YawGuard] Median neutral baseline locked (8 frames; yaw ±7° max, turnRatio ±0.08 max, pitch ±12° max):",
+                  "[YawGuard] Median neutral baseline locked (10 frames; yaw ±12° max, turnRatio ±0.12 max, pitch ±12° max):",
                   headPoseBaselineRef.current
                 );
               }
@@ -4028,15 +4047,11 @@ export function useProctoring(options: UseProctoringOptions) {
 
                       const yawHoldElapsedMs =
                         nowPerf - yawViolationStartRef.current;
-                      const absYawDelta = Math.abs(
-                        telemetry.smoothedYaw ?? telemetry.yawDeg ?? 0
-                      );
-                      const isClearYawTurn =
-                        absYawDelta >= HEAD_YAW_CLEAR_FAST_DEG;
-                      const requiredYawTicks = isClearYawTurn
+                      const usedDirectMatrix = telemetry.used3DMatrix !== false;
+                      const requiredYawTicks = usedDirectMatrix
                         ? HEAD_POSE_YAW_CLEAR_TICKS
                         : HEAD_POSE_YAW_SLIGHT_TICKS;
-                      const requiredYawHoldMs = isClearYawTurn
+                      const requiredYawHoldMs = usedDirectMatrix
                         ? HEAD_POSE_YAW_CLEAR_HOLD_MS
                         : HEAD_POSE_YAW_SLIGHT_HOLD_MS;
 
@@ -4124,7 +4139,7 @@ export function useProctoring(options: UseProctoringOptions) {
                     yawDirectionRef.current !== null &&
                     currentDir === yawDirectionRef.current &&
                     currentAbsYaw >= HEAD_YAW_HYSTERESIS_EXIT_DEG &&
-                    currentAbsYaw < 12.0;
+                    currentAbsYaw < HEAD_YAW_CLEAR_FAST_DEG;
 
                   if (!holdInHysteresisBuffer) {
                     yawViolationStreakRef.current = 0;
@@ -4177,16 +4192,14 @@ export function useProctoring(options: UseProctoringOptions) {
               currentPitchHoldMs
             );
 
-            // Always-on throttled [YawSymmetry] diagnostic log while turning (|yawDelta| >= 8°)
+            // Always-on throttled [YawSymmetry] diagnostic log while turning (|yawDelta| >= 7°)
             const diagYawDelta = telemetry.smoothedYaw ?? telemetry.yawDeg ?? 0;
-            if (Math.abs(diagYawDelta) >= 8) {
+            if (Math.abs(diagYawDelta) >= 7) {
               const diagLiveYaw =
                 telemetry.liveYawDeg ?? telemetry.poseGate?.rawYawDeg ?? 0;
               const diagBaseYaw =
                 telemetry.baseYawDeg ??
                 headPoseBaselineRef.current.cameraYawOffsetDeg;
-              const diagRatioDelta =
-                telemetry.turnRatioDelta ?? telemetry.cheekDelta ?? 0;
               const diagTurnDir =
                 telemetry.headPoseDirection === "left" ||
                 telemetry.headPoseDirection === "right"
@@ -4198,9 +4211,8 @@ export function useProctoring(options: UseProctoringOptions) {
                 liveYaw: +diagLiveYaw.toFixed(1),
                 baseYaw: +diagBaseYaw.toFixed(1),
                 yawDelta: +diagYawDelta.toFixed(1),
-                turnRatioDelta: +diagRatioDelta.toFixed(3),
-                signsMatch: Math.sign(diagYawDelta) === Math.sign(diagRatioDelta),
-                turnDir: diagTurnDir,
+                absYaw: +Math.abs(diagYawDelta).toFixed(1),
+                dir: diagTurnDir,
                 streak: yawViolationStreakRef.current,
                 holdMs: currentYawHoldMs,
               });

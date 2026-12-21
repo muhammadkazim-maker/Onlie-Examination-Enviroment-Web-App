@@ -25,21 +25,21 @@ export const FACE_MOBILE_INTERVAL_MS = 120; // 120ms mobile cadence (~8.3 FPS)
 export const FACE_MOBILE_SLOW_INTERVAL_MS = 160; // Step up only if inference > 35ms on slow CPU device
 export const FACE_INFERENCE_SLOW_THRESHOLD_MS = 35;
 export const FACE_VIOLATION_CONSECUTIVE_TICKS = 3; // 3 consecutive ticks for Slight Yaw, Up/Down Pitch & Multiple People
-export const HEAD_POSE_YAW_CLEAR_TICKS = 2; // Clear Turn (|yawDelta| >= 15.5°): 2 consecutive ticks AND >= 150ms
-export const HEAD_POSE_YAW_CLEAR_HOLD_MS = 150;
-export const HEAD_POSE_YAW_SLIGHT_TICKS = 3; // Slight Turn (12.0°–15.4° dual-verified): 3 consecutive ticks AND >= 220ms
-export const HEAD_POSE_YAW_SLIGHT_HOLD_MS = 220;
-export const HEAD_POSE_YAW_HOLD_MS = HEAD_POSE_YAW_SLIGHT_HOLD_MS;
+export const HEAD_POSE_YAW_CLEAR_TICKS = 2; // Direct 3D Yaw (|yawDelta| >= 11.5°): 2 consecutive ticks AND >= 140ms
+export const HEAD_POSE_YAW_CLEAR_HOLD_MS = 140;
+export const HEAD_POSE_YAW_SLIGHT_TICKS = 2; // Fallback landmark ratio (|turnRatioDelta| >= 0.13): 2 ticks AND >= 150ms
+export const HEAD_POSE_YAW_SLIGHT_HOLD_MS = 150;
+export const HEAD_POSE_YAW_HOLD_MS = HEAD_POSE_YAW_CLEAR_HOLD_MS;
 export const HEAD_POSE_PITCH_HOLD_MS = 320; // Up/Down violation: 3 consecutive ticks AND >= 320ms elapsed (UNTOUCHED)
 export const HEAD_POSE_HOLD_MS = HEAD_POSE_YAW_HOLD_MS;
 
-// Neutral Straight-Ahead Median Calibration (First 8 Clean Frontal Frames) & 2-Frame Micro-Filter
-export const HEAD_POSE_CALIBRATION_FRAMES = 8;
+// Neutral Straight-Ahead Median Calibration (First 10 Clean Frontal Frames) & 2-Frame Micro-Filter
+export const HEAD_POSE_CALIBRATION_FRAMES = 10;
 export const MAX_CAMERA_PITCH_OFFSET_DEG = 12; // baselinePitch clamped to ±12° (UNTOUCHED)
-export const MAX_CAMERA_YAW_OFFSET_DEG = 7; // baselineCameraYaw clamped strictly to ±7° max
-export const MAX_CHEEK_BALANCE_OFFSET = 0.08; // baselineTurnRatio clamped strictly to ±0.08 max
+export const MAX_CAMERA_YAW_OFFSET_DEG = 12; // baselineCameraYaw clamped cleanly to ±12° for true zero-bias calibration
+export const MAX_CHEEK_BALANCE_OFFSET = 0.12; // baselineTurnRatio clamped cleanly to ±0.12 max
 export const MAX_TURN_RATIO_OFFSET = MAX_CHEEK_BALANCE_OFFSET;
-export const HEAD_POSE_YAW_EMA_ALPHA = 0.85; // 2-frame micro-filter (0.85 * current + 0.15 * prev) for BOTH yawDelta & turnRatioDelta
+export const HEAD_POSE_YAW_EMA_ALPHA = 0.85; // Symmetric 2-frame micro-filter (0.85 * current + 0.15 * prev)
 export const HEAD_POSE_PITCH_EMA_ALPHA = 0.68; // Pitch EMA smoothing (alpha = 0.68 — UNTOUCHED)
 export const HEAD_POSE_EMA_ALPHA = HEAD_POSE_YAW_EMA_ALPHA;
 
@@ -47,14 +47,14 @@ export const HEAD_POSE_EMA_ALPHA = HEAD_POSE_YAW_EMA_ALPHA;
 export const FACE_TURN_CHEEK_WEIGHT = 0.55;
 export const FACE_TURN_EYE_WEIGHT = 0.45;
 
-// Exact Mirror-Symmetric Left/Right Thresholds + Hysteresis Anti-Jitter Guard + Untouched Up/Down Pitch Thresholds
-export const HEAD_YAW_SAFE_ZONE_DEG = 11.5; // Safe straight zone: |yawDelta| < 11.5° and |turnRatioDelta| < 0.11
-export const HEAD_RATIO_SAFE_ZONE = 0.11;
-export const HEAD_YAW_HYSTERESIS_EXIT_DEG = 9.5; // Hold streak on 9.5° <= |yaw| < 12.0°; reset below 9.5°
-export const HEAD_YAW_CLEAR_FAST_DEG = 15.5; // Clear Turn fast lane (|yawDelta| >= 15.5°, 2 ticks + >= 150ms)
-export const HEAD_YAW_DIRECT_TURN_DEG = 15.5; // Rule B: Clear Direct Turn (|yawDelta| >= 15.5°)
-export const HEAD_YAW_CHEEK_COMBO_DEG = 12.0; // Rule A: Slight Turn Dual-Verified (|yawDelta| >= 12.0°)
-export const HEAD_CHEEK_DELTA_THRESHOLD = 0.115; // Rule A: AND |turnRatioDelta| >= 0.115 in exact same turn direction
+// Strictly Mirror-Symmetric Left/Right Thresholds (Shadow-Immune Direct 3D Yaw) + Untouched Up/Down Pitch
+export const HEAD_YAW_SAFE_ZONE_DEG = 9.0; // Safe straight zone: |yawDelta| < 9.0° -> resets streak to 0
+export const HEAD_RATIO_SAFE_ZONE = 0.1; // Fallback safe straight zone when 3D matrix missing
+export const HEAD_YAW_HYSTERESIS_EXIT_DEG = 9.0; // Hold streak on 9.0° <= |yawDelta| < 11.5°; reset below 9.0°
+export const HEAD_YAW_CLEAR_FAST_DEG = 11.5; // Direct symmetric 3D yaw trigger (|yawDelta| >= 11.5°, 2 ticks + >= 140ms)
+export const HEAD_YAW_DIRECT_TURN_DEG = 11.5; // Primary symmetric 3D yaw trigger (shadow-immune)
+export const HEAD_YAW_CHEEK_COMBO_DEG = 11.5; // Alias kept equal for diagnostics/backward compatibility
+export const HEAD_CHEEK_DELTA_THRESHOLD = 0.13; // Fallback landmark trigger ONLY when 3D matrix is unavailable
 export const HEAD_CHEEK_ASYMMETRY_THRESHOLD = HEAD_CHEEK_DELTA_THRESHOLD;
 export const HEAD_YAW_MAX_MOTION_JUMP = 0.16; // Ignore corrupted/unstable frames (single-frame face-center teleport > 16%)
 export const HEAD_PITCH_UP_THRESHOLD_DEG = 30.0; // Relaxed UPWARD relief: smoothedPitchUp >= 30° (UNTOUCHED)
@@ -1005,11 +1005,13 @@ export function evaluateLandmarksForFrame(
   const roundedRatio = Number(noseRatio.toFixed(3));
   const yawOffset = Number((noseRatio - 0.5).toFixed(3));
 
-  // Mirror-Symmetric Left/Right Detection (Zero False Positives When Straight)
-  // - Safe Straight Zone: |yawDelta| < 11.5° and |turnRatioDelta| < 0.11 -> 0 strikes
-  // - Rule A (Slight Turn — Dual-Verified): |smoothedYaw| >= 12.0° AND |turnRatioDelta| >= 0.115 AND same sign
-  // - Rule B (Clear Direct Turn): |smoothedYaw| >= 15.5° in EITHER direction
-  // - Ignore Corrupted/Unstable Frames: skip turn trigger if single-frame face-center teleport > 16%
+  // Strictly Mirror-Symmetric Left/Right Detection (Shadow-Immune, Zero Cheek-Mismatch Delay)
+  // - Primary Direct 3D Yaw (when facialTransformationMatrixes present):
+  //   |yawDelta| >= 11.5° in EITHER direction (Left <= -11.5°, Right >= +11.5°), ZERO cheek ratio required.
+  // - Safe Straight Zone: |yawDelta| < 9.0° -> 0 strikes.
+  // - Landmark Ratio Fallback (ONLY when 3D matrix is missing):
+  //   |turnRatioDelta| >= 0.13 in EITHER direction.
+  // - Ignore Corrupted/Unstable Frames: skip turn trigger if single-frame face-center teleport > 16%.
   const absSmoothedYaw = Math.abs(poseGate.smoothedYaw);
   const turnRatioDelta = poseGate.turnRatioDelta ?? poseGate.cheekDelta;
   const absRatioDelta = Math.abs(turnRatioDelta);
@@ -1018,23 +1020,23 @@ export function evaluateLandmarksForFrame(
     turnRatioDelta !== 0 &&
     Math.sign(poseGate.smoothedYaw) === Math.sign(turnRatioDelta);
 
-  const inSafeStraightZone =
-    absSmoothedYaw < HEAD_YAW_SAFE_ZONE_DEG &&
-    absRatioDelta < HEAD_RATIO_SAFE_ZONE;
+  let hasYawTurn = false;
+  let turnedLeft = false;
+  let turnedRight = false;
 
-  const ruleASlightTurnDualVerified =
-    absSmoothedYaw >= HEAD_YAW_CHEEK_COMBO_DEG &&
-    absRatioDelta >= HEAD_CHEEK_DELTA_THRESHOLD &&
-    sameTurnDirection;
-  const ruleBClearDirectTurn = absSmoothedYaw >= HEAD_YAW_DIRECT_TURN_DEG;
-
-  const hasYawTurn =
-    !poseGate.isUnstableMotionJump &&
-    !inSafeStraightZone &&
-    (ruleASlightTurnDualVerified || ruleBClearDirectTurn);
-
-  const turnedLeft = hasYawTurn && poseGate.smoothedYaw < 0;
-  const turnedRight = hasYawTurn && poseGate.smoothedYaw > 0;
+  if (!poseGate.isUnstableMotionJump) {
+    if (poseGate.used3DMatrix) {
+      if (absSmoothedYaw >= HEAD_YAW_DIRECT_TURN_DEG) {
+        hasYawTurn = true;
+        turnedLeft = poseGate.smoothedYaw < 0;
+        turnedRight = poseGate.smoothedYaw > 0;
+      }
+    } else if (absRatioDelta >= HEAD_CHEEK_DELTA_THRESHOLD) {
+      hasYawTurn = true;
+      turnedLeft = turnRatioDelta < 0;
+      turnedRight = turnRatioDelta > 0;
+    }
+  }
 
   // Clear UPWARD Tilt Violation: smoothedPitchUp >= 30° (UNTOUCHED)
   const tiltedUp = poseGate.smoothedPitchUp >= HEAD_PITCH_UP_THRESHOLD_DEG;

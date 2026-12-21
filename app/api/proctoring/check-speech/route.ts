@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import {
-  detectCheatingOrAssistantPhrase,
   matchAlternativeAgainstDictionary,
   precomputeActiveQuestionDictionary,
 } from "@/lib/proctoring/speech-monitor";
@@ -17,6 +16,8 @@ export type SpeechViolationReason =
 
 export interface CheckSpeechResponsePayload {
   isViolation: boolean;
+  reason: string;
+  matchedContent: string[];
   violationReason: SpeechViolationReason;
   transcript: string;
   matchedTerms: string[];
@@ -32,7 +33,7 @@ interface CheckSpeechRequestBody {
   options?: string[];
 }
 
-const AI_SPEECH_MIN_CONFIDENCE = 0.75;
+const AI_SPEECH_MIN_CONFIDENCE = 0.7;
 
 const MODEL_CANDIDATES = [
   "gemini-3.5-flash-lite",
@@ -45,35 +46,35 @@ const CHECK_SPEECH_SCHEMA = {
     isViolation: {
       type: Type.BOOLEAN,
       description:
-        "True ONLY if the audio clearly contains spoken exam question/option content, cheating/help-seeking phrases, AI assistant wake phrases, or an external voice giving answers.",
-    },
-    violationReason: {
-      type: Type.STRING,
-      description:
-        'Must be one of: "spoken_exam_content", "asking_for_help", "external_voice_answering", or "none".',
+        "True ONLY if the audio clearly contains spoken or whispered words/terms/numbers/formulas from the ACTIVE EXAM QUESTION or ACTIVE MCQ OPTIONS.",
     },
     transcript: {
       type: Type.STRING,
       description:
         "Verbatim English transcription of what was spoken or whispered (empty string if silence, fan/AC noise, typing, coughing, sighs, or filler sounds).",
     },
-    matchedTerms: {
+    matchedContent: {
       type: Type.ARRAY,
       items: { type: Type.STRING },
       description:
-        "Exact distinctive exam terms, numbers, formulas, or cheating/help-seeking phrases detected (empty array if none).",
+        "Exact distinctive words, numbers, formulas, or option text from the active question or options heard in the audio (empty array if none).",
     },
     confidence: {
       type: Type.NUMBER,
       description: "Confidence score strictly between 0.0 and 1.0.",
     },
+    reason: {
+      type: Type.STRING,
+      description:
+        'Brief explanation of the match (or "none" if no active question or option content was spoken).',
+    },
   },
   required: [
     "isViolation",
-    "violationReason",
     "transcript",
-    "matchedTerms",
+    "matchedContent",
     "confidence",
+    "reason",
   ],
 };
 
@@ -176,19 +177,19 @@ export async function POST(request: NextRequest) {
       .map((opt, idx) => `${String.fromCharCode(65 + idx)}: ${opt}`)
       .join("\n");
 
-    const promptText = `ACTIVE EXAM QUESTION (NO ANSWER KEY):
+    const promptText = `ACTIVE_QUESTION:
 "${questionText}"
 
-ACTIVE MCQ OPTIONS:
+ACTIVE_OPTIONS:
 ${formattedOptions}
 
-STRICT VALIDITY RULES:
-1. Transcribe any clear English speech or whisper accurately.
-2. Flag "isViolation": true ONLY if at least one applies with high confidence (>= 0.75):
-   a) "spoken_exam_content": Speaker reads >= 2 distinct meaningful words (>= 4 chars) from the active question/options, OR 1 distinctive domain/long word (>= 7 chars), OR an exact numeric/formula phrase from the question/options.
-   b) "asking_for_help": Speaker says help-seeking or AI assistant wake phrases (e.g., "what is the answer", "tell me the answer", "which option", "option A/B/C/D", "hey google", "hey siri", "alexa", "chatgpt", "gemini").
-   c) "external_voice_answering": Another person clearly dictates or tells an answer or option letter.
-3. IGNORE ALL fans, AC, traffic, keyboard typing, mouse clicks, coughs, sighs, throat clearing, silence, single short filler words ("hmm", "uh", "um", "okay"), or unrelated background talk -> return "isViolation": false, "violationReason": "none", "matchedTerms": [].`;
+STRICT EXAM-CONTENT-ONLY RULES:
+1. Transcribe any clear English speech or soft whisper accurately (even low-volume whispers).
+2. Set "isViolation": true ONLY if the speaker speaks or whispers content from ACTIVE_QUESTION or ACTIVE_OPTIONS with confidence >= 0.70:
+   - At least 2 meaningful words (>= 3 chars, ignoring stop words like the/is/are/what/which/and/or/not/of/to/in/on/at/for/by/with/from/that/this/all/none/above/following), OR
+   - At least 1 distinctive keyword (>= 6 chars) from ACTIVE_QUESTION or ACTIVE_OPTIONS, OR
+   - An exact short option, number, or formula from ACTIVE_OPTIONS / ACTIVE_QUESTION.
+3. DO NOT flag generic wake phrases, unrelated speech, fan/AC noise, typing, coughs, sighs, silence, or filler words ("hmm", "uh", "um", "okay") if they do NOT match ACTIVE_QUESTION or ACTIVE_OPTIONS -> return "isViolation": false, "matchedContent": [], "reason": "none".`;
 
     let rawJsonText = "";
     let lastErr: unknown = null;
@@ -244,21 +245,28 @@ STRICT VALIDITY RULES:
       .replace(/^```(?:json)?\s*/i, "")
       .replace(/\s*```$/i, "")
       .trim();
-    const parsed = JSON.parse(cleaned) as Partial<CheckSpeechResponsePayload>;
+    const parsed = JSON.parse(cleaned) as {
+      isViolation?: boolean;
+      transcript?: string;
+      matchedContent?: string[];
+      matchedTerms?: string[];
+      confidence?: number;
+      reason?: string;
+      violationReason?: string;
+    };
 
     const transcript =
       typeof parsed.transcript === "string" ? parsed.transcript.trim() : "";
     const confidence = normalizeConfidence(parsed.confidence, 0);
-    const aiMatchedTerms = Array.isArray(parsed.matchedTerms)
-      ? parsed.matchedTerms
-          .filter((t): t is string => typeof t === "string")
-          .map((t) => t.trim())
-          .filter(Boolean)
-      : [];
-
-    const cheatPhraseMatch = transcript
-      ? detectCheatingOrAssistantPhrase(transcript)
-      : null;
+    const rawMatched = Array.isArray(parsed.matchedContent)
+      ? parsed.matchedContent
+      : Array.isArray(parsed.matchedTerms)
+        ? parsed.matchedTerms
+        : [];
+    const aiMatchedTerms = rawMatched
+      .filter((t): t is string => typeof t === "string")
+      .map((t) => t.trim())
+      .filter(Boolean);
 
     const dict =
       questionText || options.length > 0
@@ -269,49 +277,56 @@ STRICT VALIDITY RULES:
         ? matchAlternativeAgainstDictionary(transcript, dict)
         : null;
 
-    const aiDirectViolation =
-      parsed.isViolation === true &&
-      confidence >= AI_SPEECH_MIN_CONFIDENCE &&
-      (parsed.violationReason === "asking_for_help" ||
-        parsed.violationReason === "external_voice_answering");
+    // Strictly verify against ACTIVE_QUESTION / ACTIVE_OPTIONS (no wake-phrase-only triggers)
+    const matchedFromAi =
+      dict && aiMatchedTerms.length > 0
+        ? matchAlternativeAgainstDictionary(aiMatchedTerms.join(" "), dict)
+        : null;
 
     let isViolation = false;
     let violationReason: SpeechViolationReason = "none";
     let matchedTerms: string[] = [];
 
-    if (cheatPhraseMatch) {
-      isViolation = true;
-      violationReason = "asking_for_help";
-      matchedTerms = [cheatPhraseMatch.phrase];
-    } else if (dictMatch?.matched) {
+    if (dictMatch?.matched) {
       isViolation = true;
       violationReason = "spoken_exam_content";
       matchedTerms =
         dictMatch.matchedWords.length > 0
           ? dictMatch.matchedWords
           : [dictMatch.matchedWord].filter(Boolean);
-    } else if (aiDirectViolation) {
+    } else if (
+      parsed.isViolation === true &&
+      confidence >= AI_SPEECH_MIN_CONFIDENCE &&
+      matchedFromAi?.matched
+    ) {
       isViolation = true;
-      violationReason = sanitizeViolationReason(parsed.violationReason, true);
+      violationReason = sanitizeViolationReason(
+        parsed.violationReason || "spoken_exam_content",
+        true
+      );
       matchedTerms =
-        aiMatchedTerms.length > 0
-          ? aiMatchedTerms
-          : transcript
-            ? [transcript.slice(0, 60)]
-            : [];
+        matchedFromAi.matchedWords.length > 0
+          ? matchedFromAi.matchedWords
+          : aiMatchedTerms;
     }
 
     const effectiveConfidence = isViolation
-      ? Math.max(confidence, cheatPhraseMatch || dictMatch?.matched ? 0.85 : 0)
+      ? Math.max(confidence, dictMatch?.matched ? 0.85 : AI_SPEECH_MIN_CONFIDENCE)
       : confidence;
 
     const primaryMatchedWord = matchedTerms[0] ?? "";
+    const reasonText = isViolation
+      ? (typeof parsed.reason === "string" && parsed.reason.trim()) ||
+        `Matched active exam content: ${matchedTerms.join(", ")}`
+      : "none";
 
     return NextResponse.json({
       isViolation,
+      reason: reasonText,
+      matchedContent: isViolation ? matchedTerms : [],
       violationReason,
       transcript,
-      matchedTerms,
+      matchedTerms: isViolation ? matchedTerms : [],
       confidence: effectiveConfidence,
       hasQuestionWordMatch: isViolation,
       matchedWord: isViolation ? primaryMatchedWord : "",

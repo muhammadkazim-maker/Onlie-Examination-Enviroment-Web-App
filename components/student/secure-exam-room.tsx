@@ -29,6 +29,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
+import { HelpSupportButton } from "@/components/shared/help-support-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -45,6 +46,7 @@ import {
   dismissTeacherWarning,
   finalizeAttempt,
   flushExamOfflineQueue,
+  recordViolation,
   subscribeAttempt,
   syncAttemptProgress,
 } from "@/lib/firebase-db";
@@ -58,6 +60,19 @@ import {
   enforceTwoPhaseOnSavedOrder,
   resolveDisplayedOptionIndices,
 } from "@/lib/mcq-randomizer";
+import {
+  addLockedQuestionId,
+  clearStoredExitAttemptStrikes,
+  evaluateExitAttemptStrike,
+  EXIT_ATTEMPT_DEBOUNCE_MS,
+  EXIT_ATTEMPT_MAX_STRIKES,
+  EXIT_TERMINATED_MESSAGE,
+  EXIT_TERMINATION_REASON_CODE,
+  isElementInsideHelpSupport,
+  readStoredExitAttemptStrikes,
+  shouldLockQuestionOnLeave,
+  writeStoredExitAttemptStrikes,
+} from "@/lib/proctoring/exam-session-guards";
 import { isMobileBrowser } from "@/lib/proctoring/media";
 import type { GazeTelemetry } from "@/lib/proctoring/head-gaze-tracker";
 import {
@@ -97,6 +112,7 @@ interface LocalExamBackup {
   writtenAnswers?: Record<string, string>;
   currentIndex: number;
   markedForReview: string[];
+  lockedQuestionIds?: string[];
   remainingSec: number;
   strikes: number;
   faceStrikes: number;
@@ -146,6 +162,11 @@ function readLocalBackup(
             : 0,
         markedForReview: Array.isArray(parsed.markedForReview)
           ? parsed.markedForReview.filter(
+              (x): x is string => typeof x === "string"
+            )
+          : [],
+        lockedQuestionIds: Array.isArray(parsed.lockedQuestionIds)
+          ? parsed.lockedQuestionIds.filter(
               (x): x is string => typeof x === "string"
             )
           : [],
@@ -752,9 +773,17 @@ const ViolationOverlayCard = React.memo(function ViolationOverlayCard({
 }) {
   if (!card) return null;
 
+  const isMasterExit = card.violationType === "exam_exit_attempt";
   const isTerminated = card.isTerminated || card.strikeNumber >= card.maxStrikes;
-  const strikeStatusText =
-    card.strikeNumber <= 1
+  const slotArray = Array.from(
+    { length: Math.max(1, card.maxStrikes) },
+    (_, i) => i + 1
+  );
+  const strikeStatusText = isMasterExit
+    ? isTerminated
+      ? `Strike ${card.maxStrikes} of ${card.maxStrikes} — Exam Terminated`
+      : `Strike ${card.strikeNumber} of ${card.maxStrikes} — Final Warning`
+    : card.strikeNumber <= 1
       ? `Strike 1 of ${card.maxStrikes} — 2 chances remaining for this violation`
       : card.strikeNumber === 2
         ? `Strike 2 of ${card.maxStrikes} — Final warning (1 chance remaining)`
@@ -772,11 +801,17 @@ const ViolationOverlayCard = React.memo(function ViolationOverlayCard({
         zIndex: 99990,
         backdropFilter: "blur(14px)",
         WebkitBackdropFilter: "blur(14px)",
-        background: "rgba(2, 6, 23, 0.68)",
+        background: isMasterExit ? "rgba(18, 0, 4, 0.80)" : "rgba(0, 0, 0, 0.76)",
       }}
       className="flex items-center justify-center p-4 select-none"
     >
-      <div className="w-[min(90vw,380px)] aspect-square rounded-2xl border-2 border-red-500/80 bg-slate-900/95 p-5 sm:p-6 text-center text-white shadow-[0_0_55px_rgba(239,68,68,0.38)] flex flex-col items-center justify-between">
+      <div
+        className={`w-[min(92vw,380px)] aspect-square rounded-2xl border-2 p-5 sm:p-6 text-center text-white flex flex-col items-center justify-between ${
+          isMasterExit
+            ? "border-rose-500 bg-[#14060A]/98 shadow-[0_0_64px_rgba(225,29,72,0.52)]"
+            : "border-red-500/80 bg-[#0A0A0E]/96 shadow-[0_0_55px_rgba(239,68,68,0.38)]"
+        }`}
+      >
         {/* 1. Prominent Violation Sign */}
         <div className="flex flex-col items-center gap-2">
           <div className="flex h-14 w-14 sm:h-16 sm:w-16 items-center justify-center rounded-full bg-red-500/20 text-red-400 ring-2 ring-red-500/60 shadow-[0_0_24px_rgba(239,68,68,0.4)]">
@@ -797,14 +832,18 @@ const ViolationOverlayCard = React.memo(function ViolationOverlayCard({
         </div>
 
         {/* 3. Exact Violation Details */}
-        <div className="w-full rounded-xl border border-red-500/35 bg-slate-950/85 px-3 py-2.5 text-xs sm:text-sm font-medium text-slate-200 leading-snug line-clamp-3">
+        <div className="w-full rounded-xl border border-red-500/40 bg-black/75 px-3 py-2.5 text-xs sm:text-sm font-medium text-zinc-100 leading-snug line-clamp-4">
           {card.detail}
         </div>
 
-        {/* 4. Per-Category Strike Meter (X of 3) */}
+        {/* 4. Per-Category Strike Meter */}
         <div className="w-full space-y-2">
-          <div className="grid grid-cols-3 gap-2 px-2">
-            {[1, 2, 3].map((slot) => {
+          <div
+            className={`grid gap-2 px-2 ${
+              slotArray.length === 2 ? "grid-cols-2" : "grid-cols-3"
+            }`}
+          >
+            {slotArray.map((slot) => {
               const filled = slot <= card.strikeNumber;
               return (
                 <div
@@ -812,7 +851,7 @@ const ViolationOverlayCard = React.memo(function ViolationOverlayCard({
                   className={`h-2.5 rounded-full transition-colors ${
                     filled
                       ? "bg-red-500 shadow-[0_0_12px_rgba(239,68,68,0.75)]"
-                      : "bg-slate-700/80"
+                      : "bg-white/15"
                   }`}
                 />
               );
@@ -820,7 +859,7 @@ const ViolationOverlayCard = React.memo(function ViolationOverlayCard({
           </div>
           <p
             className={`text-[11px] sm:text-xs font-bold ${
-              isTerminated ? "text-red-400" : "text-amber-300"
+              isTerminated || isMasterExit ? "text-red-300" : "text-amber-300"
             }`}
           >
             {strikeStatusText}
@@ -832,14 +871,16 @@ const ViolationOverlayCard = React.memo(function ViolationOverlayCard({
           {isTerminated ? (
             <div className="space-y-2">
               <p className="text-[11px] leading-tight text-red-200/90">
-                Maximum 3/3 violations reached in this category. Your answers
-                have been saved and the exam has ended.
+                {isMasterExit
+                  ? "Your 2nd exit attempt triggered immediate termination. Answered responses were saved and submitted."
+                  : "Maximum 3/3 violations reached in this category. Your answers have been saved and the exam has ended."}
               </p>
               <Button
                 type="button"
                 size="lg"
+                variant="destructive"
                 onClick={onViewSubmission}
-                className="min-h-[42px] w-full bg-red-600 font-bold text-white hover:bg-red-500 shadow-lg cursor-pointer"
+                className="min-h-[44px] w-full font-bold cursor-pointer"
               >
                 View Submission / Exit Exam
               </Button>
@@ -848,8 +889,9 @@ const ViolationOverlayCard = React.memo(function ViolationOverlayCard({
             <Button
               type="button"
               size="lg"
+              variant="destructive"
               onClick={onAcknowledge}
-              className="min-h-[44px] w-full bg-red-600 font-bold text-white hover:bg-red-500 shadow-lg cursor-pointer"
+              className="min-h-[44px] w-full font-bold cursor-pointer"
             >
               Acknowledge &amp; Resume Exam
             </Button>
@@ -1230,7 +1272,7 @@ const ProctoringTelemetrySidebar = React.memo(
 const QuestionNavControls = React.memo(function QuestionNavControls({
   currentIndex,
   totalQuestions,
-  answeredCount,
+  phaseLabel,
   submitting,
   onPrev,
   onNext,
@@ -1238,55 +1280,67 @@ const QuestionNavControls = React.memo(function QuestionNavControls({
 }: {
   currentIndex: number;
   totalQuestions: number;
-  answeredCount: number;
+  phaseLabel?: string;
   submitting: boolean;
   onPrev: () => void;
   onNext: () => void;
   onRequestSubmit: () => void;
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-3 sm:p-4 dark:border-slate-800 dark:bg-slate-900">
-      <Button
-        type="button"
-        variant="outline"
-        className="min-h-[44px] transition-colors duration-150"
-        disabled={currentIndex === 0}
-        onClick={onPrev}
-      >
-        <ChevronLeft className="h-4 w-4" />
-        Previous
-      </Button>
-
-      <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-        {answeredCount} / {totalQuestions} answered
-      </div>
-
-      {currentIndex < totalQuestions - 1 ? (
+    <nav
+      aria-label="Exam question navigation"
+      className="fixed bottom-0 inset-x-0 z-30 border-t border-slate-200/90 bg-white/95 glass-chrome px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 dark:border-white/10 dark:bg-[#0A0A0D]/95"
+    >
+      <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 sm:gap-4">
         <Button
           type="button"
-          className="min-h-[44px] transition-colors duration-150"
-          onClick={onNext}
+          variant="outline"
+          className="min-h-[44px] min-w-[108px] sm:min-w-[132px] justify-center"
+          disabled={currentIndex === 0}
+          onClick={onPrev}
         >
-          Next
-          <ChevronRight className="h-4 w-4" />
+          <ChevronLeft className="h-4 w-4" />
+          Previous
         </Button>
-      ) : (
-        <Button
-          type="button"
-          variant="success"
-          className="min-h-[44px] transition-colors duration-150"
-          disabled={submitting}
-          onClick={onRequestSubmit}
-        >
-          {submitting ? (
-            <Loader2 className="h-4 w-4 animate-spin" />
-          ) : (
-            <Send className="h-4 w-4" />
+
+        <div className="flex min-w-0 flex-col items-center text-center">
+          <span className="text-xs font-bold tracking-tight text-slate-900 tabular-nums sm:text-sm dark:text-zinc-50">
+            Q {currentIndex + 1} / {Math.max(1, totalQuestions)}
+          </span>
+          {phaseLabel && (
+            <span className="hidden truncate text-[11px] font-medium text-slate-500 sm:block dark:text-zinc-400">
+              {phaseLabel}
+            </span>
           )}
-          Submit Exam
-        </Button>
-      )}
-    </div>
+        </div>
+
+        {currentIndex < totalQuestions - 1 ? (
+          <Button
+            type="button"
+            className="min-h-[44px] min-w-[108px] sm:min-w-[132px] justify-center"
+            onClick={onNext}
+          >
+            Next
+            <ChevronRight className="h-4 w-4" />
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            variant="success"
+            className="min-h-[44px] min-w-[120px] sm:min-w-[148px] justify-center"
+            disabled={submitting}
+            onClick={onRequestSubmit}
+          >
+            {submitting ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Send className="h-4 w-4" />
+            )}
+            Submit Exam
+          </Button>
+        )}
+      </div>
+    </nav>
   );
 });
 
@@ -1300,6 +1354,7 @@ interface QuestionCardPanelProps {
   selectedOptionIndex: number | undefined;
   writtenAnswer: string;
   isMarkedForReview: boolean;
+  isLocked: boolean;
   onSelectOption: (questionId: string, originalOptionIndex: number) => void;
   onChangeWrittenAnswer: (questionId: string, value: string) => void;
   onToggleMarkReview: (questionId: string) => void;
@@ -1315,6 +1370,7 @@ const QuestionCardPanel = React.memo(function QuestionCardPanel({
   selectedOptionIndex,
   writtenAnswer,
   isMarkedForReview,
+  isLocked,
   onSelectOption,
   onChangeWrittenAnswer,
   onToggleMarkReview,
@@ -1330,19 +1386,26 @@ const QuestionCardPanel = React.memo(function QuestionCardPanel({
       : "Phase 1 • Multiple Choice Questions (MCQs)";
 
   return (
-    <Card className="flex-1 transition-all duration-200 ease-out">
-      <div className="border-b border-slate-100 px-5 pt-4 pb-2.5 dark:border-slate-800 sm:px-6">
+    <Card className="flex-1 transition-all duration-200 ease-out dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 pt-4 pb-2.5 dark:border-white/[0.08] sm:px-6">
         <span
           className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold tracking-wide ${
             isWritten
-              ? "bg-amber-50 text-amber-800 border border-amber-200/80 dark:bg-amber-950/50 dark:text-amber-200 dark:border-amber-800/60"
-              : "bg-indigo-50 text-indigo-700 border border-indigo-200/80 dark:bg-indigo-950/50 dark:text-indigo-200 dark:border-indigo-800/60"
+              ? "bg-amber-50 text-amber-800 border border-amber-200/80 dark:bg-amber-500/15 dark:text-amber-200 dark:border-amber-400/30"
+              : "bg-indigo-50 text-indigo-700 border border-indigo-200/80 dark:bg-indigo-500/15 dark:text-indigo-200 dark:border-indigo-400/30"
           }`}
         >
           {phaseLabel}
         </span>
+
+        {isLocked && (
+          <Badge variant="success" className="shrink-0">
+            <Lock className="h-3 w-3" />
+            Answer Locked
+          </Badge>
+        )}
       </div>
-      <CardHeader className="flex flex-row items-center justify-between gap-2 border-b border-slate-100 pb-4 dark:border-slate-800">
+      <CardHeader className="flex flex-row items-center justify-between gap-2 border-b border-slate-100 pb-4 dark:border-white/[0.08]">
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="default">
             Question {questionIndex + 1} of {totalQuestions}
@@ -1378,7 +1441,7 @@ const QuestionCardPanel = React.memo(function QuestionCardPanel({
       </CardHeader>
 
       <CardContent className="space-y-5 pt-6 transition-all duration-200 ease-out">
-        <p className="text-base font-medium leading-relaxed text-slate-900 dark:text-slate-100 sm:text-lg">
+        <p className="text-base font-medium leading-relaxed text-slate-900 dark:text-zinc-50 sm:text-lg">
           {question.text}
         </p>
 
@@ -1386,24 +1449,47 @@ const QuestionCardPanel = React.memo(function QuestionCardPanel({
           <div className="space-y-2">
             <label
               htmlFor={`written-${question.id}`}
-              className="text-xs font-medium text-slate-600 dark:text-slate-400"
+              className="text-xs font-medium text-slate-600 dark:text-zinc-400"
             >
-              Type your response below. Your work is auto-saved as you type.
+              {isLocked
+                ? "Submitted answer locked after moving to the next question."
+                : "Type your response below. Your work is auto-saved as you type."}
             </label>
             <textarea
               id={`written-${question.id}`}
               value={writtenAnswer}
-              onChange={(e) => onChangeWrittenAnswer(question.id, e.target.value)}
+              readOnly={isLocked}
+              disabled={isLocked}
+              onChange={(e) => {
+                if (isLocked) return;
+                onChangeWrittenAnswer(question.id, e.target.value);
+              }}
               rows={8}
               placeholder="Write a clear, structured answer..."
-              className="w-full rounded-2xl border border-slate-200 bg-white p-4 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 sm:text-base"
+              className={`w-full rounded-2xl border p-4 text-base leading-relaxed transition-colors sm:text-base ${
+                isLocked
+                  ? "cursor-not-allowed border-emerald-300/80 bg-emerald-50/40 text-slate-700 dark:border-emerald-400/30 dark:bg-emerald-500/10 dark:text-zinc-200"
+                  : "border-slate-200 bg-white text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-white/[0.12] dark:bg-[#12121A] dark:text-zinc-50 dark:placeholder:text-zinc-500"
+              }`}
             />
-            <p className="text-right text-xs text-slate-400 tabular-nums">
-              {writtenAnswer.trim()
-                ? writtenAnswer.trim().split(/\s+/).length
-                : 0}{" "}
-              words · {writtenAnswer.trim().length} characters
-            </p>
+            <div className="flex items-center justify-between text-xs text-slate-500 dark:text-zinc-400">
+              <span className="inline-flex items-center gap-1">
+                {isLocked && (
+                  <>
+                    <Lock className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+                    <span className="font-medium text-emerald-700 dark:text-emerald-300">
+                      Read-only
+                    </span>
+                  </>
+                )}
+              </span>
+              <span className="tabular-nums">
+                {writtenAnswer.trim()
+                  ? writtenAnswer.trim().split(/\s+/).length
+                  : 0}{" "}
+                words · {writtenAnswer.trim().length} characters
+              </span>
+            </div>
           </div>
         ) : (
           <div className="space-y-3">
@@ -1416,25 +1502,44 @@ const QuestionCardPanel = React.memo(function QuestionCardPanel({
                 <button
                   key={originalIdx}
                   type="button"
-                  onClick={() => onSelectOption(question.id, originalIdx)}
-                  className={`flex min-h-[44px] w-full items-center gap-3.5 rounded-2xl border p-4 text-left transition-all duration-200 ease-out active:scale-[0.99] cursor-pointer ${
-                    selected
-                      ? "border-indigo-600 bg-indigo-50/90 text-indigo-950 shadow-xs ring-1 ring-indigo-600 dark:border-indigo-400 dark:bg-indigo-950/60 dark:text-indigo-100"
-                      : "border-slate-200 bg-white text-slate-800 hover:border-indigo-300 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-slate-700"
+                  disabled={isLocked}
+                  aria-disabled={isLocked || undefined}
+                  onClick={() => {
+                    if (isLocked) return;
+                    onSelectOption(question.id, originalIdx);
+                  }}
+                  className={`flex min-h-[48px] w-full items-center justify-between gap-3.5 rounded-2xl border p-4 text-left transition-all duration-150 ease-out ${
+                    isLocked
+                      ? selected
+                        ? "cursor-not-allowed border-emerald-500/80 bg-emerald-50/85 text-emerald-950 ring-1 ring-emerald-500/60 dark:border-emerald-400/50 dark:bg-emerald-500/18 dark:text-emerald-100"
+                        : "cursor-not-allowed border-slate-200/70 bg-slate-50/60 text-slate-400 opacity-65 dark:border-white/[0.06] dark:bg-[#0D0D13] dark:text-zinc-500"
+                      : selected
+                        ? "cursor-pointer border-indigo-600 bg-indigo-50/90 text-indigo-950 shadow-xs ring-1 ring-indigo-600 active:scale-[0.99] dark:border-indigo-400 dark:bg-indigo-500/20 dark:text-indigo-100"
+                        : "cursor-pointer border-slate-200 bg-white text-slate-800 hover:border-indigo-300 hover:bg-slate-50 active:scale-[0.99] dark:border-white/[0.10] dark:bg-[#12121A] dark:text-zinc-200 dark:hover:border-indigo-500/40 dark:hover:bg-[#191924]"
                   }`}
                 >
-                  <span
-                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-xs font-bold transition-colors duration-200 ${
-                      selected
-                        ? "bg-indigo-600 text-white"
-                        : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
-                    }`}
-                  >
-                    {OPTION_LETTERS[displayIdx] ?? displayIdx + 1}
-                  </span>
-                  <span className="text-sm font-medium leading-snug sm:text-base">
-                    {optionText}
-                  </span>
+                  <div className="flex min-w-0 items-center gap-3.5">
+                    <span
+                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-xs font-bold transition-colors duration-200 ${
+                        isLocked && selected
+                          ? "bg-emerald-600 text-white"
+                          : selected
+                            ? "bg-indigo-600 text-white"
+                            : "bg-slate-100 text-slate-600 dark:bg-white/[0.08] dark:text-zinc-300"
+                      }`}
+                    >
+                      {OPTION_LETTERS[displayIdx] ?? displayIdx + 1}
+                    </span>
+                    <span className="text-sm font-medium leading-snug sm:text-base">
+                      {optionText}
+                    </span>
+                  </div>
+                  {isLocked && selected && (
+                    <Lock
+                      className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-300"
+                      aria-hidden="true"
+                    />
+                  )}
                 </button>
               );
             })}
@@ -1450,6 +1555,7 @@ interface QuestionPaletteCardProps {
   answers: Record<string, number>;
   writtenAnswers: Record<string, string>;
   markedForReview: string[];
+  lockedQuestionIds: string[];
   currentIndex: number;
   submitting: boolean;
   onSelectIndex: (idx: number) => void;
@@ -1461,6 +1567,7 @@ const QuestionPaletteCard = React.memo(function QuestionPaletteCard({
   answers,
   writtenAnswers,
   markedForReview,
+  lockedQuestionIds,
   currentIndex,
   submitting,
   onSelectIndex,
@@ -1480,6 +1587,10 @@ const QuestionPaletteCard = React.memo(function QuestionPaletteCard({
         .filter((entry) => entry.q.type === "written"),
     [questions]
   );
+  const lockedSet = React.useMemo(
+    () => new Set(lockedQuestionIds),
+    [lockedQuestionIds]
+  );
 
   const renderPaletteButton = (q: ExamQuestion, idx: number) => {
     const isCurrent = idx === currentIndex;
@@ -1488,22 +1599,32 @@ const QuestionPaletteCard = React.memo(function QuestionPaletteCard({
         ? Boolean((writtenAnswers[q.id] ?? "").trim())
         : answers[q.id] !== undefined;
     const isMarked = markedForReview.includes(q.id);
+    const isLocked = lockedSet.has(q.id);
     return (
       <button
         key={q.id}
         type="button"
         onClick={() => onSelectIndex(idx)}
-        className={`min-h-[44px] rounded-xl text-xs font-bold transition-all duration-200 ease-out active:scale-95 cursor-pointer ${
+        aria-label={`Question ${idx + 1}${isLocked ? " (Locked)" : isAnswered ? " (Answered)" : ""}`}
+        className={`relative min-h-[44px] rounded-xl text-xs font-bold transition-all duration-200 ease-out active:scale-95 cursor-pointer flex items-center justify-center gap-0.5 tabular-nums ${
           isCurrent
-            ? "bg-indigo-600 text-white ring-2 ring-indigo-300 dark:ring-indigo-700"
-            : isMarked
-              ? "border border-amber-300 bg-amber-100 text-amber-800 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-300"
-              : isAnswered
-                ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
-                : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
+            ? "bg-indigo-600 text-white ring-2 ring-indigo-300 dark:ring-indigo-500/60"
+            : isLocked
+              ? "border border-emerald-300/80 bg-emerald-100 text-emerald-800 dark:border-emerald-400/35 dark:bg-emerald-500/20 dark:text-emerald-200"
+              : isMarked
+                ? "border border-amber-300 bg-amber-100 text-amber-800 dark:border-amber-400/35 dark:bg-amber-500/18 dark:text-amber-200"
+                : isAnswered
+                  ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-500/18 dark:text-emerald-200"
+                  : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-[#12121A] dark:text-zinc-300 dark:border dark:border-white/[0.08] dark:hover:bg-[#191924]"
         }`}
       >
-        {idx + 1}
+        <span>{idx + 1}</span>
+        {isLocked && (
+          <Lock
+            className="h-2.5 w-2.5 shrink-0 opacity-85"
+            aria-hidden="true"
+          />
+        )}
       </button>
     );
   };
@@ -1619,6 +1740,17 @@ export function SecureExamRoom({
     ]);
     return Array.from(merged);
   });
+  const [lockedQuestionIds, setLockedQuestionIds] = React.useState<string[]>(() => {
+    const restored = initialLocalBackup?.lockedQuestionIds ?? [];
+    return Array.from(new Set(restored));
+  });
+  const [exitViolationCard, setExitViolationCard] =
+    React.useState<ActiveViolationCardState | null>(null);
+  const exitStrikesRef = React.useRef<number>(
+    readStoredExitAttemptStrikes(exam.id, initialAttempt.id)
+  );
+  const lastExitAttemptAtRef = React.useRef<number>(0);
+  const exitTerminationPendingRef = React.useRef<boolean>(false);
   // Lock session layout once on mount so browser refreshes never reshuffle mid-exam
   const [lockedSessionLayout] = React.useState<{
     questionOrder: string[];
@@ -1771,6 +1903,7 @@ export function SecureExamRoom({
   const writtenAnswersRef = React.useRef(writtenAnswers);
   const currentIndexRef = React.useRef(currentIndex);
   const markedForReviewRef = React.useRef(markedForReview);
+  const lockedQuestionIdsRef = React.useRef<Set<string>>(new Set(lockedQuestionIds));
   const remainingSecRef = React.useRef(0);
   const debouncedSyncTimerRef = React.useRef<number | null>(null);
   const lastSuccessfulDbSyncRef = React.useRef<number>(Date.now());
@@ -1861,6 +1994,7 @@ export function SecureExamRoom({
         writtenAnswers: writtenAnswersRef.current,
         currentIndex: nextIdx,
         markedForReview: nextMarked,
+        lockedQuestionIds: Array.from(lockedQuestionIdsRef.current),
         remainingSec: secLeft,
         strikes: strikesRef.current.strikes,
         faceStrikes: strikesRef.current.faceStrikes,
@@ -2265,6 +2399,7 @@ export function SecureExamRoom({
             ? res.hasWrittenQuestions
             : writtenCountFallback > 0;
         clearLocalBackup(backupKey, legacyBackupKey);
+        clearStoredExitAttemptStrikes(exam.id, attempt.id);
         clearOfflineQueue(exam.id, student.uid);
         cleanupHardware();
         setPendingSync(null);
@@ -2690,6 +2825,7 @@ export function SecureExamRoom({
 
   const handleSelectOption = React.useCallback(
     (questionId: string, originalOptionIndex: number) => {
+      if (lockedQuestionIdsRef.current.has(questionId)) return;
       const targetQuestion = exam.questions.find((q) => q.id === questionId);
       const stableOptId =
         targetQuestion?.optionObjects?.[originalOptionIndex]?.id ??
@@ -2717,6 +2853,7 @@ export function SecureExamRoom({
 
   const handleChangeWrittenAnswer = React.useCallback(
     (questionId: string, value: string) => {
+      if (lockedQuestionIdsRef.current.has(questionId)) return;
       setWrittenAnswers((prev) => {
         const nextWritten = { ...prev, [questionId]: value };
         writtenAnswersRef.current = nextWritten;
@@ -2756,6 +2893,22 @@ export function SecureExamRoom({
   const goToQuestion = React.useCallback(
     (idx: number) => {
       const clamped = Math.max(0, Math.min(orderedQuestions.length - 1, idx));
+      const prevIdx = currentIndexRef.current;
+      if (clamped !== prevIdx) {
+        const leavingQ = orderedQuestions[prevIdx];
+        if (
+          leavingQ &&
+          shouldLockQuestionOnLeave(
+            leavingQ,
+            answersRef.current,
+            writtenAnswersRef.current
+          ) &&
+          !lockedQuestionIdsRef.current.has(leavingQ.id)
+        ) {
+          lockedQuestionIdsRef.current.add(leavingQ.id);
+          setLockedQuestionIds((prev) => addLockedQuestionId(prev, leavingQ.id));
+        }
+      }
       setCurrentIndex(clamped);
       currentIndexRef.current = clamped;
       setMobilePaletteOpen(false);
@@ -2767,7 +2920,7 @@ export function SecureExamRoom({
       );
       scheduleDebouncedSync();
     },
-    [orderedQuestions.length, scheduleDebouncedSync, scheduleLocalSnapshot]
+    [orderedQuestions, scheduleDebouncedSync, scheduleLocalSnapshot]
   );
 
   const handlePrevQuestion = React.useCallback(() => {
@@ -2777,6 +2930,179 @@ export function SecureExamRoom({
   const handleNextQuestion = React.useCallback(() => {
     goToQuestion(currentIndexRef.current + 1);
   }, [goToQuestion]);
+
+  // 2-Strike Master Exit Violation (`exam_exit_attempt`) — only while exam is actively running
+  const triggerExitAttemptViolation = React.useCallback(
+    (source: "browser_back" | "in_app_nav" | "page_exit") => {
+      if (finalResult || submitLockRef.current || pendingSync) return;
+      const now = Date.now();
+      if (now - lastExitAttemptAtRef.current < EXIT_ATTEMPT_DEBOUNCE_MS) {
+        return;
+      }
+      lastExitAttemptAtRef.current = now;
+
+      const evalRes = evaluateExitAttemptStrike(exitStrikesRef.current);
+      exitStrikesRef.current = evalRes.nextStrikes;
+      writeStoredExitAttemptStrikes(exam.id, attempt.id, evalRes.nextStrikes);
+
+      const desc =
+        source === "browser_back"
+          ? "Attempted to leave active exam via browser Back navigation."
+          : source === "in_app_nav"
+            ? "Attempted to leave active exam via in-app navigation."
+            : "Attempted to close or reload the active exam window.";
+
+      // Async War Room log — never delays the immediate strike UI
+      void recordViolation({
+        attemptId: attempt.id,
+        examId: exam.id,
+        studentId: student.uid,
+        studentName: student.name,
+        type: "exam_exit_attempt",
+        severity: "critical",
+        description: `${evalRes.strikeLabel}: ${desc}`,
+        incrementStrike: false,
+        extraAttemptFields: evalRes.isTerminated
+          ? { terminationReason: EXIT_TERMINATION_REASON_CODE }
+          : undefined,
+      }).catch(() => {});
+
+      if (evalRes.isTerminated) {
+        setExitViolationCard({
+          id: `exit_${now}`,
+          category: "screen_security",
+          categoryTitle: "Master Violation: Attempt to Leave / Close Exam",
+          detail: EXIT_TERMINATED_MESSAGE,
+          violationType: "exam_exit_attempt",
+          strikeNumber: EXIT_ATTEMPT_MAX_STRIKES,
+          maxStrikes: EXIT_ATTEMPT_MAX_STRIKES,
+          isTerminated: true,
+          timestamp: now,
+        });
+        void handleFinishExam(
+          "terminated_violation",
+          EXIT_TERMINATED_MESSAGE,
+          {
+            terminatedCategoryTitle: EXIT_TERMINATION_REASON_CODE,
+          }
+        );
+      } else {
+        setExitViolationCard({
+          id: `exit_${now}`,
+          category: "screen_security",
+          categoryTitle: "Master Violation: Attempt to Leave / Close Exam",
+          detail:
+            "Leaving, closing, or pressing Back during an active exam is strictly prohibited. One more attempt will IMMEDIATELY terminate your exam.",
+          violationType: "exam_exit_attempt",
+          strikeNumber: evalRes.nextStrikes,
+          maxStrikes: EXIT_ATTEMPT_MAX_STRIKES,
+          isTerminated: false,
+          timestamp: now,
+        });
+      }
+    },
+    [attempt.id, exam.id, finalResult, handleFinishExam, pendingSync, student.name, student.uid]
+  );
+
+  const triggerExitAttemptRef = React.useRef(triggerExitAttemptViolation);
+  React.useEffect(() => {
+    triggerExitAttemptRef.current = triggerExitAttemptViolation;
+  }, [triggerExitAttemptViolation]);
+
+  React.useEffect(() => {
+    if (finalResult || pendingSync || typeof window === "undefined") return;
+
+    // If a student previously closed/reloaded on Strike 1 and hits reload again (now >= 2), terminate immediately.
+    if (
+      exitStrikesRef.current >= EXIT_ATTEMPT_MAX_STRIKES &&
+      !exitTerminationPendingRef.current &&
+      !submitLockRef.current
+    ) {
+      exitTerminationPendingRef.current = true;
+      void handleFinishExam(
+        "terminated_violation",
+        EXIT_TERMINATED_MESSAGE,
+        { terminatedCategoryTitle: EXIT_TERMINATION_REASON_CODE }
+      );
+      return;
+    }
+
+    // Push guard history entry to trap browser/mobile Back button
+    try {
+      if (!window.history.state?.sentinelExamLock) {
+        window.history.pushState(
+          { ...(window.history.state ?? {}), sentinelExamLock: true },
+          "",
+          window.location.href
+        );
+      }
+    } catch {
+      // Ignore history API restrictions
+    }
+
+    const onPopState = () => {
+      if (submitLockRef.current) return;
+      try {
+        window.history.pushState(
+          { sentinelExamLock: true },
+          "",
+          window.location.href
+        );
+      } catch {
+        // Ignore history API restrictions
+      }
+      triggerExitAttemptRef.current("browser_back");
+    };
+
+    const onBeforeUnloadWarn = (e: BeforeUnloadEvent) => {
+      if (submitLockRef.current) return;
+      flushLocalSnapshotNowRef.current();
+      e.preventDefault();
+      e.returnValue = "";
+    };
+
+    const onPageHideRecordExit = () => {
+      if (submitLockRef.current) return;
+      // Record persisted strike only when genuinely unloading (not during StrictMode unmount)
+      const evalRes = evaluateExitAttemptStrike(exitStrikesRef.current);
+      const now = Date.now();
+      if (now - lastExitAttemptAtRef.current >= EXIT_ATTEMPT_DEBOUNCE_MS) {
+        lastExitAttemptAtRef.current = now;
+        exitStrikesRef.current = evalRes.nextStrikes;
+        writeStoredExitAttemptStrikes(exam.id, attempt.id, evalRes.nextStrikes);
+      }
+    };
+
+    const onDocumentClickCapture = (e: MouseEvent) => {
+      if (submitLockRef.current) return;
+      if (isElementInsideHelpSupport(e.target)) return;
+      const target = e.target;
+      if (!(target instanceof Element)) return;
+      const anchor = target.closest("a[href]");
+      if (!anchor) return;
+      const href = anchor.getAttribute("href") || "";
+      if (!href || href.startsWith("#") || href.startsWith("tel:") || href.startsWith("https://wa.me/")) {
+        return;
+      }
+      if (!href.includes(`/student/exam/${exam.id}`)) {
+        e.preventDefault();
+        e.stopPropagation();
+        triggerExitAttemptRef.current("in_app_nav");
+      }
+    };
+
+    window.addEventListener("popstate", onPopState);
+    window.addEventListener("beforeunload", onBeforeUnloadWarn);
+    window.addEventListener("pagehide", onPageHideRecordExit);
+    document.addEventListener("click", onDocumentClickCapture, true);
+
+    return () => {
+      window.removeEventListener("popstate", onPopState);
+      window.removeEventListener("beforeunload", onBeforeUnloadWarn);
+      window.removeEventListener("pagehide", onPageHideRecordExit);
+      document.removeEventListener("click", onDocumentClickCapture, true);
+    };
+  }, [attempt.id, exam.id, finalResult, handleFinishExam, pendingSync]);
 
   const handleRequestSubmit = React.useCallback(() => {
     setMobilePaletteOpen(false);
@@ -2891,20 +3217,26 @@ export function SecureExamRoom({
         ? PROCTORING_CATEGORY_TITLES[finalResult.terminatedCategory]
         : null);
 
+    const isMasterExitTermination =
+      finalResult.terminatedCategoryTitle === EXIT_TERMINATION_REASON_CODE ||
+      finalResult.reason === EXIT_TERMINATED_MESSAGE;
     return (
-      <div className="min-h-[100dvh] overflow-x-hidden flex items-center justify-center bg-slate-50 px-4 py-10 dark:bg-slate-950 transition-all duration-200 ease-out">
-        {/* Keep centered square ViolationOverlayCard open on Strike 3/3 until student clicks View Submission / Exit Exam */}
-        {proctoring.activeViolationCard && !terminatedCardDismissed && (
+      <div className="min-h-[100dvh] overflow-x-hidden flex items-center justify-center bg-slate-50 px-4 py-10 dark:bg-black transition-all duration-200 ease-out">
+        {/* Keep centered square ViolationOverlayCard open on Strike 3/3 or Exit Strike 2/2 until dismissed */}
+        {(exitViolationCard || proctoring.activeViolationCard) && !terminatedCardDismissed && (
           <ViolationOverlayCard
-            card={proctoring.activeViolationCard}
-            onAcknowledge={proctoring.acknowledgeViolationCard}
+            card={exitViolationCard ?? proctoring.activeViolationCard}
+            onAcknowledge={() => {
+              setExitViolationCard(null);
+              proctoring.acknowledgeViolationCard();
+            }}
             onViewSubmission={handleViewTerminatedSubmission}
           />
         )}
 
-        <Card className="w-full max-w-lg text-center shadow-xl">
+        <Card className="w-full max-w-lg text-center shadow-xl dark:border-white/[0.12] dark:bg-[#0A0A0E]">
           <CardHeader className="space-y-3">
-            <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-slate-100 dark:bg-slate-800">
+            <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-slate-100 dark:bg-[#12121A]">
               {wasTerminated ? (
                 <XCircle className="h-9 w-9 text-red-500" />
               ) : (
@@ -2924,7 +3256,9 @@ export function SecureExamRoom({
               className="mx-auto"
             >
               {wasTerminated
-                ? `Auto-Terminated (${terminatedCatTitle || "3/3 Category Violation"})`
+                ? isMasterExitTermination
+                  ? "Terminated (Exit Violation 2/2)"
+                  : `Auto-Terminated (${terminatedCatTitle || "3/3 Category Violation"})`
                 : isWrittenOnly
                   ? "All Written Answers Submitted — Awaiting Teacher Marking"
                   : isMixedPending
@@ -2935,7 +3269,7 @@ export function SecureExamRoom({
             </Badge>
             <CardTitle className="text-2xl">{exam.title}</CardTitle>
             {finalResult.isProvisionalMixed && !wasTerminated && (
-              <div className="rounded-xl border border-amber-200 bg-amber-50/90 p-3.5 text-left text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200 space-y-1.5">
+              <div className="rounded-xl border border-amber-200 bg-amber-50/90 p-3.5 text-left text-xs text-amber-900 dark:border-amber-400/30 dark:bg-amber-500/12 dark:text-amber-200 space-y-1.5">
                 {isWrittenOnly ? (
                   <>
                     <p className="font-semibold">
@@ -2951,7 +3285,7 @@ export function SecureExamRoom({
                       Instant MCQ Score: {finalResult.mcqScore ?? 0} /{" "}
                       {finalResult.mcqMaxMarks ?? 0} ({finalResult.mcqPercentage ?? 0}%)
                     </p>
-                    <p className="text-slate-700 dark:text-slate-300 tabular-nums">
+                    <p className="text-slate-700 dark:text-zinc-300 tabular-nums">
                       Correct: {finalResult.mcqCorrectCount ?? finalResult.correctCount} · Incorrect: {finalResult.mcqIncorrectCount ?? 0} · Unanswered: {finalResult.unansweredMcqCount ?? 0}
                     </p>
                     <p className="font-medium">
@@ -2965,14 +3299,15 @@ export function SecureExamRoom({
               </div>
             )}
             {wasTerminated ? (
-              <div className="rounded-xl border border-red-300 bg-red-50 p-3.5 text-left text-xs text-red-800 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">
+              <div className="rounded-xl border border-red-300 bg-red-50 p-3.5 text-left text-xs text-red-800 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-200">
                 <p className="font-bold">
-                  Exam Auto-Terminated — Strike 3 of 3 Reached in{" "}
-                  {terminatedCatTitle || "Proctoring Category"}
+                  {isMasterExitTermination
+                    ? EXIT_TERMINATED_MESSAGE
+                    : `Exam Auto-Terminated — Strike 3 of 3 Reached in ${terminatedCatTitle || "Proctoring Category"}`}
                 </p>
                 <p className="mt-1">
                   {finalResult.reason ||
-                    "Reached 3 out of 3 strikes in a single violation category."}
+                    "Reached maximum violation strikes."}
                 </p>
               </div>
             ) : (
@@ -3170,7 +3505,7 @@ export function SecureExamRoom({
       onCopy={(e) => e.preventDefault()}
       onCut={(e) => e.preventDefault()}
       onDragStart={(e) => e.preventDefault()}
-      className="exam-lockdown-surface min-h-[100dvh] overflow-x-hidden flex flex-col bg-slate-50 dark:bg-slate-950 select-none"
+      className="exam-lockdown-surface min-h-[100dvh] overflow-x-hidden flex flex-col bg-slate-50 dark:bg-black select-none"
     >
       {/* Layer 1 & Layer 4: Pre-Mounted < 1ms Blackout Curtain + Dynamic Tiled Forensic Watermark + MutationObserver */}
       <ForensicWatermarkAndBlackoutShield
@@ -3184,11 +3519,20 @@ export function SecureExamRoom({
         onTamperingDetected={proctoring.reportTamperingViolation}
       />
 
-      {/* Centered Square Violation Card with Full-Screen Blurred Backdrop (Strikes 1/3, 2/3, 3/3) */}
+      {/* Centered Square Violation Card with Full-Screen Blurred Backdrop (Exit 2/2 takes urgent priority) */}
       <ViolationOverlayCard
-        card={proctoring.activeViolationCard}
-        onAcknowledge={proctoring.acknowledgeViolationCard}
-        onViewSubmission={handleViewTerminatedSubmission}
+        card={exitViolationCard ?? proctoring.activeViolationCard}
+        onAcknowledge={() => {
+          if (exitViolationCard) {
+            setExitViolationCard(null);
+            return;
+          }
+          proctoring.acknowledgeViolationCard();
+        }}
+        onViewSubmission={() => {
+          setExitViolationCard(null);
+          handleViewTerminatedSubmission();
+        }}
       />
 
       {/* Fullscreen Restore Alert Overlay (non-strike prompt when fullscreen is exited) */}
@@ -3332,7 +3676,7 @@ export function SecureExamRoom({
       )}
 
       {/* Mobile-First Sticky Exam & Proctoring Header */}
-      <header className="sticky top-0 z-30 border-b border-slate-200/85 bg-white/90 glass-chrome portal-safe-top dark:border-slate-800/85 dark:bg-slate-900/90">
+      <header className="sticky top-0 z-30 border-b border-slate-200/85 bg-white/92 glass-chrome portal-safe-top dark:border-white/[0.10] dark:bg-[#0A0A0E]/92">
         <div className="mx-auto flex max-w-7xl flex-col gap-2 px-3 py-2 sm:px-6 sm:py-2.5 md:flex-row md:items-center md:justify-between">
           <div className="flex items-center justify-between gap-2 min-w-0">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -3341,12 +3685,12 @@ export function SecureExamRoom({
                 subscribeGazeTelemetry={proctoring.subscribeGazeTelemetry}
               />
               <div className="min-w-0">
-                <p className="truncate text-xs font-bold text-slate-900 dark:text-white sm:text-sm">
+                <p className="truncate text-xs font-bold text-slate-900 dark:text-zinc-50 sm:text-sm">
                   {exam.title}
                 </p>
-                <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-zinc-400">
                   <span className="inline-flex items-center gap-1">
-                    <Lock className="h-3 w-3 text-indigo-500" />
+                    <Lock className="h-3 w-3 text-indigo-500 dark:text-indigo-400" />
                     Exam Session
                   </span>
                   {proctoring.modelsLoading && (
@@ -3361,8 +3705,9 @@ export function SecureExamRoom({
               </div>
             </div>
 
-            {/* Timer + Palette toggle stay pinned & accessible right on mobile top row */}
+            {/* Timer + Help + Palette toggle stay pinned & accessible right on mobile top row */}
             <div className="flex items-center gap-1.5 md:hidden">
+              <HelpSupportButton />
               <ExamTimer
                 startedAtMs={startedAtMs}
                 durationMinutes={exam.durationMinutes}
@@ -3382,6 +3727,11 @@ export function SecureExamRoom({
               </Button>
             </div>
           </div>
+
+          <div className="flex items-center gap-2">
+            <div className="hidden md:block">
+              <HelpSupportButton />
+            </div>
 
           <ProctoringStatusBar
             visionStatus={proctoring.visionStatus}
@@ -3406,6 +3756,7 @@ export function SecureExamRoom({
             onTimerExpire={handleTimerExpire}
             onReArmAudioGuard={proctoring.reArmAudioGuardFromGesture}
           />
+          </div>
         </div>
       </header>
 
@@ -3539,9 +3890,9 @@ export function SecureExamRoom({
         </div>
       )}
 
-      {/* Main Responsive Split Grid */}
+      {/* Main Responsive Split Grid (cleared above fixed bottom nav bar) */}
       <main
-        className={`mx-auto grid w-full max-w-7xl flex-1 grid-cols-1 gap-6 px-3 py-4 sm:px-6 sm:py-6 lg:grid-cols-12 transition-all duration-200 ease-out ${
+        className={`mx-auto grid w-full max-w-7xl flex-1 grid-cols-1 gap-6 px-3 pt-4 pb-28 sm:px-6 sm:pt-6 sm:pb-32 lg:grid-cols-12 transition-all duration-200 ease-out ${
           proctoring.isBlurred ? "blur-xl pointer-events-none select-none" : ""
         }`}
       >
@@ -3557,22 +3908,12 @@ export function SecureExamRoom({
               selectedOptionIndex={answers[currentQuestion.id]}
               writtenAnswer={writtenAnswers[currentQuestion.id] ?? ""}
               isMarkedForReview={markedForReview.includes(currentQuestion.id)}
+              isLocked={lockedQuestionIds.includes(currentQuestion.id)}
               onSelectOption={handleSelectOption}
               onChangeWrittenAnswer={handleChangeWrittenAnswer}
               onToggleMarkReview={handleToggleMarkReview}
             />
           )}
-
-          {/* Thumb-Friendly Bottom Controls */}
-          <QuestionNavControls
-            currentIndex={currentIndex}
-            totalQuestions={orderedQuestions.length}
-            answeredCount={answeredCount}
-            submitting={submitting}
-            onPrev={handlePrevQuestion}
-            onNext={handleNextQuestion}
-            onRequestSubmit={handleRequestSubmit}
-          />
         </section>
 
         {/* Desktop Sidebar */}
@@ -3593,6 +3934,7 @@ export function SecureExamRoom({
             answers={answers}
             writtenAnswers={writtenAnswers}
             markedForReview={markedForReview}
+            lockedQuestionIds={lockedQuestionIds}
             currentIndex={currentIndex}
             submitting={submitting}
             onSelectIndex={goToQuestion}
@@ -3601,22 +3943,41 @@ export function SecureExamRoom({
         </aside>
       </main>
 
+      {/* Fixed Bottom Previous (Left) / Progress (Center) / Next or Submit (Right) Bar */}
+      <QuestionNavControls
+        currentIndex={currentIndex}
+        totalQuestions={orderedQuestions.length}
+        phaseLabel={
+          currentQuestion?.type === "written"
+            ? phaseStats.hasMcqs
+              ? "Phase 2 of 2 • Written"
+              : "Written Response"
+            : phaseStats.hasWritten
+              ? "Phase 1 of 2 • MCQs"
+              : "Multiple Choice"
+        }
+        submitting={submitting}
+        onPrev={handlePrevQuestion}
+        onNext={handleNextQuestion}
+        onRequestSubmit={handleRequestSubmit}
+      />
+
       {/* Mobile Question Palette Drawer */}
       {mobilePaletteOpen && (
         <div className="fixed inset-0 z-50 lg:hidden transition-opacity duration-200 ease-out">
           <div
-            className="fixed inset-0 bg-slate-950/60 glass-chrome"
+            className="fixed inset-0 bg-black/75 glass-chrome"
             onClick={() => setMobilePaletteOpen(false)}
           />
-          <div className="fixed inset-x-0 bottom-0 rounded-t-3xl border-t border-slate-200 bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl dark:border-slate-800 dark:bg-slate-900">
+          <div className="fixed inset-x-0 bottom-0 rounded-t-3xl border-t border-slate-200 bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl dark:border-white/[0.12] dark:bg-[#0A0A0E]">
             <div className="mb-4 flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900 dark:text-white tabular-nums">
+              <h3 className="text-base font-bold text-slate-900 dark:text-zinc-50 tabular-nums">
                 Question Palette ({answeredCount}/{orderedQuestions.length})
               </h3>
               <button
                 type="button"
                 onClick={() => setMobilePaletteOpen(false)}
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-[#191924] dark:text-zinc-300 cursor-pointer"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -3633,22 +3994,26 @@ export function SecureExamRoom({
                       const isCurrent = idx === currentIndex;
                       const isAnswered = answers[q.id] !== undefined;
                       const isMarked = markedForReview.includes(q.id);
+                      const isLocked = lockedQuestionIds.includes(q.id);
                       return (
                         <button
                           key={q.id}
                           type="button"
                           onClick={() => goToQuestion(idx)}
-                          className={`min-h-[44px] rounded-xl text-xs font-bold transition-all duration-200 ease-out ${
+                          className={`min-h-[44px] rounded-xl text-xs font-bold transition-all duration-200 ease-out flex items-center justify-center gap-0.5 tabular-nums ${
                             isCurrent
                               ? "bg-indigo-600 text-white"
-                              : isMarked
-                                ? "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
-                                : isAnswered
-                                  ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
-                                  : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                              : isLocked
+                                ? "border border-emerald-400/40 bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200"
+                                : isMarked
+                                  ? "bg-amber-100 text-amber-800 dark:bg-amber-500/18 dark:text-amber-200"
+                                  : isAnswered
+                                    ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-500/18 dark:text-emerald-200"
+                                    : "bg-slate-100 text-slate-600 dark:bg-[#12121A] dark:text-zinc-300"
                           }`}
                         >
-                          {idx + 1}
+                          <span>{idx + 1}</span>
+                          {isLocked && <Lock className="h-2.5 w-2.5 shrink-0 opacity-85" aria-hidden="true" />}
                         </button>
                       );
                     })}
@@ -3659,7 +4024,7 @@ export function SecureExamRoom({
                 <div
                   className={`space-y-2 ${
                     phaseStats.hasMcqs
-                      ? "border-t border-slate-100 pt-3 dark:border-slate-800"
+                      ? "border-t border-slate-100 pt-3 dark:border-white/[0.08]"
                       : ""
                   }`}
                 >
@@ -3672,22 +4037,26 @@ export function SecureExamRoom({
                       const isCurrent = idx === currentIndex;
                       const isAnswered = Boolean((writtenAnswers[q.id] ?? "").trim());
                       const isMarked = markedForReview.includes(q.id);
+                      const isLocked = lockedQuestionIds.includes(q.id);
                       return (
                         <button
                           key={q.id}
                           type="button"
                           onClick={() => goToQuestion(idx)}
-                          className={`min-h-[44px] rounded-xl text-xs font-bold transition-all duration-200 ease-out ${
+                          className={`min-h-[44px] rounded-xl text-xs font-bold transition-all duration-200 ease-out flex items-center justify-center gap-0.5 tabular-nums ${
                             isCurrent
                               ? "bg-indigo-600 text-white"
-                              : isMarked
-                                ? "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
-                                : isAnswered
-                                  ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
-                                  : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                              : isLocked
+                                ? "border border-emerald-400/40 bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200"
+                                : isMarked
+                                  ? "bg-amber-100 text-amber-800 dark:bg-amber-500/18 dark:text-amber-200"
+                                  : isAnswered
+                                    ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-500/18 dark:text-emerald-200"
+                                    : "bg-slate-100 text-slate-600 dark:bg-[#12121A] dark:text-zinc-300"
                           }`}
                         >
-                          {idx + 1}
+                          <span>{idx + 1}</span>
+                          {isLocked && <Lock className="h-2.5 w-2.5 shrink-0 opacity-85" aria-hidden="true" />}
                         </button>
                       );
                     })}

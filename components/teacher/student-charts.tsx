@@ -42,12 +42,12 @@ function ChartEmptyState({
   description: string;
 }) {
   return (
-    <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 py-10 text-center dark:border-slate-800 dark:bg-slate-900/40">
-      <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-white text-slate-400 shadow-xs ring-1 ring-slate-200/80 dark:bg-slate-800 dark:text-slate-500 dark:ring-slate-700">
+    <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-4 py-10 text-center dark:border-white/[0.12] dark:bg-[#0E0E14]">
+      <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-white text-slate-400 shadow-xs ring-1 ring-slate-200/80 dark:bg-[#12121A] dark:text-zinc-400 dark:ring-white/[0.12]">
         <Icon className="h-5 w-5" />
       </div>
-      <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">{title}</p>
-      <p className="mt-1 max-w-xs text-xs text-slate-500 dark:text-slate-400">{description}</p>
+      <p className="text-sm font-semibold text-slate-800 dark:text-zinc-100">{title}</p>
+      <p className="mt-1 max-w-xs text-xs text-slate-500 dark:text-zinc-400">{description}</p>
     </div>
   );
 }
@@ -147,7 +147,7 @@ export function PerformanceTrendChart({ data }: { data: TrendPoint[] }) {
                   y1={y}
                   x2={width - padRight}
                   y2={y}
-                  className="stroke-slate-200 dark:stroke-slate-800"
+                  className="stroke-slate-200 dark:stroke-white/10"
                   strokeDasharray={tick === 0 ? undefined : "4 4"}
                   strokeWidth="1"
                 />
@@ -155,7 +155,7 @@ export function PerformanceTrendChart({ data }: { data: TrendPoint[] }) {
                   x={padLeft - 6}
                   y={y + 4}
                   textAnchor="end"
-                  className="fill-slate-400 text-[10px] tabular-nums dark:fill-slate-500"
+                  className="fill-slate-400 text-[10px] tabular-nums dark:fill-zinc-400"
                 >
                   {tick}%
                 </text>
@@ -219,7 +219,7 @@ export function PerformanceTrendChart({ data }: { data: TrendPoint[] }) {
                           ? "end"
                           : "middle"
                     }
-                    className="fill-slate-500 text-[10px] dark:fill-slate-400"
+                    className="fill-slate-500 text-[10px] dark:fill-zinc-400"
                   >
                     {p.dateLabel}
                   </text>
@@ -229,7 +229,7 @@ export function PerformanceTrendChart({ data }: { data: TrendPoint[] }) {
                     x={p.x}
                     y={Math.max(12, p.y - 11)}
                     textAnchor="middle"
-                    className="fill-slate-700 text-[10px] font-semibold tabular-nums dark:fill-slate-200"
+                    className="fill-slate-700 text-[10px] font-semibold tabular-nums dark:fill-zinc-200"
                   >
                     {Math.round(p.percentage)}%
                   </text>
@@ -309,7 +309,7 @@ export function SubjectPerformanceChart({ data }: { data: SubjectAverage[] }) {
               </span>
             </div>
             <div
-              className="h-3 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800"
+              className="h-3 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-[#12121A]"
               role="progressbar"
               aria-valuenow={Math.round(pct)}
               aria-valuemin={0}
@@ -380,7 +380,7 @@ export function ScoreDistributionChart({ breakdown }: { breakdown: ScoreBreakdow
   return (
     <div className="space-y-4">
       {mcqTotal > 0 ? (
-        <div className="flex h-4 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+        <div className="flex h-4 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-[#12121A]">
           {breakdown.mcqCorrect > 0 ? (
             <div
               className="h-full bg-emerald-600 transition-all duration-500 motion-reduce:transition-none"
@@ -409,13 +409,13 @@ export function ScoreDistributionChart({ breakdown }: { breakdown: ScoreBreakdow
         {rows.map((r) => (
           <div
             key={r.label}
-            className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-900/50"
+            className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-white/[0.10] dark:bg-[#12121A]"
           >
-            <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+            <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-zinc-400">
               <span className={`h-2 w-2 rounded-full ${r.dotClass}`} />
               {r.label}
             </div>
-            <p className="mt-1 text-lg font-bold text-slate-900 tabular-nums dark:text-white">
+            <p className="mt-1 text-lg font-bold text-slate-900 tabular-nums dark:text-zinc-50">
               {r.display}
             </p>
           </div>
@@ -423,7 +423,7 @@ export function ScoreDistributionChart({ breakdown }: { breakdown: ScoreBreakdow
       </div>
 
       {breakdown.writtenMax > 0 ? (
-        <div className="rounded-xl border border-slate-200/80 bg-indigo-50/40 p-3.5 dark:border-slate-800 dark:bg-indigo-950/20">
+        <div className="rounded-xl border border-slate-200/80 bg-indigo-50/40 p-3.5 dark:border-indigo-500/20 dark:bg-indigo-950/20">
           <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-sm">
             <span className="font-medium text-slate-800 dark:text-slate-200">
               Written Marks Awarded (Graded)
@@ -488,7 +488,7 @@ export function ExamParticipationChart({ counts }: { counts: ParticipationCounts
             cy={size / 2}
             r={radius}
             fill="none"
-            className="stroke-slate-100 dark:stroke-slate-800"
+            className="stroke-slate-100 dark:stroke-white/10"
             strokeWidth={stroke}
           />
           {segments.map((seg) => {
@@ -530,18 +530,18 @@ export function ExamParticipationChart({ counts }: { counts: ParticipationCounts
           return (
             <div
               key={seg.key}
-              className="flex items-center justify-between gap-3 rounded-lg border border-slate-200/70 bg-slate-50/70 px-3 py-2 text-sm dark:border-slate-800 dark:bg-slate-900/50"
+              className="flex items-center justify-between gap-3 rounded-lg border border-slate-200/70 bg-slate-50/70 px-3 py-2 text-sm dark:border-white/[0.10] dark:bg-[#12121A]"
             >
-              <span className="flex items-center gap-2 text-slate-700 dark:text-slate-300">
+              <span className="flex items-center gap-2 text-slate-700 dark:text-zinc-300">
                 <span
                   className="h-2.5 w-2.5 shrink-0 rounded-full"
                   style={{ backgroundColor: seg.color }}
                 />
                 {seg.label}
               </span>
-              <span className="font-semibold text-slate-900 tabular-nums dark:text-white">
+              <span className="font-semibold text-slate-900 tabular-nums dark:text-zinc-50">
                 {seg.value}{" "}
-                <span className="text-xs font-normal text-slate-500 dark:text-slate-400">
+                <span className="text-xs font-normal text-slate-500 dark:text-zinc-400">
                   ({pct}%)
                 </span>
               </span>

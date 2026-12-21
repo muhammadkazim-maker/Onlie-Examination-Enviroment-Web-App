@@ -25,24 +25,24 @@
 }
 
 .dark {
-  --background: #020617;
-  --foreground: #f8fafc;
-  --card: #0f172a;
-  --card-foreground: #f8fafc;
-  --popover: #0f172a;
-  --popover-foreground: #f8fafc;
+  --background: #000000;
+  --foreground: #fafafa;
+  --card: #0a0a0e;
+  --card-foreground: #fafafa;
+  --popover: #0e0e14;
+  --popover-foreground: #fafafa;
   --primary: #6366f1;
   --primary-foreground: #ffffff;
-  --secondary: #1e293b;
-  --secondary-foreground: #f1f5f9;
-  --muted: #1e293b;
-  --muted-foreground: #94a3b8;
-  --accent: #1e1b4b;
+  --secondary: #12121a;
+  --secondary-foreground: #f4f4f5;
+  --muted: #12121a;
+  --muted-foreground: #86869c;
+  --accent: #18182a;
   --accent-foreground: #c7d2fe;
-  --destructive: #dc2626;
+  --destructive: #ef4444;
   --destructive-foreground: #ffffff;
-  --border: #1e293b;
-  --input: #334155;
+  --border: rgba(255, 255, 255, 0.1);
+  --input: rgba(255, 255, 255, 0.14);
   --ring: #818cf8;
 }
 
@@ -96,16 +96,47 @@ body {
 }
 
 .dark body {
+  background-color: #000000;
   background-image: radial-gradient(
-      900px 380px at 50% -120px,
-      rgba(99, 102, 241, 0.14),
-      transparent 70%
-    ),
-    radial-gradient(
-      700px 280px at 100% -60px,
-      rgba(124, 58, 237, 0.09),
-      transparent 70%
+      900px 320px at 50% -140px,
+      rgba(99, 102, 241, 0.09),
+      transparent 72%
     );
+}
+
+/* Unified Jet-Black OLED palette across route cards & controls when Dark Mode is toggled */
+.dark [class~="dark:bg-slate-950"],
+.dark [class~="dark:bg-[#020617]"] {
+  background-color: #000000;
+}
+.dark [class~="dark:bg-slate-950/90"],
+.dark [class~="dark:bg-slate-950/88"],
+.dark [class~="dark:bg-slate-950/85"],
+.dark [class~="dark:bg-slate-950/82"],
+.dark [class~="dark:bg-slate-950/80"] {
+  background-color: rgba(10, 10, 14, 0.9);
+}
+.dark [class~="dark:bg-slate-950/60"],
+.dark [class~="dark:bg-slate-950/50"],
+.dark [class~="dark:bg-slate-950/40"] {
+  background-color: #0e0e14;
+}
+.dark [class~="dark:bg-slate-900"],
+.dark [class~="dark:bg-slate-900/90"],
+.dark [class~="dark:bg-slate-900/80"],
+.dark [class~="dark:bg-slate-900/75"],
+.dark [class~="dark:bg-slate-900/70"],
+.dark [class~="dark:bg-slate-900/60"],
+.dark [class~="dark:bg-slate-900/50"],
+.dark [class~="dark:bg-slate-900/40"] {
+  background-color: #0a0a0e;
+}
+.dark [class~="dark:border-slate-800"],
+.dark [class~="dark:border-slate-800/80"],
+.dark [class~="dark:border-slate-800/85"],
+.dark [class~="dark:border-slate-800/90"],
+.dark [class~="dark:border-slate-700"] {
+  border-color: rgba(255, 255, 255, 0.1);
 }
 
 a,

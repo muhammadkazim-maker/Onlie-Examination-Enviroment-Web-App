@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
 import { FaceCaptureCard } from "@/components/auth/face-capture-card";
+import { HelpSupportButton } from "@/components/shared/help-support-button";
 import { SetupBanner } from "@/components/shared/setup-banner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -247,8 +248,8 @@ export function AuthPortal() {
   };
 
   return (
-    <div className="min-h-[100dvh] flex flex-col bg-gradient-to-b from-slate-50 via-white to-indigo-50/45 portal-safe-bottom dark:from-[#020617] dark:via-[#020617] dark:to-indigo-950/25">
-      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/82 glass-chrome portal-safe-top dark:border-slate-800/80 dark:bg-slate-950/82">
+    <div className="min-h-[100dvh] flex flex-col bg-gradient-to-b from-slate-50 via-white to-indigo-50/45 portal-safe-bottom dark:bg-black dark:from-black dark:via-black dark:to-[#090914]">
+      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/82 glass-chrome portal-safe-top dark:border-white/[0.10] dark:bg-[#0A0A0E]/88">
         <div className="mx-auto flex h-16 max-w-7xl items-center justify-between px-4 sm:px-6 lg:px-8">
           <div className="flex items-center gap-2.5">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200/80 bg-white p-0.5 shadow-sm">
@@ -272,10 +273,11 @@ export function AuthPortal() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-3">
-            <Badge variant="default" className="hidden sm:inline-flex">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+            <Badge variant="default" className="hidden md:inline-flex">
               Web + Android Shared Firebase
             </Badge>
+            <HelpSupportButton />
             <ThemeToggle />
           </div>
         </div>
@@ -327,16 +329,16 @@ export function AuthPortal() {
             ].map((item) => (
               <div
                 key={item.title}
-                className="flex items-start gap-3 rounded-2xl border border-slate-200/85 bg-white/88 p-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_4px_16px_-10px_rgba(15,23,42,0.12)] transition-[transform,border-color,box-shadow] duration-150 hover:-translate-y-px hover:border-indigo-200/90 dark:border-slate-800/85 dark:bg-slate-900/75 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] dark:hover:border-indigo-500/35"
+                className="flex items-start gap-3 rounded-2xl border border-slate-200/85 bg-white/88 p-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_4px_16px_-10px_rgba(15,23,42,0.12)] transition-[transform,border-color,box-shadow] duration-150 hover:-translate-y-px hover:border-indigo-200/90 dark:border-white/[0.10] dark:bg-[#0A0A0E] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] dark:hover:border-indigo-500/40"
               >
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-indigo-200/70 bg-gradient-to-br from-indigo-50 to-violet-100/70 text-indigo-600 shadow-xs dark:border-indigo-500/25 dark:from-indigo-500/15 dark:to-violet-500/10 dark:text-indigo-300">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-indigo-200/70 bg-gradient-to-br from-indigo-50 to-violet-100/70 text-indigo-600 shadow-xs dark:border-indigo-500/30 dark:from-indigo-500/20 dark:to-violet-500/15 dark:text-indigo-300">
                   <item.icon className="h-4.5 w-4.5" />
                 </div>
                 <div className="min-w-0">
-                  <h2 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-white">
+                  <h2 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-50">
                     {item.title}
                   </h2>
-                  <p className="mt-0.5 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                  <p className="mt-0.5 text-xs leading-relaxed text-slate-500 dark:text-zinc-400">
                     {item.desc}
                   </p>
                 </div>
@@ -389,7 +391,7 @@ export function AuthPortal() {
                 </CardContent>
               </Card>
             ) : (
-              <Card className="border-slate-200/90 shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_20px_50px_-24px_rgba(15,23,42,0.18)] dark:border-slate-800/90 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_24px_60px_-26px_rgba(0,0,0,0.75)]">
+              <Card className="border-slate-200/90 shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_20px_50px_-24px_rgba(15,23,42,0.18)] dark:border-white/[0.10] dark:bg-[#0A0A0E] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_24px_60px_-26px_rgba(0,0,0,0.95)]">
                 <CardHeader className="space-y-4 pb-4">
                   <div className="flex items-center justify-between gap-2">
                     <div>
@@ -413,14 +415,14 @@ export function AuthPortal() {
                     </TabsList>
                   </Tabs>
 
-                  <div className="flex rounded-xl border border-slate-200 bg-slate-50 p-1 dark:border-slate-800 dark:bg-slate-950">
+                  <div className="flex rounded-xl border border-slate-200 bg-slate-50 p-1 dark:border-white/[0.10] dark:bg-[#12121A]">
                     <button
                       type="button"
                       onClick={() => handleModeChange("login")}
                       className={`min-h-[42px] flex-1 rounded-lg py-2 text-xs font-semibold transition-all cursor-pointer ${
                         mode === "login"
-                          ? "bg-white text-indigo-600 shadow-xs dark:bg-slate-900 dark:text-indigo-400"
-                          : "text-slate-600 hover:text-slate-900 dark:text-slate-400"
+                          ? "bg-white text-indigo-600 shadow-xs dark:bg-[#1C1C26] dark:text-indigo-300 dark:ring-1 dark:ring-white/10"
+                          : "text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-100"
                       }`}
                     >
                       Sign In
@@ -430,8 +432,8 @@ export function AuthPortal() {
                       onClick={() => handleModeChange("register")}
                       className={`min-h-[42px] flex-1 rounded-lg py-2 text-xs font-semibold transition-all cursor-pointer ${
                         mode === "register"
-                          ? "bg-white text-indigo-600 shadow-xs dark:bg-slate-900 dark:text-indigo-400"
-                          : "text-slate-600 hover:text-slate-900 dark:text-slate-400"
+                          ? "bg-white text-indigo-600 shadow-xs dark:bg-[#1C1C26] dark:text-indigo-300 dark:ring-1 dark:ring-white/10"
+                          : "text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-100"
                       }`}
                     >
                       Create Account
@@ -507,7 +509,7 @@ export function AuthPortal() {
                       </div>
 
                       {role === "student" && (
-                        <div className="rounded-xl border border-slate-200 bg-slate-50/90 p-3 dark:border-slate-800 dark:bg-slate-950/60">
+                        <div className="rounded-xl border border-slate-200 bg-slate-50/90 p-3 dark:border-white/[0.10] dark:bg-[#12121A]">
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-2 text-xs">
                               <Camera
@@ -751,7 +753,7 @@ export function AuthPortal() {
                     </form>
                   )}
 
-                  <div className="border-t border-slate-100 pt-3 dark:border-slate-800">
+                  <div className="border-t border-slate-100 pt-3 dark:border-white/[0.08]">
                     <Button
                       type="button"
                       variant="ghost"

@@ -21,6 +21,7 @@ import {
   X,
 } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
+import { HelpSupportButton } from "@/components/shared/help-support-button";
 import { SetupBanner } from "@/components/shared/setup-banner";
 import { Button } from "@/components/ui/button";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
@@ -136,8 +137,8 @@ export function StudentShell({
     (loading || !profile || effectiveRole === "teacher" || profile.role !== "student")
   ) {
     return (
-      <div className="min-h-[100dvh] flex items-center justify-center bg-slate-50 dark:bg-slate-950">
-        <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
+      <div className="min-h-[100dvh] flex items-center justify-center bg-slate-50 dark:bg-black">
+        <Loader2 className="h-8 w-8 animate-spin text-indigo-600 dark:text-indigo-400" />
       </div>
     );
   }
@@ -155,15 +156,15 @@ export function StudentShell({
       : undefined;
 
   return (
-    <div className="portal-shell min-h-[100dvh] flex bg-[#f8fafc] text-slate-900 dark:bg-[#020617] dark:text-slate-100">
-      {/* Desktop Midnight Navy Sidebar */}
+    <div className="portal-shell min-h-[100dvh] flex bg-[#f8fafc] text-slate-900 dark:bg-black dark:text-zinc-50">
+      {/* Desktop Midnight Navy / OLED Obsidian Sidebar */}
       <aside
         className={cn(
-          "print-hide hidden lg:flex flex-col shrink-0 bg-gradient-to-b from-[#0b1224] via-[#0f172a] to-[#111936] text-slate-200 border-r border-slate-800/80 transition-[width] duration-200 ease-out sticky top-0 h-[100dvh]",
+          "print-hide hidden lg:flex flex-col shrink-0 bg-gradient-to-b from-[#0b1224] via-[#0f172a] to-[#111936] text-slate-200 border-r border-slate-800/80 dark:from-[#06060A] dark:via-[#09090F] dark:to-[#0A0A12] dark:border-white/[0.08] transition-[width] duration-200 ease-out sticky top-0 h-[100dvh]",
           collapsed ? "w-[76px]" : "w-[256px]"
         )}
       >
-        <div className="flex h-16 items-center justify-between border-b border-slate-800/80 px-4">
+        <div className="flex h-16 items-center justify-between border-b border-slate-800/80 dark:border-white/[0.08] px-4">
           <Link
             href="/student"
             className="flex items-center gap-3 min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 rounded-lg"
@@ -236,14 +237,14 @@ export function StudentShell({
           })}
         </nav>
 
-        <div className="border-t border-slate-800/80 p-3 space-y-2.5">
+        <div className="border-t border-slate-800/80 dark:border-white/[0.08] p-3 space-y-2.5">
           {!collapsed && hasLocalDemoData && (
             <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
               Local Dev Mode data active
             </div>
           )}
           {!collapsed && profile && (
-            <div className="flex items-center gap-2.5 rounded-xl bg-slate-900/90 border border-slate-800 px-3 py-2.5">
+            <div className="flex items-center gap-2.5 rounded-xl bg-slate-900/90 border border-slate-800 dark:bg-[#0E0E14] dark:border-white/[0.08] px-3 py-2.5">
               {profile.photoUrl ? (
                 <Image
                   src={profile.photoUrl}
@@ -292,11 +293,11 @@ export function StudentShell({
           aria-label="Student navigation menu"
         >
           <div
-            className="fixed inset-0 bg-slate-950/60 glass-chrome"
+            className="fixed inset-0 bg-slate-950/60 dark:bg-black/80 glass-chrome"
             onClick={closeDrawer}
           />
-          <div className="fixed inset-y-0 left-0 flex w-[280px] max-w-[85vw] flex-col bg-gradient-to-b from-[#0b1224] via-[#0f172a] to-[#111936] text-slate-100 shadow-2xl portal-safe-top portal-safe-bottom">
-            <div className="flex h-14 shrink-0 items-center justify-between border-b border-slate-800 px-4">
+          <div className="fixed inset-y-0 left-0 flex w-[280px] max-w-[85vw] flex-col bg-gradient-to-b from-[#0b1224] via-[#0f172a] to-[#111936] dark:from-[#06060A] dark:via-[#09090F] dark:to-[#0A0A12] dark:border-r dark:border-white/[0.08] text-slate-100 shadow-2xl portal-safe-top portal-safe-bottom">
+            <div className="flex h-14 shrink-0 items-center justify-between border-b border-slate-800 dark:border-white/[0.08] px-4">
               <div className="flex items-center gap-2.5 min-w-0">
                 <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white p-0.5 shadow-sm">
                   <Image
@@ -359,13 +360,13 @@ export function StudentShell({
               })}
             </nav>
 
-            <div className="shrink-0 border-t border-slate-800 p-4 space-y-3">
+            <div className="shrink-0 border-t border-slate-800 dark:border-white/[0.08] p-4 space-y-3">
               {hasLocalDemoData && (
                 <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
                   Local Dev Mode data active
                 </div>
               )}
-              <div className="flex items-center gap-3 rounded-xl border border-slate-800 bg-slate-900/90 px-3 py-2.5">
+              <div className="flex items-center gap-3 rounded-xl border border-slate-800 bg-slate-900/90 dark:border-white/[0.08] dark:bg-[#0E0E14] px-3 py-2.5">
                 <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-500/20 text-indigo-300">
                   <User className="h-4 w-4" />
                 </span>
@@ -404,14 +405,14 @@ export function StudentShell({
             : "pb-[calc(4.75rem+env(safe-area-inset-bottom,0px))]"
         )}
       >
-        <header className="print-hide sticky top-0 z-30 border-b border-slate-200/80 bg-white/88 glass-chrome portal-safe-top dark:border-slate-800/80 dark:bg-slate-950/88">
+        <header className="print-hide sticky top-0 z-30 border-b border-slate-200/80 bg-white/88 glass-chrome portal-safe-top dark:border-white/[0.10] dark:bg-[#0A0A0E]/92">
           <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-2 px-3 sm:px-6 lg:h-auto lg:min-h-[64px] lg:gap-4 lg:py-3 lg:px-8">
             <div className="flex items-center gap-2.5 min-w-0 flex-1">
               <button
                 ref={menuButtonRef}
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 lg:hidden cursor-pointer"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-white/[0.12] dark:bg-[#12121A] dark:text-zinc-200 dark:hover:bg-[#1C1C26] lg:hidden cursor-pointer"
                 aria-label="Open navigation menu"
                 aria-expanded={mobileMenuOpen}
               >
@@ -422,7 +423,7 @@ export function StudentShell({
                 <Link
                   href={parentCrumb.href}
                   aria-label={`Back to ${parentCrumb.label}`}
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 lg:hidden"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-white/[0.12] dark:bg-[#12121A] dark:text-zinc-300 dark:hover:bg-[#1C1C26] lg:hidden"
                 >
                   <ArrowLeft className="h-4 w-4" />
                 </Link>
@@ -485,7 +486,7 @@ export function StudentShell({
                   }}
                   aria-label={`Notifications${unreadCount > 0 ? ` (${unreadCount} new)` : ""}`}
                   aria-expanded={notifOpen}
-                  className="relative flex h-11 w-11 sm:h-10 sm:w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer"
+                  className="relative flex h-11 w-11 sm:h-10 sm:w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:border-white/[0.12] dark:bg-[#12121A] dark:text-zinc-300 dark:hover:bg-[#1C1C26] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer"
                 >
                   <Bell className="h-[18px] w-[18px] sm:h-4 sm:w-4" />
                   {unreadCount > 0 && (
@@ -496,8 +497,8 @@ export function StudentShell({
                 </button>
 
                 {notifOpen && (
-                  <div className="absolute right-0 mt-2 w-[300px] sm:w-[340px] max-w-[calc(100vw-24px)] rounded-2xl border border-slate-200 bg-white shadow-xl dark:border-slate-800 dark:bg-slate-900 z-50 overflow-hidden">
-                    <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3 dark:border-slate-800">
+                  <div className="absolute right-0 mt-2 w-[300px] sm:w-[340px] max-w-[calc(100vw-24px)] rounded-2xl border border-slate-200 bg-white shadow-xl dark:border-white/[0.12] dark:bg-[#0E0E14] dark:shadow-[0_24px_60px_-16px_rgba(0,0,0,0.95)] z-50 overflow-hidden">
+                    <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3 dark:border-white/[0.08]">
                       <p className="text-sm font-bold text-slate-900 dark:text-white">
                         Notifications
                       </p>
@@ -513,7 +514,7 @@ export function StudentShell({
                         </button>
                       )}
                     </div>
-                    <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                    <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-white/[0.08]">
                       {notifications.length === 0 ? (
                         <p className="px-4 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
                           No new notifications right now.
@@ -558,6 +559,8 @@ export function StudentShell({
                 )}
               </div>
 
+              <HelpSupportButton />
+
               <ThemeToggle />
 
               {/* Account Menu */}
@@ -570,7 +573,7 @@ export function StudentShell({
                   }}
                   aria-label="Account menu"
                   aria-expanded={profileOpen}
-                  className="flex h-11 sm:h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-2 sm:px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                  className="flex h-11 sm:h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-2 sm:px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-white/[0.12] dark:bg-[#12121A] dark:text-zinc-200 dark:hover:bg-[#1C1C26] cursor-pointer"
                 >
                   {profile?.photoUrl ? (
                     <Image
@@ -582,7 +585,7 @@ export function StudentShell({
                       className="h-6 w-6 rounded-full object-cover"
                     />
                   ) : (
-                    <User className="h-4 w-4 text-slate-500" />
+                    <User className="h-4 w-4 text-slate-500 dark:text-zinc-400" />
                   )}
                   <span className="hidden md:inline max-w-[110px] truncate">
                     {profile?.name || "Student"}
@@ -591,12 +594,12 @@ export function StudentShell({
                 </button>
 
                 {profileOpen && (
-                  <div className="absolute right-0 mt-2 w-56 rounded-2xl border border-slate-200 bg-white p-2 shadow-xl dark:border-slate-800 dark:bg-slate-900 z-50">
-                    <div className="border-b border-slate-100 px-3 py-2 dark:border-slate-800">
+                  <div className="absolute right-0 mt-2 w-56 rounded-2xl border border-slate-200 bg-white p-2 shadow-xl dark:border-white/[0.12] dark:bg-[#0E0E14] dark:shadow-[0_24px_60px_-16px_rgba(0,0,0,0.95)] z-50">
+                    <div className="border-b border-slate-100 px-3 py-2 dark:border-white/[0.08]">
                       <p className="truncate text-xs font-bold text-slate-900 dark:text-white">
                         {profile?.name || "Student"}
                       </p>
-                      <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                      <p className="truncate text-[11px] text-slate-500 dark:text-zinc-400">
                         {profile?.email}
                       </p>
                     </div>
@@ -604,7 +607,7 @@ export function StudentShell({
                       <Link
                         href="/student/records"
                         onClick={() => setProfileOpen(false)}
-                        className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                        className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-zinc-200 dark:hover:bg-[#1C1C26]"
                       >
                         <BarChart3 className="h-4 w-4 text-teal-600" />
                         Grand Previous Record
@@ -643,7 +646,7 @@ export function StudentShell({
       {!hideBottomNav && (
         <nav
           aria-label="Primary student mobile navigation"
-          className="print-hide fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200/85 bg-white/90 glass-chrome portal-safe-bottom dark:border-slate-800/85 dark:bg-slate-950/90 lg:hidden"
+          className="print-hide fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200/85 bg-white/90 glass-chrome portal-safe-bottom dark:border-white/[0.10] dark:bg-[#0A0A0E]/95 lg:hidden"
         >
           <div className="grid h-16 grid-cols-3">
             {STUDENT_NAV_ITEMS.map((item) => {

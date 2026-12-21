@@ -120,11 +120,9 @@ export async function createOrResumeGestureAudioContext(
 }
 
 /**
- * Requests microphone access with mobile-safe and whisper-grade capture settings:
- * - On mobile: `{ echoCancellation: true, autoGainControl: true, noiseSuppression: false }`
- *   with automatic fallback to `{ audio: true }` if OverconstrainedError occurs.
- * - On desktop: `{ autoGainControl: true, noiseSuppression: false, echoCancellation: false }`
- *   with automatic fallback to `{ audio: true }`.
+ * Requests microphone access with whisper-grade capture settings on ALL platforms:
+ * `{ autoGainControl: true, echoCancellation: true, noiseSuppression: false }`
+ * with automatic fallback to `{ audio: true }` if OverconstrainedError occurs.
  */
 export async function requestMicrophoneStream(
   existingStream?: MediaStream | null
@@ -146,37 +144,24 @@ export async function requestMicrophoneStream(
     throw new Error(supportError);
   }
 
-  const mobile = isMobileBrowser();
-  const attempts: MediaStreamConstraints[] = mobile
-    ? [
-        {
-          audio: {
-            echoCancellation: true,
-            autoGainControl: true,
-            noiseSuppression: false,
-          },
-          video: false,
-        },
-        {
-          audio: {
-            autoGainControl: true,
-            noiseSuppression: false,
-          },
-          video: false,
-        },
-        { audio: true, video: false },
-      ]
-    : [
-        {
-          audio: {
-            autoGainControl: true,
-            noiseSuppression: false,
-            echoCancellation: false,
-          },
-          video: false,
-        },
-        { audio: true, video: false },
-      ];
+  const attempts: MediaStreamConstraints[] = [
+    {
+      audio: {
+        autoGainControl: true,
+        echoCancellation: true,
+        noiseSuppression: false,
+      },
+      video: false,
+    },
+    {
+      audio: {
+        autoGainControl: true,
+        noiseSuppression: false,
+      },
+      video: false,
+    },
+    { audio: true, video: false },
+  ];
 
   let lastError: unknown;
   for (const constraints of attempts) {

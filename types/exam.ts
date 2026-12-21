@@ -327,7 +327,8 @@ export type ViolationType =
   | "screenshot_attempt"
   | "mobile_phone_detected"
   | "electronic_device_detected"
-  | "tampering_detected";
+  | "tampering_detected"
+  | "exam_exit_attempt";
 
 export type ViolationSeverity = "low" | "medium" | "high" | "critical";
 
@@ -375,4 +376,5 @@ export const VIOLATION_LABELS: Record<ViolationType, string> = {
   face_mismatch: "Identity Mismatch Detected",
   screenshot_attempt: "Screenshot / Screen Capture Blocked",
   tampering_detected: "Security Overlay Tampering Detected",
+  exam_exit_attempt: "Attempt to Leave / Close Exam",
 };

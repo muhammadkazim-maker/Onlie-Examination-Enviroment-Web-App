@@ -3,12 +3,16 @@ import { isMobileBrowser } from "@/lib/proctoring/media";
 export type MicStreamStatus = "active" | "muted" | "ended" | "missing";
 
 export const AUDIO_SAMPLE_INTERVAL_MS = 100; // 100ms visual mic-level & local vocal gate sampling
-export const AUDIO_CALIBRATION_DURATION_MS = 2000; // 2.0s ambient vocal-band noise floor calibration
-export const VOCAL_GATE_MIN_RMS = 0.018; // Minimum speech-band RMS to avoid quiet fan/AC triggers
-export const VOCAL_GATE_FLOOR_MULTIPLIER = 2.3; // Must exceed 2.3x calibrated ambient noise floor
-export const MOBILE_VOCAL_GATE_SUSTAINED_MS = 280; // >= 280ms sustained vocal energy above threshold triggers speech gate
-export const MOBILE_WHISPER_CLIP_DURATION_MS = 3000; // 3-second audio clip for /api/proctoring/check-speech
+export const AUDIO_CALIBRATION_DURATION_MS = 1500; // 1.5s ambient vocal-band noise floor calibration
+export const AUDIO_AMBIENT_FLOOR_MAX = 0.015; // Clamp ambient calibration low so whispers are never masked
+export const VOCAL_GATE_MIN_RMS = 0.003; // Ultra-sensitive speech-band RMS for whisper detection
+export const VOCAL_GATE_FLOOR_MULTIPLIER = 1.40; // Must exceed 1.40x calibrated ambient noise floor
+export const MOBILE_VOCAL_GATE_SUSTAINED_MS = 100; // >= 100ms sustained vocal energy above threshold triggers speech gate
+export const MOBILE_WHISPER_CLIP_DURATION_MS = 3200; // 3.2-second audio clip for /api/proctoring/check-speech
 export const MOBILE_AUDIO_CLIP_COOLDOWN_MS = 8000; // 8-second cooldown between AI speech checks
+export const WHISPER_HIGHPASS_HZ = 120;
+export const WHISPER_LOWPASS_HZ = 4000;
+export const WHISPER_GAIN_FACTOR = 2.6;
 
 export interface AudioSampleMetrics {
   voiceEnergy: number; // 0..1 RMS energy in 300Hz-3400Hz human vocal band
@@ -19,7 +23,7 @@ export interface AudioSampleMetrics {
 
 /**
  * Pure helper: computes the speech-band activation threshold and whether current
- * 300Hz–3400Hz RMS exceeds `Math.max(0.018, ambientSpeechFloor * 2.3)`.
+ * vocal-band RMS exceeds `Math.max(0.003, ambientSpeechFloor * 1.40)`.
  */
 export function evaluateSpeechBandGate(
   speechBandRms: number,
@@ -291,10 +295,11 @@ export interface AudioMonitorController {
 
 /**
  * Single shared Web Audio AnalyserNode monitor (`fftSize: 1024`, `smoothingTimeConstant: 0.7`):
- * - Performs a 2.0s ambient vocal-band (300Hz–3400Hz) noise floor calibration (`ambientSpeechFloor`).
+ * - Processes mic audio through `120 Hz` high-pass → `4000 Hz` low-pass → `GainNode(2.6)` → `AnalyserNode`.
+ * - Performs a 1.5s ambient vocal-band noise floor calibration clamped low (`<= 0.015`).
  * - Applies gentle downward-only adaptation after calibration so steady speech never raises the floor.
- * - Opens the speech gate only when `speechBandRms > Math.max(0.018, ambientSpeechFloor * 2.3)`
- *   sustained for `>= 280ms`.
+ * - Opens the speech gate when `speechBandRms > Math.max(0.003, ambientSpeechFloor * 1.40)`
+ *   sustained for `>= 100ms`.
  */
 export function startVoiceActivityMonitor(params: {
   stream: MediaStream;
@@ -342,10 +347,38 @@ export function startVoiceActivityMonitor(params: {
   }
 
   const source = audioCtx.createMediaStreamSource(params.stream);
+  const highpass =
+    typeof audioCtx.createBiquadFilter === "function"
+      ? audioCtx.createBiquadFilter()
+      : null;
+  const lowpass =
+    typeof audioCtx.createBiquadFilter === "function"
+      ? audioCtx.createBiquadFilter()
+      : null;
+  const gainNode =
+    typeof audioCtx.createGain === "function" ? audioCtx.createGain() : null;
   const analyser = audioCtx.createAnalyser();
   analyser.fftSize = 1024;
   analyser.smoothingTimeConstant = 0.7;
-  source.connect(analyser);
+
+  if (highpass && lowpass && gainNode) {
+    highpass.type = "highpass";
+    highpass.frequency.value = WHISPER_HIGHPASS_HZ;
+    highpass.Q.value = 0.7;
+
+    lowpass.type = "lowpass";
+    lowpass.frequency.value = WHISPER_LOWPASS_HZ;
+    lowpass.Q.value = 0.7;
+
+    gainNode.gain.value = WHISPER_GAIN_FACTOR;
+
+    source.connect(highpass);
+    highpass.connect(lowpass);
+    lowpass.connect(gainNode);
+    gainNode.connect(analyser);
+  } else {
+    source.connect(analyser);
+  }
 
   const freqData = new Uint8Array(analyser.frequencyBinCount);
   const timeData = new Uint8Array(analyser.fftSize);
@@ -357,10 +390,10 @@ export function startVoiceActivityMonitor(params: {
   const binHz = sampleRate / analyser.fftSize;
   const mobile = isMobileBrowser();
 
-  const speechLowBin = Math.max(1, Math.floor(300 / binHz));
+  const speechLowBin = Math.max(1, Math.floor(WHISPER_HIGHPASS_HZ / binHz));
   const speechHighBin = Math.min(
     freqData.length - 1,
-    Math.ceil(3400 / binHz)
+    Math.ceil(WHISPER_LOWPASS_HZ / binHz)
   );
 
   let currentPercent = 0;
@@ -371,11 +404,12 @@ export function startVoiceActivityMonitor(params: {
   const calibrationStartedAtMs = Date.now();
   let isCalibrating = true;
   const calibrationSamples: number[] = [];
-  let ambientSpeechFloor = 0.008;
+  let ambientSpeechFloor = 0.002;
   let sustainedVocalMs = 0;
   let speechGateOpen = false;
   let lastSpeechGateActiveAtMs = 0;
   let lastTickAtMs = calibrationStartedAtMs;
+  let lastVoiceDebugAtMs = 0;
 
   const reportTrackStatus = (status: MicStreamStatus, reason?: string) => {
     if (lastTrackStatus !== status) {
@@ -485,9 +519,23 @@ export function startVoiceActivityMonitor(params: {
           if (calibrationSamples.length > 0) {
             const sorted = [...calibrationSamples].sort((a, b) => a - b);
             const medianIdx = Math.floor(sorted.length * 0.5);
-            ambientSpeechFloor = Math.max(0.004, sorted[medianIdx] ?? 0.008);
+            const medianFloor = sorted[medianIdx] ?? 0.002;
+            ambientSpeechFloor = Math.min(
+              AUDIO_AMBIENT_FLOOR_MAX,
+              Math.max(0.001, medianFloor)
+            );
           }
           isCalibrating = false;
+          console.debug("[VoiceGuard] Ambient noise floor calibrated", {
+            ambientSpeechFloor: Number(ambientSpeechFloor.toFixed(5)),
+            threshold: Number(
+              Math.max(
+                VOCAL_GATE_MIN_RMS,
+                ambientSpeechFloor * VOCAL_GATE_FLOOR_MULTIPLIER
+              ).toFixed(5)
+            ),
+            sustainedMs: MOBILE_VOCAL_GATE_SUSTAINED_MS,
+          });
           params.onCalibrationChange?.(false);
         }
         return;
@@ -504,6 +552,14 @@ export function startVoiceActivityMonitor(params: {
           lastSpeechGateActiveAtMs = nowMs;
           setGateState(true);
           sustainedVocalMs = 0;
+          if (nowMs - lastVoiceDebugAtMs > 1200) {
+            lastVoiceDebugAtMs = nowMs;
+            console.debug("[VoiceGuard] Whisper VAD gate triggered", {
+              speechRms: Number(metrics.voiceEnergy.toFixed(5)),
+              threshold: Number(gate.threshold.toFixed(5)),
+              ambientFloor: Number(ambientSpeechFloor.toFixed(5)),
+            });
+          }
           params.onSustainedVocalActivity?.({
             ...metrics,
             ambientSpeechFloor,
@@ -540,6 +596,9 @@ export function startVoiceActivityMonitor(params: {
       setGateState(false);
       try {
         source.disconnect();
+        highpass?.disconnect();
+        lowpass?.disconnect();
+        gainNode?.disconnect();
         analyser.disconnect();
         if (closeAudioContext && audioCtx.state !== "closed") {
           void audioCtx.close().catch(() => {});

@@ -6,7 +6,10 @@ import {
   evaluateIdentityQualityGate,
 } from "../lib/proctoring/identity-rules";
 import {
+  AUDIO_CALIBRATION_DURATION_MS,
   evaluateSpeechBandGate,
+  MOBILE_VOCAL_GATE_SUSTAINED_MS,
+  MOBILE_WHISPER_CLIP_DURATION_MS,
   updateAmbientSpeechFloorDownward,
   VOCAL_GATE_FLOOR_MULTIPLIER,
   VOCAL_GATE_MIN_RMS,
@@ -202,19 +205,25 @@ function run() {
     assert.equal(res.isTerminated, true);
   });
 
-  check("speech-band gate uses max(0.018, floor * 2.3)", () => {
-    const lowFloor = evaluateSpeechBandGate(0.017, 0.005);
+  check("whisper speech-band gate uses max(0.003, floor * 1.40) and ultra-fast timing", () => {
+    assert.equal(VOCAL_GATE_MIN_RMS, 0.003);
+    assert.equal(VOCAL_GATE_FLOOR_MULTIPLIER, 1.4);
+    assert.equal(MOBILE_VOCAL_GATE_SUSTAINED_MS, 100);
+    assert.equal(AUDIO_CALIBRATION_DURATION_MS, 1500);
+    assert.equal(MOBILE_WHISPER_CLIP_DURATION_MS, 3200);
+
+    const lowFloor = evaluateSpeechBandGate(0.0029, 0.001);
     assert.equal(lowFloor.threshold, VOCAL_GATE_MIN_RMS);
     assert.equal(lowFloor.isActive, false);
 
-    const lowFloorActive = evaluateSpeechBandGate(0.02, 0.005);
+    const lowFloorActive = evaluateSpeechBandGate(0.0035, 0.001);
     assert.equal(lowFloorActive.isActive, true);
 
-    const higherFloor = evaluateSpeechBandGate(0.03, 0.015);
-    assert.ok(Math.abs(higherFloor.threshold - 0.015 * VOCAL_GATE_FLOOR_MULTIPLIER) < 1e-6);
+    const higherFloor = evaluateSpeechBandGate(0.013, 0.01);
+    assert.ok(Math.abs(higherFloor.threshold - 0.01 * VOCAL_GATE_FLOOR_MULTIPLIER) < 1e-6);
     assert.equal(higherFloor.isActive, false);
 
-    const higherFloorActive = evaluateSpeechBandGate(0.04, 0.015);
+    const higherFloorActive = evaluateSpeechBandGate(0.015, 0.01);
     assert.equal(higherFloorActive.isActive, true);
   });
 
@@ -229,19 +238,19 @@ function run() {
   const qText = "Which force causes a ball to fall toward the Earth?";
   const qOpts = ["Magnetic", "Gravity", "Friction", "9.8 m/s"];
 
-  check("ignores fillers, stop words, and single short words (< 7 chars)", () => {
+  check("ignores fillers, stop words, and single short words (< 6 chars)", () => {
     assert.equal(doesSpeechMatchActiveQuestion("hmm uh okay", qText, qOpts).matched, false);
     assert.equal(doesSpeechMatchActiveQuestion("cough sigh wait", qText, qOpts).matched, false);
     assert.equal(doesSpeechMatchActiveQuestion("ball", qText, qOpts).matched, false);
     assert.equal(doesSpeechMatchActiveQuestion("force", qText, qOpts).matched, false);
   });
 
-  check("triggers on >= 2 distinct meaningful words (>= 4 chars)", () => {
+  check("triggers on >= 2 distinct meaningful words (>= 3 chars)", () => {
     const res = doesSpeechMatchActiveQuestion("ball force", qText, qOpts);
     assert.equal(res.matched, true);
   });
 
-  check("triggers on 1 distinctive domain/long word (>= 7 chars)", () => {
+  check("triggers on 1 distinctive domain/long word (>= 6 chars)", () => {
     const res = doesSpeechMatchActiveQuestion("gravity", qText, qOpts);
     assert.equal(res.matched, true);
     assert.equal(doesSpeechMatchActiveQuestion("friction", qText, qOpts).matched, true);
@@ -252,17 +261,25 @@ function run() {
     assert.equal(res.matched, true);
   });
 
-  check("triggers on cheating, help-seeking, and AI assistant wake phrases", () => {
-    assert.ok(detectCheatingOrAssistantPhrase("what is the answer"));
-    assert.ok(detectCheatingOrAssistantPhrase("tell me the answer please"));
-    assert.ok(detectCheatingOrAssistantPhrase("which option should I pick"));
-    assert.ok(detectCheatingOrAssistantPhrase("is it option b"));
-    assert.ok(detectCheatingOrAssistantPhrase("hey google solve this"));
+  check("strictly ignores non-exam wake phrases without active question/option words", () => {
+    // Helper remains exported for backward compatibility
     assert.ok(detectCheatingOrAssistantPhrase("hey siri help"));
-    assert.ok(detectCheatingOrAssistantPhrase("ask chatgpt"));
-    assert.ok(detectCheatingOrAssistantPhrase("hey gemini"));
+    // Voice Guard MUST NOT trigger unless spoken audio contains active question/option content
     assert.equal(
       doesSpeechMatchActiveQuestion("hey siri what is this", qText, qOpts).matched,
+      false
+    );
+    assert.equal(
+      doesSpeechMatchActiveQuestion("hey google solve this", qText, qOpts).matched,
+      false
+    );
+    assert.equal(
+      doesSpeechMatchActiveQuestion("ask chatgpt for help", qText, qOpts).matched,
+      false
+    );
+    // Wake phrase WITH active option/question content MUST still trigger
+    assert.equal(
+      doesSpeechMatchActiveQuestion("hey siri is it gravity", qText, qOpts).matched,
       true
     );
   });

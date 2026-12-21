@@ -108,15 +108,27 @@ const GLUE_STOP_WORDS = new Set([
   "did",
   "and",
   "for",
+  "not",
+  "can",
+  "will",
+  "all",
+  "none",
+  "above",
   "that",
   "this",
+  "these",
+  "those",
   "with",
   "from",
   "into",
   "what",
   "which",
   "who",
+  "whom",
   "how",
+  "when",
+  "where",
+  "why",
   "does",
   "have",
   "has",
@@ -265,8 +277,8 @@ const SPOKEN_NUMBER_TO_DIGIT: Record<string, string> = {
 };
 
 const SPEECH_MAX_ALTERNATIVES = 10; // Inspect ALL returned alternatives (0..9) on every interim & final tick
-const SPEECH_DESKTOP_RESTART_DELAY_MS = 100; // Fast guarded 100ms auto-restart on desktop
-const SPEECH_MOBILE_RESTART_DELAY_MS = 550; // 550ms mobile restart spacing for Android Chrome mic release
+const SPEECH_DESKTOP_RESTART_DELAY_MS = 250; // Guarded 250ms auto-restart on desktop
+const SPEECH_MOBILE_RESTART_DELAY_MS = 250; // Guarded 250ms auto-restart on mobile
 const SPEECH_BACKOFF_STEPS_MS = [400, 900, 1800]; // Backoff for consecutive audio-capture / network / aborted errors
 const SPEECH_MAX_CONSECUTIVE_FAILURES = 3; // Auto-switch to Gemini AI Audio fallback after 3 consecutive failures
 const SPEECH_ROLLING_DEDUP_COOLDOWN_MS = 6000; // 6s rolling normalized transcript dedup window (resets on question change)
@@ -650,19 +662,8 @@ export function matchAlternativeAgainstDictionary(
 
   const spokenTokens = plain.split(/\s+/).filter(Boolean);
 
-  const cheatingPhrase = detectCheatingOrAssistantPhrase(transcript);
-  if (cheatingPhrase) {
-    return {
-      matched: true,
-      reason: cheatingPhrase.reason,
-      matchedWord: cheatingPhrase.phrase,
-      spokenToken: cheatingPhrase.phrase,
-      matchedWords: [cheatingPhrase.phrase],
-      matchedSnippet: transcript.trim(),
-      matchType: "cheating_phrase",
-      matchLayer: "Layer 0 (Help-Seeking/Assistant)",
-    };
-  }
+  // Strict exam-content-only matching: wake/assistant phrases without active
+  // question or option content never trigger a voice violation.
 
   const distinctHits = new Map<
     string,
@@ -685,13 +686,13 @@ export function matchAlternativeAgainstDictionary(
   ): SpeechMatchResult | null => {
     const cleanKey = normalizedKey.toLowerCase();
     const isNumeric = /\d/.test(cleanKey);
-    if (!isNumeric && (cleanKey.length < 4 || GLUE_STOP_WORDS.has(cleanKey))) {
+    if (!isNumeric && (cleanKey.length < 3 || GLUE_STOP_WORDS.has(cleanKey))) {
       return null;
     }
     if (!distinctHits.has(cleanKey)) {
       distinctHits.set(cleanKey, { reason, raw, token, matchType, matchLayer });
     }
-    if (cleanKey.length >= 7 || isNumeric) {
+    if (cleanKey.length >= 6 || isNumeric) {
       return {
         matched: true,
         reason,
@@ -723,7 +724,7 @@ export function matchAlternativeAgainstDictionary(
     if (opt.regex.test(plain)) {
       const optClean = opt.normalized.trim();
       const hasDigitOrMultiWord =
-        /\d/.test(optClean) || optClean.includes(" ") || optClean.length >= 7;
+        /\d/.test(optClean) || optClean.includes(" ") || optClean.length >= 6;
       if (hasDigitOrMultiWord) {
         return {
           matched: true,
@@ -949,6 +950,7 @@ export function startQuestionAwareSpeechMonitor(params: {
   onStatusChange?: (status: SpeechGuardStatus) => void;
   onDictionaryUpdate?: (keywordCount: number) => void;
   onFallbackToAiAudio?: (reason: string) => void;
+  onTranscriptHeard?: (transcript: string, isFinal: boolean) => void;
   lang?: string;
 }): SpeechMonitorController {
   const Ctor = getSpeechRecognitionCtor();
@@ -1173,7 +1175,8 @@ export function startQuestionAwareSpeechMonitor(params: {
               processedSegmentsForQuestion.add(segKey);
 
               if (altIdx === 0) {
-                console.debug("[AudioGuard] Transcript heard:", {
+                params.onTranscriptHeard?.(transcript, Boolean(result.isFinal));
+                console.debug("[VoiceGuard] Transcript heard:", {
                   transcript,
                   isFinal: Boolean(result.isFinal),
                   resultIndex: i,
@@ -1222,7 +1225,7 @@ export function startQuestionAwareSpeechMonitor(params: {
                   signature: dict.signature,
                 };
 
-                console.debug("[AudioGuard] Context-word match triggered:", {
+                console.debug("[VoiceGuard] Context-word match triggered:", {
                   heard: transcript,
                   spokenToken: match.spokenToken,
                   matchedWord: match.matchedWord,

@@ -54,7 +54,7 @@ export default function RootLayout({
       suppressHydrationWarning
       className={`${geistSans.variable} ${geistMono.variable} ${plusJakarta.variable} ${dmSans.variable} h-full antialiased`}
     >
-      <body className="min-h-[100dvh] flex flex-col overflow-x-clip bg-slate-50 text-slate-900 selection:bg-indigo-500/20 selection:text-indigo-900 dark:bg-[#020617] dark:text-slate-100 dark:selection:bg-indigo-400/25 dark:selection:text-indigo-100">
+      <body className="min-h-[100dvh] flex flex-col overflow-x-clip bg-slate-50 text-slate-900 selection:bg-indigo-500/20 selection:text-indigo-900 dark:bg-black dark:text-zinc-50 dark:selection:bg-indigo-400/25 dark:selection:text-indigo-100">
         <ThemeProvider>
           <AuthProvider>{children}</AuthProvider>
         </ThemeProvider>
