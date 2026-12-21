@@ -38,15 +38,25 @@ import {
   extractSingleFaceDescriptorFromFile,
   loadFaceApiModels,
 } from "@/lib/proctoring/face-recognition";
+import {
+  type RegistrationPhase,
+  type StudentFaceProfileBundle,
+  saveStudentFaceProfileSync,
+  transitionRegistrationPhase,
+} from "@/lib/proctoring/face-registration-store";
+
+export interface FaceCaptureResult {
+  photoDataUrl: string;
+  faceDescriptor: number[];
+  confidence: number;
+  poses?: EnrolledPosesMap;
+  neutralBaseline?: EnrolledNeutralBaseline;
+  registeredAt?: number;
+}
 
 interface FaceCaptureCardProps {
-  onCaptured: (result: {
-    photoDataUrl: string;
-    faceDescriptor: number[];
-    confidence: number;
-    poses?: EnrolledPosesMap;
-    neutralBaseline?: EnrolledNeutralBaseline;
-  }) => void;
+  onCaptured: (result: FaceCaptureResult) => void;
+  onComplete?: (profile: StudentFaceProfileBundle) => void;
   capturedPreview?: string | null;
   onReset?: () => void;
   userId?: string | null;
@@ -247,6 +257,7 @@ async function dataUrlToFile(dataUrl: string, filename = "face-ref.jpg"): Promis
 
 export function FaceCaptureCard({
   onCaptured,
+  onComplete,
   capturedPreview,
   onReset,
   userId,
@@ -262,6 +273,23 @@ export function FaceCaptureCard({
   const targetPctRef = React.useRef(0);
   const renderedPctRef = React.useRef(0);
 
+  const hasCompletedRegistrationRef = React.useRef(Boolean(capturedPreview));
+  const continuingClickRef = React.useRef(false);
+  const onCapturedRef = React.useRef(onCaptured);
+  const onCompleteRef = React.useRef(onComplete);
+  const userIdRef = React.useRef(userId);
+  React.useLayoutEffect(() => {
+    onCapturedRef.current = onCaptured;
+    onCompleteRef.current = onComplete;
+    userIdRef.current = userId;
+  });
+
+  const [phase, setPhase] = React.useState<RegistrationPhase>(
+    capturedPreview ? "completed" : "intro"
+  );
+  const [completedPreview, setCompletedPreview] = React.useState<string | null>(
+    capturedPreview ?? null
+  );
   const [cameraReady, setCameraReady] = React.useState(false);
   const [startingCamera, setStartingCamera] = React.useState(false);
   const [processingSelfie, setProcessingSelfie] = React.useState(false);
@@ -278,8 +306,8 @@ export function FaceCaptureCard({
   const [coachHint, setCoachHint] = React.useState(
     "Center your face inside the circle"
   );
-  const [finalizing, setFinalizing] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const [localContinuing, setLocalContinuing] = React.useState(false);
 
   const regStateRef = React.useRef(createRegistrationState());
   const bestFrontalRef = React.useRef<CapturedFrontalCandidate | null>(null);
@@ -293,6 +321,13 @@ export function FaceCaptureCard({
   const frontalDescriptorPromiseRef = React.useRef<Promise<number[] | null> | null>(null);
   const frontalDescriptorRef = React.useRef<number[] | null>(null);
   const lastLoopTimeRef = React.useRef<number>(0);
+
+  // Lock ref immediately when parent explicitly passes a preview (never downgrade completed -> intro)
+  React.useEffect(() => {
+    if (capturedPreview) {
+      hasCompletedRegistrationRef.current = true;
+    }
+  }, [capturedPreview]);
 
   const ringRadius = 142;
   const ringCircumference = 2 * Math.PI * ringRadius;
@@ -382,7 +417,7 @@ export function FaceCaptureCard({
 
   // Smooth 60fps decoupled SVG progress ring animation via requestAnimationFrame
   React.useEffect(() => {
-    if (!cameraReady || capturedPreview) return;
+    if (phase !== "capturing" || !cameraReady) return;
     let rafId = 0;
 
     const animate = () => {
@@ -404,9 +439,11 @@ export function FaceCaptureCard({
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
     };
-  }, [cameraReady, capturedPreview, ringCircumference]);
+  }, [cameraReady, phase, ringCircumference]);
 
   const resetEnrollmentBuffers = React.useCallback(() => {
+    hasCompletedRegistrationRef.current = false;
+    continuingClickRef.current = false;
     regStateRef.current = createRegistrationState();
     bestFrontalRef.current = null;
     bestPoseFramesRef.current = {};
@@ -421,21 +458,30 @@ export function FaceCaptureCard({
     setDisplayPercent(0);
     setInTargetZone(false);
     setCoachHint("Center your face inside the circle");
+    setLocalContinuing(false);
     setError(null);
   }, []);
 
   const handleStartCamera = async () => {
     resetEnrollmentBuffers();
+    setCompletedPreview(null);
     setStartingCamera(true);
     try {
       const stream = await requestFastCameraStream();
-      if (!mountedRef.current) {
+      if (!mountedRef.current || hasCompletedRegistrationRef.current) {
         stopMediaStream(stream);
         return;
       }
       stopMediaStream(streamRef.current);
       streamRef.current = stream;
       setCameraReady(true);
+      setPhase((prev) =>
+        transitionRegistrationPhase(
+          prev,
+          "camera_started",
+          hasCompletedRegistrationRef.current
+        )
+      );
       setPermissionState("granted");
     } catch (err) {
       const errCode =
@@ -455,23 +501,47 @@ export function FaceCaptureCard({
     }
   };
 
-  // Adaptive non-overlapping detection & cumulative 3-step capture loop
+  // Adaptive non-overlapping detection & cumulative 5-step capture loop
+  // CRITICAL: Do NOT include saving/finalizing state in this effect's dependency array —
+  // previously setting `finalizing = true` triggered cleanup (`active = false`), which
+  // silently skipped `onCaptured(...)` right after `stopCamera()` and looped back to Start Camera!
   React.useEffect(() => {
-    if (!cameraReady || capturedPreview || finalizing) return;
+    if (phase !== "capturing" || !cameraReady || hasCompletedRegistrationRef.current) {
+      return;
+    }
     let active = true;
     let cancelLoop: (() => void) | null = null;
     let completed = false;
 
     const finalizeEnrollment = async () => {
-      if (completed || !active) return;
+      if (completed || hasCompletedRegistrationRef.current) return;
       completed = true;
-      setFinalizing(true);
+      hasCompletedRegistrationRef.current = true;
+      cancelLoop?.();
+      cancelLoop = null;
       targetPctRef.current = 100;
       setDisplayPercent(100);
-      setCoachHint("Saving your Face ID...");
+      setCoachHint("Saving your face profile...");
+      setPhase((prev) =>
+        transitionRegistrationPhase(prev, "step5_completed", true)
+      );
+
+      // Snapshot the best frames/descriptors before stopping camera tracks
+      const bestPhoto = bestFrontalRef.current;
+      const capturedPoseFrames = { ...bestPoseFramesRef.current };
+      const pendingFrontalPromise = frontalDescriptorPromiseRef.current;
+      const posePromisesSnapshot = { ...poseDescriptorPromisesRef.current };
+      const neutralBaseline: EnrolledNeutralBaseline = {
+        yawDeg: Number(regStateRef.current.neutralYawDeg.toFixed(2)),
+        pitchDeg: Number(regStateRef.current.neutralPitchDeg.toFixed(2)),
+        ratio: Number(regStateRef.current.neutralRatio.toFixed(4)),
+        verticalRatio: Number(regStateRef.current.neutralVerticalRatio.toFixed(4)),
+      };
+
+      // Stop camera cleanly NOW — phase stays locked on "saving" -> "completed"!
+      stopCamera();
 
       try {
-        const bestPhoto = bestFrontalRef.current;
         if (!bestPhoto?.dataUrl) {
           throw new Error(
             "Could not capture a clear front-facing photo. Please retry in better lighting."
@@ -480,9 +550,9 @@ export function FaceCaptureCard({
 
         // Wait for background Step 1 descriptor (or extract from the sharp frontal JPEG)
         let descriptor: number[] | null = frontalDescriptorRef.current;
-        if (!descriptor && frontalDescriptorPromiseRef.current) {
+        if (!descriptor && pendingFrontalPromise) {
           descriptor = await Promise.race([
-            frontalDescriptorPromiseRef.current,
+            pendingFrontalPromise,
             new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000)),
           ]);
         }
@@ -504,8 +574,8 @@ export function FaceCaptureCard({
 
         const poseKeys: RegisteredPoseKey[] = ["straight", "left", "right", "up", "down"];
         const pendingPoseEntries = poseKeys
-          .filter((key) => !poseDescriptorsRef.current[key] && poseDescriptorPromisesRef.current[key])
-          .map((key) => poseDescriptorPromisesRef.current[key]!.catch(() => null));
+          .filter((key) => !poseDescriptorsRef.current[key] && posePromisesSnapshot[key])
+          .map((key) => posePromisesSnapshot[key]!.catch(() => null));
         if (pendingPoseEntries.length > 0) {
           await Promise.race([
             Promise.allSettled(pendingPoseEntries),
@@ -521,7 +591,7 @@ export function FaceCaptureCard({
 
         const posesPayload: EnrolledPosesMap = {};
         for (const key of poseKeys) {
-          const frame = key === "straight" ? bestPhoto : bestPoseFramesRef.current[key];
+          const frame = key === "straight" ? bestPhoto : capturedPoseFrames[key];
           const poseDesc = poseDescriptorsRef.current[key];
           if (frame?.dataUrl) {
             posesPayload[key] = {
@@ -531,48 +601,61 @@ export function FaceCaptureCard({
           }
         }
 
-        const neutralBaseline: EnrolledNeutralBaseline = {
-          yawDeg: Number(regStateRef.current.neutralYawDeg.toFixed(2)),
-          pitchDeg: Number(regStateRef.current.neutralPitchDeg.toFixed(2)),
-          ratio: Number(regStateRef.current.neutralRatio.toFixed(4)),
-          verticalRatio: Number(regStateRef.current.neutralVerticalRatio.toFixed(4)),
-        };
-
         const confidence = Math.min(
           0.99,
           Math.max(0.75, Number((0.78 + bestPhoto.qualityScore * 0.2).toFixed(2)))
         );
+        const registeredAt = Date.now();
+        const activeUserId = userIdRef.current;
 
-        saveLocalEnrolledFace(userId, {
+        // Persist locally FIRST using normalized userId key (both legacy key & v5 bundle)
+        saveLocalEnrolledFace(activeUserId, {
           photoDataUrl: bestPhoto.dataUrl,
           faceDescriptor: safeDescriptor.length === 128 ? safeDescriptor : null,
           confidence,
           poses: posesPayload,
           neutralBaseline,
         });
+        const savedBundle = saveStudentFaceProfileSync(activeUserId, {
+          photoDataUrl: bestPhoto.dataUrl,
+          referenceFacePhoto: bestPhoto.dataUrl,
+          faceDescriptor: safeDescriptor.length === 128 ? safeDescriptor : null,
+          confidence,
+          poses: posesPayload,
+          neutralBaseline,
+          registeredAt,
+        });
 
-        stopCamera();
-        if (active) {
-          onCaptured({
-            photoDataUrl: bestPhoto.dataUrl,
-            faceDescriptor: safeDescriptor,
-            confidence,
-            poses: posesPayload,
-            neutralBaseline,
-          });
+        const payload: FaceCaptureResult = {
+          photoDataUrl: bestPhoto.dataUrl,
+          faceDescriptor: safeDescriptor,
+          confidence,
+          poses: posesPayload,
+          neutralBaseline,
+          registeredAt,
+        };
+
+        if (mountedRef.current) {
+          setCompletedPreview(bestPhoto.dataUrl);
+          setPhase((prev) =>
+            transitionRegistrationPhase(prev, "save_succeeded", true)
+          );
+          onCapturedRef.current(payload);
+          if (savedBundle) {
+            onCompleteRef.current?.(savedBundle);
+          }
         }
       } catch (err) {
-        completed = false;
-        if (active) {
+        if (mountedRef.current) {
           setError(
             err instanceof Error
               ? err.message
               : "Could not complete registration. Please try again."
           );
-          resetEnrollmentBuffers();
+          setPhase((prev) =>
+            transitionRegistrationPhase(prev, "save_failed", true)
+          );
         }
-      } finally {
-        if (active) setFinalizing(false);
       }
     };
 
@@ -584,16 +667,16 @@ export function FaceCaptureCard({
         timeoutMs: 4500,
         requireNonBlack: false,
       });
-      if (!active) return;
+      if (!active || hasCompletedRegistrationRef.current) return;
 
       const detector = await getFastFaceDetector().catch(() => null);
-      if (!active || !detector) return;
+      if (!active || !detector || hasCompletedRegistrationRef.current) return;
       setDetectorReady(true);
 
       lastLoopTimeRef.current = performance.now();
 
       cancelLoop = startAdaptiveFaceLoop(async () => {
-        if (!active || completed) return 120;
+        if (!active || completed || hasCompletedRegistrationRef.current) return 120;
         const liveVideo = videoRef.current;
         if (!liveVideo || liveVideo.readyState < 2 || liveVideo.videoWidth <= 0) {
           return 120;
@@ -604,7 +687,9 @@ export function FaceCaptureCard({
         lastLoopTimeRef.current = now;
 
         const detection = await detectFacesFast(liveVideo, detector);
-        if (!active || completed || !detection) return 140;
+        if (!active || completed || hasCompletedRegistrationRef.current || !detection) {
+          return 140;
+        }
 
         const faces = detection.faceLandmarks;
         const multipleFaces = faces.length > 1;
@@ -691,15 +776,7 @@ export function FaceCaptureCard({
       active = false;
       cancelLoop?.();
     };
-  }, [
-    cameraReady,
-    capturedPreview,
-    finalizing,
-    onCaptured,
-    resetEnrollmentBuffers,
-    stopCamera,
-    userId,
-  ]);
+  }, [cameraReady, phase, stopCamera]);
 
   const handleSelfieFileChange = async (
     e: React.ChangeEvent<HTMLInputElement>
@@ -708,48 +785,164 @@ export function FaceCaptureCard({
     e.target.value = "";
     if (!file) return;
 
+    hasCompletedRegistrationRef.current = true;
     setProcessingSelfie(true);
     setError(null);
+    setPhase((prev) =>
+      transitionRegistrationPhase(prev, "step5_completed", true)
+    );
+    stopCamera();
+
     try {
       const res = await extractSingleFaceDescriptorFromFile(file);
-      saveLocalEnrolledFace(userId, {
+      const registeredAt = Date.now();
+      const activeUserId = userIdRef.current;
+
+      saveLocalEnrolledFace(activeUserId, {
         photoDataUrl: res.snapshotDataUrl,
         faceDescriptor: res.descriptor,
         confidence: res.confidence,
       });
-      stopCamera();
-      onCaptured({
+      const savedBundle = saveStudentFaceProfileSync(activeUserId, {
         photoDataUrl: res.snapshotDataUrl,
+        referenceFacePhoto: res.snapshotDataUrl,
         faceDescriptor: res.descriptor,
         confidence: res.confidence,
+        registeredAt,
       });
+
+      if (mountedRef.current) {
+        setCompletedPreview(res.snapshotDataUrl);
+        setPhase((prev) =>
+          transitionRegistrationPhase(prev, "save_succeeded", true)
+        );
+        onCapturedRef.current({
+          photoDataUrl: res.snapshotDataUrl,
+          faceDescriptor: res.descriptor,
+          confidence: res.confidence,
+          registeredAt,
+        });
+        if (savedBundle) {
+          onCompleteRef.current?.(savedBundle);
+        }
+      }
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Could not detect a clear single face in that photo. Retake in good lighting."
-      );
+      if (mountedRef.current) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Could not detect a clear single face in that photo. Retake in good lighting."
+        );
+        setPhase((prev) =>
+          transitionRegistrationPhase(prev, "save_failed", true)
+        );
+      }
     } finally {
-      setProcessingSelfie(false);
+      if (mountedRef.current) setProcessingSelfie(false);
+    }
+  };
+
+  const handleCancelCamera = () => {
+    stopCamera();
+    if (!hasCompletedRegistrationRef.current) {
+      setPhase((prev) =>
+        transitionRegistrationPhase(prev, "cancel_camera", false)
+      );
     }
   };
 
   const handleRetake = () => {
+    stopCamera();
     resetEnrollmentBuffers();
+    setCompletedPreview(null);
+    setPhase((prev) =>
+      transitionRegistrationPhase(prev, "redo_setup", hasCompletedRegistrationRef.current)
+    );
     onReset?.();
   };
 
-  const activeStep = REGISTRATION_STEPS[stepIndex] ?? REGISTRATION_STEPS[0];
+  const handleContinueClick = () => {
+    if (!onContinue || continuing || continuingClickRef.current) return;
+    continuingClickRef.current = true;
+    setLocalContinuing(true);
+    try {
+      const maybePromise = onContinue() as unknown as Promise<void> | void;
+      if (maybePromise && typeof (maybePromise as Promise<void>).finally === "function") {
+        (maybePromise as Promise<void>).finally(() => {
+          continuingClickRef.current = false;
+          if (mountedRef.current) setLocalContinuing(false);
+        });
+      }
+    } catch {
+      continuingClickRef.current = false;
+      if (mountedRef.current) setLocalContinuing(false);
+    }
+  };
 
-  // SCREEN 3: Completion Screen
-  if (capturedPreview) {
+  const activeStep = REGISTRATION_STEPS[stepIndex] ?? REGISTRATION_STEPS[0];
+  const effectivePreview = completedPreview ?? capturedPreview ?? null;
+  const effectivePhase: RegistrationPhase =
+    capturedPreview && phase !== "saving" && phase !== "error"
+      ? "completed"
+      : phase;
+  const isContinueBusy = continuing || localContinuing;
+
+  // PHASE: "saving" (camera stopped cleanly; never bounce back to Start Camera)
+  if (effectivePhase === "saving") {
+    return (
+      <div className="flex flex-col items-center justify-center gap-3 rounded-3xl border border-indigo-200/80 bg-white px-6 py-12 text-center shadow-sm dark:border-indigo-500/25 dark:bg-[#0A0A0E]">
+        <div className="flex h-16 w-16 items-center justify-center rounded-full border border-indigo-200 bg-indigo-50 text-indigo-600 dark:border-indigo-400/30 dark:bg-indigo-500/15 dark:text-indigo-300">
+          <Loader2 className="h-8 w-8 animate-spin" />
+        </div>
+        <div className="space-y-1">
+          <h3 className="portal-display text-base font-bold text-slate-900 dark:text-white">
+            Saving your face profile...
+          </h3>
+          <p className="text-xs text-slate-500 dark:text-zinc-400">
+            Locking your 5-angle biometric setup securely.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  // PHASE: "error" (explicit retry — never silently loops to Start Camera)
+  if (effectivePhase === "error") {
+    return (
+      <div className="space-y-4 rounded-3xl border border-rose-200 bg-white p-5 text-center shadow-sm dark:border-rose-500/30 dark:bg-[#0A0A0E]">
+        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-rose-50 text-rose-600 dark:bg-rose-950/40 dark:text-rose-400">
+          <AlertCircle className="h-6 w-6" />
+        </div>
+        <div className="space-y-1">
+          <h3 className="portal-display text-base font-bold text-slate-900 dark:text-white">
+            Setup Needs a Quick Retry
+          </h3>
+          <p className="text-xs leading-relaxed text-slate-600 dark:text-zinc-400">
+            {error || "Could not finish saving your face profile. Please try again."}
+          </p>
+        </div>
+        <Button
+          type="button"
+          size="lg"
+          onClick={handleRetake}
+          className="min-h-[48px] w-full"
+        >
+          <RefreshCw className="h-4 w-4" />
+          Retry Face Setup
+        </Button>
+      </div>
+    );
+  }
+
+  // PHASE: "completed" (emerald confirmation — Redo Setup is the ONLY reset to intro)
+  if (effectivePhase === "completed" && effectivePreview) {
     return (
       <div className="space-y-4 rounded-3xl border border-emerald-200/90 bg-white p-5 text-center shadow-sm dark:border-emerald-500/25 dark:bg-[#0A0A0E]">
         <div className="relative mx-auto w-fit">
           <div className="h-32 w-32 overflow-hidden rounded-full border-4 border-emerald-500/80 shadow-[0_0_24px_rgba(16,185,129,0.28)] sm:h-36 sm:w-36">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
-              src={capturedPreview}
+              src={effectivePreview}
               alt="Registered student reference photo"
               className="h-full w-full -scale-x-100 object-cover"
             />
@@ -774,11 +967,11 @@ export function FaceCaptureCard({
               type="button"
               variant="success"
               size="lg"
-              disabled={continuing}
-              onClick={onContinue}
+              disabled={isContinueBusy}
+              onClick={handleContinueClick}
               className="min-h-[48px] w-full"
             >
-              {continuing ? (
+              {isContinueBusy ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" />
                   Saving...
@@ -817,8 +1010,8 @@ export function FaceCaptureCard({
         aria-label="Capture selfie with phone camera app"
       />
 
-      {/* SCREEN 1: Step 0 Guided Start Screen */}
-      {!cameraReady ? (
+      {/* PHASE: "intro" (Step 0 Guided Start Screen — strictly controlled by phase!) */}
+      {effectivePhase === "intro" ? (
         <div className="space-y-5 rounded-3xl border border-slate-200/90 bg-white p-5 shadow-sm dark:border-white/[0.10] dark:bg-[#0A0A0E] sm:p-6">
           <div className="grid grid-cols-5 gap-1.5 sm:gap-2">
             {REGISTRATION_STEPS.map((step, idx) => (
@@ -1013,12 +1206,6 @@ export function FaceCaptureCard({
                 />
               </div>
 
-              {finalizing && (
-                <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-slate-950/70 text-white glass-chrome">
-                  <Loader2 className="h-7 w-7 animate-spin text-emerald-400" />
-                  <span className="text-xs font-semibold">Finalizing Face ID...</span>
-                </div>
-              )}
             </div>
           </div>
 
@@ -1053,7 +1240,7 @@ export function FaceCaptureCard({
               type="button"
               variant="ghost"
               size="sm"
-              onClick={stopCamera}
+              onClick={handleCancelCamera}
               className="text-xs text-slate-600 dark:text-zinc-400"
             >
               Cancel Camera

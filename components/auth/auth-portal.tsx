@@ -19,7 +19,10 @@ import {
   UserCheck,
 } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
-import { FaceCaptureCard } from "@/components/auth/face-capture-card";
+import {
+  FaceCaptureCard,
+  type FaceCaptureResult,
+} from "@/components/auth/face-capture-card";
 import { HelpSupportButton } from "@/components/shared/help-support-button";
 import { SetupBanner } from "@/components/shared/setup-banner";
 import { Badge } from "@/components/ui/badge";
@@ -33,11 +36,8 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  type EnrolledNeutralBaseline,
-  type EnrolledPosesMap,
-  saveLocalEnrolledFace,
-} from "@/lib/fast-face-engine";
+import { saveLocalEnrolledFace } from "@/lib/fast-face-engine";
+import { saveStudentFaceProfileSync } from "@/lib/proctoring/face-registration-store";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
 import {
@@ -69,13 +69,8 @@ export function AuthPortal() {
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
   const [instituteId, setInstituteId] = React.useState("");
-  const [capturedFace, setCapturedFace] = React.useState<{
-    photoDataUrl: string;
-    faceDescriptor: number[];
-    confidence: number;
-    poses?: EnrolledPosesMap;
-    neutralBaseline?: EnrolledNeutralBaseline;
-  } | null>(null);
+  const [capturedFace, setCapturedFace] =
+    React.useState<FaceCaptureResult | null>(null);
 
   const [submitting, setSubmitting] = React.useState(false);
   const [clearingSession, setClearingSession] = React.useState(false);
@@ -244,12 +239,25 @@ export function AuthPortal() {
         faceDescriptor: capturedFace?.faceDescriptor,
       });
       if (role === "student" && capturedFace?.photoDataUrl) {
+        const registeredAt = capturedFace.registeredAt ?? Date.now();
         saveLocalEnrolledFace(created.uid, {
           photoDataUrl: capturedFace.photoDataUrl,
           faceDescriptor: capturedFace.faceDescriptor,
           confidence: capturedFace.confidence,
           poses: capturedFace.poses,
           neutralBaseline: capturedFace.neutralBaseline,
+        });
+        saveStudentFaceProfileSync(created.uid, {
+          photoDataUrl: capturedFace.photoDataUrl,
+          referenceFacePhoto: capturedFace.photoDataUrl,
+          faceDescriptor:
+            capturedFace.faceDescriptor.length === 128
+              ? capturedFace.faceDescriptor
+              : null,
+          confidence: capturedFace.confidence,
+          poses: capturedFace.poses,
+          neutralBaseline: capturedFace.neutralBaseline,
+          registeredAt,
         });
       }
       router.push(created.role === "teacher" ? "/teacher" : "/student");

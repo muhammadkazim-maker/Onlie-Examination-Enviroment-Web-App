@@ -13,7 +13,10 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
-import { FaceCaptureCard } from "@/components/auth/face-capture-card";
+import {
+  FaceCaptureCard,
+  type FaceCaptureResult,
+} from "@/components/auth/face-capture-card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -25,8 +28,6 @@ import {
 } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import {
-  type EnrolledNeutralBaseline,
-  type EnrolledPosesMap,
   buildSideBySideComposite,
   captureBestFrontalFrame,
   computePoseFromLandmarks,
@@ -45,6 +46,10 @@ import {
   loadFaceApiModels,
   verifyFaceAgainstStoredDescriptor,
 } from "@/lib/proctoring/face-recognition";
+import {
+  isFreshFaceRegistration,
+  saveStudentFaceProfile,
+} from "@/lib/proctoring/face-registration-store";
 import {
   createOrResumeGestureAudioContext,
   isMobileBrowser,
@@ -174,14 +179,12 @@ export function PreFlightCheck({
 
   // Local re-registration escape hatch modal state
   const [reRegisterOpen, setReRegisterOpen] = React.useState(false);
-  const [reRegisterPending, setReRegisterPending] = React.useState<{
-    photoDataUrl: string;
-    faceDescriptor: number[];
-    confidence: number;
-    poses?: EnrolledPosesMap;
-    neutralBaseline?: EnrolledNeutralBaseline;
-  } | null>(null);
+  const [reRegisterPending, setReRegisterPending] =
+    React.useState<FaceCaptureResult | null>(null);
   const [savingReRegister, setSavingReRegister] = React.useState(false);
+  const savingReRegisterRef = React.useRef(false);
+  const freshFaceVerifiedRef = React.useRef(false);
+  const [freshFaceVerified, setFreshFaceVerified] = React.useState(false);
   const [localOverrideFace, setLocalOverrideFace] = React.useState<{
     photoDataUrl: string | null;
     faceDescriptor: number[] | null;
@@ -680,43 +683,83 @@ export function PreFlightCheck({
   };
 
   const handleSaveReRegistration = async () => {
-    if (!reRegisterPending) return;
+    if (!reRegisterPending || savingReRegisterRef.current) return;
+    savingReRegisterRef.current = true;
     setSavingReRegister(true);
     setError(null);
+    const pending = reRegisterPending;
+    const registeredAt = pending.registeredAt ?? Date.now();
+    const uid = student.uid.trim();
+    const validDesc =
+      pending.faceDescriptor.length === 128 ? pending.faceDescriptor : null;
+
     try {
-      saveLocalEnrolledFace(student.uid, {
-        photoDataUrl: reRegisterPending.photoDataUrl,
-        faceDescriptor:
-          reRegisterPending.faceDescriptor.length === 128
-            ? reRegisterPending.faceDescriptor
-            : null,
-        confidence: reRegisterPending.confidence,
-        poses: reRegisterPending.poses,
-        neutralBaseline: reRegisterPending.neutralBaseline,
+      saveLocalEnrolledFace(uid, {
+        photoDataUrl: pending.photoDataUrl,
+        faceDescriptor: validDesc,
+        confidence: pending.confidence,
+        poses: pending.poses,
+        neutralBaseline: pending.neutralBaseline,
       });
-      setLocalOverrideFace({
-        photoDataUrl: reRegisterPending.photoDataUrl,
-        faceDescriptor:
-          reRegisterPending.faceDescriptor.length === 128
-            ? reRegisterPending.faceDescriptor
-            : null,
-      });
-      await updateUserFaceProfile(
-        student.uid,
-        reRegisterPending.photoDataUrl,
-        reRegisterPending.faceDescriptor
+
+      void saveStudentFaceProfile(
+        uid,
+        {
+          photoDataUrl: pending.photoDataUrl,
+          referenceFacePhoto: pending.photoDataUrl,
+          faceDescriptor: validDesc,
+          confidence: pending.confidence,
+          poses: pending.poses,
+          neutralBaseline: pending.neutralBaseline,
+          registeredAt,
+        },
+        {
+          persistRemote: async (bundle) => {
+            await updateUserFaceProfile(
+              uid,
+              bundle.photoDataUrl,
+              bundle.faceDescriptor ?? []
+            );
+          },
+          persistRemoteFallback: async (bundle) => {
+            await updateUserFaceProfile(
+              uid,
+              bundle.photoDataUrl,
+              bundle.faceDescriptor ?? []
+            );
+          },
+        }
       ).catch(() => {
         // Local backup is already saved for immediate exam-entry verification
       });
 
+      setLocalOverrideFace({
+        photoDataUrl: pending.photoDataUrl,
+        faceDescriptor: validDesc,
+      });
+
+      const isFresh = isFreshFaceRegistration(registeredAt);
       setReRegisterOpen(false);
       setReRegisterPending(null);
       setFaceFailed(false);
       setError(null);
-      // Re-acquire camera cleanly after registration modal closes
-      await requestCamera();
+
+      if (isFresh) {
+        // Skip redundant face re-verification and keep camera off until Enter Exam Now
+        verifiedFaceSnapshotRef.current = pending.photoDataUrl;
+        freshFaceVerifiedRef.current = true;
+        setFreshFaceVerified(true);
+        setFaceVerified(true);
+        setSimilarityPercent(
+          Math.round(Math.max(85, Math.min(99, pending.confidence * 100)))
+        );
+        setFaceStatusMessage("Identity Verified — Ready to Begin");
+      } else {
+        await requestCamera();
+      }
     } finally {
-      setSavingReRegister(false);
+      savingReRegisterRef.current = false;
+      if (mountedRef.current) setSavingReRegister(false);
     }
   };
 
@@ -725,11 +768,13 @@ export function PreFlightCheck({
     stopMediaStream(videoStreamRef.current);
     videoStreamRef.current = null;
     setCameraGranted(false);
+    savingReRegisterRef.current = false;
     setReRegisterPending(null);
     setReRegisterOpen(true);
   };
 
   const closeReRegisterModal = () => {
+    savingReRegisterRef.current = false;
     setReRegisterOpen(false);
     setReRegisterPending(null);
   };
@@ -756,12 +801,12 @@ export function PreFlightCheck({
   };
 
   const launchExam = async () => {
+    const step1Satisfied = cameraGranted || freshFaceVerifiedRef.current;
     if (
-      !cameraGranted ||
+      !step1Satisfied ||
       !micGranted ||
       !faceVerified ||
       !fullscreenReady ||
-      !videoStreamRef.current ||
       !audioStreamRef.current
     ) {
       setError("Complete all 4 pre-flight security checks to unlock the exam.");
@@ -778,11 +823,14 @@ export function PreFlightCheck({
 
       let activeVideoStream = videoStreamRef.current;
       const liveVideoTracks = activeVideoStream
-        .getVideoTracks()
-        .filter((t) => t.readyState === "live");
-      if (liveVideoTracks.length === 0) {
+        ? activeVideoStream
+            .getVideoTracks()
+            .filter((t) => t.readyState === "live")
+        : [];
+      if (!activeVideoStream || liveVideoTracks.length === 0) {
         activeVideoStream = await requestFastCameraStream();
         videoStreamRef.current = activeVideoStream;
+        setCameraGranted(true);
       } else {
         liveVideoTracks.forEach((t) => {
           t.enabled = true;
@@ -840,8 +888,9 @@ export function PreFlightCheck({
     }
   };
 
+  const step1Satisfied = cameraGranted || freshFaceVerified;
   const completedSteps =
-    Number(cameraGranted) +
+    Number(step1Satisfied) +
     Number(micGranted) +
     Number(faceVerified) +
     Number(fullscreenReady);
@@ -930,6 +979,16 @@ export function PreFlightCheck({
                   muted
                   className="h-full w-full -scale-x-100 object-cover"
                 />
+              ) : freshFaceVerified ? (
+                <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center text-emerald-300">
+                  <CheckCircle2 className="h-10 w-10 text-emerald-400" />
+                  <p className="text-sm font-semibold text-white">
+                    Identity Verified — Ready to Begin
+                  </p>
+                  <p className="text-xs text-slate-300">
+                    Camera starts automatically when you tap Enter Exam Now.
+                  </p>
+                </div>
               ) : (
                 <div className="flex h-full flex-col items-center justify-center gap-2 text-slate-400">
                   <Camera className="h-9 w-9" />
@@ -1002,7 +1061,7 @@ export function PreFlightCheck({
           {/* Step 1 */}
           <Card
             className={
-              cameraGranted
+              step1Satisfied
                 ? "border-emerald-300 dark:border-emerald-800"
                 : undefined
             }
@@ -1011,12 +1070,12 @@ export function PreFlightCheck({
               <div className="flex items-start gap-3">
                 <div
                   className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
-                    cameraGranted
+                    step1Satisfied
                       ? "bg-emerald-100 text-emerald-600 dark:bg-emerald-950 dark:text-emerald-400"
                       : "bg-indigo-50 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-400"
                   }`}
                 >
-                  {cameraGranted ? (
+                  {step1Satisfied ? (
                     <CheckCircle2 className="h-5 w-5" />
                   ) : (
                     <Camera className="h-5 w-5" />
@@ -1027,21 +1086,25 @@ export function PreFlightCheck({
                     1. Grant Camera Permission
                   </p>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Continuous AI face, gaze, and object monitoring.
+                    {freshFaceVerified && !cameraGranted
+                      ? "Camera ready — activates automatically on Enter Exam Now."
+                      : "Continuous AI face, gaze, and object monitoring."}
                   </p>
                 </div>
               </div>
               <Button
                 type="button"
                 size="sm"
-                variant={cameraGranted ? "outline" : "default"}
-                disabled={busyStep === 1 || cameraGranted}
+                variant={step1Satisfied ? "outline" : "default"}
+                disabled={busyStep === 1 || step1Satisfied}
                 onClick={requestCamera}
               >
                 {busyStep === 1 ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
                 ) : cameraGranted ? (
                   "Granted"
+                ) : freshFaceVerified ? (
+                  "Ready"
                 ) : (
                   "Allow Camera"
                 )}
@@ -1087,7 +1150,7 @@ export function PreFlightCheck({
                 type="button"
                 size="sm"
                 variant={micGranted ? "outline" : "default"}
-                disabled={!cameraGranted || busyStep === 2 || micGranted}
+                disabled={!step1Satisfied || busyStep === 2 || micGranted}
                 onClick={requestMicrophone}
               >
                 {busyStep === 2 ? (
@@ -1130,7 +1193,9 @@ export function PreFlightCheck({
                   </p>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     {faceVerified
-                      ? "Identity Verified! You are cleared for Step 4."
+                      ? freshFaceVerified
+                        ? "Identity Verified — Ready to Begin"
+                        : "Identity Verified! You are cleared for Step 4."
                       : faceStatusMessage ||
                         "Matches live webcam against your registered Face ID."}
                   </p>

@@ -15,7 +15,10 @@ import {
   MiniTrendSparkline,
   ScoreRingChart,
 } from "@/components/analytics/academic-charts";
-import { FaceCaptureCard } from "@/components/auth/face-capture-card";
+import {
+  FaceCaptureCard,
+  type FaceCaptureResult,
+} from "@/components/auth/face-capture-card";
 import { useAuth } from "@/components/providers/auth-provider";
 import { StudentShell } from "@/components/student/student-shell";
 import { Badge } from "@/components/ui/badge";
@@ -33,6 +36,10 @@ import {
 } from "@/lib/academic-analytics";
 import { saveLocalEnrolledFace } from "@/lib/fast-face-engine";
 import { updateUserFaceProfile } from "@/lib/firebase-db";
+import {
+  hasStudentFaceProfile,
+  saveStudentFaceProfile,
+} from "@/lib/proctoring/face-registration-store";
 import { useStudentPortalData } from "@/lib/student-portal-data";
 import { formatDateTime } from "@/lib/utils";
 
@@ -40,40 +47,81 @@ export default function StudentDashboardPage() {
   const { profile, loading: authLoading, isConfigured, refreshProfile } = useAuth();
   const dataset = useStudentPortalData(profile?.uid, isConfigured);
 
-  const [pendingFace, setPendingFace] = React.useState<{
-    photoDataUrl: string;
-    faceDescriptor: number[];
-  } | null>(null);
+  const [pendingFace, setPendingFace] =
+    React.useState<FaceCaptureResult | null>(null);
+  const [optimisticFaceEnrolled, setOptimisticFaceEnrolled] =
+    React.useState(false);
   const [savingFace, setSavingFace] = React.useState(false);
   const [faceError, setFaceError] = React.useState<string | null>(null);
+  const savingFaceRef = React.useRef(false);
 
-  const hasFaceEnrolled = Boolean(
-    profile?.faceDescriptor && profile.faceDescriptor.length > 0
-  );
+  const hasFaceEnrolled =
+    optimisticFaceEnrolled ||
+    Boolean(profile && hasStudentFaceProfile(profile.uid, profile));
 
-  const handleSaveMissingFace = async () => {
-    if (!profile || !pendingFace) return;
+  const handleSaveMissingFace = () => {
+    if (!profile || !pendingFace || savingFaceRef.current) return;
+    savingFaceRef.current = true;
     setSavingFace(true);
     setFaceError(null);
-    try {
-      await updateUserFaceProfile(
-        profile.uid,
-        pendingFace.photoDataUrl,
-        pendingFace.faceDescriptor
-      );
-      saveLocalEnrolledFace(profile.uid, {
-        photoDataUrl: pendingFace.photoDataUrl,
-        faceDescriptor: pendingFace.faceDescriptor,
+
+    const captured = pendingFace;
+    const registeredAt = captured.registeredAt ?? Date.now();
+    const uid = profile.uid.trim();
+
+    saveLocalEnrolledFace(uid, {
+      photoDataUrl: captured.photoDataUrl,
+      faceDescriptor:
+        captured.faceDescriptor.length === 128 ? captured.faceDescriptor : null,
+      confidence: captured.confidence,
+      poses: captured.poses,
+      neutralBaseline: captured.neutralBaseline,
+    });
+
+    // Write complete 5-pose v5 bundle locally FIRST (sync before first await),
+    // then sync remote Supabase in the background without blocking Dashboard entry.
+    void saveStudentFaceProfile(
+      uid,
+      {
+        photoDataUrl: captured.photoDataUrl,
+        referenceFacePhoto: captured.photoDataUrl,
+        faceDescriptor:
+          captured.faceDescriptor.length === 128
+            ? captured.faceDescriptor
+            : null,
+        confidence: captured.confidence,
+        poses: captured.poses,
+        neutralBaseline: captured.neutralBaseline,
+        registeredAt,
+      },
+      {
+        persistRemote: async (bundle) => {
+          await updateUserFaceProfile(
+            uid,
+            bundle.photoDataUrl,
+            bundle.faceDescriptor ?? []
+          );
+        },
+        persistRemoteFallback: async (bundle) => {
+          await updateUserFaceProfile(
+            uid,
+            bundle.photoDataUrl,
+            bundle.faceDescriptor ?? []
+          );
+        },
+      }
+    )
+      .then(() => {
+        void refreshProfile().catch(() => {});
+      })
+      .catch(() => {
+        // Local/session profile is already saved and unlocks Dashboard immediately
       });
-      await refreshProfile();
-      setPendingFace(null);
-    } catch (err) {
-      setFaceError(
-        err instanceof Error ? err.message : "Failed to save face enrollment."
-      );
-    } finally {
-      setSavingFace(false);
-    }
+
+    // Proceed immediately using the saved local profile
+    setOptimisticFaceEnrolled(true);
+    setPendingFace(null);
+    setSavingFace(false);
   };
 
   const examViews = React.useMemo(() => {
@@ -170,13 +218,14 @@ export default function StudentDashboardPage() {
             <FaceCaptureCard
               userId={profile.uid}
               capturedPreview={pendingFace?.photoDataUrl ?? null}
-              onCaptured={(res) =>
-                setPendingFace({
-                  photoDataUrl: res.photoDataUrl,
-                  faceDescriptor: res.faceDescriptor,
-                })
-              }
-              onReset={() => setPendingFace(null)}
+              onCaptured={(res) => {
+                setFaceError(null);
+                setPendingFace(res);
+              }}
+              onReset={() => {
+                savingFaceRef.current = false;
+                setPendingFace(null);
+              }}
               onContinue={pendingFace ? handleSaveMissingFace : undefined}
               continueLabel="Save & Continue"
               continuing={savingFace}
