@@ -511,3 +511,54 @@ export async function verifyFaceAgainstStoredDescriptor(
     snapshotDataUrl: live.snapshotDataUrl,
   };
 }
+
+/**
+ * Fast Face-API fallback multi-face detector (`inputSize: 224`, `scoreThreshold: 0.35`)
+ * used when MediaPipe FaceLandmarker is unavailable. Returns normalized bounding boxes.
+ */
+export async function detectFastFaceBoxesFallback(
+  video: HTMLVideoElement
+): Promise<Array<{ minX: number; minY: number; maxX: number; maxY: number; area: number }>> {
+  try {
+    if (
+      typeof document === "undefined" ||
+      video.readyState < 2 ||
+      video.videoWidth <= 0 ||
+      video.videoHeight <= 0
+    ) {
+      return [];
+    }
+    await loadFaceApiModels();
+    const faceapi = await getFaceApi();
+    if (!fastVerifyCanvas) {
+      fastVerifyCanvas = document.createElement("canvas");
+    }
+    const targetW = 224;
+    const scale = targetW / (video.videoWidth || 640);
+    const targetH = Math.max(126, Math.round((video.videoHeight || 480) * scale));
+    if (fastVerifyCanvas.width !== targetW) fastVerifyCanvas.width = targetW;
+    if (fastVerifyCanvas.height !== targetH) fastVerifyCanvas.height = targetH;
+    const ctx = fastVerifyCanvas.getContext("2d");
+    if (!ctx) return [];
+    ctx.drawImage(video, 0, 0, targetW, targetH);
+
+    const opts = new faceapi.TinyFaceDetectorOptions({
+      inputSize: 224,
+      scoreThreshold: 0.35,
+    });
+    const detections = await faceapi.detectAllFaces(fastVerifyCanvas, opts);
+    return detections
+      .map((det) => {
+        const b = det.box;
+        const minX = Math.max(0, b.x / targetW);
+        const minY = Math.max(0, b.y / targetH);
+        const maxX = Math.min(1, (b.x + b.width) / targetW);
+        const maxY = Math.min(1, (b.y + b.height) / targetH);
+        const area = Math.max(0, maxX - minX) * Math.max(0, maxY - minY);
+        return { minX, minY, maxX, maxY, area };
+      })
+      .filter((b) => b.maxX > b.minX && b.maxY > b.minY && b.area > 0);
+  } catch {
+    return [];
+  }
+}

@@ -14,9 +14,12 @@ import {
   type ExamSecuritySettings,
 } from "@/types/teacher-portal";
 import {
+  AUDIO_CLIP_NON_VIOLATION_GAP_MS,
+  AUDIO_SUSPENDED_MIN_BLOB_BYTES,
   captureMobileThreeSecondWhisperClip,
-  MOBILE_AUDIO_CLIP_COOLDOWN_MS,
+  MOBILE_WHISPER_CLIP_DURATION_MS,
   startVoiceActivityMonitor,
+  VOCAL_GATE_MIN_RMS,
   type AudioMonitorController,
   type MicStreamStatus,
 } from "@/lib/proctoring/audio-monitor";
@@ -26,12 +29,18 @@ import {
   computeAverageFaceLuma,
   decideIdentityVerificationAction,
   evaluateIdentityQualityGate,
+  evaluateMultiAngleLocalMatch,
   IDENTITY_RECHECK_DELAY_MS,
 } from "@/lib/proctoring/identity-rules";
+import {
+  getEnrolledPoseDescriptors,
+  loadLocalEnrolledFace,
+} from "@/lib/fast-face-engine";
 import {
   captureVideoFrameBlobDataUrl,
   captureVideoFrameDataUrl,
   compareFaceDescriptors,
+  detectFastFaceBoxesFallback,
   extractFastFaceDescriptor,
   loadFaceApiModels,
 } from "@/lib/proctoring/face-recognition";
@@ -55,6 +64,7 @@ import {
   FACE_MOBILE_INTERVAL_MS,
   FACE_MOBILE_SLOW_INTERVAL_MS,
   FACE_VIOLATION_CONSECUTIVE_TICKS,
+  filterDistinctValidFaces,
   getActiveHeadGazeTracker,
   HEAD_POSE_CALIBRATION_FRAMES,
   HEAD_POSE_PITCH_HOLD_MS,
@@ -381,22 +391,23 @@ export interface PreWarningAlertState {
 const GAZE_STRIKE_COOLDOWN_MS = 6_000; // 6-second cooldown for gaze_away strikes
 const NO_FACE_WARNING_MS = 2000; // Stage-1 yellow warning at 2.0s of missing face
 const NO_FACE_CONTINUOUS_MS = 4500; // Stage-2 strike after 4.5s continuous missing face
-const MULTI_PERSON_CONSECUTIVE_TICKS = 2; // 2 consecutive valid ticks (~180-220ms) -> instant multiple_faces strike
+const MULTI_PERSON_CONSECUTIVE_TICKS = 2; // 2 consecutive valid ticks + >= 140ms -> instant multiple_faces strike
+const MULTI_PERSON_HOLD_MIN_MS = 140;
 const MULTI_PERSON_STRIKE_COOLDOWN_MS = 8_000; // 8-second cooldown for multiple_faces strikes
-const IDENTITY_CHECK_INTERVAL_MS = 1000; // Background 128-D face descriptor sync cadence
+const IDENTITY_CHECK_INTERVAL_MS = 320; // Fast non-overlapping local 128-D multi-angle descriptor check
 const IDENTITY_ENROLLMENT_FRAMES_REQUIRED = 6; // 6 clean frontal frames for local 3D geometry anomaly baseline
 const IDENTITY_STRIKE_COOLDOWN_MS = 8_000; // 8-second cooldown for face_mismatch strikes (3 chances)
 const IDENTITY_MISMATCH_DISTANCE_THRESHOLD = 0.56; // Adaptive baseline tolerance for glasses/lighting shifts
 const IDENTITY_COSINE_MIN_THRESHOLD = 0.69; // Adaptive cosine threshold for warm/cool room lighting
-const IDENTITY_VERIFY_COOLDOWN_MS = 4_000; // 4.0-second passive cooldown between /api/proctoring/verify-identity calls
+const IDENTITY_VERIFY_COOLDOWN_MS = 1_800; // Fast 1.8-second passive cooldown between /api/proctoring/verify-identity calls
 const IDENTITY_PRIORITY_VERIFY_COOLDOWN_MS = 600; // Fast 600ms anti-spam guard for priority swap triggers (bypasses passive cooldown)
 const IDENTITY_VERIFY_TIMEOUT_MS = 5_000; // 5000ms AbortController timeout for /api/proctoring/verify-identity
 const IDENTITY_ANOMALY_SUPPRESS_AFTER_SAME_MS = 12_000; // Suppress local anomaly re-checks for 12s after AI confirms same person
-const IDENTITY_SAFETY_SWEEP_INTERVAL_MS = 4_000; // Continuous 4.0-second safety sweep while frontal
-const IDENTITY_ABSENCE_REENTRY_THRESHOLD_MS = 150; // >= 150ms face absence triggers immediate AI verify on re-entry
+const IDENTITY_SAFETY_SWEEP_INTERVAL_MS = 1_800; // Continuous 1.8-second safety sweep while frontal
+const IDENTITY_ABSENCE_REENTRY_THRESHOLD_MS = 120; // >= 120ms face absence triggers immediate AI verify on re-entry
 const IDENTITY_EXAM_START_CHECK_DELAY_MS = 500; // 500ms exam-start check when pre-enrolled/Pre-Flight photo is locked
 const IDENTITY_FACE_JUMP_WINDOW_MS = 900; // 900ms window to detect sudden seat/face box swap jumps
-const IDENTITY_FACE_JUMP_CENTER_THRESHOLD = 0.14; // > 14% frame center shift within 900ms
+const IDENTITY_FACE_JUMP_CENTER_THRESHOLD = 0.12; // > 12% frame center shift within 900ms
 const IDENTITY_FACE_JUMP_SIZE_THRESHOLD = 0.18; // > 18% width/height jump within 900ms
 const IDENTITY_LOCAL_ANOMALY_HOLD_MS = 900; // >= 900ms continuous sharp 3D landmark divergence triggers AI verification
 const IDENTITY_LOCAL_ANOMALY_DISTANCE_THRESHOLD = 0.088; // Normalized 3D landmark divergence threshold for quiet anomaly hint
@@ -404,7 +415,7 @@ const TAB_SWITCH_GRACE_MS = 2000; // 2.0s grace period before logging tab_switch
 const WINDOW_BLUR_GRACE_MS = 3500; // 3.5s grace period before logging lost_focus on window.blur
 const PER_VIOLATION_STRIKE_COOLDOWN_MS = 10_000; // 10s default per-violation-type cooldown
 const SCREEN_SHIELD_COOLDOWN_MS = 10_000; // 10s cooldown for screenshot / print / tampering strikes
-const AUDIO_STRIKE_COOLDOWN_MS = 8_000; // 8-second cooldown between voice-context violations
+const AUDIO_STRIKE_COOLDOWN_MS = 7_000; // 7-second post-violation cooldown (only AFTER a violation fires)
 const SPOKEN_STARTUP_GRACE_MS = 1500; // Brief 1.5s startup settle for speech recognition
 const CONSECUTIVE_OK_RESET_FRAMES = 1; // Immediate reset when student returns to normal posture
 const CONTINUE_COOLDOWN_MS = 3000; // 3.0s settle grace after clicking Acknowledge & Resume Exam
@@ -522,6 +533,7 @@ export function useProctoring(options: UseProctoringOptions) {
     React.useState<SpokenViolationAlertState | null>(null);
   const spokenAlertTimerRef = React.useRef<number | null>(null);
   const lastSpokenStrikeAtRef = React.useRef<number>(0);
+  const lastNonViolationClipCompletedAtRef = React.useRef<number>(0);
   const activeQuestionRef = React.useRef(activeQuestion);
   const micLevelRef = React.useRef(0);
   const micLevelListenersRef = React.useRef<Set<(level: number) => void>>(
@@ -662,6 +674,7 @@ export function useProctoring(options: UseProctoringOptions) {
   const deviceStrikeCountRef = React.useRef(initialDeviceStrikes);
   const identityStrikeCountRef = React.useRef(initialIdentityStrikes);
   const multiPersonConsecutiveTicksRef = React.useRef<number>(0);
+  const multiPersonStartPerfRef = React.useRef<number | null>(null);
   const identityMismatchConsecutiveTicksRef = React.useRef<number>(0);
   const yawViolationStreakRef = React.useRef<number>(0);
   const yawViolationStartRef = React.useRef<number | null>(null);
@@ -705,6 +718,13 @@ export function useProctoring(options: UseProctoringOptions) {
   const enrolledFaceDescriptorRef = React.useRef<number[] | null>(
     parseFaceDescriptorVector(enrolledDescriptor)
   );
+  const enrolledPoseDescriptorsRef = React.useRef<number[][]>([]);
+  const localMultiAngleMismatchStreakRef = React.useRef<number>(0);
+  const localMultiAngleMismatchStartPerfRef = React.useRef<number | null>(null);
+  const pendingBorderlineVerifyRef = React.useRef<boolean>(false);
+  const faceApiFallbackMultiBusyRef = React.useRef<boolean>(false);
+  const lastFaceApiFallbackMultiAtRef = React.useRef<number>(0);
+  const lastIdentityVerifyDispatchPerfRef = React.useRef<number>(0);
   const sessionFaceDescriptorRef = React.useRef<number[] | null>(null);
   const sessionFaceSamplesRef = React.useRef<number[][]>([]);
   const faceApiCheckInFlightRef = React.useRef(false);
@@ -880,12 +900,32 @@ export function useProctoring(options: UseProctoringOptions) {
   }, [initialIdentityStrikes]);
   React.useEffect(() => {
     const parsedProp = parseFaceDescriptorVector(enrolledDescriptor);
+    const localRecord = studentId ? loadLocalEnrolledFace(studentId) : null;
+    const allLocalDescriptors = getEnrolledPoseDescriptors(
+      localRecord,
+      parsedProp
+    );
+    if (allLocalDescriptors.length > 0) {
+      enrolledPoseDescriptorsRef.current = allLocalDescriptors;
+    }
+    if (!enrolledPhotoUrlRef.current && localRecord?.photoDataUrl) {
+      enrolledPhotoUrlRef.current = localRecord.photoDataUrl;
+    }
     if (parsedProp && parsedProp.length === 128) {
       enrolledFaceDescriptorRef.current = parsedProp;
       console.info(
-        `[Proctoring] Enrolled 128-D face_descriptor loaded from student profile (length=${parsedProp.length}).`
+        `[Proctoring] Enrolled 128-D face_descriptor loaded (poses=${enrolledPoseDescriptorsRef.current.length}).`
       );
       return;
+    }
+    if (
+      !enrolledFaceDescriptorRef.current &&
+      allLocalDescriptors.length > 0
+    ) {
+      enrolledFaceDescriptorRef.current = allLocalDescriptors[0]!;
+      console.info(
+        `[Proctoring] Loaded ${allLocalDescriptors.length} enrolled pose descriptor(s) from local storage.`
+      );
     }
 
     if (!enabled || !studentId) return;
@@ -901,8 +941,12 @@ export function useProctoring(options: UseProctoringOptions) {
           const parsedDb = parseFaceDescriptorVector(freshProfile.faceDescriptor);
           if (parsedDb && parsedDb.length === 128) {
             enrolledFaceDescriptorRef.current = parsedDb;
+            enrolledPoseDescriptorsRef.current = getEnrolledPoseDescriptors(
+              localRecord,
+              parsedDb
+            );
             console.info(
-              `[Proctoring] Loaded student enrolled face_descriptor directly from Supabase student_profiles (length=${parsedDb.length}).`
+              `[Proctoring] Loaded student enrolled face_descriptor directly from Supabase student_profiles (poses=${enrolledPoseDescriptorsRef.current.length}).`
             );
           } else {
             console.warn(
@@ -1808,11 +1852,20 @@ export function useProctoring(options: UseProctoringOptions) {
           ? "Help-seeking / AI assistant phrase detected"
           : reason === "external_voice_answering"
             ? "External voice providing answer detected"
-            : "Spoken exam word detected";
+            : "Spoken exam content detected";
+      const displayTerm = matchedTerm || shortSnippet;
+      const overlayDetail = `${reasonLabel}: "${displayTerm}"`;
+
+      console.info("[VoiceGuard] Violation fired", {
+        strike: nextVoiceCount,
+        matchedTerms: match.matchedWords,
+        matchedTerm: displayTerm,
+        snippet: shortSnippet,
+      });
 
       setSpokenAlert({
-        message: `${reasonLabel}: "${matchedTerm}"`,
-        matchedPhrase: matchedTerm,
+        message: overlayDetail,
+        matchedPhrase: displayTerm,
         spokenToken: heardToken,
         matchLayer: match.matchLayer ?? null,
         matchedWords: match.matchedWords,
@@ -1832,7 +1885,7 @@ export function useProctoring(options: UseProctoringOptions) {
       await commitCategoryStrike({
         category: "voice_context",
         violationType: "spoken_question_detected",
-        detail: `${reasonLabel}: "${matchedTerm}" (heard: "${shortSnippet}")`,
+        detail: overlayDetail,
         logTypeLabel: "SPOKEN_QUESTION_DETECTED",
       });
     },
@@ -2165,8 +2218,28 @@ export function useProctoring(options: UseProctoringOptions) {
       return;
     }
     let cancelled = false;
+    let activeClipPeakRms = 0;
 
-    const triggerAiAudioSpeechCheck = async (forceParallelCheck = false) => {
+    // Ensure AudioContext resumes cleanly on exam start + first user tap
+    if (audioContext && audioContext.state === "suspended") {
+      void audioContext.resume().catch(() => {});
+    }
+    const handleFirstTapResume = () => {
+      audioControllerRef.current?.resumeContext();
+      if (audioContext && audioContext.state === "suspended") {
+        void audioContext.resume().catch(() => {});
+      }
+    };
+    document.addEventListener("pointerdown", handleFirstTapResume, {
+      once: true,
+      passive: true,
+    });
+
+    const triggerAiAudioSpeechCheck = async (
+      forceParallelCheck = false,
+      audioCtxUnavailableOrSuspended = false,
+      initialTimeRms = 0
+    ) => {
       if (cancelled) return;
       if (!forceParallelCheck && !isAiAudioFallbackActiveRef.current) return;
       const now = Date.now();
@@ -2174,9 +2247,16 @@ export function useProctoring(options: UseProctoringOptions) {
       if (now < continueCooldownUntilRef.current) return;
       if (hasAnyOverlayOpen() || maxStrikeTriggeredRef.current) return;
       if (isAudioCheckInFlightRef.current) return;
+      // 7-second cooldown applies ONLY AFTER a violation actually fired (never blocks the 1st!)
       if (
-        now - lastMobileAudioClipAtRef.current <
-        MOBILE_AUDIO_CLIP_COOLDOWN_MS
+        lastSpokenStrikeAtRef.current > 0 &&
+        now - lastSpokenStrikeAtRef.current < AUDIO_STRIKE_COOLDOWN_MS
+      ) {
+        return;
+      }
+      if (
+        now - lastNonViolationClipCompletedAtRef.current <
+        AUDIO_CLIP_NON_VIOLATION_GAP_MS
       ) {
         return;
       }
@@ -2187,6 +2267,7 @@ export function useProctoring(options: UseProctoringOptions) {
 
       isAudioCheckInFlightRef.current = true;
       lastMobileAudioClipAtRef.current = now;
+      activeClipPeakRms = Math.max(0, initialTimeRms);
       const abortCtrl = new AbortController();
       mobileAudioAbortRef.current = abortCtrl;
       const timeoutId = window.setTimeout(() => {
@@ -2195,23 +2276,51 @@ export function useProctoring(options: UseProctoringOptions) {
         } catch {
           // Ignore abort error
         }
-      }, 8000);
+      }, 9500);
 
       try {
-        console.debug(
-          "[VoiceGuard] Capturing 3.2s whisper clip for /api/proctoring/check-speech",
-          { parallelFallback: forceParallelCheck }
-        );
         const clip = await captureMobileThreeSecondWhisperClip(
           stream,
-          3200,
+          MOBILE_WHISPER_CLIP_DURATION_MS,
           abortCtrl.signal
         );
         if (!clip || cancelled || abortCtrl.signal.aborted) {
           return;
         }
 
+        const ctxState =
+          audioControllerRef.current?.getAudioContextState() ??
+          (audioContext ? audioContext.state : "unavailable");
+        const isSuspendedOrUnavailable =
+          audioCtxUnavailableOrSuspended ||
+          ctxState === "suspended" ||
+          ctxState === "unavailable";
+
+        const meetsRmsGate = activeClipPeakRms >= VOCAL_GATE_MIN_RMS;
+        const meetsSuspendedBlobGate =
+          isSuspendedOrUnavailable &&
+          clip.blobSizeBytes > AUDIO_SUSPENDED_MIN_BLOB_BYTES;
+
+        if (!meetsRmsGate && !meetsSuspendedBlobGate) {
+          console.info("[VoiceGuard] Clip skipped (below whisper gate)", {
+            peakRms: Number(activeClipPeakRms.toFixed(5)),
+            blobSizeBytes: clip.blobSizeBytes,
+            audioCtxState: ctxState,
+          });
+          return;
+        }
+
         const currentQ = activeQuestionRef.current ?? q;
+        console.info("[VoiceGuard] API clip sent", {
+          mimeType: clip.mimeType,
+          blobSizeBytes: clip.blobSizeBytes,
+          peakRms: Number(activeClipPeakRms.toFixed(5)),
+          audioCtxState: ctxState,
+          parallelFallback: forceParallelCheck,
+          questionLen: currentQ.text.length,
+          optionsCount: currentQ.options?.length ?? 0,
+        });
+
         const response = await fetch("/api/proctoring/check-speech", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -2225,19 +2334,16 @@ export function useProctoring(options: UseProctoringOptions) {
         });
 
         if (!response.ok) {
-          let errDetail = "";
+          let errBody = "";
           try {
-            const errJson = (await response.json()) as { error?: string };
-            errDetail = errJson?.error || "";
+            errBody = await response.text();
           } catch {
-            // Non-JSON error body
+            errBody = response.statusText;
           }
-          console.warn("[VoiceGuard] API error:", {
-            status: response.status,
-            error: errDetail || response.statusText,
-          });
+          console.warn("[VoiceGuard] check-speech failed:", response.status, errBody);
           return;
         }
+
         const data = (await response.json()) as {
           isViolation?: boolean;
           reason?: string;
@@ -2254,11 +2360,17 @@ export function useProctoring(options: UseProctoringOptions) {
           confidence?: number;
         };
 
-        console.debug("[VoiceGuard] AI Audio check result:", data);
+        console.info("[VoiceGuard] API clip result", {
+          isViolation: data.isViolation,
+          confidence: data.confidence,
+          transcript: data.transcript,
+          matchedTerms: data.matchedTerms ?? data.matchedContent ?? [],
+          reason: data.reason,
+        });
 
         const isConfirmedViolation =
           data.isViolation === true &&
-          (typeof data.confidence !== "number" || data.confidence >= 0.68);
+          (typeof data.confidence !== "number" || data.confidence >= 0.55);
 
         if (
           isConfirmedViolation &&
@@ -2277,7 +2389,7 @@ export function useProctoring(options: UseProctoringOptions) {
               ? rawMatched
               : [
                   (data.matchedWord || "").trim() ||
-                    (data.transcript || "").trim().split(/\s+/)[0] ||
+                    (data.transcript || "").trim().slice(0, 60) ||
                     "question term",
                 ];
           const matchedWord = matchedTerms.join(", ");
@@ -2300,12 +2412,13 @@ export function useProctoring(options: UseProctoringOptions) {
           console.debug("[VoiceGuard] Audio check aborted.");
         } else {
           console.warn(
-            "[VoiceGuard] Audio check request failed:",
+            "[VoiceGuard] check-speech failed:",
             err instanceof Error ? err.message : String(err)
           );
         }
       } finally {
         window.clearTimeout(timeoutId);
+        lastNonViolationClipCompletedAtRef.current = Date.now();
         if (mobileAudioAbortRef.current === abortCtrl) {
           mobileAudioAbortRef.current = null;
         }
@@ -2318,6 +2431,10 @@ export function useProctoring(options: UseProctoringOptions) {
       existingAudioContext: audioContext,
       useExternalScheduler: false,
       onVolumeChange: (level) => {
+        const latestRms = audioControllerRef.current?.getRawTimeRms() ?? 0;
+        if (latestRms > activeClipPeakRms) {
+          activeClipPeakRms = latestRms;
+        }
         if (micLevelRef.current !== level) {
           micLevelRef.current = level;
           micLevelListenersRef.current.forEach((cb) => cb(level));
@@ -2330,34 +2447,41 @@ export function useProctoring(options: UseProctoringOptions) {
           status === "active" ? null : (reason ?? "Microphone unavailable.")
         );
       },
-      onSustainedVocalActivity: () => {
+      onSustainedVocalActivity: (metrics) => {
+        const isCtxSuspended = Boolean(metrics.audioContextUnavailableOrSuspended);
+        if (metrics.timeRms > activeClipPeakRms) {
+          activeClipPeakRms = metrics.timeRms;
+        }
         if (isAiAudioFallbackActiveRef.current) {
-          void triggerAiAudioSpeechCheck(false);
+          void triggerAiAudioSpeechCheck(false, isCtxSuspended, metrics.timeRms);
           return;
         }
-        // Parallel soft-voice fallback on desktop: if SpeechRecognition produces no transcript
-        // within 1.5s of sustained whisper energy, send a standalone 3.2s clip to /api/proctoring/check-speech.
+        // Parallel soft-voice fallback on desktop: if sustained vocal energy happens
+        // and no local violation strike fires within 1.2s, send a standalone 3.0s clip
+        // to /api/proctoring/check-speech (never cancelled merely by filler transcripts!).
         const voiceDetectedAt = Date.now();
         if (softVoiceFallbackTimerRef.current !== null) return;
         softVoiceFallbackTimerRef.current = window.setTimeout(() => {
           softVoiceFallbackTimerRef.current = null;
           if (cancelled) return;
-          if (lastSpeechTranscriptAtRef.current < voiceDetectedAt) {
-            void triggerAiAudioSpeechCheck(true);
+          if (lastSpokenStrikeAtRef.current < voiceDetectedAt) {
+            void triggerAiAudioSpeechCheck(true, isCtxSuspended, metrics.timeRms);
           }
-        }, 1500);
+        }, 1200);
       },
     });
     audioControllerRef.current = controller;
     controller.setPaused(hasAnyOverlayOpen());
-    console.info("[VoiceGuard] Active & listening", {
+    console.info("[VoiceGuard] Startup complete", {
       mode: isAiAudioFallbackActiveRef.current ? "ai_audio_clip" : "dual_path",
       micTrackLabel: stream.getAudioTracks()[0]?.label || "microphone",
-      audioCtxState: audioContext?.state ?? "managed",
+      audioCtxState: controller.getAudioContextState(),
+      questionLoaded: Boolean(activeQuestionRef.current?.text?.length),
     });
 
     return () => {
       cancelled = true;
+      document.removeEventListener("pointerdown", handleFirstTapResume);
       if (softVoiceFallbackTimerRef.current !== null) {
         window.clearTimeout(softVoiceFallbackTimerRef.current);
         softVoiceFallbackTimerRef.current = null;
@@ -2909,9 +3033,13 @@ export function useProctoring(options: UseProctoringOptions) {
         abortCtrl.abort();
       }, IDENTITY_VERIFY_TIMEOUT_MS);
 
+      const dispatchPerf =
+        typeof performance !== "undefined" ? performance.now() : Date.now();
+      lastIdentityVerifyDispatchPerfRef.current = dispatchPerf;
+
       try {
         console.debug(
-          "[IdentityGuard] Dispatching side-by-side 512x256 AI verification (/api/proctoring/verify-identity):",
+          "[IdentityGuard] Dispatching side-by-side 384x192 AI verification (/api/proctoring/verify-identity):",
           { triggerReason, isPriority }
         );
 
@@ -2951,17 +3079,19 @@ export function useProctoring(options: UseProctoringOptions) {
           isConfirmationRecheck,
         });
         const { normalizedConfidence, isSamePerson } = decision;
+        const elapsedMs = Math.round(
+          (typeof performance !== "undefined" ? performance.now() : Date.now()) -
+            dispatchPerf
+        );
 
-        const resultSummary = {
-          action: decision.action,
+        console.debug("[IdentityGuard]", {
+          source: "ai_verify",
+          minDist: latestFaceApiMatchRef.current?.distance ?? null,
           isSamePerson,
           confidence: normalizedConfidence,
-          isConfirmationRecheck,
-          reason: data.reason ?? "",
-          triggerReason,
-          model: data.model ?? "",
-        };
-        console.debug("[IdentityGuard] Result:", resultSummary);
+          elapsedMs,
+          action: decision.action,
+        });
 
         if (decision.action === "pass") {
           localIdentityAnomalyStartPerfRef.current = null;
@@ -3026,7 +3156,7 @@ export function useProctoring(options: UseProctoringOptions) {
           Math.round(Math.max(5, Math.min(35, (1 - normalizedConfidence) * 100)))
         );
 
-        await recordIdentityViolationStrikeRef.current(
+        void recordIdentityViolationStrikeRef.current(
           "identity_mismatch",
           "Unauthorized Person Detected — Candidate does not match registered student"
         );
@@ -3098,7 +3228,7 @@ export function useProctoring(options: UseProctoringOptions) {
             liveVideo,
             liveLandmarks,
             identityCompositeCanvasRef.current,
-            0.78
+            0.74
           ).then((freshComposite) => {
             if (
               freshComposite &&
@@ -3225,6 +3355,79 @@ export function useProctoring(options: UseProctoringOptions) {
             updatedAt: Date.now(),
           };
           publishIdentityMatchPercent(effectiveCmp.similarityPercent);
+
+          // Fast local multi-angle match against ALL enrolled pose descriptors (straight/left/right/up/down)
+          const posePool =
+            enrolledPoseDescriptorsRef.current.length > 0
+              ? enrolledPoseDescriptorsRef.current
+              : [enrolledRef];
+          const multiMatch = evaluateMultiAngleLocalMatch(liveDesc, posePool);
+          const checkNowMs = Date.now();
+          const checkNowPerf =
+            typeof performance !== "undefined" ? performance.now() : checkNowMs;
+          const canEnforce =
+            securitySettingsRef.current.enableUnauthorizedAccess &&
+            checkNowMs - examStartedAtRef.current >= STARTUP_GRACE_MS &&
+            checkNowMs >= continueCooldownUntilRef.current &&
+            !hasAnyOverlayOpen();
+
+          if (multiMatch.action === "mismatch" && canEnforce) {
+            if (localMultiAngleMismatchStartPerfRef.current === null) {
+              localMultiAngleMismatchStartPerfRef.current = checkNowPerf;
+            }
+            localMultiAngleMismatchStreakRef.current += 1;
+            const localElapsedMs = Math.round(
+              checkNowPerf - localMultiAngleMismatchStartPerfRef.current
+            );
+            if (localMultiAngleMismatchStreakRef.current >= 2) {
+              localMultiAngleMismatchStreakRef.current = 0;
+              localMultiAngleMismatchStartPerfRef.current = null;
+              pendingBorderlineVerifyRef.current = false;
+              console.debug("[IdentityGuard]", {
+                source: "local_multi_angle",
+                minDist: multiMatch.minDist,
+                isSamePerson: false,
+                confidence: null,
+                elapsedMs: localElapsedMs,
+                action: "strike",
+              });
+              setPreWarningCategory("gaze_away", null);
+              setPreWarningCategory("no_face", null);
+              setPreWarningCategory("face_mismatch", null);
+              setIdentityGuardStatus("mismatch");
+              void recordIdentityViolationStrikeRef.current(
+                "identity_mismatch",
+                "Unauthorized Person Detected — Candidate does not match registered student"
+              );
+            } else {
+              console.debug("[IdentityGuard]", {
+                source: "local_multi_angle",
+                minDist: multiMatch.minDist,
+                isSamePerson: false,
+                confidence: null,
+                elapsedMs: localElapsedMs,
+                action: "streak_1",
+              });
+            }
+          } else if (multiMatch.action === "borderline" && canEnforce) {
+            localMultiAngleMismatchStreakRef.current = 0;
+            localMultiAngleMismatchStartPerfRef.current = null;
+            pendingBorderlineVerifyRef.current = true;
+            console.debug("[IdentityGuard]", {
+              source: "local_multi_angle",
+              minDist: multiMatch.minDist,
+              isSamePerson: null,
+              confidence: null,
+              elapsedMs: 0,
+              action: "borderline_ai_verify",
+            });
+          } else {
+            localMultiAngleMismatchStreakRef.current = 0;
+            localMultiAngleMismatchStartPerfRef.current = null;
+            if (multiMatch.action === "match") {
+              pendingBorderlineVerifyRef.current = false;
+            }
+          }
         })
         .catch(() => {
           // Ignore async face descriptor extraction error
@@ -3421,7 +3624,10 @@ export function useProctoring(options: UseProctoringOptions) {
           headPoseConsecutiveTicksRef.current = 0;
           headPoseHoldStartPerfRef.current = null;
           multiPersonConsecutiveTicksRef.current = 0;
+          multiPersonStartPerfRef.current = null;
           identityMismatchConsecutiveTicksRef.current = 0;
+          localMultiAngleMismatchStreakRef.current = 0;
+          localMultiAngleMismatchStartPerfRef.current = null;
           localIdentityAnomalyStartPerfRef.current = null;
           deviceTrackerRef.current = createDeviceConsecutiveTracker();
           return;
@@ -3768,12 +3974,14 @@ export function useProctoring(options: UseProctoringOptions) {
             }
 
             // ------------------------------------------------------------------------
-            // CHECK 1: Instant Multiple People Detection (2 consecutive ticks, ~180-220ms)
+            // CHECK 1: Instant Multiple People Detection (2 consecutive ticks + >= 140ms)
             // ------------------------------------------------------------------------
             if (telemetry.faceCount >= 2) {
               // Arm Trigger 3 (Post-Multi-Person Return) for when frame returns to 1 face
               pendingPostMultiPersonVerifyRef.current = true;
               identityMismatchConsecutiveTicksRef.current = 0;
+              localMultiAngleMismatchStreakRef.current = 0;
+              localMultiAngleMismatchStartPerfRef.current = null;
               localIdentityAnomalyStartPerfRef.current = null;
               yawViolationStreakRef.current = 0;
               yawViolationStartRef.current = null;
@@ -3787,12 +3995,26 @@ export function useProctoring(options: UseProctoringOptions) {
                 !inContinueCooldown &&
                 securitySettingsRef.current.enableMultiplePeople
               ) {
+                if (multiPersonStartPerfRef.current === null) {
+                  multiPersonStartPerfRef.current = nowPerf;
+                }
                 multiPersonConsecutiveTicksRef.current += 1;
+                const holdMs = Math.round(
+                  nowPerf - multiPersonStartPerfRef.current
+                );
+                console.debug("[MultiFaceGuard]", {
+                  faceCount: telemetry.rawFaceCount ?? telemetry.faceCount,
+                  validCount: telemetry.faceCount,
+                  streak: multiPersonConsecutiveTicksRef.current,
+                  holdMs,
+                });
                 if (
                   multiPersonConsecutiveTicksRef.current >=
-                  MULTI_PERSON_CONSECUTIVE_TICKS
+                    MULTI_PERSON_CONSECUTIVE_TICKS &&
+                  holdMs >= MULTI_PERSON_HOLD_MIN_MS
                 ) {
                   multiPersonConsecutiveTicksRef.current = 0;
+                  multiPersonStartPerfRef.current = null;
                   setPreWarningCategory("multiple_faces", null);
                   setIdentityGuardStatus("multiple_people");
                   void recordIdentityViolationStrikeRef.current(
@@ -3802,8 +4024,12 @@ export function useProctoring(options: UseProctoringOptions) {
                 }
               }
             } else {
-              if (multiPersonConsecutiveTicksRef.current > 0) {
+              if (
+                multiPersonConsecutiveTicksRef.current > 0 ||
+                multiPersonStartPerfRef.current !== null
+              ) {
                 multiPersonConsecutiveTicksRef.current = 0;
+                multiPersonStartPerfRef.current = null;
                 setPreWarningCategory("multiple_faces", null);
               }
 
@@ -3938,13 +4164,17 @@ export function useProctoring(options: UseProctoringOptions) {
                     activeTriggerReason =
                       "Trigger 4: Sudden face position/scale swap jump";
                     isPriorityTrigger = true;
+                  } else if (pastGrace && pendingBorderlineVerifyRef.current) {
+                    activeTriggerReason =
+                      "Trigger 4b: Borderline local multi-angle descriptor match";
+                    isPriorityTrigger = true;
                   } else if (localAnomalyReady) {
                     activeTriggerReason =
                       "Trigger 5a: Sustained local 3D landmark anomaly";
                     isPriorityTrigger = false;
                   } else if (trigger5SafetySweepReady) {
                     activeTriggerReason =
-                      "Trigger 5b: Continuous 4.0-second frontal safety sweep";
+                      "Trigger 5b: Continuous 1.8-second frontal safety sweep";
                     isPriorityTrigger = false;
                   }
 
@@ -3962,6 +4192,7 @@ export function useProctoring(options: UseProctoringOptions) {
                         pendingReEntryVerifyRef.current = false;
                         pendingPostMultiPersonVerifyRef.current = false;
                         pendingFaceJumpVerifyRef.current = false;
+                        pendingBorderlineVerifyRef.current = false;
                       }
                     } else {
                       const cooldownReady =
@@ -4010,6 +4241,7 @@ export function useProctoring(options: UseProctoringOptions) {
                           pendingReEntryVerifyRef.current = false;
                           pendingPostMultiPersonVerifyRef.current = false;
                           pendingFaceJumpVerifyRef.current = false;
+                          pendingBorderlineVerifyRef.current = false;
                           localIdentityAnomalyStartPerfRef.current = null;
                           lastIdentitySafetySweepAtRef.current = nowMs;
                           const capturedTriggerReason = activeTriggerReason;
@@ -4023,7 +4255,7 @@ export function useProctoring(options: UseProctoringOptions) {
                             video,
                             liveLandmarks,
                             identityCompositeCanvasRef.current,
-                            0.78
+                            0.74
                           ).then((compositeDataUrl) => {
                             if (
                               compositeDataUrl &&
@@ -4326,6 +4558,67 @@ export function useProctoring(options: UseProctoringOptions) {
           } finally {
             faceAnalysisInFlightRef.current = false;
           }
+        } else if (
+          (!activeLandmarker || visionStatusRef.current === "error") &&
+          pastGrace &&
+          !inContinueCooldown &&
+          securitySettingsRef.current.enableMultiplePeople &&
+          !faceApiFallbackMultiBusyRef.current &&
+          nowMs - lastFaceApiFallbackMultiAtRef.current >= 150
+        ) {
+          faceApiFallbackMultiBusyRef.current = true;
+          lastFaceApiFallbackMultiAtRef.current = nowMs;
+          const fallbackStartPerf =
+            typeof performance !== "undefined" ? performance.now() : nowMs;
+          void detectFastFaceBoxesFallback(video)
+            .then((rawBoxes) => {
+              if (cancelled || maxStrikeTriggeredRef.current || hasAnyOverlayOpen()) {
+                return;
+              }
+              const distinct = filterDistinctValidFaces(
+                rawBoxes.map((box) => ({ box }))
+              );
+              const evalPerf =
+                typeof performance !== "undefined" ? performance.now() : Date.now();
+              if (distinct.length >= 2) {
+                if (multiPersonStartPerfRef.current === null) {
+                  multiPersonStartPerfRef.current = fallbackStartPerf;
+                }
+                multiPersonConsecutiveTicksRef.current += 1;
+                const holdMs = Math.round(evalPerf - multiPersonStartPerfRef.current);
+                console.debug("[MultiFaceGuard]", {
+                  source: "face_api_fallback",
+                  faceCount: rawBoxes.length,
+                  validCount: distinct.length,
+                  streak: multiPersonConsecutiveTicksRef.current,
+                  holdMs,
+                });
+                if (
+                  multiPersonConsecutiveTicksRef.current >=
+                    MULTI_PERSON_CONSECUTIVE_TICKS &&
+                  holdMs >= MULTI_PERSON_HOLD_MIN_MS
+                ) {
+                  multiPersonConsecutiveTicksRef.current = 0;
+                  multiPersonStartPerfRef.current = null;
+                  setPreWarningCategory("multiple_faces", null);
+                  setIdentityGuardStatus("multiple_people");
+                  void recordIdentityViolationStrikeRef.current(
+                    "multiple_people",
+                    "Multiple People Detected — Only the registered candidate may be in view"
+                  );
+                }
+              } else if (
+                multiPersonConsecutiveTicksRef.current > 0 ||
+                multiPersonStartPerfRef.current !== null
+              ) {
+                multiPersonConsecutiveTicksRef.current = 0;
+                multiPersonStartPerfRef.current = null;
+                setPreWarningCategory("multiple_faces", null);
+              }
+            })
+            .finally(() => {
+              faceApiFallbackMultiBusyRef.current = false;
+            });
         }
 
         nextTickDelayMs = Math.max(
@@ -4842,6 +5135,10 @@ export function useProctoring(options: UseProctoringOptions) {
     localIdentityAnomalyStartPerfRef.current = null;
     deviceTrackerRef.current = createDeviceConsecutiveTracker();
     multiPersonConsecutiveTicksRef.current = 0;
+    multiPersonStartPerfRef.current = null;
+    localMultiAngleMismatchStreakRef.current = 0;
+    localMultiAngleMismatchStartPerfRef.current = null;
+    pendingBorderlineVerifyRef.current = false;
     identityMismatchConsecutiveTicksRef.current = 0;
     identityMismatchCountRef.current = 0;
     identityVerifiedStreakRef.current = 0;

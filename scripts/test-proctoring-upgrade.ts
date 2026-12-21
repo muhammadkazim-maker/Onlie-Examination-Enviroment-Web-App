@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import {
+  IDENTITY_RECHECK_DELAY_MS,
   applyIsolatedCategoryStrike,
   buildReferenceFaceStorageKey,
   decideIdentityVerificationAction,
   evaluateIdentityQualityGate,
+  evaluateMultiAngleLocalMatch,
 } from "../lib/proctoring/identity-rules";
+import { filterDistinctValidFaces } from "../lib/proctoring/head-gaze-tracker";
 import {
   AUDIO_CALIBRATION_DURATION_MS,
   evaluateSpeechBandGate,
@@ -74,20 +77,20 @@ function run() {
     );
   });
 
-  check("live quality gate allows up to 22°/20°/18° and rejects beyond", () => {
+  check("live quality gate allows up to 26°/24°/18° and motion < 0.055, rejects beyond", () => {
     assert.equal(
       evaluateIdentityQualityGate(
-        { ...cleanRef, yawDeg: 22, pitchDeg: 20, rollDeg: 18, centerMotionDelta: 0.029, averageLuma: 35 },
+        { ...cleanRef, yawDeg: 26, pitchDeg: 24, rollDeg: 18, centerMotionDelta: 0.054, averageLuma: 35 },
         "live"
       ).passed,
       true
     );
     assert.equal(
-      evaluateIdentityQualityGate({ ...cleanRef, yawDeg: 23 }, "live").passed,
+      evaluateIdentityQualityGate({ ...cleanRef, yawDeg: 27 }, "live").passed,
       false
     );
     assert.equal(
-      evaluateIdentityQualityGate({ ...cleanRef, pitchDeg: 21 }, "live").passed,
+      evaluateIdentityQualityGate({ ...cleanRef, pitchDeg: 25 }, "live").passed,
       false
     );
     assert.equal(
@@ -95,7 +98,7 @@ function run() {
       false
     );
     assert.equal(
-      evaluateIdentityQualityGate({ ...cleanRef, centerMotionDelta: 0.03 }, "live").passed,
+      evaluateIdentityQualityGate({ ...cleanRef, centerMotionDelta: 0.055 }, "live").passed,
       false
     );
     assert.equal(
@@ -112,10 +115,11 @@ function run() {
     );
   });
 
-  check("identity gate fires immediate strike at confidence >= 0.86", () => {
+  check("identity gate fires immediate strike at confidence >= 0.76 on 1st check", () => {
+    assert.equal(IDENTITY_RECHECK_DELAY_MS, 150);
     const res = decideIdentityVerificationAction({
       isSamePerson: false,
-      confidence: 0.86,
+      confidence: 0.76,
       isConfirmationRecheck: false,
     });
     assert.equal(res.action, "strike");
@@ -132,17 +136,17 @@ function run() {
     assert.equal(res.normalizedConfidence, 0.92);
   });
 
-  check("identity gate triggers 1 re-check for borderline 0.70..0.85", () => {
+  check("identity gate triggers 1 fast re-check for borderline 0.65..0.75", () => {
     const first = decideIdentityVerificationAction({
       isSamePerson: false,
-      confidence: 0.78,
+      confidence: 0.7,
       isConfirmationRecheck: false,
     });
     assert.equal(first.action, "recheck");
 
     const confirmed = decideIdentityVerificationAction({
       isSamePerson: false,
-      confidence: 0.72,
+      confidence: 0.66,
       isConfirmationRecheck: true,
     });
     assert.equal(confirmed.action, "strike");
@@ -155,15 +159,51 @@ function run() {
     assert.equal(cleared.action, "pass");
   });
 
-  check("identity gate passes when confidence < 0.70 or isSamePerson === true", () => {
+  check("identity gate passes when confidence < 0.65 or isSamePerson === true", () => {
     assert.equal(
-      decideIdentityVerificationAction({ isSamePerson: false, confidence: 0.69 }).action,
+      decideIdentityVerificationAction({ isSamePerson: false, confidence: 0.64 }).action,
       "pass"
     );
     assert.equal(
       decideIdentityVerificationAction({ isSamePerson: true, confidence: 0.95 }).action,
       "pass"
     );
+  });
+
+  check("multi-angle local match evaluates minDist across all 5 pose descriptors", () => {
+    const makeVec = (val: number) => new Array<number>(128).fill(val);
+    const refPoses = [makeVec(0.0), makeVec(0.04), makeVec(0.08)];
+    // Distance to 0.08 is 0.0 (match) even though distance to 0.0 is ~0.905
+    const matched = evaluateMultiAngleLocalMatch(makeVec(0.08), refPoses);
+    assert.equal(matched.action, "match");
+    assert.equal(matched.bestIndex, 2);
+
+    // Distance = sqrt(128 * 0.05^2) = 0.5657 => borderline (0.54 <= d < 0.62)
+    const borderline = evaluateMultiAngleLocalMatch(makeVec(0.13), refPoses);
+    assert.equal(borderline.action, "borderline");
+
+    // Distance = sqrt(128 * 0.06^2) = 0.6788 => clear mismatch (>= 0.62)
+    const mismatch = evaluateMultiAngleLocalMatch(makeVec(0.14), refPoses);
+    assert.equal(mismatch.action, "mismatch");
+  });
+
+  check("multi-face filter accepts >= 2.5% area or >= 4% width, rejects IoU > 0.45 and zero-size boxes", () => {
+    const primary = { box: { minX: 0.2, minY: 0.2, maxX: 0.6, maxY: 0.7, area: 0.2 } }; // area 0.20
+    const dupHighIou = { box: { minX: 0.22, minY: 0.21, maxX: 0.58, maxY: 0.69, area: 0.1728 } }; // IoU > 0.45
+    const peekerArea = { box: { minX: 0.78, minY: 0.2, maxX: 0.85, maxY: 0.29, area: 0.0063 } }; // 3.15% of primary (>=2.5%)
+    const peekerWidth = { box: { minX: 0.02, minY: 0.02, maxX: 0.065, maxY: 0.09, area: 0.00315 } }; // width 4.5% (>=4%)
+    const zeroBox = { box: { minX: 0.5, minY: 0.5, maxX: 0.5, maxY: 0.6, area: 0 } };
+    const tinyNoise = { box: { minX: 0.9, minY: 0.9, maxX: 0.92, maxY: 0.92, area: 0.0004 } };
+
+    const kept = filterDistinctValidFaces([
+      primary,
+      dupHighIou,
+      peekerArea,
+      peekerWidth,
+      zeroBox,
+      tinyNoise,
+    ]);
+    assert.equal(kept.length, 3);
   });
 
   check("multiple_people=2/3 AND unauthorized_person=2/3 does NOT terminate", () => {
@@ -210,7 +250,7 @@ function run() {
     assert.equal(VOCAL_GATE_FLOOR_MULTIPLIER, 1.35);
     assert.equal(MOBILE_VOCAL_GATE_SUSTAINED_MS, 90);
     assert.equal(AUDIO_CALIBRATION_DURATION_MS, 1500);
-    assert.equal(MOBILE_WHISPER_CLIP_DURATION_MS, 3200);
+    assert.equal(MOBILE_WHISPER_CLIP_DURATION_MS, 3000);
 
     const lowFloor = evaluateSpeechBandGate(0.0024, 0.001);
     assert.equal(lowFloor.threshold, VOCAL_GATE_MIN_RMS);
@@ -238,21 +278,21 @@ function run() {
   const qText = "Which force causes a ball to fall toward the Earth?";
   const qOpts = ["Magnetic", "Gravity", "Friction", "9.8 m/s"];
 
-  check("ignores fillers, stop words, and single short words (< 6 chars)", () => {
+  check("ignores fillers, stop words, and single short words (< 5 chars)", () => {
     assert.equal(doesSpeechMatchActiveQuestion("hmm uh okay", qText, qOpts).matched, false);
     assert.equal(doesSpeechMatchActiveQuestion("cough sigh wait", qText, qOpts).matched, false);
     assert.equal(doesSpeechMatchActiveQuestion("ball", qText, qOpts).matched, false);
-    assert.equal(doesSpeechMatchActiveQuestion("force", qText, qOpts).matched, false);
+    assert.equal(doesSpeechMatchActiveQuestion("fall", qText, qOpts).matched, false);
   });
 
   check("triggers on >= 2 distinct meaningful words (>= 3 chars)", () => {
-    const res = doesSpeechMatchActiveQuestion("ball force", qText, qOpts);
+    const res = doesSpeechMatchActiveQuestion("ball fall", qText, qOpts);
     assert.equal(res.matched, true);
   });
 
-  check("triggers on 1 distinctive domain/long word (>= 6 chars)", () => {
-    const res = doesSpeechMatchActiveQuestion("gravity", qText, qOpts);
-    assert.equal(res.matched, true);
+  check("triggers on 1 distinctive domain/long word (>= 5 chars)", () => {
+    assert.equal(doesSpeechMatchActiveQuestion("force", qText, qOpts).matched, true);
+    assert.equal(doesSpeechMatchActiveQuestion("gravity", qText, qOpts).matched, true);
     assert.equal(doesSpeechMatchActiveQuestion("friction", qText, qOpts).matched, true);
   });
 

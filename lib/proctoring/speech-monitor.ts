@@ -162,6 +162,8 @@ const GLUE_STOP_WORDS = new Set([
   "please",
   "thanks",
   "thank",
+  "no",
+  "yes",
   "cough",
   "sigh",
 ]);
@@ -301,6 +303,8 @@ function buildWholeWordRegex(normalizedPhrase: string): RegExp {
 export function normalizePlainText(text: string): string {
   if (!text) return "";
   return text
+    .replace(/<[^>]*>/g, " ")
+    .replace(/&nbsp;/gi, " ")
     .toLowerCase()
     .replace(/%/g, " percent ")
     .replace(/°c|℃/g, " celsius ")
@@ -692,7 +696,7 @@ export function matchAlternativeAgainstDictionary(
     if (!distinctHits.has(cleanKey)) {
       distinctHits.set(cleanKey, { reason, raw, token, matchType, matchLayer });
     }
-    if (cleanKey.length >= 6 || isNumeric) {
+    if (cleanKey.length >= 5 || isNumeric) {
       return {
         matched: true,
         reason,
@@ -723,9 +727,23 @@ export function matchAlternativeAgainstDictionary(
   for (const opt of dict.exactOptions) {
     if (opt.regex.test(plain)) {
       const optClean = opt.normalized.trim();
-      const hasDigitOrMultiWord =
-        /\d/.test(optClean) || optClean.includes(" ") || optClean.length >= 6;
-      if (hasDigitOrMultiWord) {
+      const isSingleLetterOrGlue =
+        optClean.length < 2 || GLUE_STOP_WORDS.has(optClean);
+      const isFullUtterance = plain === optClean;
+      const isNumericOrFormula = /\d/.test(optClean) || optClean.includes(" ");
+      // Trigger immediately on ANY full option text:
+      // - multi-word options, numeric/formula options, or any non-glue option (>= 2 chars like "Na", "pH", "iron", "gold", "cell")
+      // - single-letter / glue-word options ("A", "No", "All") ONLY when spoken as the whole utterance or explicitly ("option ...")
+      const explicitOptionMention =
+        isSingleLetterOrGlue &&
+        new RegExp(`(?:^|\\s)(?:option|answer|choice)\\s+(?:is\\s+)?${escapeRegExp(optClean)}(?:$|\\s)`, "i").test(plain);
+
+      if (
+        isNumericOrFormula ||
+        !isSingleLetterOrGlue ||
+        isFullUtterance ||
+        explicitOptionMention
+      ) {
         return {
           matched: true,
           reason: "option",
@@ -1015,8 +1033,8 @@ export function startQuestionAwareSpeechMonitor(params: {
     params.onDictionaryUpdate?.(activeQuestionDictRef.current.keywordCount);
   }
 
-  console.debug("[AudioGuard] Initializing Desktop SpeechRecognition Monitor", {
-    lang: params.lang ?? "en-IN",
+  console.info("[VoiceGuard] SpeechRecognition initialized", {
+    lang: params.lang ?? "en-US",
     maxAlternatives: SPEECH_MAX_ALTERNATIVES,
     keywordCount: activeQuestionDictRef.current?.keywordCount ?? 0,
   });
@@ -1099,7 +1117,7 @@ export function startQuestionAwareSpeechMonitor(params: {
       rec.continuous = true;
       rec.interimResults = true;
       rec.maxAlternatives = SPEECH_MAX_ALTERNATIVES; // Inspect all top 10 alternatives (0..9), zero confidence filtering
-      rec.lang = params.lang ?? "en-IN";
+      rec.lang = params.lang ?? "en-US";
       recognition = rec;
       isRunningRef.current = true;
       lastErrorCode = null;
@@ -1176,11 +1194,6 @@ export function startQuestionAwareSpeechMonitor(params: {
 
               if (altIdx === 0) {
                 params.onTranscriptHeard?.(transcript, Boolean(result.isFinal));
-                console.debug("[VoiceGuard] Transcript heard:", {
-                  transcript,
-                  isFinal: Boolean(result.isFinal),
-                  resultIndex: i,
-                });
               }
 
               let textToEvaluate = transcript;
@@ -1208,6 +1221,14 @@ export function startQuestionAwareSpeechMonitor(params: {
                 textToEvaluate,
                 dict
               );
+              if (altIdx === 0) {
+                console.info("[VoiceGuard] Local transcript", {
+                  transcript,
+                  isFinal: Boolean(result.isFinal),
+                  matched: match.matched,
+                  matchedTerms: match.matchedWords,
+                });
+              }
               if (match.matched) {
                 const matchDedupKey = `${dict.signature}:${match.matchedWord.toLowerCase()}:${match.spokenToken.toLowerCase()}`;
                 if (
@@ -1225,15 +1246,6 @@ export function startQuestionAwareSpeechMonitor(params: {
                   signature: dict.signature,
                 };
 
-                console.debug("[VoiceGuard] Context-word match triggered:", {
-                  heard: transcript,
-                  spokenToken: match.spokenToken,
-                  matchedWord: match.matchedWord,
-                  matchLayer: match.matchLayer,
-                  alternativeIndex: altIdx,
-                  isFinal: Boolean(result.isFinal),
-                });
-
                 if (result.isFinal) {
                   minValidResultIndex = i + 1;
                 }
@@ -1246,8 +1258,11 @@ export function startQuestionAwareSpeechMonitor(params: {
               }
             }
           }
-        } catch {
-          // Never crash exam on transient recognition event parsing
+        } catch (err) {
+          console.warn(
+            "[VoiceGuard] SpeechRecognition onresult error:",
+            err instanceof Error ? err.message : String(err)
+          );
         }
       };
 

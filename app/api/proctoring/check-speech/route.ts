@@ -4,6 +4,11 @@ import {
   matchAlternativeAgainstDictionary,
   precomputeActiveQuestionDictionary,
 } from "@/lib/proctoring/speech-monitor";
+import {
+  parseSpeechCheckJson,
+  stripAudioDataUrlPrefix,
+  stripHtmlForVoiceGuard,
+} from "@/lib/proctoring/voice-guard-utils";
 
 export const runtime = "nodejs";
 export const maxDuration = 15;
@@ -33,7 +38,7 @@ interface CheckSpeechRequestBody {
   options?: string[];
 }
 
-const AI_SPEECH_MIN_CONFIDENCE = 0.68;
+const AI_SPEECH_MIN_CONFIDENCE = 0.55;
 
 const MODEL_CANDIDATES = [
   "gemini-3.5-flash-lite",
@@ -78,39 +83,6 @@ const CHECK_SPEECH_SCHEMA = {
   ],
 };
 
-function stripAudioDataUrlPrefix(
-  input: string,
-  fallbackMime = "audio/webm"
-): { mimeType: string; data: string } {
-  const trimmed = input.trim();
-  const match = trimmed.match(/^data:(audio\/[a-zA-Z0-9.+;-]+);base64,(.+)$/i);
-  if (match) {
-    const rawMime = match[1].split(";")[0].trim().toLowerCase();
-    return {
-      mimeType: rawMime || fallbackMime,
-      data: match[2],
-    };
-  }
-  const cleanMime =
-    fallbackMime.split(";")[0].trim().toLowerCase() || "audio/webm";
-  return {
-    mimeType: cleanMime,
-    data: trimmed,
-  };
-}
-
-function normalizeConfidence(raw: unknown, fallback: number): number {
-  const num =
-    typeof raw === "number"
-      ? raw
-      : typeof raw === "string"
-        ? Number.parseFloat(raw)
-        : NaN;
-  if (!Number.isFinite(num)) return fallback;
-  const scaled = num > 1 ? num / 100 : num;
-  return Math.max(0, Math.min(1, Number(scaled.toFixed(3))));
-}
-
 function sanitizeViolationReason(
   raw: unknown,
   isViolation: boolean
@@ -154,9 +126,14 @@ export async function POST(request: NextRequest) {
     }
 
     const questionText =
-      typeof body.questionText === "string" ? body.questionText.trim() : "";
+      typeof body.questionText === "string"
+        ? stripHtmlForVoiceGuard(body.questionText)
+        : "";
     const options = Array.isArray(body.options)
-      ? body.options.filter((o): o is string => typeof o === "string")
+      ? body.options
+          .filter((o): o is string => typeof o === "string")
+          .map((o) => stripHtmlForVoiceGuard(o))
+          .filter(Boolean)
       : [];
 
     const ai = new GoogleGenAI({
@@ -183,13 +160,14 @@ export async function POST(request: NextRequest) {
 ACTIVE_OPTIONS:
 ${formattedOptions}
 
-STRICT EXAM-CONTENT-ONLY RULES:
-1. Transcribe any clear English speech or soft whisper accurately (even low-volume whispers).
-2. Set "isViolation": true ONLY if the speaker speaks or whispers content from ACTIVE_QUESTION or ACTIVE_OPTIONS with confidence >= 0.68:
+STRICT EXAM-CONTENT-ONLY RULES (WHISPER & ACCENT SENSITIVE):
+1. Listen very carefully for EVEN SUPER-LOW / FAINT / WHISPERED speech, including South Asian / Pakistani-accented English, muffled breathy whispers, or someone quietly repeating the question or answer options.
+2. Transcribe any audible English words, numbers, or formulas verbatim into "transcript".
+3. Set "isViolation": true if the speaker speaks or whispers content related to ACTIVE_QUESTION or ACTIVE_OPTIONS with confidence >= 0.55:
    - At least 2 meaningful words (>= 3 chars, ignoring stop words like the/is/are/what/which/and/or/not/of/to/in/on/at/for/by/with/from/that/this/all/none/above/following), OR
-   - At least 1 distinctive keyword (>= 6 chars) from ACTIVE_QUESTION or ACTIVE_OPTIONS, OR
-   - An exact short option, number, or formula from ACTIVE_OPTIONS / ACTIVE_QUESTION.
-3. DO NOT flag generic wake phrases, unrelated speech, fan/AC noise, typing, coughs, sighs, silence, or filler words ("hmm", "uh", "um", "okay") if they do NOT match ACTIVE_QUESTION or ACTIVE_OPTIONS -> return "isViolation": false, "matchedContent": [], "reason": "none".`;
+   - At least 1 distinctive keyword (>= 5 chars) from ACTIVE_QUESTION or ACTIVE_OPTIONS, OR
+   - Any full option text, number, or formula from ACTIVE_OPTIONS / ACTIVE_QUESTION (even short ones like "Na", "pH", "iron", "9.8").
+4. DO NOT flag unrelated household speech (e.g. "bring me tea", "turn off the fan"), generic greetings/fillers ("hello", "okay", "wait", "hmm", "uh", "um"), fan/AC noise, typing, coughs, sighs, or silence -> return "isViolation": false, "matchedContent": [], "reason": "none".`;
 
     let rawJsonText = "";
     let lastErr: unknown = null;
@@ -213,16 +191,15 @@ STRICT EXAM-CONTENT-ONLY RULES:
           config: isFlashLite
             ? {
                 systemInstruction:
-                  "You are a strict, high-precision exam audio proctor detecting cheating speech while ignoring ambient noise, coughs, and fillers. Return raw JSON only.",
+                  "You are a high-sensitivity, high-precision exam audio proctor detecting whispered or spoken exam question/option content (including faint Pakistani-accented English) while ignoring unrelated speech, ambient noise, coughs, and fillers. Return raw JSON only.",
                 responseMimeType: "application/json",
                 responseSchema: CHECK_SPEECH_SCHEMA,
-                temperature: 0,
-                maxOutputTokens: 200,
+                maxOutputTokens: 256,
                 thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
               }
             : {
                 systemInstruction:
-                  "You are a strict, high-precision exam audio proctor detecting cheating speech while ignoring ambient noise, coughs, and fillers. Return raw JSON only.",
+                  "You are a high-sensitivity, high-precision exam audio proctor detecting whispered or spoken exam question/option content (including faint Pakistani-accented English) while ignoring unrelated speech, ambient noise, coughs, and fillers. Return raw JSON only.",
                 responseMimeType: "application/json",
                 responseSchema: CHECK_SPEECH_SCHEMA,
                 thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
@@ -232,6 +209,10 @@ STRICT EXAM-CONTENT-ONLY RULES:
         if (rawJsonText) break;
       } catch (err) {
         lastErr = err;
+        console.warn("[VoiceGuard] check-speech model attempt failed:", {
+          model,
+          error: err instanceof Error ? err.message : String(err),
+        });
       }
     }
 
@@ -241,43 +222,18 @@ STRICT EXAM-CONTENT-ONLY RULES:
         : new Error("Empty response from Gemini speech checker.");
     }
 
-    const cleaned = rawJsonText
-      .replace(/^```(?:json)?\s*/i, "")
-      .replace(/\s*```$/i, "")
-      .trim();
-    const parsed = JSON.parse(cleaned) as {
-      isViolation?: boolean;
-      transcript?: string;
-      matchedContent?: string[];
-      matchedTerms?: string[];
-      confidence?: number;
-      reason?: string;
-      violationReason?: string;
-    };
+    const parsed = parseSpeechCheckJson(rawJsonText);
+    const { transcript, confidence, matchedTerms: aiMatchedTerms } = parsed;
 
-    const transcript =
-      typeof parsed.transcript === "string" ? parsed.transcript.trim() : "";
-    const confidence = normalizeConfidence(parsed.confidence, 0);
-    const rawMatched = Array.isArray(parsed.matchedContent)
-      ? parsed.matchedContent
-      : Array.isArray(parsed.matchedTerms)
-        ? parsed.matchedTerms
-        : [];
-    const aiMatchedTerms = rawMatched
-      .filter((t): t is string => typeof t === "string")
-      .map((t) => t.trim())
-      .filter(Boolean);
-
-    const dict =
-      questionText || options.length > 0
-        ? precomputeActiveQuestionDictionary(questionText, options)
-        : null;
+    const hasQuestionContext = Boolean(questionText || options.length > 0);
+    const dict = hasQuestionContext
+      ? precomputeActiveQuestionDictionary(questionText, options)
+      : null;
     const dictMatch =
       dict && transcript
         ? matchAlternativeAgainstDictionary(transcript, dict)
         : null;
 
-    // Strictly verify against ACTIVE_QUESTION / ACTIVE_OPTIONS (no wake-phrase-only triggers)
     const matchedFromAi =
       dict && aiMatchedTerms.length > 0
         ? matchAlternativeAgainstDictionary(aiMatchedTerms.join(" "), dict)
@@ -295,19 +251,25 @@ STRICT EXAM-CONTENT-ONLY RULES:
           ? dictMatch.matchedWords
           : [dictMatch.matchedWord].filter(Boolean);
     } else if (
+      hasQuestionContext &&
       parsed.isViolation === true &&
       confidence >= AI_SPEECH_MIN_CONFIDENCE &&
-      matchedFromAi?.matched
+      (matchedFromAi?.matched || aiMatchedTerms.length > 0 || transcript.length > 0)
     ) {
+      // Do NOT discard valid whispered/accented Gemini verdicts when strict local
+      // matching misses phonetic variants of the active question or options.
       isViolation = true;
       violationReason = sanitizeViolationReason(
         parsed.violationReason || "spoken_exam_content",
         true
       );
-      matchedTerms =
-        matchedFromAi.matchedWords.length > 0
+      matchedTerms = matchedFromAi?.matched
+        ? matchedFromAi.matchedWords.length > 0
           ? matchedFromAi.matchedWords
-          : aiMatchedTerms;
+          : aiMatchedTerms
+        : aiMatchedTerms.length > 0
+          ? aiMatchedTerms
+          : [transcript.slice(0, 60)];
     }
 
     const effectiveConfidence = isViolation

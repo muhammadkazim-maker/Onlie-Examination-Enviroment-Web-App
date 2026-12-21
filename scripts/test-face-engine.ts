@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import {
   REGISTRATION_MAX_NEUTRAL_CLAMP_DEG,
+  REGISTRATION_STEPS,
   REGISTRATION_STEP_TARGET_MS,
   clearLocalEnrolledFace,
   compute2DSymmetryYawRatio,
+  compute2DVerticalRatio,
   computeAdaptiveLoopDelay,
   computeBrightnessAndSharpnessFromRgba,
   createRegistrationState,
+  getEnrolledPoseDescriptors,
   loadLocalEnrolledFace,
   saveLocalEnrolledFace,
   stepRegistrationProgress,
@@ -19,6 +22,7 @@ function makePose(overrides: Partial<PoseReading> = {}): PoseReading {
     yawDeg: 0,
     pitchDeg: 0,
     faceTurnRatio: 0,
+    verticalRatio: 0.38,
     used3DMatrix: true,
     box: {
       minX: 0.3,
@@ -34,11 +38,14 @@ function makePose(overrides: Partial<PoseReading> = {}): PoseReading {
   };
 }
 
-function makeMinimalLandmarks(noseX: number): NormalizedLandmark[] {
+function makeMinimalLandmarks(noseX: number, noseY = 0.5): NormalizedLandmark[] {
   const arr: NormalizedLandmark[] = new Array(468)
     .fill(null)
     .map(() => ({ x: 0.5, y: 0.5, z: 0, visibility: 1 }));
-  arr[1] = { x: noseX, y: 0.5, z: 0, visibility: 1 }; // nose tip
+  arr[1] = { x: noseX, y: noseY, z: 0, visibility: 1 }; // nose tip
+  arr[33] = { x: 0.4, y: 0.35, z: 0, visibility: 1 }; // left eye
+  arr[263] = { x: 0.6, y: 0.35, z: 0, visibility: 1 }; // right eye
+  arr[152] = { x: 0.5, y: 0.75, z: 0, visibility: 1 }; // chin
   arr[234] = { x: 0.25, y: 0.5, z: 0, visibility: 1 }; // raw viewer-left cheek
   arr[454] = { x: 0.75, y: 0.5, z: 0, visibility: 1 }; // raw viewer-right cheek
   return arr;
@@ -84,19 +91,17 @@ function run() {
 
   check("brief blink/wobble (<650ms) pauses progress steadily without dropping below 2%", () => {
     let state = createRegistrationState();
-    // Advance Step 1 ~500ms
     for (let i = 0; i < 5; i += 1) {
       state = stepRegistrationProgress(state, makePose(), 100).state;
     }
     const beforeBlinkMs = state.capturedMs;
     assert.ok(beforeBlinkMs >= 490);
 
-    // 4 missed ticks (400ms < 650ms grace) — must HOLD exact capturedMs!
     for (let i = 0; i < 4; i += 1) {
       const r = stepRegistrationProgress(state, null, 100);
       state = r.state;
       assert.equal(state.capturedMs, beforeBlinkMs);
-      assert.ok(r.overallPercent > 15);
+      assert.ok(r.overallPercent > 10);
     }
   });
 
@@ -106,7 +111,6 @@ function run() {
       state = stepRegistrationProgress(state, makePose(), 100).state;
     }
     const peak = state.capturedMs;
-    // 10 ticks away (1000ms > 900ms) -> only tiny decay (~12.75ms)
     for (let i = 0; i < 10; i += 1) {
       state = stepRegistrationProgress(state, null, 100).state;
     }
@@ -114,33 +118,75 @@ function run() {
     assert.ok(state.capturedMs > peak * 0.9, `expected gentle decay, got ${state.capturedMs} from ${peak}`);
   });
 
-  check("full 3-step cumulative enrollment advances Straight -> Left -> Right to 100%", () => {
+  check("full 5-step cumulative enrollment advances Straight -> Left -> Right -> Up -> Down to 100%", () => {
+    assert.equal(REGISTRATION_STEPS.length, 5);
+    assert.equal(REGISTRATION_STEP_TARGET_MS, 750);
     let state = createRegistrationState();
 
-    // Step 1: Look Straight (9 ticks * 100ms >= 850ms)
-    for (let i = 0; i < 9; i += 1) {
-      const res = stepRegistrationProgress(state, makePose({ yawDeg: 2, pitchDeg: -3 }), 100);
-      state = res.state;
+    // Step 1: Look Straight (8 ticks * 100ms >= 750ms)
+    for (let i = 0; i < 8; i += 1) {
+      state = stepRegistrationProgress(state, makePose({ yawDeg: 2, pitchDeg: -2, verticalRatio: 0.38 }), 100).state;
     }
     assert.equal(state.stepIndex, 1);
     assert.equal(state.calibrated, true);
 
     // Step 2: Turn Left (negative yawDeg)
-    for (let i = 0; i < 9; i += 1) {
-      const res = stepRegistrationProgress(state, makePose({ yawDeg: -22, pitchDeg: 0 }), 100);
-      state = res.state;
+    for (let i = 0; i < 8; i += 1) {
+      state = stepRegistrationProgress(state, makePose({ yawDeg: -22, pitchDeg: 0 }), 100).state;
     }
     assert.equal(state.stepIndex, 2);
 
     // Step 3: Turn Right (positive yawDeg)
+    for (let i = 0; i < 8; i += 1) {
+      state = stepRegistrationProgress(state, makePose({ yawDeg: 22, pitchDeg: 0 }), 100).state;
+    }
+    assert.equal(state.stepIndex, 3);
+
+    // Step 4: Look Up (positive pitchDeg OR negative verticalRatio delta)
+    for (let i = 0; i < 8; i += 1) {
+      state = stepRegistrationProgress(state, makePose({ yawDeg: 0, pitchDeg: 18, verticalRatio: 0.3 }), 100).state;
+    }
+    assert.equal(state.stepIndex, 4);
+
+    // Step 5: Look Down (negative pitchDeg OR positive verticalRatio delta)
     let finalPct = 0;
-    for (let i = 0; i < 9; i += 1) {
-      const res = stepRegistrationProgress(state, makePose({ yawDeg: 22, pitchDeg: 0 }), 100);
+    for (let i = 0; i < 8; i += 1) {
+      const res = stepRegistrationProgress(state, makePose({ yawDeg: 0, pitchDeg: -18, verticalRatio: 0.48 }), 100);
       state = res.state;
       finalPct = res.overallPercent;
     }
     assert.equal(state.allCompleted, true);
     assert.equal(finalPct, 100);
+  });
+
+  check("2D verticalRatio fallback completes Up & Down steps without 3D matrix", () => {
+    const neutral = compute2DVerticalRatio(makeMinimalLandmarks(0.5, 0.5));
+    const upRatio = compute2DVerticalRatio(makeMinimalLandmarks(0.5, 0.45));
+    const downRatio = compute2DVerticalRatio(makeMinimalLandmarks(0.5, 0.56));
+    assert.ok(upRatio - neutral <= -0.055, `expected up delta <= -0.055, got ${upRatio - neutral}`);
+    assert.ok(downRatio - neutral >= 0.065, `expected down delta >= 0.065, got ${downRatio - neutral}`);
+
+    let state = createRegistrationState();
+    state.calibrated = true;
+    state.neutralVerticalRatio = neutral;
+    state.stepIndex = 3;
+    for (let i = 0; i < 8; i += 1) {
+      state = stepRegistrationProgress(
+        state,
+        makePose({ used3DMatrix: false, pitchDeg: 0, verticalRatio: upRatio }),
+        100
+      ).state;
+    }
+    assert.equal(state.stepIndex, 4);
+
+    for (let i = 0; i < 8; i += 1) {
+      state = stepRegistrationProgress(
+        state,
+        makePose({ used3DMatrix: false, pitchDeg: 0, verticalRatio: downRatio }),
+        100
+      ).state;
+    }
+    assert.equal(state.allCompleted, true);
   });
 
   check("neutral calibration clamps extreme offset to ±12°", () => {
@@ -159,11 +205,10 @@ function run() {
     assert.ok(leftRatio < -0.1, `expected left ratio < -0.1, got ${leftRatio}`);
     assert.ok(rightRatio > 0.1, `expected right ratio > 0.1, got ${rightRatio}`);
 
-    // Verify fallback path completes Left step using 2D ratio only
     let state = createRegistrationState();
     state.stepIndex = 1;
     state.calibrated = true;
-    for (let i = 0; i < 9; i += 1) {
+    for (let i = 0; i < 8; i += 1) {
       state = stepRegistrationProgress(
         state,
         makePose({ used3DMatrix: false, faceTurnRatio: leftRatio }),
@@ -171,10 +216,9 @@ function run() {
       ).state;
     }
     assert.equal(state.stepIndex, 2);
-    assert.ok(REGISTRATION_STEP_TARGET_MS === 850);
   });
 
-  check("localStorage enrolled face backup saves, loads, and clears cleanly by userId", () => {
+  check("localStorage enrolled face backup persists all 5 poses and stays backward-compatible", () => {
     const store = new Map<string, string>();
     const prevWindow = (globalThis as unknown as { window?: unknown }).window;
     (globalThis as unknown as { window: unknown }).window = {
@@ -183,24 +227,57 @@ function run() {
         getItem: (k: string) => store.get(k) ?? null,
         removeItem: (k: string) => store.delete(k),
       },
+      sessionStorage: {
+        setItem: (k: string, v: string) => store.set(`ss:${k}`, v),
+        getItem: (k: string) => store.get(`ss:${k}`) ?? null,
+        removeItem: (k: string) => store.delete(`ss:${k}`),
+      },
     };
     try {
-      const desc = new Array<number>(128).fill(0.1);
+      const dStraight = new Array<number>(128).fill(0.1);
+      const dUp = new Array<number>(128).fill(0.2);
+      const dDown = new Array<number>(128).fill(0.3);
       assert.equal(
         saveLocalEnrolledFace("student_abc", {
-          photoDataUrl: "data:image/jpeg;base64,abc123",
-          faceDescriptor: desc,
+          photoDataUrl: "data:image/jpeg;base64,straight",
+          faceDescriptor: dStraight,
           confidence: 0.94,
+          poses: {
+            straight: { photoDataUrl: "data:image/jpeg;base64,straight", descriptor: dStraight },
+            left: { photoDataUrl: "data:image/jpeg;base64,left", descriptor: null },
+            right: { photoDataUrl: "data:image/jpeg;base64,right", descriptor: null },
+            up: { photoDataUrl: "data:image/jpeg;base64,up", descriptor: dUp },
+            down: { photoDataUrl: "data:image/jpeg;base64,down", descriptor: dDown },
+          },
+          neutralBaseline: { yawDeg: 0, pitchDeg: 0, ratio: 0, verticalRatio: 0.38 },
         }),
         true
       );
       const loaded = loadLocalEnrolledFace("student_abc");
       assert.ok(loaded);
-      assert.equal(loaded.photoDataUrl, "data:image/jpeg;base64,abc123");
-      assert.equal(loaded.faceDescriptor?.length, 128);
+      assert.equal(loaded.photoDataUrl, "data:image/jpeg;base64,straight");
+      assert.equal(loaded.poses?.up?.photoDataUrl, "data:image/jpeg;base64,up");
+      assert.equal(loaded.poses?.down?.photoDataUrl, "data:image/jpeg;base64,down");
+      const pool = getEnrolledPoseDescriptors(loaded);
+      assert.equal(pool.length, 3);
       assert.equal(loadLocalEnrolledFace("other_student"), null);
       clearLocalEnrolledFace("student_abc");
       assert.equal(loadLocalEnrolledFace("student_abc"), null);
+
+      // Backward compatibility: legacy single-photo record without poses
+      store.set(
+        "sentinelexam_enrolled_face_v1:legacy_user",
+        JSON.stringify({
+          photoDataUrl: "data:image/jpeg;base64,legacy",
+          faceDescriptor: dStraight,
+          confidence: 0.9,
+          updatedAt: new Date().toISOString(),
+        })
+      );
+      const legacy = loadLocalEnrolledFace("legacy_user");
+      assert.ok(legacy);
+      assert.equal(legacy.photoDataUrl, "data:image/jpeg;base64,legacy");
+      assert.equal(getEnrolledPoseDescriptors(legacy).length, 1);
     } finally {
       (globalThis as unknown as { window?: unknown }).window = prevWindow;
     }

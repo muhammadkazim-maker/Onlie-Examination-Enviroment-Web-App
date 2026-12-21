@@ -60,16 +60,17 @@ export const HEAD_YAW_MAX_MOTION_JUMP = 0.16; // Ignore corrupted/unstable frame
 export const HEAD_PITCH_UP_THRESHOLD_DEG = 30.0; // Relaxed UPWARD relief: smoothedPitchUp >= 30° (UNTOUCHED)
 export const HEAD_PITCH_DOWN_THRESHOLD_DEG = 33.0; // Relaxed DOWNWARD relief: smoothedPitchDown >= 33° (UNTOUCHED)
 
-// Clean Frontal Gate for AI Identity Verification ONLY (|yaw| <= 22°, |pitch| <= 20°, |roll| <= 18°, motion < 0.03; Head Posture untouched)
-export const IDENTITY_GATE_MAX_YAW_DEG = 22.0;
-export const IDENTITY_GATE_MAX_PITCH_UP_DEG = 20.0;
-export const IDENTITY_GATE_MAX_PITCH_DOWN_DEG = 20.0;
+// Clean Frontal Gate for AI Identity Verification ONLY (|yaw| <= 26°, |pitch| <= 24°, |roll| <= 18°, motion < 0.055; Head Posture untouched)
+export const IDENTITY_GATE_MAX_YAW_DEG = 26.0;
+export const IDENTITY_GATE_MAX_PITCH_UP_DEG = 24.0;
+export const IDENTITY_GATE_MAX_PITCH_DOWN_DEG = 24.0;
 export const IDENTITY_GATE_MAX_ROLL_DEG = 18.0;
-export const IDENTITY_GATE_MAX_CENTER_MOTION = 0.03;
+export const IDENTITY_GATE_MAX_CENTER_MOTION = 0.055;
 
 // Multi-Person Real-Human Face Filter Constants
-export const MULTI_FACE_DUPLICATE_IOU_THRESHOLD = 0.35; // Duplicate-box IoU > 0.35 rejection
-export const MULTI_FACE_MIN_AREA_RATIO = 0.06; // Accept secondary faces >= 6% of primary face area (catches person further back)
+export const MULTI_FACE_DUPLICATE_IOU_THRESHOLD = 0.45; // Duplicate-box IoU > 0.45 rejection
+export const MULTI_FACE_MIN_AREA_RATIO = 0.025; // Accept secondary faces >= 2.5% of primary face area
+export const MULTI_FACE_MIN_WIDTH_RATIO = 0.04; // Or width >= 4% of frame width (catches background/shoulder peekers)
 
 export interface HeadPoseBaseline {
   cameraYawOffsetDeg: number;
@@ -252,7 +253,7 @@ export async function loadHeadGazeTracker(
             delegate,
           },
           runningMode: "VIDEO",
-          numFaces: 3,
+          numFaces: 4,
           outputFaceBlendshapes: false,
           outputFacialTransformationMatrixes: true,
           minFaceDetectionConfidence: 0.6,
@@ -314,7 +315,7 @@ export async function reloadHeadGazeTrackerCpuFallback(): Promise<FaceLandmarker
           delegate: "CPU",
         },
         runningMode: "VIDEO",
-        numFaces: 3,
+        numFaces: 4,
         outputFaceBlendshapes: false,
         outputFacialTransformationMatrixes: true,
         minFaceDetectionConfidence: 0.6,
@@ -1559,9 +1560,9 @@ function renderSideBySideIdentityCanvas(
     return null;
   }
 
-  const WIDTH = 512;
-  const HEIGHT = 256;
-  const HALF = 256;
+  const WIDTH = 384;
+  const HEIGHT = 192;
+  const HALF = 192;
 
   const canvas = reusableCompositeCanvas ?? document.createElement("canvas");
   if (canvas.width !== WIDTH) canvas.width = WIDTH;
@@ -1624,16 +1625,16 @@ function renderSideBySideIdentityCanvas(
 }
 
 /**
- * Builds the crisp 512x256 side-by-side JPEG (quality 0.78, 45% padding):
- * - Left Half (256x256, labeled "REGISTERED STUDENT"): Enrolled / locked reference face photo.
- * - Right Half (256x256, labeled "LIVE CANDIDATE"): Live cropped face from webcam.
+ * Builds a fast, compact 384x192 side-by-side JPEG (quality 0.74, 45% padding):
+ * - Left Half (192x192, labeled "REGISTERED STUDENT"): Enrolled / locked reference face photo.
+ * - Right Half (192x192, labeled "LIVE CANDIDATE"): Live cropped face from webcam.
  */
 export function buildSideBySideIdentityCompositeDataUrl(
   referenceImageElement: HTMLImageElement | HTMLCanvasElement,
   video: HTMLVideoElement,
   liveLandmarks: NormalizedLandmark[],
   reusableCompositeCanvas?: HTMLCanvasElement | null,
-  quality = 0.78
+  quality = 0.74
 ): string | null {
   const canvas = renderSideBySideIdentityCanvas(
     referenceImageElement,
@@ -1650,7 +1651,7 @@ export function buildSideBySideIdentityCompositeDataUrl(
 }
 
 /**
- * Non-blocking async 512x256 side-by-side identity composite builder via canvas.toBlob (JPEG 0.78).
+ * Non-blocking async 384x192 side-by-side identity composite builder via canvas.toBlob (JPEG 0.74).
  * Preserves 60fps UI smoothness with zero synchronous encoding stalls.
  */
 export async function buildSideBySideIdentityCompositeAsync(
@@ -1658,7 +1659,7 @@ export async function buildSideBySideIdentityCompositeAsync(
   video: HTMLVideoElement,
   liveLandmarks: NormalizedLandmark[],
   reusableCompositeCanvas?: HTMLCanvasElement | null,
-  quality = 0.78
+  quality = 0.74
 ): Promise<string | null> {
   const canvas = renderSideBySideIdentityCanvas(
     referenceImageElement,
@@ -1790,6 +1791,53 @@ function computeLandmarkBoxIoU(a: LandmarkBox, b: LandmarkBox): number {
   return unionArea > 0 ? interArea / unionArea : 0;
 }
 
+export interface ValidFaceCandidate {
+  box: LandmarkBox;
+}
+
+/**
+ * Filters detected human face boxes into distinct valid faces:
+ * - Rejects zero/negative-size boxes (`width > 0 && height > 0`).
+ * - Accepts secondary faces whose area >= 2.5% of primary face area OR width >= 4% of frame width.
+ * - Rejects duplicate overlapping boxes with IoU > 0.45.
+ */
+export function filterDistinctValidFaces<T extends ValidFaceCandidate>(
+  candidates: T[]
+): T[] {
+  const valid = candidates.filter(
+    (c) =>
+      c.box.maxX > c.box.minX &&
+      c.box.maxY > c.box.minY &&
+      c.box.area > 0
+  );
+  if (valid.length === 0) return [];
+
+  const sorted = valid.slice().sort((a, b) => b.box.area - a.box.area);
+  const primary = sorted[0]!;
+  const primaryArea = Math.max(1e-5, primary.box.area);
+
+  const distinct: T[] = [primary];
+  for (let i = 1; i < sorted.length; i += 1) {
+    const candidate = sorted[i]!;
+    const width = candidate.box.maxX - candidate.box.minX;
+    const meetsArea = candidate.box.area >= primaryArea * MULTI_FACE_MIN_AREA_RATIO;
+    const meetsWidth = width >= MULTI_FACE_MIN_WIDTH_RATIO;
+    if (!meetsArea && !meetsWidth) {
+      continue;
+    }
+    const isDuplicate = distinct.some(
+      (accepted) =>
+        computeLandmarkBoxIoU(accepted.box, candidate.box) >
+        MULTI_FACE_DUPLICATE_IOU_THRESHOLD
+    );
+    if (isDuplicate) {
+      continue;
+    }
+    distinct.push(candidate);
+  }
+  return distinct;
+}
+
 export function analyzeHeadAndGaze(
   landmarker: FaceLandmarker,
   video: HTMLVideoElement,
@@ -1885,26 +1933,7 @@ export function analyzeHeadAndGaze(
   candidatesWithBox.sort((a, b) => b.box.area - a.box.area);
 
   const primary = candidatesWithBox[0]!;
-  const primaryArea = Math.max(1e-5, primary.box.area);
-
-  // Duplicate-Box Rejection (IoU > 0.30) & Tiny Background Artifact Rejection (< 12% primary area)
-  const distinctValidFaces: typeof candidatesWithBox = [primary];
-  for (let i = 1; i < candidatesWithBox.length; i += 1) {
-    const candidate = candidatesWithBox[i]!;
-    if (candidate.box.area < primaryArea * MULTI_FACE_MIN_AREA_RATIO) {
-      continue;
-    }
-    const isDuplicate = distinctValidFaces.some(
-      (accepted) =>
-        computeLandmarkBoxIoU(accepted.box, candidate.box) >
-        MULTI_FACE_DUPLICATE_IOU_THRESHOLD
-    );
-    if (isDuplicate) {
-      continue;
-    }
-    distinctValidFaces.push(candidate);
-  }
-
+  const distinctValidFaces = filterDistinctValidFaces(candidatesWithBox);
   const significantFaceCount = distinctValidFaces.length;
 
   return {

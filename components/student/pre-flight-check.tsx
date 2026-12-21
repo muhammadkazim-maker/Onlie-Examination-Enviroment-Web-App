@@ -25,6 +25,8 @@ import {
 } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import {
+  type EnrolledNeutralBaseline,
+  type EnrolledPosesMap,
   buildSideBySideComposite,
   captureBestFrontalFrame,
   computePoseFromLandmarks,
@@ -176,6 +178,8 @@ export function PreFlightCheck({
     photoDataUrl: string;
     faceDescriptor: number[];
     confidence: number;
+    poses?: EnrolledPosesMap;
+    neutralBaseline?: EnrolledNeutralBaseline;
   } | null>(null);
   const [savingReRegister, setSavingReRegister] = React.useState(false);
   const [localOverrideFace, setLocalOverrideFace] = React.useState<{
@@ -393,7 +397,16 @@ export function PreFlightCheck({
       student.photoUrl ||
       cached?.photoDataUrl ||
       null;
-    return { descriptor, photoUrl };
+    const poseDescriptors: number[][] = [];
+    if (descriptor && descriptor.length === 128) poseDescriptors.push(descriptor);
+    if (cached?.poses) {
+      for (const entry of Object.values(cached.poses)) {
+        if (entry?.descriptor && entry.descriptor.length === 128) {
+          poseDescriptors.push(entry.descriptor);
+        }
+      }
+    }
+    return { descriptor, photoUrl, poseDescriptors };
   }, [localOverrideFace, student.faceDescriptor, student.photoUrl, student.uid]);
 
   const requestCamera = async () => {
@@ -678,6 +691,8 @@ export function PreFlightCheck({
             ? reRegisterPending.faceDescriptor
             : null,
         confidence: reRegisterPending.confidence,
+        poses: reRegisterPending.poses,
+        neutralBaseline: reRegisterPending.neutralBaseline,
       });
       setLocalOverrideFace({
         photoDataUrl: reRegisterPending.photoDataUrl,

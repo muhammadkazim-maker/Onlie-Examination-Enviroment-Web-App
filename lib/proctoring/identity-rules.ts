@@ -6,17 +6,20 @@ export const IDENTITY_REF_MAX_ROLL_DEG = 15.0;
 export const IDENTITY_REF_MIN_FACE_WIDTH = 0.14;
 export const IDENTITY_REF_MAX_CENTER_MOTION = 0.025;
 
-export const IDENTITY_LIVE_MAX_YAW_DEG = 22.0;
-export const IDENTITY_LIVE_MAX_PITCH_DEG = 20.0;
+export const IDENTITY_LIVE_MAX_YAW_DEG = 26.0;
+export const IDENTITY_LIVE_MAX_PITCH_DEG = 24.0;
 export const IDENTITY_LIVE_MAX_ROLL_DEG = 18.0;
 export const IDENTITY_LIVE_MIN_FACE_WIDTH = 0.08;
-export const IDENTITY_LIVE_MAX_CENTER_MOTION = 0.03;
+export const IDENTITY_LIVE_MAX_CENTER_MOTION = 0.055;
 
 export const IDENTITY_MIN_FACE_LUMA = 35;
 
-export const IDENTITY_IMMEDIATE_STRIKE_CONFIDENCE = 0.86;
-export const IDENTITY_BORDERLINE_MIN_CONFIDENCE = 0.7;
-export const IDENTITY_RECHECK_DELAY_MS = 250;
+export const IDENTITY_IMMEDIATE_STRIKE_CONFIDENCE = 0.76;
+export const IDENTITY_BORDERLINE_MIN_CONFIDENCE = 0.65;
+export const IDENTITY_RECHECK_DELAY_MS = 150;
+
+export const IDENTITY_LOCAL_CLEAR_MISMATCH_DIST = 0.62;
+export const IDENTITY_LOCAL_BORDERLINE_MIN_DIST = 0.54;
 
 export interface IdentityQualityInput {
   faceCount: number;
@@ -121,12 +124,12 @@ export interface IdentityDecisionResult {
 }
 
 /**
- * Two-Step Precision Identity Confirmation Gate:
- * - isSamePerson === false && confidence >= 0.86 => immediate strike
- * - isSamePerson === false && 0.70 <= confidence < 0.86 => 1 fast confirmation re-check (250ms)
- *   - On confirmation re-check, isSamePerson === false && confidence >= 0.70 => strike
+ * Fast Precision Identity Confirmation Gate:
+ * - isSamePerson === false && confidence >= 0.76 => immediate strike on 1st check
+ * - isSamePerson === false && 0.65 <= confidence < 0.76 => 1 fast confirmation re-check (150ms)
+ *   - On confirmation re-check, isSamePerson === false && confidence >= 0.65 => strike
  *   - Otherwise => pass (0 strikes)
- * - isSamePerson === true or confidence < 0.70 => pass (0 strikes)
+ * - isSamePerson === true or confidence < 0.65 => pass (0 strikes)
  */
 export function decideIdentityVerificationAction(params: {
   isSamePerson?: boolean;
@@ -167,6 +170,66 @@ export function decideIdentityVerificationAction(params: {
     normalizedConfidence,
     isSamePerson: false,
   };
+}
+
+export type LocalMultiAngleMatchAction = "match" | "borderline" | "mismatch";
+
+export interface LocalMultiAngleMatchResult {
+  action: LocalMultiAngleMatchAction;
+  minDist: number;
+  bestIndex: number;
+  comparedCount: number;
+}
+
+/**
+ * Computes minimum Euclidean distance between a live 128-D face descriptor and
+ * ALL enrolled 5-angle descriptors (straight, left, right, up, down):
+ * - minDist >= 0.62 => clear mismatch ("mismatch")
+ * - 0.54 <= minDist < 0.62 => borderline ("borderline", bypass cooldown -> AI verify)
+ * - minDist < 0.54 => match ("match")
+ */
+export function evaluateMultiAngleLocalMatch(
+  liveDescriptor: number[],
+  poseDescriptors: number[][]
+): LocalMultiAngleMatchResult {
+  if (!liveDescriptor || liveDescriptor.length !== 128 || !poseDescriptors.length) {
+    return { action: "match", minDist: 0, bestIndex: -1, comparedCount: 0 };
+  }
+
+  let minDist = Infinity;
+  let bestIndex = -1;
+  let comparedCount = 0;
+
+  for (let idx = 0; idx < poseDescriptors.length; idx += 1) {
+    const ref = poseDescriptors[idx];
+    if (!ref || ref.length !== 128) continue;
+    let sumSq = 0;
+    for (let i = 0; i < 128; i += 1) {
+      const diff = (liveDescriptor[i] ?? 0) - (ref[i] ?? 0);
+      sumSq += diff * diff;
+    }
+    const dist = Math.sqrt(sumSq);
+    if (Number.isFinite(dist)) {
+      comparedCount += 1;
+      if (dist < minDist) {
+        minDist = dist;
+        bestIndex = idx;
+      }
+    }
+  }
+
+  if (comparedCount === 0 || !Number.isFinite(minDist)) {
+    return { action: "match", minDist: 0, bestIndex: -1, comparedCount: 0 };
+  }
+
+  const rounded = Number(minDist.toFixed(4));
+  if (rounded >= IDENTITY_LOCAL_CLEAR_MISMATCH_DIST) {
+    return { action: "mismatch", minDist: rounded, bestIndex, comparedCount };
+  }
+  if (rounded >= IDENTITY_LOCAL_BORDERLINE_MIN_DIST) {
+    return { action: "borderline", minDist: rounded, bestIndex, comparedCount };
+  }
+  return { action: "match", minDist: rounded, bestIndex, comparedCount };
 }
 
 /**

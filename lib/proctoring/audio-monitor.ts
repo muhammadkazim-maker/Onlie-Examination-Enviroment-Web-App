@@ -8,8 +8,11 @@ export const AUDIO_AMBIENT_FLOOR_MAX = 0.015; // Clamp ambient calibration low s
 export const VOCAL_GATE_MIN_RMS = 0.0025; // Ultra-sensitive speech-band RMS for whisper detection
 export const VOCAL_GATE_FLOOR_MULTIPLIER = 1.35; // Must exceed 1.35x calibrated ambient noise floor
 export const MOBILE_VOCAL_GATE_SUSTAINED_MS = 90; // >= 90ms sustained vocal energy above threshold triggers speech gate
-export const MOBILE_WHISPER_CLIP_DURATION_MS = 3200; // 3.2-second audio clip for /api/proctoring/check-speech
-export const MOBILE_AUDIO_CLIP_COOLDOWN_MS = 8000; // 8-second cooldown between AI speech checks
+export const MOBILE_WHISPER_CLIP_DURATION_MS = 3000; // 3.0-second standalone audio clip for /api/proctoring/check-speech
+export const MOBILE_AUDIO_CLIP_COOLDOWN_MS = 7000; // 7-second post-violation cooldown between voice strikes
+export const AUDIO_CLIP_NON_VIOLATION_GAP_MS = 400; // Brief non-overlapping gap after silent/non-violation clips
+export const AUDIO_SUSPENDED_FALLBACK_INTERVAL_MS = 3200; // Fallback capture interval when AudioContext is suspended/unavailable
+export const AUDIO_SUSPENDED_MIN_BLOB_BYTES = 2500; // Minimum blob size to send when AudioContext cannot measure RMS
 export const WHISPER_HIGHPASS_HZ = 120;
 export const WHISPER_LOWPASS_HZ = 4000;
 export const WHISPER_GAIN_FACTOR = 2.6;
@@ -19,6 +22,7 @@ export interface AudioSampleMetrics {
   timeRms: number; // 0..1 time-domain RMS energy
   levelPercent: number; // 0..100 UI visualizer percentage
   ambientSpeechFloor?: number;
+  audioContextUnavailableOrSuspended?: boolean;
 }
 
 /**
@@ -165,7 +169,11 @@ export async function captureMobileThreeSecondWhisperClip(
   sharedStream: MediaStream,
   durationMs: number = MOBILE_WHISPER_CLIP_DURATION_MS,
   signal?: AbortSignal
-): Promise<{ audioBase64: string; mimeType: string } | null> {
+): Promise<{
+  audioBase64: string;
+  mimeType: string;
+  blobSizeBytes: number;
+} | null> {
   if (
     typeof window === "undefined" ||
     typeof MediaRecorder === "undefined" ||
@@ -202,7 +210,13 @@ export async function captureMobileThreeSecondWhisperClip(
     let settled = false;
     const chunks: BlobPart[] = [];
 
-    const finish = (res: { audioBase64: string; mimeType: string } | null) => {
+    const finish = (
+      res: {
+        audioBase64: string;
+        mimeType: string;
+        blobSizeBytes: number;
+      } | null
+    ) => {
       if (settled) return;
       settled = true;
       if (stopTimer !== null) {
@@ -267,7 +281,8 @@ export async function captureMobileThreeSecondWhisperClip(
       const rawMime = recorder?.mimeType || preferredMime || "audio/webm";
       const cleanMime = rawMime.split(";")[0].trim().toLowerCase() || "audio/webm";
       const blob = new Blob(chunks, { type: rawMime });
-      if (blob.size < 256) {
+      const blobSizeBytes = blob.size;
+      if (blobSizeBytes < 256) {
         finish(null);
         return;
       }
@@ -276,6 +291,7 @@ export async function captureMobileThreeSecondWhisperClip(
           finish({
             audioBase64: dataUrl,
             mimeType: cleanMime,
+            blobSizeBytes,
           });
         })
         .catch(() => {
@@ -307,6 +323,8 @@ export interface AudioMonitorController {
   tick: (nowMs?: number) => void;
   getLevel: () => number;
   getAmbientFloor: () => number;
+  getRawTimeRms: () => number;
+  getAudioContextState: () => AudioContextState | "unavailable";
   isSpeechGateOpen: () => boolean;
   resumeContext: () => void;
   setPaused: (paused: boolean) => void;
@@ -341,6 +359,8 @@ export function startVoiceActivityMonitor(params: {
       tick: () => {},
       getLevel: () => 0,
       getAmbientFloor: () => 0,
+      getRawTimeRms: () => 0,
+      getAudioContextState: () => "unavailable",
       isSpeechGateOpen: () => false,
       resumeContext: () => {},
       setPaused: () => {},
@@ -349,26 +369,35 @@ export function startVoiceActivityMonitor(params: {
 
   const AudioCtx =
     window.AudioContext ||
-    (window as unknown as { webkitAudioContext: typeof AudioContext })
+    (window as unknown as { webkitAudioContext?: typeof AudioContext })
       .webkitAudioContext;
 
-  const ownsContext =
-    !params.existingAudioContext ||
-    params.existingAudioContext.state === "closed";
-  const audioCtx =
-    params.existingAudioContext &&
-    params.existingAudioContext.state !== "closed"
-      ? params.existingAudioContext
-      : new AudioCtx();
+  let audioCtx: AudioContext | null = null;
+  let ownsContext = false;
+  if (params.existingAudioContext && params.existingAudioContext.state !== "closed") {
+    audioCtx = params.existingAudioContext;
+    ownsContext = false;
+  } else if (AudioCtx) {
+    try {
+      audioCtx = new AudioCtx();
+      ownsContext = true;
+    } catch (err) {
+      console.warn(
+        "[VoiceGuard] AudioContext unavailable — falling back to blob-size clip checks:",
+        err instanceof Error ? err.message : String(err)
+      );
+      audioCtx = null;
+    }
+  }
 
-  if (audioCtx.state === "suspended") {
+  if (audioCtx && audioCtx.state === "suspended") {
     void audioCtx.resume().catch(() => {});
   }
 
   // Lightweight one-time pointerdown listener ensures Chrome/Safari unlock a suspended AudioContext
   const handleOneTimeUnlock = () => {
     try {
-      if (audioCtx.state === "suspended") {
+      if (audioCtx && audioCtx.state === "suspended") {
         void audioCtx.resume().catch(() => {});
       }
     } catch {
@@ -381,13 +410,81 @@ export function startVoiceActivityMonitor(params: {
   });
 
   console.info("[VoiceGuard] Audio monitor initialized", {
-    audioCtxState: audioCtx.state,
-    sampleRate: audioCtx.sampleRate,
+    audioCtxState: audioCtx?.state ?? "unavailable",
+    sampleRate: audioCtx?.sampleRate ?? 0,
     trackLabel: audioTracks[0]?.label || "microphone",
     trackEnabled: audioTracks[0]?.enabled,
     trackMuted: audioTracks[0]?.muted,
     mobile: isMobileBrowser(),
   });
+
+  if (!audioCtx) {
+    // Fallback mode when AudioContext cannot be constructed (e.g. restricted mobile WebView).
+    let stoppedFallback = false;
+    let pausedFallback = false;
+    let lastFallbackTriggerAtMs = 0;
+    const inspectFallbackTracks = () => {
+      const tracks = params.stream.getAudioTracks();
+      if (tracks.length === 0) {
+        params.onMicStatusChange?.("missing", "No microphone input connected.");
+        return false;
+      }
+      const primary = tracks[0];
+      if (primary.readyState === "ended") {
+        params.onMicStatusChange?.(
+          "ended",
+          "Microphone was disconnected. Re-enable your microphone to continue."
+        );
+        return false;
+      }
+      if (!primary.enabled || primary.muted) {
+        params.onMicStatusChange?.(
+          "muted",
+          "Microphone is muted. Unmute your microphone so audio proctoring stays active."
+        );
+        return false;
+      }
+      params.onMicStatusChange?.("active");
+      return true;
+    };
+    inspectFallbackTracks();
+    params.onCalibrationChange?.(false);
+    const fallbackTick = (nowMs: number = Date.now()) => {
+      if (stoppedFallback || pausedFallback) return;
+      if (typeof document !== "undefined" && document.hidden) return;
+      if (!inspectFallbackTracks()) return;
+      if (nowMs - lastFallbackTriggerAtMs >= AUDIO_SUSPENDED_FALLBACK_INTERVAL_MS) {
+        lastFallbackTriggerAtMs = nowMs;
+        params.onSustainedVocalActivity?.({
+          voiceEnergy: 0,
+          timeRms: 0,
+          levelPercent: 0,
+          ambientSpeechFloor: 0,
+          audioContextUnavailableOrSuspended: true,
+        });
+      }
+    };
+    const fallbackIntervalId = params.useExternalScheduler
+      ? null
+      : window.setInterval(() => fallbackTick(), AUDIO_SAMPLE_INTERVAL_MS);
+    return {
+      stop: () => {
+        stoppedFallback = true;
+        if (fallbackIntervalId !== null) window.clearInterval(fallbackIntervalId);
+        document.removeEventListener("pointerdown", handleOneTimeUnlock);
+      },
+      tick: fallbackTick,
+      getLevel: () => 0,
+      getAmbientFloor: () => 0,
+      getRawTimeRms: () => 0,
+      getAudioContextState: () => "unavailable",
+      isSpeechGateOpen: () => false,
+      resumeContext: () => {},
+      setPaused: (nextPaused: boolean) => {
+        pausedFallback = nextPaused;
+      },
+    };
+  }
 
   const source = audioCtx.createMediaStreamSource(params.stream);
   const highpass =
@@ -440,6 +537,7 @@ export function startVoiceActivityMonitor(params: {
   );
 
   let currentPercent = 0;
+  let currentRawTimeRms = 0;
   let stopped = false;
   let paused = false;
   let lastTrackStatus: MicStreamStatus | null = null;
@@ -453,6 +551,7 @@ export function startVoiceActivityMonitor(params: {
   let lastSpeechGateActiveAtMs = 0;
   let lastTickAtMs = calibrationStartedAtMs;
   let lastVoiceDebugAtMs = 0;
+  let lastSuspendedTriggerAtMs = 0;
 
   const reportTrackStatus = (status: MicStreamStatus, reason?: string) => {
     if (lastTrackStatus !== status) {
@@ -533,9 +632,31 @@ export function startVoiceActivityMonitor(params: {
       const trackOk = inspectTracks();
       if (!trackOk) {
         currentPercent = 0;
+        currentRawTimeRms = 0;
         sustainedVocalMs = 0;
         setGateState(false);
         params.onVolumeChange?.(0);
+        return;
+      }
+
+      // If AudioContext stays suspended (common on mobile Safari/Chrome before gesture unlock),
+      // analyser buffers read all zeros. Still emit fallback vocal triggers so standalone 3.0s
+      // clips record and send whenever blob.size > 2500 bytes.
+      if (audioCtx.state === "suspended") {
+        if (isCalibrating && nowMs - calibrationStartedAtMs >= AUDIO_CALIBRATION_DURATION_MS) {
+          isCalibrating = false;
+          params.onCalibrationChange?.(false);
+        }
+        if (nowMs - lastSuspendedTriggerAtMs >= AUDIO_SUSPENDED_FALLBACK_INTERVAL_MS) {
+          lastSuspendedTriggerAtMs = nowMs;
+          params.onSustainedVocalActivity?.({
+            voiceEnergy: 0,
+            timeRms: 0,
+            levelPercent: 0,
+            ambientSpeechFloor,
+            audioContextUnavailableOrSuspended: true,
+          });
+        }
         return;
       }
 
@@ -554,6 +675,7 @@ export function startVoiceActivityMonitor(params: {
         mobile
       );
       currentPercent = metrics.levelPercent;
+      currentRawTimeRms = metrics.timeRms;
       params.onVolumeChange?.(currentPercent);
 
       if (isCalibrating) {
@@ -654,6 +776,8 @@ export function startVoiceActivityMonitor(params: {
     tick,
     getLevel: () => currentPercent,
     getAmbientFloor: () => ambientSpeechFloor,
+    getRawTimeRms: () => currentRawTimeRms,
+    getAudioContextState: () => audioCtx.state,
     isSpeechGateOpen: () => speechGateOpen,
     resumeContext: () => {
       try {

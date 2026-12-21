@@ -36,17 +36,35 @@ export const REGISTRATION_STEPS = [
     shortLabel: "Right",
     instruction: "Slowly turn your head slightly to the right",
   },
+  {
+    id: "up",
+    title: "Look Up",
+    shortLabel: "Up",
+    instruction: "Gently tilt your chin upward",
+  },
+  {
+    id: "down",
+    title: "Look Down",
+    shortLabel: "Down",
+    instruction: "Gently tilt your chin downward",
+  },
 ] as const;
 
 export type RegistrationStepId = (typeof REGISTRATION_STEPS)[number]["id"];
+export type RegisteredPoseKey = "straight" | "left" | "right" | "up" | "down";
 
-export const REGISTRATION_STEP_TARGET_MS = 850;
+export function stepIdToPoseKey(stepId: RegistrationStepId): RegisteredPoseKey {
+  return stepId === "center" ? "straight" : stepId;
+}
+
+export const REGISTRATION_STEP_TARGET_MS = 750;
 export const REGISTRATION_PAUSE_GRACE_MS = 650;
 export const REGISTRATION_DECAY_DELAY_MS = 900;
 export const REGISTRATION_DECAY_PCT_PER_SEC = 15; // gentle -15%/sec after >900ms away
 export const REGISTRATION_CALIBRATION_FRAMES = 4;
 export const REGISTRATION_MAX_NEUTRAL_CLAMP_DEG = 12;
 export const REGISTRATION_MAX_NEUTRAL_RATIO_CLAMP = 0.14;
+export const REGISTRATION_DEFAULT_VERTICAL_RATIO = 0.38;
 
 // Forgiving mirror-aware tolerances
 export const STRAIGHT_MAX_YAW_DEG = 18;
@@ -58,21 +76,107 @@ export const TURN_MAX_YAW_DEG = 45;
 export const TURN_MIN_RATIO_DELTA = 0.095;
 export const TURN_MAX_RATIO_DELTA = 0.58;
 
+// Forgiving vertical tilt tolerances (Up/Down registration only; active exam Head Posture untouched)
+export const TILT_UP_MIN_PITCH_DEG = 9;
+export const TILT_UP_MAX_PITCH_DEG = 38;
+export const TILT_UP_MIN_VERTICAL_DELTA = 0.055; // negative delta (nose closer to eye line)
+export const TILT_DOWN_MIN_PITCH_DEG = 9;
+export const TILT_DOWN_MAX_PITCH_DEG = 40;
+export const TILT_DOWN_MIN_VERTICAL_DELTA = 0.065; // positive delta (nose closer to chin)
+
 export const ENROLLED_FACE_STORAGE_PREFIX = "sentinelexam_enrolled_face_v1:";
 
 // ---------------------------------------------------------------------------
 // Local Storage Reference Backup (keyed consistently by userId)
 // ---------------------------------------------------------------------------
 
+export interface EnrolledPoseEntry {
+  photoDataUrl: string;
+  descriptor?: number[] | null;
+}
+
+export type EnrolledPosesMap = Partial<Record<RegisteredPoseKey, EnrolledPoseEntry>>;
+
+export interface EnrolledNeutralBaseline {
+  yawDeg: number;
+  pitchDeg: number;
+  ratio: number;
+  verticalRatio: number;
+}
+
 export interface LocalEnrolledFaceRecord {
   photoDataUrl: string;
   faceDescriptor: number[] | null;
   confidence: number;
   updatedAt: string;
+  schemaVersion?: number;
+  poses?: EnrolledPosesMap;
+  neutralBaseline?: EnrolledNeutralBaseline;
 }
 
 function getStorageKey(userId: string): string {
   return `${ENROLLED_FACE_STORAGE_PREFIX}${userId.trim()}`;
+}
+
+function isValidDescriptor128(value: unknown): value is number[] {
+  return (
+    Array.isArray(value) &&
+    value.length === 128 &&
+    value.every((n) => typeof n === "number" && Number.isFinite(n))
+  );
+}
+
+function sanitizePosesMap(raw: unknown): EnrolledPosesMap | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const obj = raw as Record<string, unknown>;
+  const keys: RegisteredPoseKey[] = ["straight", "left", "right", "up", "down"];
+  const cleaned: EnrolledPosesMap = {};
+  let hasAny = false;
+  for (const key of keys) {
+    const entry = obj[key];
+    if (!entry || typeof entry !== "object") continue;
+    const candidate = entry as { photoDataUrl?: unknown; descriptor?: unknown };
+    if (typeof candidate.photoDataUrl !== "string" || !candidate.photoDataUrl) {
+      continue;
+    }
+    cleaned[key] = {
+      photoDataUrl: candidate.photoDataUrl,
+      descriptor: isValidDescriptor128(candidate.descriptor)
+        ? candidate.descriptor
+        : null,
+    };
+    hasAny = true;
+  }
+  return hasAny ? cleaned : undefined;
+}
+
+/**
+ * Extracts all unique valid 128-D descriptors from an enrolled face record
+ * (primary straight descriptor + all captured 5-angle pose descriptors).
+ */
+export function getEnrolledPoseDescriptors(
+  record: LocalEnrolledFaceRecord | null | undefined,
+  fallbackPrimary?: number[] | null
+): number[][] {
+  const result: number[][] = [];
+  if (isValidDescriptor128(fallbackPrimary)) {
+    result.push(fallbackPrimary);
+  }
+  if (record && isValidDescriptor128(record.faceDescriptor)) {
+    if (record.faceDescriptor !== fallbackPrimary) {
+      result.push(record.faceDescriptor);
+    }
+  }
+  if (record?.poses) {
+    const keys: RegisteredPoseKey[] = ["straight", "left", "right", "up", "down"];
+    for (const key of keys) {
+      const desc = record.poses[key]?.descriptor;
+      if (isValidDescriptor128(desc) && !result.includes(desc)) {
+        result.push(desc);
+      }
+    }
+  }
+  return result;
 }
 
 export function saveLocalEnrolledFace(
@@ -81,13 +185,16 @@ export function saveLocalEnrolledFace(
     photoDataUrl: string;
     faceDescriptor?: number[] | null;
     confidence?: number;
+    poses?: EnrolledPosesMap;
+    neutralBaseline?: EnrolledNeutralBaseline;
   }
 ): boolean {
   if (!userId || !userId.trim() || !payload.photoDataUrl) return false;
-  if (typeof window === "undefined" || typeof window.localStorage === "undefined") {
+  if (typeof window === "undefined") {
     return false;
   }
   try {
+    const poses = sanitizePosesMap(payload.poses);
     const record: LocalEnrolledFaceRecord = {
       photoDataUrl: payload.photoDataUrl,
       faceDescriptor:
@@ -99,9 +206,43 @@ export function saveLocalEnrolledFace(
           ? Number(payload.confidence.toFixed(3))
           : 0.9,
       updatedAt: new Date().toISOString(),
+      schemaVersion: poses ? 2 : 1,
+      ...(poses ? { poses } : {}),
+      ...(payload.neutralBaseline ? { neutralBaseline: payload.neutralBaseline } : {}),
     };
-    window.localStorage.setItem(getStorageKey(userId), JSON.stringify(record));
-    return true;
+    const serialized = JSON.stringify(record);
+    const key = getStorageKey(userId);
+    let savedAny = false;
+    if (typeof window.localStorage !== "undefined") {
+      try {
+        window.localStorage.setItem(key, serialized);
+        savedAny = true;
+      } catch {
+        // Fallback: save compact straight-only record if quota exceeded
+        const compact: LocalEnrolledFaceRecord = {
+          photoDataUrl: record.photoDataUrl,
+          faceDescriptor: record.faceDescriptor,
+          confidence: record.confidence,
+          updatedAt: record.updatedAt,
+          schemaVersion: 1,
+        };
+        try {
+          window.localStorage.setItem(key, JSON.stringify(compact));
+          savedAny = true;
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
+    }
+    if (typeof window.sessionStorage !== "undefined") {
+      try {
+        window.sessionStorage.setItem(key, serialized);
+        savedAny = true;
+      } catch {
+        // Ignore sessionStorage quota errors
+      }
+    }
+    return savedAny;
   } catch {
     return false;
   }
@@ -111,46 +252,60 @@ export function loadLocalEnrolledFace(
   userId: string | null | undefined
 ): LocalEnrolledFaceRecord | null {
   if (!userId || !userId.trim()) return null;
-  if (typeof window === "undefined" || typeof window.localStorage === "undefined") {
-    return null;
-  }
-  try {
-    const raw = window.localStorage.getItem(getStorageKey(userId));
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<LocalEnrolledFaceRecord>;
-    if (!parsed || typeof parsed.photoDataUrl !== "string" || !parsed.photoDataUrl) {
-      return null;
-    }
-    const faceDescriptor =
-      Array.isArray(parsed.faceDescriptor) &&
-      parsed.faceDescriptor.length === 128 &&
-      parsed.faceDescriptor.every((n) => typeof n === "number" && Number.isFinite(n))
+  if (typeof window === "undefined") return null;
+  const key = getStorageKey(userId);
+  const sources = [
+    typeof window.sessionStorage !== "undefined" ? window.sessionStorage : null,
+    typeof window.localStorage !== "undefined" ? window.localStorage : null,
+  ];
+  for (const storage of sources) {
+    if (!storage) continue;
+    try {
+      const raw = storage.getItem(key);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw) as Partial<LocalEnrolledFaceRecord>;
+      if (!parsed || typeof parsed.photoDataUrl !== "string" || !parsed.photoDataUrl) {
+        continue;
+      }
+      const faceDescriptor = isValidDescriptor128(parsed.faceDescriptor)
         ? parsed.faceDescriptor
         : null;
-    return {
-      photoDataUrl: parsed.photoDataUrl,
-      faceDescriptor,
-      confidence:
-        typeof parsed.confidence === "number" && Number.isFinite(parsed.confidence)
-          ? parsed.confidence
-          : 0.9,
-      updatedAt:
-        typeof parsed.updatedAt === "string"
-          ? parsed.updatedAt
-          : new Date().toISOString(),
-    };
-  } catch {
-    return null;
+      const poses = sanitizePosesMap(parsed.poses);
+      return {
+        photoDataUrl: parsed.photoDataUrl,
+        faceDescriptor,
+        confidence:
+          typeof parsed.confidence === "number" && Number.isFinite(parsed.confidence)
+            ? parsed.confidence
+            : 0.9,
+        updatedAt:
+          typeof parsed.updatedAt === "string"
+            ? parsed.updatedAt
+            : new Date().toISOString(),
+        ...(typeof parsed.schemaVersion === "number"
+          ? { schemaVersion: parsed.schemaVersion }
+          : {}),
+        ...(poses ? { poses } : {}),
+        ...(parsed.neutralBaseline ? { neutralBaseline: parsed.neutralBaseline } : {}),
+      };
+    } catch {
+      // Try next storage fallback
+    }
   }
+  return null;
 }
 
 export function clearLocalEnrolledFace(userId: string | null | undefined): void {
   if (!userId || !userId.trim()) return;
-  if (typeof window === "undefined" || typeof window.localStorage === "undefined") {
-    return;
-  }
+  if (typeof window === "undefined") return;
+  const key = getStorageKey(userId);
   try {
-    window.localStorage.removeItem(getStorageKey(userId));
+    if (typeof window.localStorage !== "undefined") {
+      window.localStorage.removeItem(key);
+    }
+    if (typeof window.sessionStorage !== "undefined") {
+      window.sessionStorage.removeItem(key);
+    }
   } catch {
     // Ignore storage removal errors
   }
@@ -615,6 +770,7 @@ export interface PoseReading {
   yawDeg: number; // physical: negative = left, positive = right
   pitchDeg: number; // positive = up, negative = down
   faceTurnRatio: number; // physical: negative = left, positive = right
+  verticalRatio?: number; // (nose.y - eyeMid.y) / (chin.y - eyeMid.y); lower = looking UP, higher = looking DOWN
   used3DMatrix: boolean;
   box: FaceBoxNormalized;
 }
@@ -674,6 +830,24 @@ export function compute2DSymmetryYawRatio(landmarks: NormalizedLandmark[]): numb
   return Number(((dRight - dLeft) / denom).toFixed(4));
 }
 
+/**
+ * Normalized 2D vertical tilt ratio: `(noseTip.y - eyeMid.y) / max(0.001, chin.y - eyeMid.y)`.
+ * Looking UP moves the nose closer to the eye line (smaller / negative delta);
+ * looking DOWN moves the nose closer to the chin (larger / positive delta).
+ */
+export function compute2DVerticalRatio(landmarks: NormalizedLandmark[]): number {
+  const nose = landmarks[1];
+  const leftEye = landmarks[33];
+  const rightEye = landmarks[263];
+  const chin = landmarks[152];
+  if (!nose || !leftEye || !rightEye || !chin) {
+    return REGISTRATION_DEFAULT_VERTICAL_RATIO;
+  }
+  const eyeMidY = (leftEye.y + rightEye.y) * 0.5;
+  const span = Math.max(0.001, chin.y - eyeMidY);
+  return Number(clamp((nose.y - eyeMidY) / span, 0.05, 0.95).toFixed(4));
+}
+
 export function compute2DPitchDegFallback(landmarks: NormalizedLandmark[]): number {
   const nose = landmarks[1];
   const leftEye = landmarks[33];
@@ -699,6 +873,7 @@ export function computePoseFromLandmarks(
   const ratioFallback = compute2DSymmetryYawRatio(landmarks);
   const faceTurnRatio =
     Math.abs(blended.faceTurnRatio) > 0.001 ? blended.faceTurnRatio : ratioFallback;
+  const verticalRatio = compute2DVerticalRatio(landmarks);
 
   const euler = extractEulerAnglesFromMatrix(
     matrixData,
@@ -712,6 +887,7 @@ export function computePoseFromLandmarks(
       yawDeg: euler.yawDeg,
       pitchDeg: euler.pitchDeg,
       faceTurnRatio,
+      verticalRatio,
       used3DMatrix: true,
       box,
     };
@@ -721,26 +897,29 @@ export function computePoseFromLandmarks(
     yawDeg: Number((faceTurnRatio * 88).toFixed(1)),
     pitchDeg: compute2DPitchDegFallback(landmarks),
     faceTurnRatio,
+    verticalRatio,
     used3DMatrix: false,
     box,
   };
 }
 
 // ---------------------------------------------------------------------------
-// Smooth 3-Step Cumulative Registration State Machine (Zero Hard-Reset Drops)
+// Smooth 5-Step Cumulative Registration State Machine (Zero Hard-Reset Drops)
 // ---------------------------------------------------------------------------
 
 export interface RegistrationProgressState {
-  stepIndex: 0 | 1 | 2;
+  stepIndex: 0 | 1 | 2 | 3 | 4;
   capturedMs: number;
   pausedMs: number;
   absentMs: number;
   neutralYawSamples: number[];
   neutralPitchSamples: number[];
   neutralRatioSamples: number[];
+  neutralVerticalRatioSamples: number[];
   neutralYawDeg: number;
   neutralPitchDeg: number;
   neutralRatio: number;
+  neutralVerticalRatio: number;
   calibrated: boolean;
   stepCompleted: boolean;
   allCompleted: boolean;
@@ -756,9 +935,11 @@ export function createRegistrationState(): RegistrationProgressState {
     neutralYawSamples: [],
     neutralPitchSamples: [],
     neutralRatioSamples: [],
+    neutralVerticalRatioSamples: [],
     neutralYawDeg: 0,
     neutralPitchDeg: 0,
     neutralRatio: 0,
+    neutralVerticalRatio: REGISTRATION_DEFAULT_VERTICAL_RATIO,
     calibrated: false,
     stepCompleted: false,
     allCompleted: false,
@@ -780,16 +961,18 @@ export interface StepRegistrationResult {
   stepProgress: number; // 0..1
   overallPercent: number; // 0..100
   justCompletedStep: RegistrationStepId | null;
+  activeStepId: RegistrationStepId;
   shouldCaptureFrontalCandidate: boolean;
+  shouldCapturePoseCandidate: boolean;
   inTargetZone: boolean;
 }
 
 /**
- * Pure, deterministic registration progress engine:
- * - Advances smoothly while in forgiving target zone (`850ms` per step).
+ * Pure, deterministic 5-step registration progress engine (Straight -> Left -> Right -> Up -> Down):
+ * - Advances smoothly while in forgiving target zone (`750ms` per step, ~3.75s total).
  * - Holds steady (no drop!) on brief blinks/wobbles (`< 650ms`).
  * - Gently decays (`-15%/sec`) ONLY after `> 900ms` away or wrong direction.
- * - Never hard-resets to `< 2%` on a single missed frame.
+ * - Never hard-resets to `< 2%` or `18%` on a single missed frame.
  */
 export function stepRegistrationProgress(
   prev: RegistrationProgressState,
@@ -803,6 +986,7 @@ export function stepRegistrationProgress(
     neutralYawSamples: prev.neutralYawSamples.slice(),
     neutralPitchSamples: prev.neutralPitchSamples.slice(),
     neutralRatioSamples: prev.neutralRatioSamples.slice(),
+    neutralVerticalRatioSamples: prev.neutralVerticalRatioSamples.slice(),
     stepCompleted: false,
   };
 
@@ -812,7 +996,9 @@ export function stepRegistrationProgress(
       stepProgress: 1,
       overallPercent: 100,
       justCompletedStep: null,
+      activeStepId: "down",
       shouldCaptureFrontalCandidate: false,
+      shouldCapturePoseCandidate: false,
       inTargetZone: true,
     };
   }
@@ -839,7 +1025,9 @@ export function stepRegistrationProgress(
       stepProgress: clamp(next.capturedMs / REGISTRATION_STEP_TARGET_MS, 0, 1),
       overallPercent: computeOverall(next),
       justCompletedStep: null,
+      activeStepId: currentStep.id,
       shouldCaptureFrontalCandidate: false,
+      shouldCapturePoseCandidate: false,
       inTargetZone: false,
     };
   };
@@ -857,6 +1045,11 @@ export function stepRegistrationProgress(
     return applyNotInZone("Move slightly closer to the camera");
   }
 
+  const liveVerticalRatio =
+    typeof reading.verticalRatio === "number" && Number.isFinite(reading.verticalRatio)
+      ? reading.verticalRatio
+      : REGISTRATION_DEFAULT_VERTICAL_RATIO;
+
   // Auto-calibrate neutral center during first 4 detected frames of Step 1 (clamped ±12°)
   if (
     next.stepIndex === 0 &&
@@ -867,6 +1060,7 @@ export function stepRegistrationProgress(
     next.neutralYawSamples.push(reading.yawDeg);
     next.neutralPitchSamples.push(reading.pitchDeg);
     next.neutralRatioSamples.push(reading.faceTurnRatio);
+    next.neutralVerticalRatioSamples.push(liveVerticalRatio);
     if (next.neutralYawSamples.length >= REGISTRATION_CALIBRATION_FRAMES) {
       next.neutralYawDeg = clamp(
         mean(next.neutralYawSamples),
@@ -883,13 +1077,19 @@ export function stepRegistrationProgress(
         -REGISTRATION_MAX_NEUTRAL_RATIO_CLAMP,
         REGISTRATION_MAX_NEUTRAL_RATIO_CLAMP
       );
+      next.neutralVerticalRatio = clamp(
+        mean(next.neutralVerticalRatioSamples),
+        0.18,
+        0.62
+      );
       next.calibrated = true;
     }
   }
 
   const yawDelta = reading.yawDeg - next.neutralYawDeg;
-  const pitchDelta = reading.pitchDeg - next.neutralPitchDeg;
+  const pitchDelta = reading.pitchDeg - next.neutralPitchDeg; // positive = UP, negative = DOWN
   const ratioDelta = reading.faceTurnRatio - next.neutralRatio;
+  const verticalDelta = liveVerticalRatio - next.neutralVerticalRatio; // negative = UP, positive = DOWN
 
   let inTargetZone = false;
   let hint = "";
@@ -930,7 +1130,7 @@ export function stepRegistrationProgress(
     } else {
       hint = "Slowly turn slightly to your left";
     }
-  } else {
+  } else if (currentStep.id === "right") {
     // Physical RIGHT = positive yawDelta / positive ratioDelta
     const mag = reading.used3DMatrix ? yawDelta : ratioDelta;
     const min = reading.used3DMatrix ? TURN_MIN_YAW_DEG : TURN_MIN_RATIO_DELTA;
@@ -945,6 +1145,58 @@ export function stepRegistrationProgress(
     } else {
       hint = "Slowly turn slightly to your right";
     }
+  } else if (currentStep.id === "up") {
+    // Looking UP: verticalDelta <= -0.055 OR 3D pitchDelta >= +9° (up to +38°)
+    const upByRatio =
+      typeof reading.verticalRatio === "number" &&
+      verticalDelta <= -TILT_UP_MIN_VERTICAL_DELTA &&
+      verticalDelta >= -0.35;
+    const upBy3D =
+      reading.used3DMatrix &&
+      pitchDelta >= TILT_UP_MIN_PITCH_DEG &&
+      pitchDelta <= TILT_UP_MAX_PITCH_DEG;
+    const tooFarUp = reading.used3DMatrix && pitchDelta > TILT_UP_MAX_PITCH_DEG;
+
+    if (!tooFarUp && (upByRatio || upBy3D)) {
+      inTargetZone = true;
+      hint = "Great — hold looking up briefly";
+    } else if (tooFarUp) {
+      hint = "Lower your chin slightly toward the screen";
+    } else if (
+      pitchDelta <= -TILT_DOWN_MIN_PITCH_DEG ||
+      verticalDelta >= TILT_DOWN_MIN_VERTICAL_DELTA
+    ) {
+      hint = "Tilt upward instead — gently raise your chin";
+    } else {
+      hint = "Gently tilt your chin slightly upward";
+    }
+  } else {
+    // Looking DOWN: verticalDelta >= +0.065 OR 3D -pitchDelta >= +9° (down to -40°)
+    const downByRatio =
+      typeof reading.verticalRatio === "number" &&
+      verticalDelta >= TILT_DOWN_MIN_VERTICAL_DELTA &&
+      verticalDelta <= 0.42;
+    const downPitchMag = -pitchDelta;
+    const downBy3D =
+      reading.used3DMatrix &&
+      downPitchMag >= TILT_DOWN_MIN_PITCH_DEG &&
+      downPitchMag <= TILT_DOWN_MAX_PITCH_DEG;
+    const tooFarDown =
+      reading.used3DMatrix && downPitchMag > TILT_DOWN_MAX_PITCH_DEG;
+
+    if (!tooFarDown && (downByRatio || downBy3D)) {
+      inTargetZone = true;
+      hint = "Great — hold looking down briefly";
+    } else if (tooFarDown) {
+      hint = "Lift your chin slightly toward the camera";
+    } else if (
+      pitchDelta >= TILT_UP_MIN_PITCH_DEG ||
+      verticalDelta <= -TILT_UP_MIN_VERTICAL_DELTA
+    ) {
+      hint = "Tilt downward instead — gently lower your chin";
+    } else {
+      hint = "Gently tilt your chin slightly downward";
+    }
   }
 
   if (!inTargetZone) {
@@ -956,27 +1208,36 @@ export function stepRegistrationProgress(
   next.capturedMs = Math.min(REGISTRATION_STEP_TARGET_MS, next.capturedMs + dt);
   next.coachHint = hint;
 
+  const shouldCapturePoseCandidate = next.capturedMs >= 140;
   const shouldCaptureFrontalCandidate =
-    currentStep.id === "center" && next.capturedMs >= 160;
+    currentStep.id === "center" && shouldCapturePoseCandidate;
 
   if (next.capturedMs >= REGISTRATION_STEP_TARGET_MS) {
     const completedId = currentStep.id;
     next.stepCompleted = true;
-    if (next.stepIndex < 2) {
-      next.stepIndex = (next.stepIndex + 1) as 0 | 1 | 2;
+    const maxStepIndex = REGISTRATION_STEPS.length - 1;
+    if (next.stepIndex < maxStepIndex) {
+      next.stepIndex = (next.stepIndex + 1) as 0 | 1 | 2 | 3 | 4;
       next.capturedMs = 0;
       next.pausedMs = 0;
       next.absentMs = 0;
+      const nextId = REGISTRATION_STEPS[next.stepIndex].id;
       next.coachHint =
-        REGISTRATION_STEPS[next.stepIndex].id === "left"
+        nextId === "left"
           ? "Now slowly turn slightly left"
-          : "Now slowly turn slightly right";
+          : nextId === "right"
+            ? "Now slowly turn slightly right"
+            : nextId === "up"
+              ? "Now gently look slightly upward"
+              : "Now gently look slightly downward";
       return {
         state: next,
         stepProgress: 0,
         overallPercent: computeOverall(next),
         justCompletedStep: completedId,
+        activeStepId: completedId,
         shouldCaptureFrontalCandidate,
+        shouldCapturePoseCandidate,
         inTargetZone: true,
       };
     }
@@ -988,7 +1249,9 @@ export function stepRegistrationProgress(
       stepProgress: 1,
       overallPercent: 100,
       justCompletedStep: completedId,
+      activeStepId: completedId,
       shouldCaptureFrontalCandidate: false,
+      shouldCapturePoseCandidate,
       inTargetZone: true,
     };
   }
@@ -998,7 +1261,9 @@ export function stepRegistrationProgress(
     stepProgress: clamp(next.capturedMs / REGISTRATION_STEP_TARGET_MS, 0, 1),
     overallPercent: computeOverall(next),
     justCompletedStep: null,
+    activeStepId: currentStep.id,
     shouldCaptureFrontalCandidate,
+    shouldCapturePoseCandidate,
     inTargetZone: true,
   };
 }
@@ -1016,12 +1281,13 @@ export interface CapturedFrontalCandidate {
 }
 
 /**
- * Captures a crisp `256x256` JPEG (`0.82`) with generous `45%` head padding
+ * Captures a compact `224x224` JPEG (`0.78`) with generous `45%` head padding
  * around the detected face box, scored for sharpness, brightness, and centering.
  */
 export function captureBestFrontalFrame(
   video: HTMLVideoElement,
-  faceBox?: FaceBoxNormalized | null
+  faceBox?: FaceBoxNormalized | null,
+  options?: { size?: number; quality?: number }
 ): CapturedFrontalCandidate | null {
   if (
     typeof document === "undefined" ||
@@ -1035,7 +1301,8 @@ export function captureBestFrontalFrame(
 
   const vw = video.videoWidth;
   const vh = video.videoHeight;
-  const size = 256;
+  const size = options?.size ?? 224;
+  const quality = options?.quality ?? 0.78;
   const canvas = document.createElement("canvas");
   canvas.width = size;
   canvas.height = size;
@@ -1094,7 +1361,7 @@ export function captureBestFrontalFrame(
   );
 
   return {
-    dataUrl: canvas.toDataURL("image/jpeg", 0.82),
+    dataUrl: canvas.toDataURL("image/jpeg", quality),
     brightness,
     sharpness,
     centeredScore: Number(centeredScore.toFixed(3)),
@@ -1155,7 +1422,7 @@ function drawCoverWithLabel(
 }
 
 /**
- * Builds a sharp `512x256` side-by-side lighting-equalized JPEG composite
+ * Builds a fast, compact `384x192` side-by-side lighting-equalized JPEG composite (quality `0.74`)
  * for `/api/proctoring/verify-identity`.
  */
 export async function buildSideBySideComposite(
@@ -1167,22 +1434,25 @@ export async function buildSideBySideComposite(
     loadImageElement(liveDataUrl),
   ]);
 
+  const WIDTH = 384;
+  const HEIGHT = 192;
+  const HALF = 192;
   const canvas = document.createElement("canvas");
-  canvas.width = 512;
-  canvas.height = 256;
+  canvas.width = WIDTH;
+  canvas.height = HEIGHT;
   const ctx = canvas.getContext("2d");
   if (!ctx) {
     throw new Error("Unable to initialize verification canvas.");
   }
 
   ctx.fillStyle = "#0f172a";
-  ctx.fillRect(0, 0, 512, 256);
-  drawCoverWithLabel(ctx, refImg, 0, 0, 256, 256, "REGISTERED STUDENT");
-  drawCoverWithLabel(ctx, liveImg, 256, 0, 256, 256, "LIVE CANDIDATE");
+  ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  drawCoverWithLabel(ctx, refImg, 0, 0, HALF, HEIGHT, "REGISTERED STUDENT");
+  drawCoverWithLabel(ctx, liveImg, HALF, 0, HALF, HEIGHT, "LIVE CANDIDATE");
 
   // Crisp divider line
   ctx.fillStyle = "rgba(255,255,255,0.65)";
-  ctx.fillRect(255, 0, 2, 256);
+  ctx.fillRect(HALF - 1, 0, 2, HEIGHT);
 
-  return canvas.toDataURL("image/jpeg", 0.84);
+  return canvas.toDataURL("image/jpeg", 0.74);
 }

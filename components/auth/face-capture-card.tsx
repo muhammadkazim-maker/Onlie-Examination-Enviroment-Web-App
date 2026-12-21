@@ -15,7 +15,10 @@ import {
 import { Button } from "@/components/ui/button";
 import {
   type CapturedFrontalCandidate,
+  type EnrolledNeutralBaseline,
+  type EnrolledPosesMap,
   REGISTRATION_STEPS,
+  type RegisteredPoseKey,
   type RegistrationStepId,
   captureBestFrontalFrame,
   computePoseFromLandmarks,
@@ -25,6 +28,7 @@ import {
   requestFastCameraStream,
   saveLocalEnrolledFace,
   startAdaptiveFaceLoop,
+  stepIdToPoseKey,
   stepRegistrationProgress,
   stopMediaStream,
   waitForVideoFrameReady,
@@ -40,6 +44,8 @@ interface FaceCaptureCardProps {
     photoDataUrl: string;
     faceDescriptor: number[];
     confidence: number;
+    poses?: EnrolledPosesMap;
+    neutralBaseline?: EnrolledNeutralBaseline;
   }) => void;
   capturedPreview?: string | null;
   onReset?: () => void;
@@ -57,11 +63,17 @@ function MiniHeadIcon({ pose, active, done }: { pose: RegistrationStepId; active
     : active
       ? "stroke-indigo-600 dark:stroke-indigo-400"
       : "stroke-slate-500 dark:stroke-zinc-400";
+  const fill = done
+    ? "fill-emerald-600 dark:fill-emerald-400"
+    : active
+      ? "fill-indigo-600 dark:fill-indigo-400"
+      : "fill-slate-500 dark:fill-zinc-400";
 
-  const shiftX = pose === "left" ? -3.5 : pose === "right" ? 3.5 : 0;
+  const shiftX = pose === "left" ? -3.2 : pose === "right" ? 3.2 : 0;
+  const shiftY = pose === "up" ? -2.8 : pose === "down" ? 2.8 : 0;
 
   return (
-    <svg viewBox="0 0 36 36" className="h-8 w-8" fill="none" aria-hidden="true">
+    <svg viewBox="0 0 36 36" className="h-7 w-7 sm:h-8 sm:w-8" fill="none" aria-hidden="true">
       <circle
         cx="18"
         cy="18"
@@ -72,16 +84,16 @@ function MiniHeadIcon({ pose, active, done }: { pose: RegistrationStepId; active
       />
       <ellipse
         cx={18 + shiftX * 0.25}
-        cy="18"
+        cy={18 + shiftY * 0.25}
         rx="7.5"
         ry="9.5"
         className={stroke}
         strokeWidth="1.75"
       />
-      <circle cx={15.2 + shiftX} cy="16.5" r="1.1" className={done ? "fill-emerald-600 dark:fill-emerald-400" : active ? "fill-indigo-600 dark:fill-indigo-400" : "fill-slate-500 dark:fill-zinc-400"} />
-      <circle cx={20.8 + shiftX} cy="16.5" r="1.1" className={done ? "fill-emerald-600 dark:fill-emerald-400" : active ? "fill-indigo-600 dark:fill-indigo-400" : "fill-slate-500 dark:fill-zinc-400"} />
+      <circle cx={15.2 + shiftX} cy={16.5 + shiftY} r="1.1" className={fill} />
+      <circle cx={20.8 + shiftX} cy={16.5 + shiftY} r="1.1" className={fill} />
       <path
-        d={`M ${15.5 + shiftX * 0.85} 21.8 Q ${18 + shiftX * 0.9} 23.5 ${20.5 + shiftX * 0.85} 21.8`}
+        d={`M ${15.5 + shiftX * 0.85} ${21.8 + shiftY * 0.85} Q ${18 + shiftX * 0.9} ${23.5 + shiftY * 0.85} ${20.5 + shiftX * 0.85} ${21.8 + shiftY * 0.85}`}
         className={stroke}
         strokeWidth="1.5"
         strokeLinecap="round"
@@ -102,11 +114,18 @@ function GestureCoachBanner({
       ? "animate-face-guide-left"
       : pose === "right"
         ? "animate-face-guide-right"
-        : "animate-face-guide-center";
+        : pose === "up"
+          ? "animate-face-guide-up"
+          : pose === "down"
+            ? "animate-face-guide-down"
+            : "animate-face-guide-center";
 
   const accent = inZone
     ? "text-emerald-600 dark:text-emerald-400"
     : "text-indigo-600 dark:text-indigo-400";
+
+  const eyeShiftX = pose === "left" ? -4.5 : pose === "right" ? 4.5 : 0;
+  const eyeShiftY = pose === "up" ? -3.2 : pose === "down" ? 3.2 : 0;
 
   return (
     <div
@@ -116,11 +135,11 @@ function GestureCoachBanner({
           : "border-slate-200/90 bg-slate-50/90 dark:border-white/10 dark:bg-[#12121A]"
       }`}
     >
-      <div className="flex h-11 w-20 shrink-0 items-center justify-center">
-        <svg viewBox="0 0 88 44" className="h-11 w-20" fill="none" aria-hidden="true">
+      <div className="flex h-12 w-20 shrink-0 items-center justify-center">
+        <svg viewBox="0 0 88 48" className="h-12 w-20" fill="none" aria-hidden="true">
           {pose === "left" && (
             <path
-              d="M22 22H8M8 22L14 16M8 22L14 28"
+              d="M22 24H8M8 24L14 18M8 24L14 30"
               className={`${accent} animate-face-guide-left`}
               stroke="currentColor"
               strokeWidth="2.5"
@@ -128,38 +147,42 @@ function GestureCoachBanner({
               strokeLinejoin="round"
             />
           )}
+          {pose === "up" && (
+            <path
+              d="M44 12V3M44 3L39 8M44 3L49 8"
+              className={`${accent} animate-face-guide-up`}
+              stroke="currentColor"
+              strokeWidth="2.3"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          )}
           <g className={animClass}>
             <ellipse
               cx="44"
-              cy="22"
-              rx="12"
-              ry="15"
+              cy="24"
+              rx="11.5"
+              ry="14"
               className={accent}
               stroke="currentColor"
               strokeWidth="2.2"
             />
             <circle
-              cx={pose === "left" ? 39.5 : pose === "right" ? 48.5 : 40}
-              cy="19"
-              r="1.6"
+              cx={40 + eyeShiftX}
+              cy={21 + eyeShiftY}
+              r="1.55"
               fill="currentColor"
               className={accent}
             />
             <circle
-              cx={pose === "left" ? 45.5 : pose === "right" ? 54.5 : 48}
-              cy="19"
-              r="1.6"
+              cx={48 + eyeShiftX}
+              cy={21 + eyeShiftY}
+              r="1.55"
               fill="currentColor"
               className={accent}
             />
             <path
-              d={
-                pose === "left"
-                  ? "M40 27.5 Q42.5 29.8 45 27.5"
-                  : pose === "right"
-                    ? "M43 27.5 Q45.5 29.8 48 27.5"
-                    : "M40 27.5 Q44 30.2 48 27.5"
-              }
+              d={`M ${40 + eyeShiftX * 0.75} ${29 + eyeShiftY * 0.75} Q ${44 + eyeShiftX * 0.75} ${31.6 + eyeShiftY * 0.75} ${48 + eyeShiftX * 0.75} ${29 + eyeShiftY * 0.75}`}
               className={accent}
               stroke="currentColor"
               strokeWidth="1.9"
@@ -168,10 +191,20 @@ function GestureCoachBanner({
           </g>
           {pose === "right" && (
             <path
-              d="M66 22H80M80 22L74 16M80 22L74 28"
+              d="M66 24H80M80 24L74 18M80 24L74 30"
               className={`${accent} animate-face-guide-right`}
               stroke="currentColor"
               strokeWidth="2.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          )}
+          {pose === "down" && (
+            <path
+              d="M44 36V45M44 45L39 40M44 45L49 40"
+              className={`${accent} animate-face-guide-down`}
+              stroke="currentColor"
+              strokeWidth="2.3"
               strokeLinecap="round"
               strokeLinejoin="round"
             />
@@ -184,14 +217,22 @@ function GestureCoachBanner({
             ? "Look Straight"
             : pose === "left"
               ? "← Turn Left"
-              : "Turn Right →"}
+              : pose === "right"
+                ? "Turn Right →"
+                : pose === "up"
+                  ? "↑ Look Up"
+                  : "↓ Look Down"}
         </p>
         <p className="mt-0.5 text-xs text-slate-600 dark:text-zinc-400">
           {pose === "center"
             ? "Face the camera straight ahead"
             : pose === "left"
               ? "Slowly turn slightly to your left"
-              : "Slowly turn slightly to your right"}
+              : pose === "right"
+                ? "Slowly turn slightly to your right"
+                : pose === "up"
+                  ? "Gently tilt your chin upward"
+                  : "Gently tilt your chin downward"}
         </p>
       </div>
     </div>
@@ -231,7 +272,7 @@ export function FaceCaptureCard({
     "Preparing fast face scanner..."
   );
 
-  const [stepIndex, setStepIndex] = React.useState<0 | 1 | 2>(0);
+  const [stepIndex, setStepIndex] = React.useState<0 | 1 | 2 | 3 | 4>(0);
   const [displayPercent, setDisplayPercent] = React.useState(0);
   const [inTargetZone, setInTargetZone] = React.useState(false);
   const [coachHint, setCoachHint] = React.useState(
@@ -242,6 +283,13 @@ export function FaceCaptureCard({
 
   const regStateRef = React.useRef(createRegistrationState());
   const bestFrontalRef = React.useRef<CapturedFrontalCandidate | null>(null);
+  const bestPoseFramesRef = React.useRef<
+    Partial<Record<RegisteredPoseKey, CapturedFrontalCandidate>>
+  >({});
+  const poseDescriptorPromisesRef = React.useRef<
+    Partial<Record<RegisteredPoseKey, Promise<number[] | null>>>
+  >({});
+  const poseDescriptorsRef = React.useRef<Partial<Record<RegisteredPoseKey, number[]>>>({});
   const frontalDescriptorPromiseRef = React.useRef<Promise<number[] | null> | null>(null);
   const frontalDescriptorRef = React.useRef<number[] | null>(null);
   const lastLoopTimeRef = React.useRef<number>(0);
@@ -361,6 +409,9 @@ export function FaceCaptureCard({
   const resetEnrollmentBuffers = React.useCallback(() => {
     regStateRef.current = createRegistrationState();
     bestFrontalRef.current = null;
+    bestPoseFramesRef.current = {};
+    poseDescriptorPromisesRef.current = {};
+    poseDescriptorsRef.current = {};
     frontalDescriptorPromiseRef.current = null;
     frontalDescriptorRef.current = null;
     targetPctRef.current = 0;
@@ -451,8 +502,42 @@ export function FaceCaptureCard({
           }
         }
 
+        const poseKeys: RegisteredPoseKey[] = ["straight", "left", "right", "up", "down"];
+        const pendingPoseEntries = poseKeys
+          .filter((key) => !poseDescriptorsRef.current[key] && poseDescriptorPromisesRef.current[key])
+          .map((key) => poseDescriptorPromisesRef.current[key]!.catch(() => null));
+        if (pendingPoseEntries.length > 0) {
+          await Promise.race([
+            Promise.allSettled(pendingPoseEntries),
+            new Promise<void>((resolve) => setTimeout(resolve, 1800)),
+          ]);
+        }
+
         const safeDescriptor =
           descriptor && descriptor.length === 128 ? descriptor : [];
+        if (safeDescriptor.length === 128 && !poseDescriptorsRef.current.straight) {
+          poseDescriptorsRef.current.straight = safeDescriptor;
+        }
+
+        const posesPayload: EnrolledPosesMap = {};
+        for (const key of poseKeys) {
+          const frame = key === "straight" ? bestPhoto : bestPoseFramesRef.current[key];
+          const poseDesc = poseDescriptorsRef.current[key];
+          if (frame?.dataUrl) {
+            posesPayload[key] = {
+              photoDataUrl: frame.dataUrl,
+              descriptor: poseDesc && poseDesc.length === 128 ? poseDesc : null,
+            };
+          }
+        }
+
+        const neutralBaseline: EnrolledNeutralBaseline = {
+          yawDeg: Number(regStateRef.current.neutralYawDeg.toFixed(2)),
+          pitchDeg: Number(regStateRef.current.neutralPitchDeg.toFixed(2)),
+          ratio: Number(regStateRef.current.neutralRatio.toFixed(4)),
+          verticalRatio: Number(regStateRef.current.neutralVerticalRatio.toFixed(4)),
+        };
+
         const confidence = Math.min(
           0.99,
           Math.max(0.75, Number((0.78 + bestPhoto.qualityScore * 0.2).toFixed(2)))
@@ -462,6 +547,8 @@ export function FaceCaptureCard({
           photoDataUrl: bestPhoto.dataUrl,
           faceDescriptor: safeDescriptor.length === 128 ? safeDescriptor : null,
           confidence,
+          poses: posesPayload,
+          neutralBaseline,
         });
 
         stopCamera();
@@ -470,6 +557,8 @@ export function FaceCaptureCard({
             photoDataUrl: bestPhoto.dataUrl,
             faceDescriptor: safeDescriptor,
             confidence,
+            poses: posesPayload,
+            neutralBaseline,
           });
         }
       } catch (err) {
@@ -546,31 +635,48 @@ export function FaceCaptureCard({
           setCoachHint(result.state.coachHint);
         }
 
-        // During Step 1 ("Look Straight"), keep the sharpest, brightest frontal crop
-        if (result.shouldCaptureFrontalCandidate && poseReading) {
-          const candidate = captureBestFrontalFrame(liveVideo, poseReading.box);
-          if (
-            candidate &&
-            (!bestFrontalRef.current ||
-              candidate.qualityScore > bestFrontalRef.current.qualityScore)
-          ) {
-            bestFrontalRef.current = candidate;
+        // Keep sharpest, brightest 224x224 JPEG (0.78) crop with 45% padding for ALL 5 steps
+        if (result.shouldCapturePoseCandidate && poseReading) {
+          const poseKey = stepIdToPoseKey(result.activeStepId);
+          const candidate = captureBestFrontalFrame(liveVideo, poseReading.box, {
+            size: 224,
+            quality: 0.78,
+          });
+          if (candidate) {
+            const existing = bestPoseFramesRef.current[poseKey];
+            if (!existing || candidate.qualityScore > existing.qualityScore) {
+              bestPoseFramesRef.current[poseKey] = candidate;
+            }
+            if (
+              poseKey === "straight" &&
+              (!bestFrontalRef.current ||
+                candidate.qualityScore > bestFrontalRef.current.qualityScore)
+            ) {
+              bestFrontalRef.current = candidate;
+            }
           }
         }
 
-        // Fire non-blocking 128-D descriptor extraction the moment Step 1 finishes
-        if (
-          result.justCompletedStep === "center" &&
-          !frontalDescriptorPromiseRef.current
-        ) {
-          frontalDescriptorPromiseRef.current = extractFastFaceDescriptor(liveVideo)
-            .then((desc) => {
-              if (desc && desc.length === 128) {
-                frontalDescriptorRef.current = desc;
-              }
-              return desc;
-            })
-            .catch(() => null);
+        // Fire non-blocking 128-D descriptor extraction the moment each of the 5 poses finishes
+        if (result.justCompletedStep) {
+          const completedKey = stepIdToPoseKey(result.justCompletedStep);
+          if (!poseDescriptorPromisesRef.current[completedKey]) {
+            const promise = extractFastFaceDescriptor(liveVideo)
+              .then((desc) => {
+                if (desc && desc.length === 128) {
+                  poseDescriptorsRef.current[completedKey] = desc;
+                  if (completedKey === "straight") {
+                    frontalDescriptorRef.current = desc;
+                  }
+                }
+                return desc;
+              })
+              .catch(() => null);
+            poseDescriptorPromisesRef.current[completedKey] = promise;
+            if (completedKey === "straight") {
+              frontalDescriptorPromiseRef.current = promise;
+            }
+          }
         }
 
         if (result.state.allCompleted) {
@@ -714,14 +820,14 @@ export function FaceCaptureCard({
       {/* SCREEN 1: Step 0 Guided Start Screen */}
       {!cameraReady ? (
         <div className="space-y-5 rounded-3xl border border-slate-200/90 bg-white p-5 shadow-sm dark:border-white/[0.10] dark:bg-[#0A0A0E] sm:p-6">
-          <div className="grid grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-5 gap-1.5 sm:gap-2">
             {REGISTRATION_STEPS.map((step, idx) => (
               <div
                 key={step.id}
-                className="flex flex-col items-center gap-1.5 rounded-2xl border border-slate-200/80 bg-slate-50/90 px-2 py-3 text-center dark:border-white/[0.08] dark:bg-[#12121A]"
+                className="flex flex-col items-center gap-1 rounded-2xl border border-slate-200/80 bg-slate-50/90 px-1 py-2.5 text-center dark:border-white/[0.08] dark:bg-[#12121A]"
               >
                 <MiniHeadIcon pose={step.id} active={idx === 0} />
-                <span className="text-[11px] font-semibold text-slate-700 dark:text-zinc-200">
+                <span className="truncate max-w-full text-[10px] font-semibold text-slate-700 dark:text-zinc-200 sm:text-[11px]">
                   {idx + 1}. {step.shortLabel}
                 </span>
               </div>
@@ -735,7 +841,7 @@ export function FaceCaptureCard({
             </div>
             <p className="max-w-xs text-xs leading-relaxed text-slate-500 dark:text-zinc-400">
               {detectorReady
-                ? "Takes under 5 seconds — we automatically capture your face from 3 quick angles."
+                ? "Takes ~4 seconds — we automatically capture your face from 5 quick angles."
                 : detectorStatus}
             </p>
           </div>
@@ -803,15 +909,15 @@ export function FaceCaptureCard({
       ) : (
         /* SCREEN 2: Apple Face ID–Style Live Capture Screen */
         <div className="space-y-4 rounded-3xl border border-slate-200/90 bg-white p-4 shadow-sm dark:border-white/[0.10] dark:bg-[#0A0A0E] sm:p-5">
-          {/* 3-Step Top Progress Stepper */}
-          <div className="grid grid-cols-3 gap-2">
+          {/* 5-Step Top Progress Stepper (mobile-safe at 320px) */}
+          <div className="grid grid-cols-5 gap-1 sm:gap-1.5">
             {REGISTRATION_STEPS.map((step, idx) => {
               const isDone = idx < stepIndex || displayPercent >= 100;
               const isCurrent = idx === stepIndex && !isDone;
               return (
                 <div
                   key={step.id}
-                  className={`flex items-center justify-center gap-1.5 rounded-xl border px-2 py-2 text-[11px] font-semibold transition-colors duration-200 ${
+                  className={`flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl border px-1 py-1.5 text-[10px] font-semibold transition-colors duration-200 sm:flex-row sm:gap-1 sm:px-2 sm:py-2 sm:text-[11px] ${
                     isDone
                       ? "border-emerald-300/80 bg-emerald-50 text-emerald-700 dark:border-emerald-500/35 dark:bg-emerald-950/35 dark:text-emerald-300"
                       : isCurrent
@@ -825,7 +931,7 @@ export function FaceCaptureCard({
                     </span>
                   ) : (
                     <span
-                      className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold ${
+                      className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[9px] font-bold sm:text-[10px] ${
                         isCurrent
                           ? "bg-indigo-600 text-white dark:bg-indigo-500"
                           : "bg-slate-200 text-slate-600 dark:bg-white/10 dark:text-zinc-400"
@@ -834,7 +940,7 @@ export function FaceCaptureCard({
                       {idx + 1}
                     </span>
                   )}
-                  <span className="truncate">{step.shortLabel}</span>
+                  <span className="max-w-full truncate">{step.shortLabel}</span>
                 </div>
               );
             })}

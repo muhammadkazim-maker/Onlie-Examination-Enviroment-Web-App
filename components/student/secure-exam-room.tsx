@@ -73,6 +73,7 @@ import {
   writeStoredExitAttemptStrikes,
 } from "@/lib/proctoring/exam-session-guards";
 import { isMobileBrowser } from "@/lib/proctoring/media";
+import { extractProctoringQuestionContext } from "@/lib/proctoring/voice-guard-utils";
 import type { GazeTelemetry } from "@/lib/proctoring/head-gaze-tracker";
 import {
   clearOfflineQueue,
@@ -778,15 +779,20 @@ const ViolationOverlayCard = React.memo(function ViolationOverlayCard({
     { length: Math.max(1, card.maxStrikes) },
     (_, i) => i + 1
   );
+  const isVoiceGuard = card.category === "voice_context";
   const strikeStatusText = isMasterExit
     ? isTerminated
       ? `Strike ${card.maxStrikes} of ${card.maxStrikes} — Exam Terminated`
       : `Strike ${card.strikeNumber} of ${card.maxStrikes} — Final Warning`
-    : card.strikeNumber <= 1
-      ? `Strike 1 of ${card.maxStrikes} — 2 chances remaining for this violation`
-      : card.strikeNumber === 2
-        ? `Strike 2 of ${card.maxStrikes} — Final warning (1 chance remaining)`
-        : `Strike ${card.maxStrikes} of ${card.maxStrikes} — Exam Terminated`;
+    : isVoiceGuard
+      ? isTerminated
+        ? `Strike ${card.maxStrikes} of ${card.maxStrikes} — Voice Guard (Exam Terminated)`
+        : `Strike ${card.strikeNumber} of ${card.maxStrikes} — Voice Guard`
+      : card.strikeNumber <= 1
+        ? `Strike 1 of ${card.maxStrikes} — 2 chances remaining for this violation`
+        : card.strikeNumber === 2
+          ? `Strike 2 of ${card.maxStrikes} — Final warning (1 chance remaining)`
+          : `Strike ${card.maxStrikes} of ${card.maxStrikes} — Exam Terminated`;
 
   return (
     <div
@@ -2685,10 +2691,7 @@ export function SecureExamRoom({
   const effectiveMaxStrikes = CATEGORY_STRIKE_LIMIT;
 
   const activeQuestionForProctoring = React.useMemo(
-    () =>
-      currentQuestion
-        ? { text: currentQuestion.text, options: currentQuestion.options }
-        : null,
+    () => extractProctoringQuestionContext(currentQuestion),
     [currentQuestion]
   );
 

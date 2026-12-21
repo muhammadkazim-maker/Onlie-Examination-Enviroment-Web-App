@@ -38,9 +38,9 @@ const VERIFY_IDENTITY_SCHEMA = {
   required: ["isSamePerson", "confidence", "reason"],
 };
 
-const SYSTEM_INSTRUCTION = `You are a fast, decisive forensic exam identity verifier inspecting a 512x256 side-by-side composite JPEG:
-- Left Half (256x256, labeled "REGISTERED STUDENT"): Reference photo of the registered student.
-- Right Half (256x256, labeled "LIVE CANDIDATE"): Live webcam crop of the person currently seated at the exam screen.
+const SYSTEM_INSTRUCTION = `You are a fast, decisive forensic exam identity verifier inspecting a 384x192 side-by-side composite JPEG:
+- Left Half (192x192, labeled "REGISTERED STUDENT"): Reference photo of the registered student.
+- Right Half (192x192, labeled "LIVE CANDIDATE"): Live webcam crop of the person currently seated at the exam screen.
 
 DECISIVE ANTI-IMPERSONATION RULES:
 1. Compare REGISTERED STUDENT (left) vs LIVE CANDIDATE (right) across permanent identity traits: bone structure, eye shape & spacing, eyebrows, nose width/bridge, mouth/lips, jawline/chin, ears, skin tone, facial hair/beard pattern, and apparent age/gender features.
@@ -260,11 +260,11 @@ export async function POST(request: NextRequest) {
       typeof parsed.isSamePerson === "boolean" ? parsed.isSamePerson : true;
     const confidence = normalizeIdentityConfidence(
       parsed.confidence,
-      rawIsSame ? 0.92 : 0.72
+      rawIsSame ? 0.92 : 0.68
     );
 
-    // Decisive mismatch gate: trigger mismatch whenever isSamePerson === false && confidence >= 0.70
-    const isSamePerson = rawIsSame || confidence < 0.7;
+    // Decisive mismatch gate: trigger mismatch whenever isSamePerson === false && confidence >= 0.65
+    const isSamePerson = rawIsSame || confidence < 0.65;
 
     const result: VerifyIdentityResponsePayload = {
       isSamePerson,
