@@ -61,7 +61,7 @@ export function HelpSupportButton({
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-label="Help and Support"
-        className="inline-flex h-10 w-10 sm:w-auto sm:px-3 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200/95 bg-gradient-to-b from-white to-slate-50 text-xs font-semibold text-slate-800 shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_1px_2px_rgba(15,23,42,0.06)] transition-[transform,box-shadow,border-color,background-color] duration-150 hover:-translate-y-px hover:border-indigo-300/80 hover:text-indigo-700 active:translate-y-0 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-white/15 dark:from-[#1C1C26] dark:to-[#12121A] dark:text-zinc-100 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_2px_8px_rgba(0,0,0,0.6)] dark:hover:border-indigo-500/45 dark:hover:text-white cursor-pointer select-none touch-manipulation"
+        className="inline-flex h-11 w-11 sm:h-10 sm:w-auto sm:px-3 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200/95 bg-gradient-to-b from-white to-slate-50 text-xs font-semibold text-slate-800 shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_1px_2px_rgba(15,23,42,0.06)] transition-[transform,box-shadow,border-color,background-color] duration-150 [@media(hover:hover)]:hover:-translate-y-px hover:border-indigo-300/80 hover:text-indigo-700 active:translate-y-0 active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-white/15 dark:from-[#1C1C26] dark:to-[#12121A] dark:text-zinc-100 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_2px_8px_rgba(0,0,0,0.6)] dark:hover:border-indigo-500/45 dark:hover:text-white cursor-pointer select-none touch-manipulation"
       >
         <HelpCircle
           className="h-[18px] w-[18px] sm:h-4 sm:w-4 shrink-0 text-indigo-600 dark:text-indigo-400"
@@ -122,7 +122,7 @@ export function HelpSupportButton({
           <a
             href={SUPPORT_TEL_HREF}
             data-help-support="true"
-            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-indigo-700/20 bg-gradient-to-b from-indigo-500 via-indigo-600 to-violet-600 px-3 text-xs font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_6px_18px_-4px_rgba(99,102,241,0.45)] transition-[transform,filter] duration-150 hover:-translate-y-px hover:brightness-105 active:translate-y-0 active:scale-[0.985] touch-manipulation"
+            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-indigo-700/20 bg-gradient-to-b from-indigo-500 via-indigo-600 to-violet-600 px-3 text-xs font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_6px_18px_-4px_rgba(99,102,241,0.45)] transition-[transform,filter] duration-150 [@media(hover:hover)]:hover:-translate-y-px [@media(hover:hover)]:hover:brightness-105 active:translate-y-0 active:scale-[0.985] touch-manipulation"
           >
             <PhoneCall className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>Call</span>
@@ -132,7 +132,7 @@ export function HelpSupportButton({
             target="_blank"
             rel="noopener noreferrer"
             data-help-support="true"
-            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-emerald-700/25 bg-gradient-to-b from-[#25D366] to-[#16A34A] px-3 text-xs font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_6px_18px_-4px_rgba(22,163,74,0.42)] transition-[transform,filter] duration-150 hover:-translate-y-px hover:brightness-105 active:translate-y-0 active:scale-[0.985] touch-manipulation"
+            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-emerald-700/25 bg-gradient-to-b from-[#25D366] to-[#16A34A] px-3 text-xs font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_6px_18px_-4px_rgba(22,163,74,0.42)] transition-[transform,filter] duration-150 [@media(hover:hover)]:hover:-translate-y-px [@media(hover:hover)]:hover:brightness-105 active:translate-y-0 active:scale-[0.985] touch-manipulation"
           >
             <WhatsAppIcon className="h-4 w-4 shrink-0" />
             <span>WhatsApp</span>

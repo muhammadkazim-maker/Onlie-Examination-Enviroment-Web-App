@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { DM_Sans, Geist, Geist_Mono, Plus_Jakarta_Sans } from "next/font/google";
 import { AuthProvider } from "@/components/providers/auth-provider";
 import { ThemeProvider } from "@/components/providers/theme-provider";
+import { RouteBodyLockReset } from "@/components/shared/route-body-lock-reset";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -56,7 +57,10 @@ export default function RootLayout({
     >
       <body className="min-h-[100dvh] flex flex-col overflow-x-clip bg-slate-50 text-slate-900 selection:bg-indigo-500/20 selection:text-indigo-900 dark:bg-black dark:text-zinc-50 dark:selection:bg-indigo-400/25 dark:selection:text-indigo-100">
         <ThemeProvider>
-          <AuthProvider>{children}</AuthProvider>
+          <AuthProvider>
+            <RouteBodyLockReset />
+            {children}
+          </AuthProvider>
         </ThemeProvider>
       </body>
     </html>

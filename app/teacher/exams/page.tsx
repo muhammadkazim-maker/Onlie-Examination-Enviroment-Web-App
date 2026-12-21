@@ -383,7 +383,7 @@ export default function PublishedExamsListPage() {
                   type="button"
                   onClick={() => setStatusFilter(f.value)}
                   className={cn(
-                    "min-h-[40px] sm:min-h-[34px] whitespace-nowrap shrink-0 rounded-xl px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer",
+                    "min-h-[44px] sm:min-h-[34px] whitespace-nowrap shrink-0 rounded-xl px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer touch-manipulation",
                     active
                       ? "bg-indigo-600 text-white"
                       : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
@@ -496,7 +496,7 @@ export default function PublishedExamsListPage() {
             return (
               <article
                 key={exam.id}
-                className="group relative flex flex-col justify-between rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-5 shadow-xs transition-[transform,box-shadow,border-color] duration-200 ease-out hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-md dark:border-slate-800 dark:bg-slate-900 dark:hover:border-indigo-700"
+                className="group relative flex flex-col justify-between rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-5 shadow-xs transition-[transform,box-shadow,border-color] duration-200 ease-out [@media(hover:hover)]:hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-md dark:border-slate-800 dark:bg-slate-900 dark:hover:border-indigo-700"
               >
                 <div className="space-y-3">
                   <div className="flex items-start justify-between gap-2">
@@ -613,15 +613,20 @@ export default function PublishedExamsListPage() {
 
       {toast && (
         <div
-          role={toast.type === "error" ? "alert" : "status"}
-          className={cn(
-            "fixed bottom-20 left-3 right-3 z-50 mx-auto max-w-md rounded-2xl border px-4 py-3 text-sm font-medium shadow-xl lg:bottom-6 lg:left-auto lg:right-6",
-            toast.type === "success"
-              ? "border-emerald-300/80 bg-emerald-50 text-emerald-900 dark:border-emerald-500/35 dark:bg-[#0D1A15] dark:text-emerald-200"
-              : "border-rose-300/80 bg-rose-50 text-rose-900 dark:border-rose-500/35 dark:bg-[#1A0D10] dark:text-rose-200"
-          )}
+          aria-live={toast.type === "error" ? "assertive" : "polite"}
+          className="pointer-events-none fixed bottom-[calc(5.25rem+env(safe-area-inset-bottom,0px))] left-3 right-3 z-[75] mx-auto flex max-w-md justify-center lg:bottom-6 lg:left-auto lg:right-6"
         >
-          {toast.message}
+          <div
+            role={toast.type === "error" ? "alert" : "status"}
+            className={cn(
+              "pointer-events-auto w-full rounded-2xl border px-4 py-3 text-sm font-medium shadow-xl",
+              toast.type === "success"
+                ? "border-emerald-300/80 bg-emerald-50 text-emerald-900 dark:border-emerald-500/35 dark:bg-[#0D1A15] dark:text-emerald-200"
+                : "border-rose-300/80 bg-rose-50 text-rose-900 dark:border-rose-500/35 dark:bg-[#1A0D10] dark:text-rose-200"
+            )}
+          >
+            {toast.message}
+          </div>
         </div>
       )}
 

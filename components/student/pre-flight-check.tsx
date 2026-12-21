@@ -1239,17 +1239,17 @@ export function PreFlightCheck({
       {/* Inline Re-Register Face Modal (unmounted when closed for 60fps smoothness) */}
       {reRegisterOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 glass-chrome"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4 glass-chrome"
           role="dialog"
           aria-modal="true"
           aria-label="Re-Register Face ID"
         >
-          <div className="relative max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-3xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-white/15 dark:bg-[#0A0A0E]">
+          <div className="relative z-[70] max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-3xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-white/15 dark:bg-[#0A0A0E]">
             <button
               type="button"
               onClick={closeReRegisterModal}
               aria-label="Close re-registration"
-              className="absolute right-4 top-4 flex h-9 w-9 items-center justify-center rounded-full border border-slate-200 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:border-white/15 dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
+              className="absolute right-3 top-3 flex h-11 w-11 sm:h-9 sm:w-9 sm:right-4 sm:top-4 items-center justify-center rounded-full border border-slate-200 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:border-white/15 dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer touch-manipulation"
             >
               <X className="h-4 w-4" />
             </button>

@@ -130,10 +130,10 @@ export function TeacherShell({
         }
       }
     };
-    document.addEventListener("mousedown", handleOutside);
+    document.addEventListener("pointerdown", handleOutside);
     document.addEventListener("keydown", handleEscape);
     return () => {
-      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("pointerdown", handleOutside);
       document.removeEventListener("keydown", handleEscape);
     };
   }, [mobileMenuOpen, setMobileMenuOpen, setProfileOpen]);
@@ -149,6 +149,7 @@ export function TeacherShell({
     return () => {
       window.cancelAnimationFrame(raf);
       document.body.style.overflow = prevOverflow;
+      document.body.style.pointerEvents = "";
     };
   }, [mobileMenuOpen]);
 
@@ -305,16 +306,16 @@ export function TeacherShell({
       {/* Mobile Slide-In Drawer */}
       {mobileMenuOpen && (
         <div
-          className="fixed inset-0 z-50 lg:hidden"
+          className="fixed inset-0 z-[70] lg:hidden"
           role="dialog"
           aria-modal="true"
           aria-label="Navigation menu"
         >
           <div
-            className="fixed inset-0 bg-slate-950/60 dark:bg-black/80 glass-chrome"
+            className="fixed inset-0 z-[60] bg-slate-950/60 dark:bg-black/80 glass-chrome"
             onClick={closeDrawer}
           />
-          <div className="fixed inset-y-0 left-0 flex w-[280px] max-w-[85vw] flex-col bg-gradient-to-b from-[#0b1224] via-[#0f172a] to-[#111936] dark:from-[#06060A] dark:via-[#09090F] dark:to-[#0A0A12] dark:border-r dark:border-white/[0.08] text-slate-100 shadow-2xl portal-safe-top portal-safe-bottom">
+          <div className="fixed inset-y-0 left-0 z-[70] flex w-[280px] max-w-[85vw] flex-col bg-gradient-to-b from-[#0b1224] via-[#0f172a] to-[#111936] dark:from-[#06060A] dark:via-[#09090F] dark:to-[#0A0A12] dark:border-r dark:border-white/[0.08] text-slate-100 shadow-2xl portal-safe-top portal-safe-bottom">
             <div className="flex h-14 shrink-0 items-center justify-between border-b border-slate-800 dark:border-white/[0.08] px-4">
               <div className="flex items-center gap-2.5 min-w-0">
                 <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white p-0.5 shadow-sm">
@@ -420,22 +421,22 @@ export function TeacherShell({
           "flex min-w-0 flex-1 flex-col lg:pb-0",
           hideBottomNav
             ? hasStickyFooter
-              ? "pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))]"
+              ? "pb-[calc(6.5rem+env(safe-area-inset-bottom,0px))]"
               : "pb-[env(safe-area-inset-bottom,0px)]"
             : hasStickyFooter
-              ? "pb-[calc(9.5rem+env(safe-area-inset-bottom,0px))]"
-              : "pb-[calc(4.75rem+env(safe-area-inset-bottom,0px))]"
+              ? "pb-[calc(11rem+env(safe-area-inset-bottom,0px))]"
+              : "pb-[calc(6rem+env(safe-area-inset-bottom,0px))]"
         )}
       >
         {/* Slim Sticky Top Bar (< 1024px) & Full Header (1024px+) */}
-        <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/88 glass-chrome portal-safe-top dark:border-white/[0.10] dark:bg-[#0A0A0E]/92">
+        <header className="sticky top-0 z-40 border-b border-slate-200/80 bg-white/88 glass-chrome portal-safe-top dark:border-white/[0.10] dark:bg-[#0A0A0E]/92">
           <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-2 px-3 sm:px-6 lg:h-auto lg:min-h-[64px] lg:gap-4 lg:py-3 lg:px-8">
             <div className="flex items-center gap-2 min-w-0 flex-1">
               <button
                 ref={menuButtonRef}
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-white/[0.12] dark:bg-[#12121A] dark:text-zinc-200 dark:hover:bg-[#1C1C26] lg:hidden cursor-pointer touch-manipulation"
+                className="flex h-11 w-11 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-white/[0.12] dark:bg-[#12121A] dark:text-zinc-200 dark:hover:bg-[#1C1C26] lg:hidden cursor-pointer touch-manipulation"
                 aria-label="Open navigation menu"
                 aria-expanded={mobileMenuOpen}
               >
@@ -499,7 +500,7 @@ export function TeacherShell({
                   aria-label={`Notifications${unreadCount > 0 ? ` (${unreadCount} unread)` : ""}`}
                   aria-expanded={notifOpen}
                   aria-haspopup="dialog"
-                  className="relative flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:border-white/[0.12] dark:bg-[#12121A] dark:text-zinc-300 dark:hover:bg-[#1C1C26] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer touch-manipulation"
+                  className="relative flex h-11 w-11 sm:h-10 sm:w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:border-white/[0.12] dark:bg-[#12121A] dark:text-zinc-300 dark:hover:bg-[#1C1C26] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer touch-manipulation"
                 >
                   <Bell className="h-[18px] w-[18px] sm:h-4 sm:w-4" />
                   {unreadCount > 0 && (
@@ -526,7 +527,7 @@ export function TeacherShell({
                         <button
                           type="button"
                           onClick={() => markAllNotificationsRead()}
-                          className="inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950/40 cursor-pointer touch-manipulation"
+                          className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-xs font-medium text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950/40 cursor-pointer touch-manipulation"
                         >
                           <CheckCheck className="h-3.5 w-3.5" />
                           Mark read
@@ -564,7 +565,7 @@ export function TeacherShell({
                               <button
                                 type="button"
                                 onClick={() => markNotificationRead(n.id)}
-                                className="shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-indigo-600 hover:underline dark:text-indigo-400 cursor-pointer"
+                                className="shrink-0 inline-flex min-h-[44px] sm:min-h-0 items-center rounded-md px-2 text-[11px] font-medium text-indigo-600 hover:underline dark:text-indigo-400 cursor-pointer touch-manipulation"
                               >
                                 Read
                               </button>
@@ -585,7 +586,7 @@ export function TeacherShell({
                                   markNotificationRead(n.id);
                                   setNotifOpen(false);
                                 }}
-                                className="shrink-0 font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                                className="shrink-0 inline-flex min-h-[44px] sm:min-h-0 items-center px-2 font-medium text-indigo-600 hover:underline dark:text-indigo-400 touch-manipulation"
                               >
                                 Open
                               </Link>
@@ -603,7 +604,7 @@ export function TeacherShell({
                 onOpenChange={(next) => setHelpOpen(next)}
               />
 
-              <ThemeToggle className="h-10 w-10 rounded-xl shrink-0" />
+              <ThemeToggle className="h-11 w-11 sm:h-10 sm:w-10 rounded-xl shrink-0" />
 
               {/* Desktop / Tablet Profile Menu (Phones access account & sign out via Drawer) */}
               <div className="relative hidden sm:block" ref={profileRef}>
@@ -612,7 +613,7 @@ export function TeacherShell({
                   onClick={() => setProfileOpen(!profileOpen)}
                   aria-label="Teacher profile menu"
                   aria-expanded={profileOpen}
-                  className="flex min-h-[40px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-white/[0.12] dark:bg-[#12121A] dark:text-zinc-200 dark:hover:bg-[#1C1C26] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer whitespace-nowrap"
+                  className="flex min-h-[44px] sm:min-h-[40px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-white/[0.12] dark:bg-[#12121A] dark:text-zinc-200 dark:hover:bg-[#1C1C26] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer whitespace-nowrap touch-manipulation"
                 >
                   <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-indigo-100 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
                     <User className="h-3.5 w-3.5" />
@@ -624,7 +625,7 @@ export function TeacherShell({
                 </button>
 
                 {profileOpen && (
-                  <div className="absolute right-0 mt-2 w-60 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-slate-200 bg-white p-2 shadow-xl dark:border-white/[0.12] dark:bg-[#0E0E14] dark:shadow-[0_24px_60px_-16px_rgba(0,0,0,0.95)] z-50">
+                  <div className="absolute right-0 mt-2 w-60 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-slate-200 bg-white p-2 shadow-xl dark:border-white/[0.12] dark:bg-[#0E0E14] dark:shadow-[0_24px_60px_-16px_rgba(0,0,0,0.95)] z-[70]">
                     <div className="px-3 py-2 border-b border-slate-100 dark:border-white/[0.08]">
                       <p className="truncate text-sm font-semibold text-slate-900 dark:text-white">
                         {profile?.name || "Teacher"}
@@ -639,7 +640,7 @@ export function TeacherShell({
                         setProfileOpen(false);
                         void signOut();
                       }}
-                      className="mt-1 flex min-h-[40px] w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
+                      className="mt-1 flex min-h-[44px] sm:min-h-[40px] w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40 transition-colors cursor-pointer touch-manipulation"
                     >
                       <LogOut className="h-3.5 w-3.5" />
                       Sign Out
@@ -662,7 +663,7 @@ export function TeacherShell({
                   {parentCrumb?.href && (
                     <Link
                       href={parentCrumb.href}
-                      className="inline-flex min-h-[36px] items-center gap-1.5 text-xs font-semibold text-indigo-600 hover:text-indigo-700 dark:text-indigo-400"
+                      className="inline-flex min-h-[44px] sm:min-h-[36px] items-center gap-1.5 text-xs font-semibold text-indigo-600 hover:text-indigo-700 dark:text-indigo-400 touch-manipulation"
                     >
                       <ArrowLeft className="h-3.5 w-3.5" />
                       <span>Back to {parentCrumb.label}</span>
@@ -691,7 +692,7 @@ export function TeacherShell({
       {!hideBottomNav && (
         <nav
           aria-label="Mobile quick navigation"
-          className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-4 border-t border-slate-200/85 bg-white/90 glass-chrome portal-safe-bottom dark:border-white/[0.10] dark:bg-[#0A0A0E]/95 lg:hidden"
+          className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-4 border-t border-slate-200/85 bg-white/90 glass-chrome portal-safe-bottom dark:border-white/[0.10] dark:bg-[#0A0A0E]/95 lg:hidden"
         >
           {NAV_ITEMS.map((item) => {
             const active = isNavActive(item.href);

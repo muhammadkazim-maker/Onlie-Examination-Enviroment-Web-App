@@ -882,10 +882,15 @@ export default function ExamDetailsPage() {
 
       {toastError && (
         <div
-          role="alert"
-          className="fixed bottom-20 left-3 right-3 z-50 mx-auto max-w-md rounded-2xl border border-rose-300/80 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-900 shadow-xl dark:border-rose-500/35 dark:bg-[#1A0D10] dark:text-rose-200 lg:bottom-6 lg:left-auto lg:right-6"
+          aria-live="assertive"
+          className="pointer-events-none fixed bottom-[calc(5.25rem+env(safe-area-inset-bottom,0px))] left-3 right-3 z-[75] mx-auto flex max-w-md justify-center lg:bottom-6 lg:left-auto lg:right-6"
         >
-          {toastError}
+          <div
+            role="alert"
+            className="pointer-events-auto w-full rounded-2xl border border-rose-300/80 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-900 shadow-xl dark:border-rose-500/35 dark:bg-[#1A0D10] dark:text-rose-200"
+          >
+            {toastError}
+          </div>
         </div>
       )}
 

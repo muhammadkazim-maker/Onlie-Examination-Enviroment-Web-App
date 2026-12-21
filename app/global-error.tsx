@@ -26,13 +26,13 @@ export default function GlobalError({
             <button
               type="button"
               onClick={() => reset()}
-              className="min-h-[44px] rounded-xl bg-gradient-to-b from-indigo-500 via-indigo-600 to-violet-600 px-5 py-2.5 text-sm font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_6px_16px_-4px_rgba(79,70,229,0.4)] transition-[transform,box-shadow] duration-150 hover:-translate-y-px active:translate-y-0 active:scale-[0.985] cursor-pointer"
+              className="min-h-[44px] rounded-xl bg-gradient-to-b from-indigo-500 via-indigo-600 to-violet-600 px-5 py-2.5 text-sm font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_6px_16px_-4px_rgba(79,70,229,0.4)] transition-[transform,box-shadow] duration-150 [@media(hover:hover)]:hover:-translate-y-px active:translate-y-0 active:scale-[0.985] cursor-pointer touch-manipulation"
             >
               Reload View
             </button>
             <Link
               href="/"
-              className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-slate-200/90 bg-gradient-to-b from-white to-slate-50 px-5 py-2.5 text-sm font-semibold text-slate-800 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_1px_2px_rgba(15,23,42,0.06)] transition-[transform,box-shadow,background-color] duration-150 hover:-translate-y-px dark:border-slate-700/80 dark:from-slate-800 dark:to-slate-900 dark:text-slate-100"
+              className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-slate-200/90 bg-gradient-to-b from-white to-slate-50 px-5 py-2.5 text-sm font-semibold text-slate-800 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_1px_2px_rgba(15,23,42,0.06)] transition-[transform,box-shadow,background-color] duration-150 [@media(hover:hover)]:hover:-translate-y-px dark:border-slate-700/80 dark:from-slate-800 dark:to-slate-900 dark:text-slate-100 touch-manipulation"
             >
               Return Home
             </Link>

@@ -337,7 +337,7 @@ export function AuthPortal() {
             ].map((item) => (
               <div
                 key={item.title}
-                className="flex items-start gap-3 rounded-2xl border border-slate-200/85 bg-white/88 p-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_4px_16px_-10px_rgba(15,23,42,0.12)] transition-[transform,border-color,box-shadow] duration-150 hover:-translate-y-px hover:border-indigo-200/90 dark:border-white/[0.10] dark:bg-[#0A0A0E] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] dark:hover:border-indigo-500/40"
+                className="flex items-start gap-3 rounded-2xl border border-slate-200/85 bg-white/88 p-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_4px_16px_-10px_rgba(15,23,42,0.12)] transition-[transform,border-color,box-shadow] duration-150 [@media(hover:hover)]:hover:-translate-y-px hover:border-indigo-200/90 dark:border-white/[0.10] dark:bg-[#0A0A0E] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] dark:hover:border-indigo-500/40"
               >
                 <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-indigo-200/70 bg-gradient-to-br from-indigo-50 to-violet-100/70 text-indigo-600 shadow-xs dark:border-indigo-500/30 dark:from-indigo-500/20 dark:to-violet-500/15 dark:text-indigo-300">
                   <item.icon className="h-4.5 w-4.5" />
@@ -412,11 +412,11 @@ export function AuthPortal() {
 
                   <Tabs value={role} onValueChange={handleRoleChange}>
                     <TabsList className="grid h-auto w-full grid-cols-2 p-1">
-                      <TabsTrigger value="student" className="min-h-[42px] gap-1.5 py-2">
+                      <TabsTrigger value="student" className="min-h-[44px] gap-1.5 py-2">
                         <GraduationCap className="h-4 w-4" />
                         Student Portal
                       </TabsTrigger>
-                      <TabsTrigger value="teacher" className="min-h-[42px] gap-1.5 py-2">
+                      <TabsTrigger value="teacher" className="min-h-[44px] gap-1.5 py-2">
                         <UserCheck className="h-4 w-4" />
                         Teacher / Admin
                       </TabsTrigger>
@@ -427,7 +427,7 @@ export function AuthPortal() {
                     <button
                       type="button"
                       onClick={() => handleModeChange("login")}
-                      className={`min-h-[42px] flex-1 rounded-lg py-2 text-xs font-semibold transition-all cursor-pointer ${
+                      className={`min-h-[44px] flex-1 rounded-lg py-2 text-xs font-semibold transition-all cursor-pointer touch-manipulation ${
                         mode === "login"
                           ? "bg-white text-indigo-600 shadow-xs dark:bg-[#1C1C26] dark:text-indigo-300 dark:ring-1 dark:ring-white/10"
                           : "text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-100"
@@ -438,7 +438,7 @@ export function AuthPortal() {
                     <button
                       type="button"
                       onClick={() => handleModeChange("register")}
-                      className={`min-h-[42px] flex-1 rounded-lg py-2 text-xs font-semibold transition-all cursor-pointer ${
+                      className={`min-h-[44px] flex-1 rounded-lg py-2 text-xs font-semibold transition-all cursor-pointer touch-manipulation ${
                         mode === "register"
                           ? "bg-white text-indigo-600 shadow-xs dark:bg-[#1C1C26] dark:text-indigo-300 dark:ring-1 dark:ring-white/10"
                           : "text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-100"
@@ -647,7 +647,7 @@ export function AuthPortal() {
                         <button
                           type="button"
                           onClick={() => setStudentStep(1)}
-                          className="inline-flex min-h-[42px] items-center gap-1 rounded-lg px-2 font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                          className="inline-flex min-h-[44px] items-center gap-1 rounded-lg px-2 font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white cursor-pointer touch-manipulation"
                         >
                           <ArrowLeft className="h-3.5 w-3.5" />
                           Back to Details

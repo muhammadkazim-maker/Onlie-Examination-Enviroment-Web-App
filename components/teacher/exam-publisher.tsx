@@ -582,7 +582,7 @@ export function ExamPublisher({
         <button
           type="button"
           onClick={() => setPreviewMode((p) => !p)}
-          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-2 font-semibold text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950/40 cursor-pointer"
+          className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-lg px-2.5 font-semibold text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950/40 cursor-pointer touch-manipulation"
         >
           <Eye className="h-3.5 w-3.5" />
           {previewMode ? "Back to Editor" : "Preview"}
@@ -922,7 +922,7 @@ export function ExamPublisher({
                                 <button
                                   type="button"
                                   onClick={() => handleToggleType(q, "mcq")}
-                                  className={`min-h-[38px] sm:min-h-[30px] rounded-lg px-3 py-1.5 sm:py-1 text-xs sm:text-[11px] font-semibold cursor-pointer ${
+                                  className={`min-h-[44px] sm:min-h-[30px] rounded-lg px-3.5 sm:px-3 py-1.5 sm:py-1 text-xs sm:text-[11px] font-semibold cursor-pointer touch-manipulation ${
                                     q.type === "mcq"
                                       ? "bg-white text-indigo-700 shadow-xs dark:bg-slate-900 dark:text-indigo-300"
                                       : "text-slate-600 dark:text-slate-400"
@@ -933,7 +933,7 @@ export function ExamPublisher({
                                 <button
                                   type="button"
                                   onClick={() => handleToggleType(q, "written")}
-                                  className={`min-h-[38px] sm:min-h-[30px] rounded-lg px-3 py-1.5 sm:py-1 text-xs sm:text-[11px] font-semibold cursor-pointer ${
+                                  className={`min-h-[44px] sm:min-h-[30px] rounded-lg px-3.5 sm:px-3 py-1.5 sm:py-1 text-xs sm:text-[11px] font-semibold cursor-pointer touch-manipulation ${
                                     q.type === "written"
                                       ? "bg-white text-teal-700 shadow-xs dark:bg-slate-900 dark:text-teal-300"
                                       : "text-slate-600 dark:text-slate-400"

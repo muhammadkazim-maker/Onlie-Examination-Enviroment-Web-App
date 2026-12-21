@@ -518,7 +518,7 @@ export default function StudentAttemptDetailsPage() {
                   key={f.id}
                   type="button"
                   onClick={() => setQuestionFilter(f.id as typeof questionFilter)}
-                  className={`min-h-[38px] sm:min-h-[30px] whitespace-nowrap shrink-0 rounded-lg px-3 py-1.5 sm:py-1 font-medium cursor-pointer ${
+                  className={`min-h-[44px] sm:min-h-[30px] whitespace-nowrap shrink-0 rounded-lg px-3 py-1.5 sm:py-1 font-medium cursor-pointer touch-manipulation ${
                     questionFilter === f.id
                       ? "bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-white"
                       : "text-slate-600 dark:text-slate-400"

@@ -797,12 +797,11 @@ const ViolationOverlayCard = React.memo(function ViolationOverlayCard({
       style={{
         position: "fixed",
         inset: 0,
-        zIndex: 99990,
         backdropFilter: "blur(14px)",
         WebkitBackdropFilter: "blur(14px)",
         background: isMasterExit ? "rgba(18, 0, 4, 0.80)" : "rgba(0, 0, 0, 0.76)",
       }}
-      className="flex items-center justify-center p-4 select-none"
+      className="z-[80] flex items-center justify-center p-4 select-none"
     >
       <div
         className={`w-[min(92vw,380px)] aspect-square rounded-2xl border-2 p-5 sm:p-6 text-center text-white flex flex-col items-center justify-between ${
@@ -1507,7 +1506,7 @@ const QuestionCardPanel = React.memo(function QuestionCardPanel({
                     if (isLocked) return;
                     onSelectOption(question.id, originalIdx);
                   }}
-                  className={`flex min-h-[48px] w-full items-center justify-between gap-3.5 rounded-2xl border p-4 text-left transition-all duration-150 ease-out ${
+                  className={`flex min-h-[48px] w-full items-center justify-between gap-3.5 rounded-2xl border p-4 text-left transition-all duration-150 ease-out touch-manipulation ${
                     isLocked
                       ? selected
                         ? "cursor-not-allowed border-emerald-500/80 bg-emerald-50/85 text-emerald-950 ring-1 ring-emerald-500/60 dark:border-emerald-400/50 dark:bg-emerald-500/18 dark:text-emerald-100"
@@ -3536,8 +3535,8 @@ export function SecureExamRoom({
 
       {/* Fullscreen Restore Alert Overlay (non-strike prompt when fullscreen is exited) */}
       {!proctoring.activeViolationCard && proctoring.browserOverlay && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 glass-chrome transition-opacity duration-200 ease-out">
-          <Card className="w-full max-w-md border-indigo-500/60 bg-slate-900/95 text-white shadow-2xl transition-all duration-200 ease-out">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/75 p-4 glass-chrome transition-opacity duration-200 ease-out">
+          <Card className="relative z-[70] w-full max-w-md border-indigo-500/60 bg-slate-900/95 text-white shadow-2xl transition-all duration-200 ease-out">
             <CardHeader className="text-center space-y-3">
               <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-500/20 text-amber-400">
                 <AlertTriangle className="h-8 w-8" />
@@ -3578,8 +3577,8 @@ export function SecureExamRoom({
 
       {/* Non-blocking In-App Submit Confirmation Modal (avoids window.confirm fullscreen exit) */}
       {confirmSubmitOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 glass-chrome transition-opacity duration-200 ease-out">
-          <Card className="w-full max-w-md border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900 transition-all duration-200 ease-out">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/65 p-4 glass-chrome transition-opacity duration-200 ease-out">
+          <Card className="relative z-[70] w-full max-w-md border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900 transition-all duration-200 ease-out">
             <CardHeader className="text-center space-y-2">
               <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-600 dark:bg-emerald-950 dark:text-emerald-400">
                 <Send className="h-6 w-6" />
@@ -3655,7 +3654,7 @@ export function SecureExamRoom({
 
       {/* Teacher Remote Warning Banner */}
       {attempt.teacherWarning && (
-        <div className="sticky top-0 z-40 border-b border-amber-400 bg-amber-500 px-4 py-3 text-slate-950 shadow-md">
+        <div className="sticky top-0 z-[45] border-b border-amber-400 bg-amber-500 px-4 py-3 text-slate-950 shadow-md">
           <div className="mx-auto flex max-w-7xl items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 text-sm font-semibold">
               <AlertTriangle className="h-5 w-5 shrink-0" />
@@ -3665,7 +3664,7 @@ export function SecureExamRoom({
               type="button"
               size="sm"
               variant="secondary"
-              className="min-h-[36px]"
+              className="min-h-[44px] sm:min-h-[36px]"
               onClick={() => void dismissTeacherWarning(attempt.id).catch(() => {})}
             >
               Acknowledge
@@ -3675,7 +3674,7 @@ export function SecureExamRoom({
       )}
 
       {/* Mobile-First Sticky Exam & Proctoring Header */}
-      <header className="sticky top-0 z-30 border-b border-slate-200/85 bg-white/92 glass-chrome portal-safe-top dark:border-white/[0.10] dark:bg-[#0A0A0E]/92">
+      <header className="sticky top-0 z-40 border-b border-slate-200/85 bg-white/92 glass-chrome portal-safe-top dark:border-white/[0.10] dark:bg-[#0A0A0E]/92">
         <div className="mx-auto flex max-w-7xl flex-col gap-2 px-3 py-2 sm:px-6 sm:py-2.5 md:flex-row md:items-center md:justify-between">
           <div className="flex items-center justify-between gap-2 min-w-0">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -3717,7 +3716,7 @@ export function SecureExamRoom({
                 type="button"
                 size="icon"
                 variant="outline"
-                className="min-h-[40px] min-w-[40px]"
+                className="min-h-[44px] min-w-[44px]"
                 onClick={() => setMobilePaletteOpen(true)}
                 aria-label="Open question palette"
               >
@@ -3770,7 +3769,7 @@ export function SecureExamRoom({
               size="sm"
               variant="secondary"
               onClick={() => void proctoring.returnToFullscreen()}
-              className="min-h-[34px] bg-slate-950 text-white hover:bg-slate-800"
+              className="min-h-[44px] sm:min-h-[34px] bg-slate-950 text-white hover:bg-slate-800"
             >
               <Maximize2 className="h-3.5 w-3.5" />
               Return to Fullscreen
@@ -3868,7 +3867,7 @@ export function SecureExamRoom({
               size="sm"
               variant="destructive"
               onClick={proctoring.reEnableMicrophone}
-              className="min-h-[36px] px-2.5 text-xs"
+              className="min-h-[44px] sm:min-h-[36px] px-3 sm:px-2.5 text-xs"
             >
               Re-enable Microphone
             </Button>
@@ -3958,12 +3957,12 @@ export function SecureExamRoom({
 
       {/* Mobile Question Palette Drawer */}
       {mobilePaletteOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden transition-opacity duration-200 ease-out">
+        <div className="fixed inset-0 z-[70] lg:hidden transition-opacity duration-200 ease-out">
           <div
-            className="fixed inset-0 bg-black/75 glass-chrome"
+            className="fixed inset-0 z-[60] bg-black/75 glass-chrome"
             onClick={() => setMobilePaletteOpen(false)}
           />
-          <div className="fixed inset-x-0 bottom-0 rounded-t-3xl border-t border-slate-200 bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl dark:border-white/[0.12] dark:bg-[#0A0A0E]">
+          <div className="fixed inset-x-0 bottom-0 z-[70] rounded-t-3xl border-t border-slate-200 bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl dark:border-white/[0.12] dark:bg-[#0A0A0E]">
             <div className="mb-4 flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-900 dark:text-zinc-50 tabular-nums">
                 Question Palette ({answeredCount}/{orderedQuestions.length})
@@ -3971,7 +3970,7 @@ export function SecureExamRoom({
               <button
                 type="button"
                 onClick={() => setMobilePaletteOpen(false)}
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-[#191924] dark:text-zinc-300 cursor-pointer"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-[#191924] dark:text-zinc-300 cursor-pointer touch-manipulation"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -3994,7 +3993,7 @@ export function SecureExamRoom({
                           key={q.id}
                           type="button"
                           onClick={() => goToQuestion(idx)}
-                          className={`min-h-[44px] rounded-xl text-xs font-bold transition-all duration-200 ease-out flex items-center justify-center gap-0.5 tabular-nums ${
+                          className={`min-h-[44px] rounded-xl text-xs font-bold transition-all duration-200 ease-out flex items-center justify-center gap-0.5 tabular-nums touch-manipulation ${
                             isCurrent
                               ? "bg-indigo-600 text-white"
                               : isLocked
@@ -4037,7 +4036,7 @@ export function SecureExamRoom({
                           key={q.id}
                           type="button"
                           onClick={() => goToQuestion(idx)}
-                          className={`min-h-[44px] rounded-xl text-xs font-bold transition-all duration-200 ease-out flex items-center justify-center gap-0.5 tabular-nums ${
+                          className={`min-h-[44px] rounded-xl text-xs font-bold transition-all duration-200 ease-out flex items-center justify-center gap-0.5 tabular-nums touch-manipulation ${
                             isCurrent
                               ? "bg-indigo-600 text-white"
                               : isLocked
