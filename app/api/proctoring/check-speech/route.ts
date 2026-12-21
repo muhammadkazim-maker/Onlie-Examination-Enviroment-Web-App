@@ -38,7 +38,7 @@ interface CheckSpeechRequestBody {
   options?: string[];
 }
 
-const AI_SPEECH_MIN_CONFIDENCE = 0.55;
+const AI_SPEECH_MIN_CONFIDENCE = 0.45;
 
 const MODEL_CANDIDATES = [
   "gemini-3.5-flash-lite",
@@ -51,18 +51,18 @@ const CHECK_SPEECH_SCHEMA = {
     isViolation: {
       type: Type.BOOLEAN,
       description:
-        "True ONLY if the audio clearly contains spoken or whispered words/terms/numbers/formulas from the ACTIVE EXAM QUESTION or ACTIVE MCQ OPTIONS.",
+        "True if even a SINGLE softly pronounced, murmured, or whispered exam word, partial term, number, formula, option letter, or help-seeking cue related to ACTIVE_QUESTION or ACTIVE_OPTIONS is heard.",
     },
     transcript: {
       type: Type.STRING,
       description:
-        "Verbatim English transcription of what was spoken or whispered (empty string if silence, fan/AC noise, typing, coughing, sighs, or filler sounds).",
+        "Verbatim English transcription of what was spoken or whispered (empty string if pure silence, fan/AC noise, breathing, sigh, cough, keyboard/mouse click).",
     },
     matchedContent: {
       type: Type.ARRAY,
       items: { type: Type.STRING },
       description:
-        "Exact distinctive words, numbers, formulas, or option text from the active question or options heard in the audio (empty array if none).",
+        "Exact single word(s), partial term, number, formula, option letter, or cue heard from the active question or options (empty array if none).",
     },
     confidence: {
       type: Type.NUMBER,
@@ -160,14 +160,14 @@ export async function POST(request: NextRequest) {
 ACTIVE_OPTIONS:
 ${formattedOptions}
 
-STRICT EXAM-CONTENT-ONLY RULES (WHISPER & ACCENT SENSITIVE):
-1. Listen very carefully for EVEN SUPER-LOW / FAINT / WHISPERED speech, including South Asian / Pakistani-accented English, muffled breathy whispers, or someone quietly repeating the question or answer options.
-2. Transcribe any audible English words, numbers, or formulas verbatim into "transcript".
-3. Set "isViolation": true if the speaker speaks or whispers content related to ACTIVE_QUESTION or ACTIVE_OPTIONS with confidence >= 0.55:
-   - At least 2 meaningful words (>= 3 chars, ignoring stop words like the/is/are/what/which/and/or/not/of/to/in/on/at/for/by/with/from/that/this/all/none/above/following), OR
-   - At least 1 distinctive keyword (>= 5 chars) from ACTIVE_QUESTION or ACTIVE_OPTIONS, OR
-   - Any full option text, number, or formula from ACTIVE_OPTIONS / ACTIVE_QUESTION (even short ones like "Na", "pH", "iron", "9.8").
-4. DO NOT flag unrelated household speech (e.g. "bring me tea", "turn off the fan"), generic greetings/fillers ("hello", "okay", "wait", "hmm", "uh", "um"), fan/AC noise, typing, coughs, sighs, or silence -> return "isViolation": false, "matchedContent": [], "reason": "none".`;
+ULTRA-SENSITIVE SINGLE-WORD WHISPER PROCTORING RULES:
+1. This 2-second audio clip is gain-boosted to detect VERY QUIET, FAINT, MURMURED, OR WHISPERED speech (including South Asian / Pakistani-accented English).
+2. Listen with maximum sensitivity for EVEN A SINGLE word, syllable cluster, number, or option letter spoken softly or slightly mispronounced. Transcribe verbatim into "transcript".
+3. Set "isViolation": true if you detect ANY of the following with confidence >= 0.45:
+   - EVEN ONE SINGLE WORD, partial term, number, formula, or option value related to ACTIVE_QUESTION or ACTIVE_OPTIONS (even short words like "mass", "ion", "cell", "acid", "9.8", "Na", "photo").
+   - Any spoken option letter or choice ("A", "B", "C", "D", "option A", "option B", "option C", "option D", "number A/B/C/D").
+   - Any quiet help-seeking word or phrase ("answer", "tell me", "what is the answer").
+4. Set "isViolation": false ONLY if the clip is pure silence, non-speech noise (fan, AC, breathing, sigh, cough, keyboard click, mouse click), or clear speech completely unrelated to the exam question, options, or answers -> return "isViolation": false, "matchedContent": [], "reason": "none".`;
 
     let rawJsonText = "";
     let lastErr: unknown = null;
@@ -191,7 +191,7 @@ STRICT EXAM-CONTENT-ONLY RULES (WHISPER & ACCENT SENSITIVE):
           config: isFlashLite
             ? {
                 systemInstruction:
-                  "You are a high-sensitivity, high-precision exam audio proctor detecting whispered or spoken exam question/option content (including faint Pakistani-accented English) while ignoring unrelated speech, ambient noise, coughs, and fillers. Return raw JSON only.",
+                  "You are an ultra-sensitive exam audio proctor analyzing a 2-second gain-boosted clip for even a single faint, murmured, or whispered exam word, option letter, number, formula, or help-seeking word (including Pakistani-accented English). Ignore only pure silence, non-speech noise (fan, AC, breathing, cough, sigh, keyboard/mouse clicks), and unrelated speech. Return raw JSON only.",
                 responseMimeType: "application/json",
                 responseSchema: CHECK_SPEECH_SCHEMA,
                 maxOutputTokens: 256,
@@ -199,7 +199,7 @@ STRICT EXAM-CONTENT-ONLY RULES (WHISPER & ACCENT SENSITIVE):
               }
             : {
                 systemInstruction:
-                  "You are a high-sensitivity, high-precision exam audio proctor detecting whispered or spoken exam question/option content (including faint Pakistani-accented English) while ignoring unrelated speech, ambient noise, coughs, and fillers. Return raw JSON only.",
+                  "You are an ultra-sensitive exam audio proctor analyzing a 2-second gain-boosted clip for even a single faint, murmured, or whispered exam word, option letter, number, formula, or help-seeking word (including Pakistani-accented English). Ignore only pure silence, non-speech noise (fan, AC, breathing, cough, sigh, keyboard/mouse clicks), and unrelated speech. Return raw JSON only.",
                 responseMimeType: "application/json",
                 responseSchema: CHECK_SPEECH_SCHEMA,
                 thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },

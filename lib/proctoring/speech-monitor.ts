@@ -83,60 +83,34 @@ export interface SpeechMonitorController {
  * it is NEVER excluded.
  */
 const GLUE_STOP_WORDS = new Set([
-  "a",
-  "an",
   "the",
   "is",
-  "am",
   "are",
   "was",
   "were",
-  "be",
+  "a",
+  "an",
   "of",
+  "to",
   "in",
   "on",
   "at",
-  "to",
-  "by",
-  "or",
-  "as",
-  "it",
-  "its",
-  "if",
-  "so",
-  "do",
-  "did",
-  "and",
   "for",
-  "not",
-  "can",
-  "will",
-  "all",
-  "none",
-  "above",
-  "that",
-  "this",
-  "these",
-  "those",
+  "by",
   "with",
   "from",
-  "into",
-  "what",
-  "which",
-  "who",
-  "whom",
-  "how",
-  "when",
-  "where",
-  "why",
+  "that",
+  "this",
+  "it",
+  "and",
+  "or",
+  "not",
+  "be",
+  "as",
+  "do",
   "does",
-  "have",
-  "has",
-  "had",
-  "following",
-  "correct",
-  "choose",
-  "select",
+  "did",
+  // Pure non-exam hesitation/filler sounds
   "hmm",
   "huh",
   "uh",
@@ -149,24 +123,32 @@ const GLUE_STOP_WORDS = new Set([
   "yeah",
   "yep",
   "nope",
-  "well",
-  "like",
-  "just",
-  "very",
-  "really",
-  "right",
   "wait",
-  "then",
-  "here",
-  "there",
   "please",
   "thanks",
   "thank",
-  "no",
-  "yes",
   "cough",
   "sigh",
 ]);
+
+const OPTION_OR_ANSWER_CUE_PHRASES: ReadonlyArray<{
+  phrase: string;
+  reason: SpeechMatchReason;
+}> = [
+  { phrase: "option a", reason: "option" },
+  { phrase: "option b", reason: "option" },
+  { phrase: "option c", reason: "option" },
+  { phrase: "option d", reason: "option" },
+  { phrase: "number a", reason: "option" },
+  { phrase: "number b", reason: "option" },
+  { phrase: "number c", reason: "option" },
+  { phrase: "number d", reason: "option" },
+  { phrase: "answer is", reason: "option" },
+  { phrase: "what is the answer", reason: "asking_for_help" },
+  { phrase: "whats the answer", reason: "asking_for_help" },
+  { phrase: "what s the answer", reason: "asking_for_help" },
+  { phrase: "tell me", reason: "asking_for_help" },
+];
 
 const CHEATING_OR_ASSISTANT_PHRASES: ReadonlyArray<string> = [
   "what is the answer",
@@ -180,6 +162,12 @@ const CHEATING_OR_ASSISTANT_PHRASES: ReadonlyArray<string> = [
   "option b",
   "option c",
   "option d",
+  "number a",
+  "number b",
+  "number c",
+  "number d",
+  "answer is",
+  "tell me",
   "hey google",
   "ok google",
   "hey siri",
@@ -666,8 +654,21 @@ export function matchAlternativeAgainstDictionary(
 
   const spokenTokens = plain.split(/\s+/).filter(Boolean);
 
-  // Strict exam-content-only matching: wake/assistant phrases without active
-  // question or option content never trigger a voice violation.
+  // Condition 3 (Option / Answer Choice Cue): trigger immediately on explicit spoken choice/answer cues
+  for (const cue of OPTION_OR_ANSWER_CUE_PHRASES) {
+    if (buildWholeWordRegex(cue.phrase).test(plain)) {
+      return {
+        matched: true,
+        reason: cue.reason,
+        matchedWord: cue.phrase,
+        spokenToken: cue.phrase,
+        matchedWords: [cue.phrase],
+        matchedSnippet: transcript.trim(),
+        matchType: "cheating_phrase",
+        matchLayer: "Layer 0 (Help-Seeking/Assistant)",
+      };
+    }
+  }
 
   const distinctHits = new Map<
     string,
@@ -696,7 +697,8 @@ export function matchAlternativeAgainstDictionary(
     if (!distinctHits.has(cleanKey)) {
       distinctHits.set(cleanKey, { reason, raw, token, matchType, matchLayer });
     }
-    if (cleanKey.length >= 5 || isNumeric) {
+    // Single-Word Ultra-Sensitive Trigger: ANY single non-stopword exam token (>= 3 chars) or number fires immediately!
+    if (cleanKey.length >= 3 || isNumeric) {
       return {
         matched: true,
         reason,
@@ -708,19 +710,6 @@ export function matchAlternativeAgainstDictionary(
         matchLayer,
       };
     }
-    if (distinctHits.size >= 2) {
-      const hits = Array.from(distinctHits.values());
-      return {
-        matched: true,
-        reason: hits[0].reason,
-        matchedWord: hits.map((h) => h.raw).join(", "),
-        spokenToken: hits.map((h) => h.token).join(" "),
-        matchedWords: hits.map((h) => h.raw),
-        matchedSnippet: transcript.trim(),
-        matchType: hits[0].matchType,
-        matchLayer: hits[0].matchLayer,
-      };
-    }
     return null;
   };
 
@@ -728,15 +717,15 @@ export function matchAlternativeAgainstDictionary(
     if (opt.regex.test(plain)) {
       const optClean = opt.normalized.trim();
       const isSingleLetterOrGlue =
-        optClean.length < 2 || GLUE_STOP_WORDS.has(optClean);
+        optClean.length < 2 || GLUE_STOP_WORDS.has(optClean) || optClean === "no" || optClean === "yes" || optClean === "all" || optClean === "none";
       const isFullUtterance = plain === optClean;
       const isNumericOrFormula = /\d/.test(optClean) || optClean.includes(" ");
       // Trigger immediately on ANY full option text:
       // - multi-word options, numeric/formula options, or any non-glue option (>= 2 chars like "Na", "pH", "iron", "gold", "cell")
-      // - single-letter / glue-word options ("A", "No", "All") ONLY when spoken as the whole utterance or explicitly ("option ...")
+      // - single-letter / glue-like options ("A", "No", "Yes", "All", "None") ONLY when spoken as the whole utterance or explicitly ("option ...")
       const explicitOptionMention =
         isSingleLetterOrGlue &&
-        new RegExp(`(?:^|\\s)(?:option|answer|choice)\\s+(?:is\\s+)?${escapeRegExp(optClean)}(?:$|\\s)`, "i").test(plain);
+        new RegExp(`(?:^|\\s)(?:option|answer|choice|number)\\s+(?:is\\s+)?${escapeRegExp(optClean)}(?:$|\\s)`, "i").test(plain);
 
       if (
         isNumericOrFormula ||
@@ -769,6 +758,8 @@ export function matchAlternativeAgainstDictionary(
 
   for (const token of spokenTokens) {
     if (GLUE_STOP_WORDS.has(token)) continue;
+    // Skip short conversational yes/no/all/none unless spoken as exact standalone option (handled above)
+    if (token === "no" || token === "yes" || token === "all" || token === "none") continue;
     const direct = dict.distinctiveWords.get(token);
     if (direct) {
       const hit = recordMeaningfulHit(
@@ -825,9 +816,31 @@ export function matchAlternativeAgainstDictionary(
     for (const candidate of dict.fuzzyCandidates) {
       const kw = candidate.normalized;
       const kwLen = kw.length;
+      if (kwLen < 4) continue;
 
-      if (kwLen >= 4 && kwLen <= 7) {
-        if (kwLen === 4 && (token.length < 4 || token[0] !== kw[0])) {
+      // Condition 2a: Exact 4+ character prefix (e.g., "photo" -> "photosynthesis", "chem" -> "chemical")
+      const sharesPrefix4 =
+        token.length >= 4 &&
+        kwLen >= 5 &&
+        token.slice(0, 4) === kw.slice(0, 4);
+
+      if (sharesPrefix4) {
+        const hit = recordMeaningfulHit(
+          kw,
+          candidate.raw,
+          token,
+          candidate.source,
+          "fuzzy_whisper",
+          "Layer 4 (Fuzzy/Prefix)"
+        );
+        if (hit) return hit;
+        break;
+      }
+
+      // Condition 2b: Levenshtein edit distance <= 1 for target >= 4 chars (guard 4-char targets on first char),
+      // OR edit distance <= 2 for target >= 7 chars (catches slight pronunciation/swallowed letters like "electrn" -> "electron")
+      if (kwLen <= 6) {
+        if (kwLen === 4 && token[0] !== kw[0]) {
           continue;
         }
         if (levenshteinDistance(token, kw, 1) <= 1) {
@@ -842,24 +855,17 @@ export function matchAlternativeAgainstDictionary(
           if (hit) return hit;
           break;
         }
-      } else if (kwLen >= 8) {
-        const sharesPrefix5 =
-          token.length >= 5 && token.slice(0, 5) === kw.slice(0, 5);
-        if (
-          sharesPrefix5 ||
-          (token.length >= 5 && levenshteinDistance(token, kw, 2) <= 2)
-        ) {
-          const hit = recordMeaningfulHit(
-            kw,
-            candidate.raw,
-            token,
-            candidate.source,
-            "fuzzy_whisper",
-            "Layer 4 (Fuzzy/Prefix)"
-          );
-          if (hit) return hit;
-          break;
-        }
+      } else if (levenshteinDistance(token, kw, 2) <= 2) {
+        const hit = recordMeaningfulHit(
+          kw,
+          candidate.raw,
+          token,
+          candidate.source,
+          "fuzzy_whisper",
+          "Layer 4 (Fuzzy/Prefix)"
+        );
+        if (hit) return hit;
+        break;
       }
     }
   }

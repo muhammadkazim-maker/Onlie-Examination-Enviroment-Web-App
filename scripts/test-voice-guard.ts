@@ -1,9 +1,19 @@
 import assert from "node:assert/strict";
 import {
   AUDIO_SUSPENDED_MIN_BLOB_BYTES,
+  BOOSTED_CLIP_MIN_RMS,
   MOBILE_AUDIO_CLIP_COOLDOWN_MS,
   MOBILE_WHISPER_CLIP_DURATION_MS,
+  shouldSendWhisperClip,
   VOCAL_GATE_MIN_RMS,
+  WHISPER_COMPRESSOR_ATTACK,
+  WHISPER_COMPRESSOR_KNEE,
+  WHISPER_COMPRESSOR_RATIO,
+  WHISPER_COMPRESSOR_RELEASE,
+  WHISPER_COMPRESSOR_THRESHOLD,
+  WHISPER_GAIN_FACTOR,
+  WHISPER_HIGHPASS_HZ,
+  WHISPER_LOWPASS_HZ,
 } from "../lib/proctoring/audio-monitor";
 import { applyIsolatedCategoryStrike } from "../lib/proctoring/identity-rules";
 import { doesSpeechMatchActiveQuestion } from "../lib/proctoring/speech-monitor";
@@ -23,11 +33,25 @@ function check(name: string, fn: () => void) {
 }
 
 function run() {
-  check("audio capture constants match whisper specification", () => {
-    assert.equal(MOBILE_WHISPER_CLIP_DURATION_MS, 3000);
-    assert.equal(MOBILE_AUDIO_CLIP_COOLDOWN_MS, 7000);
+  check("audio capture constants and whisper-boost chain match precision spec", () => {
+    assert.equal(MOBILE_WHISPER_CLIP_DURATION_MS, 2000);
+    assert.equal(MOBILE_AUDIO_CLIP_COOLDOWN_MS, 5000);
     assert.equal(VOCAL_GATE_MIN_RMS, 0.0025);
-    assert.equal(AUDIO_SUSPENDED_MIN_BLOB_BYTES, 2500);
+    assert.equal(BOOSTED_CLIP_MIN_RMS, 0.006);
+    assert.equal(AUDIO_SUSPENDED_MIN_BLOB_BYTES, 1600);
+    assert.equal(WHISPER_HIGHPASS_HZ, 100);
+    assert.equal(WHISPER_LOWPASS_HZ, 4500);
+    assert.equal(WHISPER_COMPRESSOR_THRESHOLD, -42);
+    assert.equal(WHISPER_COMPRESSOR_KNEE, 18);
+    assert.equal(WHISPER_COMPRESSOR_RATIO, 8);
+    assert.equal(WHISPER_COMPRESSOR_ATTACK, 0.003);
+    assert.equal(WHISPER_COMPRESSOR_RELEASE, 0.15);
+    assert.equal(WHISPER_GAIN_FACTOR, 3.2);
+
+    assert.equal(shouldSendWhisperClip(0.0059, false, 5000), false);
+    assert.equal(shouldSendWhisperClip(0.006, false, 500), true);
+    assert.equal(shouldSendWhisperClip(0.001, true, 1600), false);
+    assert.equal(shouldSendWhisperClip(0.001, true, 1601), true);
   });
 
   check("extractProctoringQuestionContext strips HTML and excludes answer keys", () => {
@@ -57,29 +81,49 @@ function run() {
     });
   });
 
-  check("local matcher triggers on >=2 meaningful words, >=5-char keyword, or ANY full option", () => {
-    const qText = "What is the chemical symbol for sodium in a cell?";
+  check("single short exam words (>= 3 chars) and numbers trigger immediately", () => {
+    const qText = "What is the mass of an ion in a cell with acid and force of 9.8?";
     const qOpts = ["Na", "Fe", "Gold", "9.8 m/s"];
 
-    // >= 2 meaningful words (>= 3 chars)
-    assert.equal(doesSpeechMatchActiveQuestion("cell symbol", qText, qOpts).matched, true);
-    // >= 1 distinctive keyword (>= 5 chars)
-    assert.equal(doesSpeechMatchActiveQuestion("sodium", qText, qOpts).matched, true);
-    // Short full option texts (even 2-4 chars!)
+    assert.equal(doesSpeechMatchActiveQuestion("mass", qText, qOpts).matched, true);
+    assert.equal(doesSpeechMatchActiveQuestion("ion", qText, qOpts).matched, true);
+    assert.equal(doesSpeechMatchActiveQuestion("cell", qText, qOpts).matched, true);
+    assert.equal(doesSpeechMatchActiveQuestion("acid", qText, qOpts).matched, true);
+    assert.equal(doesSpeechMatchActiveQuestion("9.8", qText, qOpts).matched, true);
     assert.equal(doesSpeechMatchActiveQuestion("Na", qText, qOpts).matched, true);
     assert.equal(doesSpeechMatchActiveQuestion("gold", qText, qOpts).matched, true);
-    assert.equal(doesSpeechMatchActiveQuestion("it is 9.8", qText, qOpts).matched, true);
-    // Single short non-option word (< 5 chars) should NOT trigger alone
-    assert.equal(doesSpeechMatchActiveQuestion("cell", qText, qOpts).matched, false);
   });
 
-  check("local matcher rejects unrelated household speech and fillers", () => {
+  check("slightly mispronounced or half-whispered single words trigger via fuzzy/prefix/phonetic match", () => {
+    const qText = "Which force causes photosynthesis to release an electron?";
+    const qOpts = ["Magnetic", "Chemical", "Friction", "9.8 m/s"];
+
+    assert.equal(doesSpeechMatchActiveQuestion("fourse", qText, qOpts).matched, true);
+    assert.equal(doesSpeechMatchActiveQuestion("photo", qText, qOpts).matched, true);
+    assert.equal(doesSpeechMatchActiveQuestion("electrn", qText, qOpts).matched, true);
+    assert.equal(doesSpeechMatchActiveQuestion("chem", qText, qOpts).matched, true);
+  });
+
+  check("spoken option choices and help-seeking cues trigger immediately", () => {
+    const qText = "Which gas is released during respiration?";
+    const qOpts = ["Oxygen", "Nitrogen", "Argon", "Neon"];
+
+    assert.equal(doesSpeechMatchActiveQuestion("option b", qText, qOpts).matched, true);
+    assert.equal(doesSpeechMatchActiveQuestion("number c", qText, qOpts).matched, true);
+    assert.equal(doesSpeechMatchActiveQuestion("answer is", qText, qOpts).matched, true);
+    assert.equal(doesSpeechMatchActiveQuestion("tell me", qText, qOpts).matched, true);
+    assert.equal(doesSpeechMatchActiveQuestion("what is the answer", qText, qOpts).matched, true);
+  });
+
+  check("local matcher rejects unrelated words, sentences, and fillers", () => {
     const qText = "Which force causes a ball to fall toward the Earth?";
     const qOpts = ["Magnetic", "Gravity", "Friction", "9.8 m/s"];
 
     const unrelated = [
+      "bring me water",
       "bring me tea",
       "turn off the fan",
+      "hmm okay",
       "hello",
       "okay",
       "wait",

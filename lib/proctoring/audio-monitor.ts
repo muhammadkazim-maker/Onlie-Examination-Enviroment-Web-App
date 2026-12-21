@@ -5,17 +5,42 @@ export type MicStreamStatus = "active" | "muted" | "ended" | "missing";
 export const AUDIO_SAMPLE_INTERVAL_MS = 100; // 100ms visual mic-level & local vocal gate sampling
 export const AUDIO_CALIBRATION_DURATION_MS = 1500; // 1.5s ambient vocal-band noise floor calibration
 export const AUDIO_AMBIENT_FLOOR_MAX = 0.015; // Clamp ambient calibration low so whispers are never masked
-export const VOCAL_GATE_MIN_RMS = 0.0025; // Ultra-sensitive speech-band RMS for whisper detection
+export const VOCAL_GATE_MIN_RMS = 0.0025; // Ultra-sensitive speech-band RMS for whisper VAD wake
+export const BOOSTED_CLIP_MIN_RMS = 0.006; // Boosted AnalyserNode peak RMS gate for sending 2.0s clips
 export const VOCAL_GATE_FLOOR_MULTIPLIER = 1.35; // Must exceed 1.35x calibrated ambient noise floor
 export const MOBILE_VOCAL_GATE_SUSTAINED_MS = 90; // >= 90ms sustained vocal energy above threshold triggers speech gate
-export const MOBILE_WHISPER_CLIP_DURATION_MS = 3000; // 3.0-second standalone audio clip for /api/proctoring/check-speech
-export const MOBILE_AUDIO_CLIP_COOLDOWN_MS = 7000; // 7-second post-violation cooldown between voice strikes
-export const AUDIO_CLIP_NON_VIOLATION_GAP_MS = 400; // Brief non-overlapping gap after silent/non-violation clips
-export const AUDIO_SUSPENDED_FALLBACK_INTERVAL_MS = 3200; // Fallback capture interval when AudioContext is suspended/unavailable
-export const AUDIO_SUSPENDED_MIN_BLOB_BYTES = 2500; // Minimum blob size to send when AudioContext cannot measure RMS
-export const WHISPER_HIGHPASS_HZ = 120;
-export const WHISPER_LOWPASS_HZ = 4000;
-export const WHISPER_GAIN_FACTOR = 2.6;
+export const MOBILE_WHISPER_CLIP_DURATION_MS = 2000; // 2.0-second standalone audio clip for /api/proctoring/check-speech
+export const MOBILE_AUDIO_CLIP_COOLDOWN_MS = 5000; // 5.0-second post-violation cooldown between voice strikes
+export const AUDIO_CLIP_NON_VIOLATION_GAP_MS = 350; // Brief non-overlapping gap after silent/non-violation clips
+export const AUDIO_SUSPENDED_FALLBACK_INTERVAL_MS = 2200; // Fallback capture interval when AudioContext is suspended/unavailable
+export const AUDIO_SUSPENDED_MIN_BLOB_BYTES = 1600; // Minimum blob size to send when AudioContext cannot measure RMS
+export const WHISPER_HIGHPASS_HZ = 100;
+export const WHISPER_LOWPASS_HZ = 4500;
+export const WHISPER_COMPRESSOR_THRESHOLD = -42;
+export const WHISPER_COMPRESSOR_KNEE = 18;
+export const WHISPER_COMPRESSOR_RATIO = 8;
+export const WHISPER_COMPRESSOR_ATTACK = 0.003;
+export const WHISPER_COMPRESSOR_RELEASE = 0.15;
+export const WHISPER_GAIN_FACTOR = 3.2;
+
+/**
+ * Pure helper: determines whether a 2.0s clip should be sent to `/api/proctoring/check-speech`
+ * based on boosted peak RMS (`>= 0.006`) or suspended/unavailable blob size (`> 1600`).
+ */
+export function shouldSendWhisperClip(
+  peakBoostedRms: number,
+  isSuspendedOrUnavailable: boolean,
+  blobSizeBytes: number
+): boolean {
+  if (Number.isFinite(peakBoostedRms) && peakBoostedRms >= BOOSTED_CLIP_MIN_RMS) {
+    return true;
+  }
+  return (
+    isSuspendedOrUnavailable &&
+    Number.isFinite(blobSizeBytes) &&
+    blobSizeBytes > AUDIO_SUSPENDED_MIN_BLOB_BYTES
+  );
+}
 
 export interface AudioSampleMetrics {
   voiceEnergy: number; // 0..1 RMS energy in 300Hz-3400Hz human vocal band
@@ -168,7 +193,8 @@ function blobToBase64(blob: Blob): Promise<string> {
 export async function captureMobileThreeSecondWhisperClip(
   sharedStream: MediaStream,
   durationMs: number = MOBILE_WHISPER_CLIP_DURATION_MS,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  cloneTracks = true
 ): Promise<{
   audioBase64: string;
   mimeType: string;
@@ -189,18 +215,21 @@ export async function captureMobileThreeSecondWhisperClip(
     return null;
   }
 
-  // Clone audio tracks when supported so stopping/erroring MediaRecorder never disrupts
-  // the shared exam webcam/mic stream on iOS Safari or Android Chrome.
+  // Clone raw mic audio tracks when supported so stopping/erroring MediaRecorder never
+  // disrupts the shared exam stream. For Web Audio destination streams, pass cloneTracks=false
+  // so iOS Safari never produces silent cloned destination tracks.
   const clonedTracks: MediaStreamTrack[] = [];
-  const recorderTracks = liveAudioTracks.map((t) => {
-    try {
-      const cloned = t.clone();
-      clonedTracks.push(cloned);
-      return cloned;
-    } catch {
-      return t;
-    }
-  });
+  const recorderTracks = cloneTracks
+    ? liveAudioTracks.map((t) => {
+        try {
+          const cloned = t.clone();
+          clonedTracks.push(cloned);
+          return cloned;
+        } catch {
+          return t;
+        }
+      })
+    : liveAudioTracks;
   const audioOnlyStream = new MediaStream(recorderTracks);
   const preferredMime = pickSupportedMobileAudioMimeType();
 
@@ -324,6 +353,7 @@ export interface AudioMonitorController {
   getLevel: () => number;
   getAmbientFloor: () => number;
   getRawTimeRms: () => number;
+  getBoostedStream: () => { stream: MediaStream; isBoosted: boolean };
   getAudioContextState: () => AudioContextState | "unavailable";
   isSpeechGateOpen: () => boolean;
   resumeContext: () => void;
@@ -331,12 +361,11 @@ export interface AudioMonitorController {
 }
 
 /**
- * Single shared Web Audio AnalyserNode monitor (`fftSize: 1024`, `smoothingTimeConstant: 0.7`):
- * - Processes mic audio through `120 Hz` high-pass → `4000 Hz` low-pass → `GainNode(2.6)` → `AnalyserNode`.
- * - Performs a 1.5s ambient vocal-band noise floor calibration clamped low (`<= 0.015`).
- * - Applies gentle downward-only adaptation after calibration so steady speech never raises the floor.
- * - Opens the speech gate when `speechBandRms > Math.max(0.003, ambientSpeechFloor * 1.40)`
- *   sustained for `>= 100ms`.
+ * Single shared Web Audio whisper-boost pipeline (`fftSize: 1024`, `smoothingTimeConstant: 0.7`):
+ * - Processes mic audio through:
+ *   `100 Hz` high-pass -> `4500 Hz` low-pass -> `DynamicsCompressor(-42, 18, 8, 0.003, 0.15)` -> `GainNode(3.2)`
+ * - Feeds output into BOTH `AnalyserNode` (VAD) AND `MediaStreamAudioDestinationNode` (for `MediaRecorder`),
+ *   falling back cleanly to raw mic stream if `createMediaStreamDestination` is unavailable or fails.
  */
 export function startVoiceActivityMonitor(params: {
   stream: MediaStream;
@@ -360,6 +389,7 @@ export function startVoiceActivityMonitor(params: {
       getLevel: () => 0,
       getAmbientFloor: () => 0,
       getRawTimeRms: () => 0,
+      getBoostedStream: () => ({ stream: params.stream, isBoosted: false }),
       getAudioContextState: () => "unavailable",
       isSpeechGateOpen: () => false,
       resumeContext: () => {},
@@ -477,6 +507,7 @@ export function startVoiceActivityMonitor(params: {
       getLevel: () => 0,
       getAmbientFloor: () => 0,
       getRawTimeRms: () => 0,
+      getBoostedStream: () => ({ stream: params.stream, isBoosted: false }),
       getAudioContextState: () => "unavailable",
       isSpeechGateOpen: () => false,
       resumeContext: () => {},
@@ -495,8 +526,24 @@ export function startVoiceActivityMonitor(params: {
     typeof audioCtx.createBiquadFilter === "function"
       ? audioCtx.createBiquadFilter()
       : null;
+  const compressor =
+    typeof audioCtx.createDynamicsCompressor === "function"
+      ? audioCtx.createDynamicsCompressor()
+      : null;
   const gainNode =
     typeof audioCtx.createGain === "function" ? audioCtx.createGain() : null;
+  let destination: MediaStreamAudioDestinationNode | null = null;
+  if (typeof audioCtx.createMediaStreamDestination === "function") {
+    try {
+      destination = audioCtx.createMediaStreamDestination();
+    } catch (err) {
+      console.warn(
+        "[VoiceGuard] MediaStreamAudioDestinationNode unavailable — falling back to raw mic:",
+        err instanceof Error ? err.message : String(err)
+      );
+      destination = null;
+    }
+  }
   const analyser = audioCtx.createAnalyser();
   analyser.fftSize = 1024;
   analyser.smoothingTimeConstant = 0.7;
@@ -514,11 +561,45 @@ export function startVoiceActivityMonitor(params: {
 
     source.connect(highpass);
     highpass.connect(lowpass);
-    lowpass.connect(gainNode);
+
+    if (compressor) {
+      compressor.threshold.value = WHISPER_COMPRESSOR_THRESHOLD;
+      compressor.knee.value = WHISPER_COMPRESSOR_KNEE;
+      compressor.ratio.value = WHISPER_COMPRESSOR_RATIO;
+      compressor.attack.value = WHISPER_COMPRESSOR_ATTACK;
+      compressor.release.value = WHISPER_COMPRESSOR_RELEASE;
+      lowpass.connect(compressor);
+      compressor.connect(gainNode);
+    } else {
+      lowpass.connect(gainNode);
+    }
+
     gainNode.connect(analyser);
+    if (destination) {
+      try {
+        gainNode.connect(destination);
+      } catch {
+        destination = null;
+      }
+    }
   } else {
     source.connect(analyser);
+    if (destination) {
+      try {
+        source.connect(destination);
+      } catch {
+        destination = null;
+      }
+    }
   }
+
+  console.info("[VoiceGuard] Whisper boost chain ready", {
+    highpassHz: WHISPER_HIGHPASS_HZ,
+    lowpassHz: WHISPER_LOWPASS_HZ,
+    compressor: Boolean(compressor),
+    gain: WHISPER_GAIN_FACTOR,
+    boostedDestination: Boolean(destination),
+  });
 
   const freqData = new Uint8Array(analyser.frequencyBinCount);
   const timeData = new Uint8Array(analyser.fftSize);
@@ -764,8 +845,20 @@ export function startVoiceActivityMonitor(params: {
         source.disconnect();
         highpass?.disconnect();
         lowpass?.disconnect();
+        compressor?.disconnect();
         gainNode?.disconnect();
         analyser.disconnect();
+        if (destination) {
+          destination.disconnect();
+          for (const track of destination.stream.getTracks()) {
+            try {
+              track.stop();
+            } catch {
+              // Ignore destination track stop errors
+            }
+          }
+          destination = null;
+        }
         if (closeAudioContext && audioCtx.state !== "closed") {
           void audioCtx.close().catch(() => {});
         }
@@ -777,6 +870,20 @@ export function startVoiceActivityMonitor(params: {
     getLevel: () => currentPercent,
     getAmbientFloor: () => ambientSpeechFloor,
     getRawTimeRms: () => currentRawTimeRms,
+    getBoostedStream: () => {
+      const destTracks = destination?.stream
+        .getAudioTracks()
+        .filter((t) => t.readyState === "live" && t.enabled);
+      if (
+        destination &&
+        audioCtx.state === "running" &&
+        destTracks &&
+        destTracks.length > 0
+      ) {
+        return { stream: destination.stream, isBoosted: true };
+      }
+      return { stream: params.stream, isBoosted: false };
+    },
     getAudioContextState: () => audioCtx.state,
     isSpeechGateOpen: () => speechGateOpen,
     resumeContext: () => {

@@ -15,11 +15,11 @@ import {
 } from "@/types/teacher-portal";
 import {
   AUDIO_CLIP_NON_VIOLATION_GAP_MS,
-  AUDIO_SUSPENDED_MIN_BLOB_BYTES,
   captureMobileThreeSecondWhisperClip,
+  MOBILE_AUDIO_CLIP_COOLDOWN_MS,
   MOBILE_WHISPER_CLIP_DURATION_MS,
+  shouldSendWhisperClip,
   startVoiceActivityMonitor,
-  VOCAL_GATE_MIN_RMS,
   type AudioMonitorController,
   type MicStreamStatus,
 } from "@/lib/proctoring/audio-monitor";
@@ -415,7 +415,7 @@ const TAB_SWITCH_GRACE_MS = 2000; // 2.0s grace period before logging tab_switch
 const WINDOW_BLUR_GRACE_MS = 3500; // 3.5s grace period before logging lost_focus on window.blur
 const PER_VIOLATION_STRIKE_COOLDOWN_MS = 10_000; // 10s default per-violation-type cooldown
 const SCREEN_SHIELD_COOLDOWN_MS = 10_000; // 10s cooldown for screenshot / print / tampering strikes
-const AUDIO_STRIKE_COOLDOWN_MS = 7_000; // 7-second post-violation cooldown (only AFTER a violation fires)
+const AUDIO_STRIKE_COOLDOWN_MS = MOBILE_AUDIO_CLIP_COOLDOWN_MS; // 5.0-second post-violation cooldown (only AFTER a violation fires)
 const SPOKEN_STARTUP_GRACE_MS = 1500; // Brief 1.5s startup settle for speech recognition
 const CONSECUTIVE_OK_RESET_FRAMES = 1; // Immediate reset when student returns to normal posture
 const CONTINUE_COOLDOWN_MS = 3000; // 3.0s settle grace after clicking Acknowledge & Resume Exam
@@ -572,6 +572,15 @@ export function useProctoring(options: UseProctoringOptions) {
   const deviceVerifyAbortRef = React.useRef<AbortController | null>(null);
   const latestMotionGray64x48Ref = React.useRef<Float32Array | null>(null);
   const isAudioCheckInFlightRef = React.useRef(false);
+  const isRecordingClipRef = React.useRef(false);
+  const pendingAudioBlobRef = React.useRef<{
+    clip: { audioBase64: string; mimeType: string; blobSizeBytes: number };
+    peakRms: number;
+    ctxState: AudioContextState | "unavailable";
+    question: { text: string; options: string[] };
+    isBoosted: boolean;
+    forceParallelCheck: boolean;
+  } | null>(null);
   const lastMobileAudioClipAtRef = React.useRef<number>(0);
   const mobileAudioAbortRef = React.useRef<AbortController | null>(null);
   const [screenShieldAlert, setScreenShieldAlert] =
@@ -1272,6 +1281,8 @@ export function useProctoring(options: UseProctoringOptions) {
         mobileAudioAbortRef.current = null;
       }
       isAudioCheckInFlightRef.current = false;
+      isRecordingClipRef.current = false;
+      pendingAudioBlobRef.current = null;
 
       audioControllerRef.current?.stop(true);
       audioControllerRef.current = null;
@@ -1849,10 +1860,10 @@ export function useProctoring(options: UseProctoringOptions) {
 
       const reasonLabel =
         reason === "asking_for_help"
-          ? "Help-seeking / AI assistant phrase detected"
+          ? "Help-seeking phrase detected"
           : reason === "external_voice_answering"
             ? "External voice providing answer detected"
-            : "Spoken exam content detected";
+            : "Detected spoken word";
       const displayTerm = matchedTerm || shortSnippet;
       const overlayDetail = `${reasonLabel}: "${displayTerm}"`;
 
@@ -2235,39 +2246,18 @@ export function useProctoring(options: UseProctoringOptions) {
       passive: true,
     });
 
-    const triggerAiAudioSpeechCheck = async (
-      forceParallelCheck = false,
-      audioCtxUnavailableOrSuspended = false,
-      initialTimeRms = 0
-    ) => {
-      if (cancelled) return;
-      if (!forceParallelCheck && !isAiAudioFallbackActiveRef.current) return;
-      const now = Date.now();
-      if (now - examStartedAtRef.current < SPOKEN_STARTUP_GRACE_MS) return;
-      if (now < continueCooldownUntilRef.current) return;
-      if (hasAnyOverlayOpen() || maxStrikeTriggeredRef.current) return;
-      if (isAudioCheckInFlightRef.current) return;
-      // 7-second cooldown applies ONLY AFTER a violation actually fired (never blocks the 1st!)
-      if (
-        lastSpokenStrikeAtRef.current > 0 &&
-        now - lastSpokenStrikeAtRef.current < AUDIO_STRIKE_COOLDOWN_MS
-      ) {
+    const submitWhisperClipToApi = async (entry: {
+      clip: { audioBase64: string; mimeType: string; blobSizeBytes: number };
+      peakRms: number;
+      ctxState: AudioContextState | "unavailable";
+      question: { text: string; options: string[] };
+      isBoosted: boolean;
+      forceParallelCheck: boolean;
+    }) => {
+      if (cancelled || hasAnyOverlayOpen() || maxStrikeTriggeredRef.current) {
         return;
       }
-      if (
-        now - lastNonViolationClipCompletedAtRef.current <
-        AUDIO_CLIP_NON_VIOLATION_GAP_MS
-      ) {
-        return;
-      }
-      const q = activeQuestionRef.current;
-      if (!q || (!q.text && (!q.options || q.options.length === 0))) {
-        return;
-      }
-
       isAudioCheckInFlightRef.current = true;
-      lastMobileAudioClipAtRef.current = now;
-      activeClipPeakRms = Math.max(0, initialTimeRms);
       const abortCtrl = new AbortController();
       mobileAudioAbortRef.current = abortCtrl;
       const timeoutId = window.setTimeout(() => {
@@ -2276,59 +2266,26 @@ export function useProctoring(options: UseProctoringOptions) {
         } catch {
           // Ignore abort error
         }
-      }, 9500);
+      }, 9000);
 
       try {
-        const clip = await captureMobileThreeSecondWhisperClip(
-          stream,
-          MOBILE_WHISPER_CLIP_DURATION_MS,
-          abortCtrl.signal
-        );
-        if (!clip || cancelled || abortCtrl.signal.aborted) {
-          return;
-        }
-
-        const ctxState =
-          audioControllerRef.current?.getAudioContextState() ??
-          (audioContext ? audioContext.state : "unavailable");
-        const isSuspendedOrUnavailable =
-          audioCtxUnavailableOrSuspended ||
-          ctxState === "suspended" ||
-          ctxState === "unavailable";
-
-        const meetsRmsGate = activeClipPeakRms >= VOCAL_GATE_MIN_RMS;
-        const meetsSuspendedBlobGate =
-          isSuspendedOrUnavailable &&
-          clip.blobSizeBytes > AUDIO_SUSPENDED_MIN_BLOB_BYTES;
-
-        if (!meetsRmsGate && !meetsSuspendedBlobGate) {
-          console.info("[VoiceGuard] Clip skipped (below whisper gate)", {
-            peakRms: Number(activeClipPeakRms.toFixed(5)),
-            blobSizeBytes: clip.blobSizeBytes,
-            audioCtxState: ctxState,
-          });
-          return;
-        }
-
-        const currentQ = activeQuestionRef.current ?? q;
         console.info("[VoiceGuard] API clip sent", {
-          mimeType: clip.mimeType,
-          blobSizeBytes: clip.blobSizeBytes,
-          peakRms: Number(activeClipPeakRms.toFixed(5)),
-          audioCtxState: ctxState,
-          parallelFallback: forceParallelCheck,
-          questionLen: currentQ.text.length,
-          optionsCount: currentQ.options?.length ?? 0,
+          mimeType: entry.clip.mimeType,
+          blobSizeBytes: entry.clip.blobSizeBytes,
+          peakRms: Number(entry.peakRms.toFixed(5)),
+          boostedStream: entry.isBoosted,
+          audioCtxState: entry.ctxState,
+          parallelFallback: entry.forceParallelCheck,
         });
 
         const response = await fetch("/api/proctoring/check-speech", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            audioBase64: clip.audioBase64,
-            mimeType: clip.mimeType,
-            questionText: currentQ.text,
-            options: currentQ.options ?? [],
+            audioBase64: entry.clip.audioBase64,
+            mimeType: entry.clip.mimeType,
+            questionText: entry.question.text,
+            options: entry.question.options ?? [],
           }),
           signal: abortCtrl.signal,
         });
@@ -2360,17 +2317,30 @@ export function useProctoring(options: UseProctoringOptions) {
           confidence?: number;
         };
 
+        const normalizedConfidence =
+          typeof data.confidence === "number"
+            ? data.confidence > 1
+              ? data.confidence / 100
+              : data.confidence
+            : 0;
+        const resolvedMatchedTerms =
+          Array.isArray(data.matchedContent) && data.matchedContent.length > 0
+            ? data.matchedContent
+            : Array.isArray(data.matchedTerms) && data.matchedTerms.length > 0
+              ? data.matchedTerms
+              : [];
+
         console.info("[VoiceGuard] API clip result", {
-          isViolation: data.isViolation,
-          confidence: data.confidence,
-          transcript: data.transcript,
-          matchedTerms: data.matchedTerms ?? data.matchedContent ?? [],
-          reason: data.reason,
+          peakRms: Number(entry.peakRms.toFixed(5)),
+          transcript: data.transcript ?? "",
+          matchedTerms: resolvedMatchedTerms,
+          confidence: Number(normalizedConfidence.toFixed(3)),
+          isViolation: data.isViolation === true,
         });
 
         const isConfirmedViolation =
           data.isViolation === true &&
-          (typeof data.confidence !== "number" || data.confidence >= 0.55);
+          (typeof data.confidence !== "number" || normalizedConfidence >= 0.45);
 
         if (
           isConfirmedViolation &&
@@ -2378,15 +2348,9 @@ export function useProctoring(options: UseProctoringOptions) {
           !hasAnyOverlayOpen() &&
           !maxStrikeTriggeredRef.current
         ) {
-          const rawMatched =
-            Array.isArray(data.matchedContent) && data.matchedContent.length > 0
-              ? data.matchedContent
-              : Array.isArray(data.matchedTerms) && data.matchedTerms.length > 0
-                ? data.matchedTerms
-                : [];
           const matchedTerms =
-            rawMatched.length > 0
-              ? rawMatched
+            resolvedMatchedTerms.length > 0
+              ? resolvedMatchedTerms
               : [
                   (data.matchedWord || "").trim() ||
                     (data.transcript || "").trim().slice(0, 60) ||
@@ -2397,7 +2361,10 @@ export function useProctoring(options: UseProctoringOptions) {
 
           await recordAudioViolationStrikeRef.current({
             matched: true,
-            reason: "question",
+            reason:
+              data.violationReason === "asking_for_help"
+                ? "asking_for_help"
+                : "question",
             matchedWord,
             spokenToken: matchedWord,
             matchedWords: matchedTerms,
@@ -2423,6 +2390,114 @@ export function useProctoring(options: UseProctoringOptions) {
           mobileAudioAbortRef.current = null;
         }
         isAudioCheckInFlightRef.current = false;
+
+        // Flush the 1-clip latest whisper queue so a whisper spoken during an in-flight API call is NEVER dropped
+        const queued = pendingAudioBlobRef.current;
+        pendingAudioBlobRef.current = null;
+        if (
+          queued &&
+          !cancelled &&
+          !hasAnyOverlayOpen() &&
+          !maxStrikeTriggeredRef.current &&
+          (lastSpokenStrikeAtRef.current === 0 ||
+            Date.now() - lastSpokenStrikeAtRef.current >= AUDIO_STRIKE_COOLDOWN_MS)
+        ) {
+          void submitWhisperClipToApi(queued);
+        }
+      }
+    };
+
+    const triggerAiAudioSpeechCheck = async (
+      forceParallelCheck = false,
+      audioCtxUnavailableOrSuspended = false,
+      initialTimeRms = 0
+    ) => {
+      if (cancelled) return;
+      if (!forceParallelCheck && !isAiAudioFallbackActiveRef.current) return;
+      const now = Date.now();
+      if (now - examStartedAtRef.current < SPOKEN_STARTUP_GRACE_MS) return;
+      if (now < continueCooldownUntilRef.current) return;
+      if (hasAnyOverlayOpen() || maxStrikeTriggeredRef.current) return;
+      if (isRecordingClipRef.current) return;
+      // 5.0-second cooldown applies ONLY AFTER a violation actually fired (never blocks the 1st!)
+      if (
+        lastSpokenStrikeAtRef.current > 0 &&
+        now - lastSpokenStrikeAtRef.current < AUDIO_STRIKE_COOLDOWN_MS
+      ) {
+        return;
+      }
+      if (
+        !isAudioCheckInFlightRef.current &&
+        now - lastNonViolationClipCompletedAtRef.current <
+          AUDIO_CLIP_NON_VIOLATION_GAP_MS
+      ) {
+        return;
+      }
+      const q = activeQuestionRef.current;
+      if (!q || (!q.text && (!q.options || q.options.length === 0))) {
+        return;
+      }
+
+      isRecordingClipRef.current = true;
+      lastMobileAudioClipAtRef.current = now;
+      activeClipPeakRms = Math.max(0, initialTimeRms);
+
+      const streamPick = audioControllerRef.current?.getBoostedStream() ?? {
+        stream,
+        isBoosted: false,
+      };
+      const recordAbort = new AbortController();
+      try {
+        const clip = await captureMobileThreeSecondWhisperClip(
+          streamPick.stream,
+          MOBILE_WHISPER_CLIP_DURATION_MS,
+          recordAbort.signal,
+          !streamPick.isBoosted
+        );
+        if (!clip || cancelled || hasAnyOverlayOpen() || maxStrikeTriggeredRef.current) {
+          return;
+        }
+
+        const ctxState =
+          audioControllerRef.current?.getAudioContextState() ??
+          (audioContext ? audioContext.state : "unavailable");
+        const isSuspendedOrUnavailable =
+          audioCtxUnavailableOrSuspended ||
+          ctxState === "suspended" ||
+          ctxState === "unavailable";
+
+        if (!shouldSendWhisperClip(activeClipPeakRms, isSuspendedOrUnavailable, clip.blobSizeBytes)) {
+          console.info("[VoiceGuard] Clip skipped (below whisper gate)", {
+            peakRms: Number(activeClipPeakRms.toFixed(5)),
+            blobSizeBytes: clip.blobSizeBytes,
+            boostedStream: streamPick.isBoosted,
+            audioCtxState: ctxState,
+          });
+          return;
+        }
+
+        const payload = {
+          clip,
+          peakRms: activeClipPeakRms,
+          ctxState,
+          question: activeQuestionRef.current ?? q,
+          isBoosted: streamPick.isBoosted,
+          forceParallelCheck,
+        };
+
+        if (isAudioCheckInFlightRef.current) {
+          // Keep strictly the latest queued clip while previous API call finishes
+          pendingAudioBlobRef.current = payload;
+          console.info("[VoiceGuard] Queued latest whisper clip", {
+            peakRms: Number(activeClipPeakRms.toFixed(5)),
+            blobSizeBytes: clip.blobSizeBytes,
+          });
+          return;
+        }
+
+        void submitWhisperClipToApi(payload);
+      } finally {
+        isRecordingClipRef.current = false;
       }
     };
 
@@ -2457,7 +2532,7 @@ export function useProctoring(options: UseProctoringOptions) {
           return;
         }
         // Parallel soft-voice fallback on desktop: if sustained vocal energy happens
-        // and no local violation strike fires within 1.2s, send a standalone 3.0s clip
+        // and no local violation strike fires within 650ms, send a boosted 2.0s clip
         // to /api/proctoring/check-speech (never cancelled merely by filler transcripts!).
         const voiceDetectedAt = Date.now();
         if (softVoiceFallbackTimerRef.current !== null) return;
@@ -2467,7 +2542,7 @@ export function useProctoring(options: UseProctoringOptions) {
           if (lastSpokenStrikeAtRef.current < voiceDetectedAt) {
             void triggerAiAudioSpeechCheck(true, isCtxSuspended, metrics.timeRms);
           }
-        }, 1200);
+        }, 650);
       },
     });
     audioControllerRef.current = controller;

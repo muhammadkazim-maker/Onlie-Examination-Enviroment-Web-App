@@ -250,7 +250,7 @@ function run() {
     assert.equal(VOCAL_GATE_FLOOR_MULTIPLIER, 1.35);
     assert.equal(MOBILE_VOCAL_GATE_SUSTAINED_MS, 90);
     assert.equal(AUDIO_CALIBRATION_DURATION_MS, 1500);
-    assert.equal(MOBILE_WHISPER_CLIP_DURATION_MS, 3000);
+    assert.equal(MOBILE_WHISPER_CLIP_DURATION_MS, 2000);
 
     const lowFloor = evaluateSpeechBandGate(0.0024, 0.001);
     assert.equal(lowFloor.threshold, VOCAL_GATE_MIN_RMS);
@@ -278,11 +278,11 @@ function run() {
   const qText = "Which force causes a ball to fall toward the Earth?";
   const qOpts = ["Magnetic", "Gravity", "Friction", "9.8 m/s"];
 
-  check("ignores fillers, stop words, and single short words (< 5 chars)", () => {
+  check("ignores fillers and triggers on single >= 3-char exam words", () => {
     assert.equal(doesSpeechMatchActiveQuestion("hmm uh okay", qText, qOpts).matched, false);
     assert.equal(doesSpeechMatchActiveQuestion("cough sigh wait", qText, qOpts).matched, false);
-    assert.equal(doesSpeechMatchActiveQuestion("ball", qText, qOpts).matched, false);
-    assert.equal(doesSpeechMatchActiveQuestion("fall", qText, qOpts).matched, false);
+    assert.equal(doesSpeechMatchActiveQuestion("ball", qText, qOpts).matched, true);
+    assert.equal(doesSpeechMatchActiveQuestion("fall", qText, qOpts).matched, true);
   });
 
   check("triggers on >= 2 distinct meaningful words (>= 3 chars)", () => {
