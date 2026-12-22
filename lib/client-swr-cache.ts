@@ -1,14 +1,5 @@
 "use client";
 
-export interface PublicClassRecord {
-  id: string;
-  name: string;
-  section?: string | null;
-  department?: string | null;
-  academic_year?: string | null;
-  is_active?: boolean;
-}
-
 interface SwrRecord<T> {
   data: T;
   updatedAt: number;
@@ -118,7 +109,7 @@ export async function fetchSwrDeduped<T>(
 export interface PublicClassRecord {
   id: string;
   name: string;
-  section?: string;
+  section?: string | null;
   department?: string | null;
   academicYear?: string;
   academic_year?: string | null;

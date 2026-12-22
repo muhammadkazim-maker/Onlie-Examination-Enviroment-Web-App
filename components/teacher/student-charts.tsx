@@ -50,7 +50,7 @@ function ChartEmptyState({
       <p className="mt-1 max-w-xs text-xs text-slate-500 dark:text-zinc-400">{description}</p>
     </div>
   );
-});
+}
 
 /**
  * 1. Exam Performance Trend (Line Chart of finalized percentages only)
@@ -551,4 +551,4 @@ export const ExamParticipationChart = React.memo(function ExamParticipationChart
       </div>
     </div>
   );
-}
+});

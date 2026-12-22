@@ -131,7 +131,7 @@ export const CohortAnalyticsPanel = React.memo(function CohortAnalyticsPanel({
       )}
     </section>
   );
-}););
+});
 
 export const ExamAnalyticsPanel = React.memo(function ExamAnalyticsPanel({
   exam,
@@ -307,7 +307,7 @@ export const ExamAnalyticsPanel = React.memo(function ExamAnalyticsPanel({
       </Card>
     </section>
   );
-}
+});
 
 function MetricMini({
   icon: Icon,
