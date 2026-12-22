@@ -10,6 +10,7 @@ export interface UserProfile {
   uid: string;
   name: string;
   email: string;
+  emailVerified?: boolean;
   role: UserRole;
   approvalStatus?: ApprovalStatus;
   mustChangePassword?: boolean;

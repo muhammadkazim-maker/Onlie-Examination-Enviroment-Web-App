@@ -8,21 +8,19 @@ import { buildAntiPatternSessionLayout, enforceTwoPhaseOnSavedOrder } from "@/li
 import type { AttemptStatus, ExamAttempt, ExamDoc, ExamQuestion } from "@/types/exam";
 import { isAttemptTerminated } from "@/types/exam";
 
+import { cleanEnvString, normalizeSupabaseUrl } from "@/lib/env-sanitize";
+
 const SAFE_ID_RE = /^[a-zA-Z0-9_.-]{1,128}$/;
 
 export function isValidRecordId(id: unknown): id is string {
   return typeof id === "string" && SAFE_ID_RE.test(id.trim());
 }
 
-function cleanEnvValue(raw?: string): string {
-  return (raw ?? "").trim().replace(/^['"]|['"]$/g, "");
-}
-
 function getSupabaseServerConfig(): { url: string; key: string } | null {
-  const url = cleanEnvValue(process.env.NEXT_PUBLIC_SUPABASE_URL).replace(/\/+$/, "");
+  const url = normalizeSupabaseUrl(process.env.NEXT_PUBLIC_SUPABASE_URL);
   const key =
-    cleanEnvValue(process.env.SUPABASE_SERVICE_ROLE_KEY) ||
-    cleanEnvValue(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
+    cleanEnvString(process.env.SUPABASE_SERVICE_ROLE_KEY) ||
+    cleanEnvString(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
   if (!url || !key) return null;
   return { url, key };
 }

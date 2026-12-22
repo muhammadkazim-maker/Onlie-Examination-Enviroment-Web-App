@@ -1,10 +1,17 @@
 import { type NextRequest } from "next/server";
+import { cleanEnvString, normalizeSupabaseUrl } from "@/lib/env-sanitize";
+import { isExamOwnedByTeacher } from "@/lib/exam-scheduling";
+import { authorizeSupabaseProxyRequest } from "@/lib/proxy-rbac";
+import {
+  fetchServerProfile,
+  getSupabaseServerCredentials,
+  serverSupabaseRest,
+  verifyFirebaseIdToken,
+} from "@/lib/server-auth";
 
 export const dynamic = "force-dynamic";
 
 const ALLOWED_REQUEST_HEADERS = [
-  "apikey",
-  "authorization",
   "content-type",
   "prefer",
   "accept",
@@ -35,20 +42,6 @@ const STRIPPED_RESPONSE_HEADERS = new Set([
 
 const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
 
-function cleanEnvValue(raw?: string): string {
-  if (!raw || typeof raw !== "string") return "";
-  const cleaned = raw.trim().replace(/^["']+|["']+$/g, "").trim();
-  if (
-    !cleaned ||
-    cleaned === "undefined" ||
-    cleaned === "null" ||
-    cleaned.toLowerCase().startsWith("your_")
-  ) {
-    return "";
-  }
-  return cleaned;
-}
-
 function isDisallowedUpstreamHost(hostname: string): boolean {
   const host = hostname.toLowerCase();
   if (
@@ -74,15 +67,7 @@ function isDisallowedUpstreamHost(hostname: string): boolean {
 }
 
 function getValidatedSupabaseOrigin(): URL | null {
-  const raw = cleanEnvValue(process.env.NEXT_PUBLIC_SUPABASE_URL);
-  if (!raw) return null;
-
-  const normalized =
-    /^https?:\/\//i.test(raw)
-      ? raw
-      : /^[a-z0-9-]+\.supabase\.co(\/.*)?$/i.test(raw)
-        ? `https://${raw}`
-        : "";
+  const normalized = normalizeSupabaseUrl(process.env.NEXT_PUBLIC_SUPABASE_URL);
   if (!normalized) return null;
 
   try {
@@ -129,6 +114,68 @@ function buildSafeUpstreamUrl(
   return target;
 }
 
+function extractCallerFirebaseToken(req: NextRequest): string | null {
+  const dedicated = req.headers.get("x-firebase-auth")?.trim();
+  if (dedicated) return dedicated;
+
+  const authHeader = req.headers.get("authorization") || "";
+  const match = /^Bearer\s+(.+)$/i.exec(authHeader);
+  if (!match?.[1]) return null;
+
+  const bearer = match[1].trim();
+  const anonKey = cleanEnvString(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
+  // Do not confuse Supabase's browser anon key with a Firebase ID token
+  if (anonKey && bearer === anonKey) {
+    return null;
+  }
+  return bearer;
+}
+
+async function verifyExistingAttemptOwner(
+  attemptId: string,
+  callerUid: string
+): Promise<boolean> {
+  const res = await serverSupabaseRest(
+    `attempts?id=eq.${encodeURIComponent(attemptId)}&select=id,student_uid&limit=1`
+  );
+  if (!res.ok) return false;
+  const rows = (await res.json().catch(() => [])) as Array<{ student_uid?: string }>;
+  if (!Array.isArray(rows) || rows.length === 0) return false;
+  return rows[0]?.student_uid === callerUid;
+}
+
+async function verifyExistingExamOwner(
+  examId: string,
+  teacherUid: string
+): Promise<boolean> {
+  const res = await serverSupabaseRest(
+    `exams?id=eq.${encodeURIComponent(examId)}&select=id,created_by,questions&limit=1`
+  );
+  if (!res.ok) return false;
+  const rows = (await res.json().catch(() => [])) as Array<{
+    created_by?: string | null;
+    questions?: unknown;
+  }>;
+  if (!Array.isArray(rows) || rows.length === 0) return false;
+  const row = rows[0];
+  let ownerTeacherId: string | null = null;
+  if (Array.isArray(row.questions) && row.questions[0] && typeof row.questions[0] === "object") {
+    const meta = (row.questions[0] as { _examMeta?: { ownerTeacherId?: unknown } })._examMeta;
+    if (typeof meta?.ownerTeacherId === "string") {
+      ownerTeacherId = meta.ownerTeacherId;
+    }
+  } else if (row.questions && typeof row.questions === "object" && !Array.isArray(row.questions)) {
+    const meta = (row.questions as { _examMeta?: { ownerTeacherId?: unknown } })._examMeta;
+    if (typeof meta?.ownerTeacherId === "string") {
+      ownerTeacherId = meta.ownerTeacherId;
+    }
+  }
+  return isExamOwnedByTeacher(
+    { createdBy: row.created_by ?? "", ownerTeacherId },
+    teacherUid
+  );
+}
+
 interface RouteContext {
   params: Promise<{ path?: string[] }>;
 }
@@ -138,9 +185,10 @@ async function proxyToSupabase(
   context: RouteContext
 ): Promise<Response> {
   const upstreamBase = getValidatedSupabaseOrigin();
-  if (!upstreamBase) {
+  const serverCreds = getSupabaseServerCredentials();
+  if (!upstreamBase || !serverCreds) {
     return Response.json(
-      { error: "Supabase upstream URL is not configured on the server." },
+      { error: "Supabase upstream configuration is incomplete on the server." },
       { status: 500 }
     );
   }
@@ -156,6 +204,98 @@ async function proxyToSupabase(
     return Response.json({ error: "Invalid proxy path." }, { status: 400 });
   }
 
+  const method = req.method.toUpperCase();
+  const hasBody = method !== "GET" && method !== "HEAD";
+  let bodyBuffer: ArrayBuffer | undefined;
+  let parsedBody: unknown;
+
+  if (hasBody) {
+    const rawBuf = await req.arrayBuffer();
+    if (rawBuf.byteLength > 0) {
+      bodyBuffer = rawBuf;
+      const contentType = req.headers.get("content-type") || "";
+      if (contentType.includes("application/json")) {
+        try {
+          parsedBody = JSON.parse(new TextDecoder().decode(rawBuf));
+        } catch {
+          return Response.json(
+            { error: "Invalid JSON request body." },
+            { status: 400 }
+          );
+        }
+      }
+    }
+  }
+
+  // Enforce verified Firebase authentication & RBAC on all data operations
+  if (method !== "OPTIONS" && method !== "HEAD") {
+    const firebaseToken = extractCallerFirebaseToken(req);
+    if (!firebaseToken) {
+      return Response.json(
+        { error: "Authentication required for database proxy access." },
+        { status: 401 }
+      );
+    }
+
+    let profile;
+    try {
+      const identity = await verifyFirebaseIdToken(firebaseToken);
+      profile = await fetchServerProfile(identity.uid);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Invalid authentication session.";
+      return Response.json({ error: msg }, { status: 401 });
+    }
+
+    if (!profile) {
+      return Response.json(
+        { error: "User profile record not found." },
+        { status: 403 }
+      );
+    }
+
+    const decision = authorizeSupabaseProxyRequest({
+      method,
+      pathSegments: path,
+      searchParams: req.nextUrl.searchParams,
+      profile,
+      body: parsedBody,
+    });
+
+    if (!decision.allowed) {
+      return Response.json(
+        { error: decision.error || "Forbidden." },
+        { status: decision.status ?? 403 }
+      );
+    }
+
+    if (decision.verifyAttemptOwnershipId) {
+      const ownsAttempt = await verifyExistingAttemptOwner(
+        decision.verifyAttemptOwnershipId,
+        profile.uid
+      );
+      if (!ownsAttempt) {
+        return Response.json(
+          { error: "You are not authorized to access this exam attempt." },
+          { status: 403 }
+        );
+      }
+    }
+
+    if (decision.verifyExamOwnershipId) {
+      const ownsExam = await verifyExistingExamOwner(
+        decision.verifyExamOwnershipId,
+        profile.uid
+      );
+      if (!ownsExam) {
+        return Response.json(
+          { error: "Only the assigned teacher owner or an admin may modify this exam." },
+          { status: 403 }
+        );
+      }
+    }
+  }
+
   const forwardHeaders = new Headers();
   for (const headerName of ALLOWED_REQUEST_HEADERS) {
     const value = req.headers.get(headerName);
@@ -164,24 +304,9 @@ async function proxyToSupabase(
     }
   }
 
-  // Ensure Supabase apikey header is present if omitted on direct calls
-  if (!forwardHeaders.has("apikey")) {
-    const fallbackKey = cleanEnvValue(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
-    if (fallbackKey) {
-      forwardHeaders.set("apikey", fallbackKey);
-    }
-  }
-
-  const method = req.method.toUpperCase();
-  const hasBody = method !== "GET" && method !== "HEAD";
-  let bodyBuffer: ArrayBuffer | undefined;
-
-  if (hasBody) {
-    const rawBuf = await req.arrayBuffer();
-    if (rawBuf.byteLength > 0) {
-      bodyBuffer = rawBuf;
-    }
-  }
+  // Always inject server-side credentials upstream (never exposed to browser)
+  forwardHeaders.set("apikey", serverCreds.key);
+  forwardHeaders.set("Authorization", `Bearer ${serverCreds.key}`);
 
   try {
     const upstreamRes = await fetch(targetUrl.toString(), {
@@ -252,7 +377,7 @@ export async function OPTIONS(req: NextRequest) {
     Allow: "GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS",
     "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, HEAD, OPTIONS",
     "Access-Control-Allow-Headers":
-      "apikey, authorization, content-type, prefer, accept, accept-profile, content-profile, range, range-unit, x-client-info, x-upsert",
+      "apikey, authorization, x-firebase-auth, content-type, prefer, accept, accept-profile, content-profile, range, range-unit, x-client-info, x-upsert",
     "Access-Control-Max-Age": "86400",
   });
 

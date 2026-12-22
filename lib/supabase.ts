@@ -1,48 +1,17 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import {
+  cleanEnvString,
+  isValidHttpUrl,
+  normalizeSupabaseUrl,
+} from "@/lib/env-sanitize";
 
 const FALLBACK_URL = "https://placeholder.supabase.co";
 const FALLBACK_ANON_KEY = "placeholder-anon-key";
 
-function cleanEnvValue(raw?: string): string {
-  if (!raw || typeof raw !== "string") return "";
-  const cleaned = raw.trim().replace(/^["']+|["']+$/g, "").trim();
-  if (
-    !cleaned ||
-    cleaned === "undefined" ||
-    cleaned === "null" ||
-    cleaned.toLowerCase().startsWith("your_")
-  ) {
-    return "";
-  }
-  return cleaned;
-}
-
-function isValidHttpUrl(candidate: string): boolean {
-  if (!/^https?:\/\//i.test(candidate)) return false;
-  try {
-    const parsed = new URL(candidate);
-    return (
-      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
-      Boolean(parsed.hostname)
-    );
-  } catch {
-    return false;
-  }
-}
-
-function resolveSupabaseUrl(): string {
-  const cleaned = cleanEnvValue(process.env.NEXT_PUBLIC_SUPABASE_URL);
-  if (!cleaned) return "";
-  if (isValidHttpUrl(cleaned)) return cleaned;
-  if (/^[a-z0-9-]+\.supabase\.co(\/.*)?$/i.test(cleaned)) {
-    const withHttps = `https://${cleaned}`;
-    if (isValidHttpUrl(withHttps)) return withHttps;
-  }
-  return "";
-}
-
-export const supabaseUrl = resolveSupabaseUrl();
-export const supabaseAnonKey = cleanEnvValue(
+export const supabaseUrl = normalizeSupabaseUrl(
+  process.env.NEXT_PUBLIC_SUPABASE_URL
+);
+export const supabaseAnonKey = cleanEnvString(
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
 );
 
@@ -79,15 +48,54 @@ function resolveClientSupabaseUrl(): string {
   }
 
   // On the server (Cloudflare Workers / Node), talk directly to Supabase to avoid self-loops.
-  const serverUrl = resolveSupabaseUrl();
+  const serverUrl = normalizeSupabaseUrl(process.env.NEXT_PUBLIC_SUPABASE_URL);
   return isValidHttpUrl(serverUrl) ? serverUrl : FALLBACK_URL;
 }
 
+async function firebaseAuthedBrowserFetch(
+  input: RequestInfo | URL,
+  init?: RequestInit
+): Promise<Response> {
+  if (typeof window === "undefined") {
+    return fetch(input, init);
+  }
+  const headers = new Headers(init?.headers);
+  if (!headers.has("x-firebase-auth")) {
+    try {
+      const { getFirebaseAuth, isFirebaseConfigured } = await import(
+        "@/lib/firebase"
+      );
+      if (isFirebaseConfigured) {
+        const currentUser = getFirebaseAuth().currentUser;
+        if (currentUser) {
+          const token = await currentUser.getIdToken();
+          if (token) {
+            headers.set("x-firebase-auth", token);
+          }
+        }
+      }
+    } catch {
+      // Proceed without token if Firebase Auth is not initialized yet
+    }
+  }
+  return fetch(input, { ...init, headers });
+}
+
 export function getSupabaseClient(): SupabaseClient {
-  const currentKey = cleanEnvValue(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
+  const currentKey = cleanEnvString(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
 
   const targetUrl = resolveClientSupabaseUrl();
   const targetKey = currentKey || FALLBACK_ANON_KEY;
+
+  const clientOptions =
+    typeof window !== "undefined"
+      ? {
+          ...CLIENT_OPTIONS,
+          global: {
+            fetch: firebaseAuthedBrowserFetch,
+          },
+        }
+      : CLIENT_OPTIONS;
 
   if (
     !globalForSupabase.__sentinelSupabase ||
@@ -97,7 +105,7 @@ export function getSupabaseClient(): SupabaseClient {
       globalForSupabase.__sentinelSupabase = createClient(
         targetUrl,
         targetKey,
-        CLIENT_OPTIONS
+        clientOptions
       );
       globalForSupabase.__sentinelSupabaseUrl = targetUrl;
     } catch {

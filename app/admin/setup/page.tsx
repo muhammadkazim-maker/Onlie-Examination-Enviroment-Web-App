@@ -127,7 +127,6 @@ export default function AdminBootstrapSetupPage() {
         body: JSON.stringify({
           name: name.trim() || currentUser.displayName || undefined,
           bootstrapSecret: bootstrapSecret.trim() || undefined,
-          allowSecondaryWithSecret: Boolean(bootstrapSecret.trim()),
         }),
       });
 
@@ -150,7 +149,7 @@ export default function AdminBootstrapSetupPage() {
   };
 
   const permanentlyLocked = Boolean(
-    status?.bootstrapLocked && !status?.secretRequired
+    status?.bootstrapLocked || status?.hasAdmin
   );
 
   return (

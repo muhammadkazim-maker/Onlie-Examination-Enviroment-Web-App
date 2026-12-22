@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { evaluateAdminBootstrapGate } from "@/lib/bootstrap-guard";
 import {
   checkServerRateLimit,
   cleanEnv,
@@ -27,7 +28,7 @@ async function readBootstrapLockState(): Promise<{
   let hasAdmin = false;
   try {
     const admins = await fetchAllServerProfiles("admin");
-    hasAdmin = admins.length > 0;
+    hasAdmin = admins.some((a) => (a.approvalStatus ?? "approved") === "approved");
   } catch {
     hasAdmin = false;
   }
@@ -82,6 +83,15 @@ export async function POST(req: Request) {
   const ip = getClientIp(req);
   const rate = checkServerRateLimit(`admin_bootstrap:${ip}`, 6, 15 * 60 * 1000);
   if (!rate.allowed) {
+    await recordAuditLogServer({
+      actorUid: "anonymous",
+      actorRole: "anonymous",
+      action: "admin_bootstrap_rate_limited",
+      targetType: "system_bootstrap_state",
+      targetId: "singleton",
+      summary: `Admin bootstrap rate limit exceeded from IP ${ip}.`,
+      metadata: { ip, retryAfterSec: rate.retryAfterSec },
+    });
     return NextResponse.json(
       { error: "Too many bootstrap attempts. Please wait before trying again." },
       { status: 429, headers: { "Retry-After": String(rate.retryAfterSec) } }
@@ -103,29 +113,31 @@ export async function POST(req: Request) {
     const serverSecret = cleanEnv(process.env.ADMIN_BOOTSTRAP_SECRET);
 
     const state = await readBootstrapLockState();
+    const secretMatched = serverSecret
+      ? Boolean(providedSecret && safeCompareSecrets(providedSecret, serverSecret))
+      : true;
 
-    // If an admin secret exists on the server, verify via constant-time compare.
-    // Otherwise allow strictly one first-run claim when zero admins exist yet.
-    if (serverSecret) {
-      if (!providedSecret || !safeCompareSecrets(providedSecret, serverSecret)) {
-        return NextResponse.json(
-          { error: "Invalid administrator bootstrap credential." },
-          { status: 403 }
-        );
-      }
-      if (state.locked && body.allowSecondaryWithSecret !== true) {
-        return NextResponse.json(
-          { error: "Initial administrator has already been provisioned." },
-          { status: 403 }
-        );
-      }
-    } else if (state.locked || state.hasAdmin) {
+    const decision = evaluateAdminBootstrapGate({
+      hasAdmin: state.hasAdmin,
+      bootstrapLocked: state.locked,
+      serverSecretConfigured: Boolean(serverSecret),
+      secretMatched,
+    });
+
+    if (!decision.allowed) {
+      await recordAuditLogServer({
+        actorUid: identity.uid,
+        actorRole: "unprivileged",
+        actorName: identity.displayName || identity.email,
+        action: decision.auditAction || "admin_bootstrap_rejected",
+        targetType: "system_bootstrap_state",
+        targetId: "singleton",
+        summary: `Rejected admin bootstrap attempt by ${identity.email || identity.uid}: ${decision.reason}`,
+        metadata: { ip, email: identity.email },
+      });
       return NextResponse.json(
-        {
-          error:
-            "Administrator bootstrap is permanently locked because an administrator already exists.",
-        },
-        { status: 403 }
+        { error: decision.reason || "Administrator bootstrap rejected." },
+        { status: decision.status }
       );
     }
 
@@ -168,9 +180,10 @@ export async function POST(req: Request) {
       body: JSON.stringify({
         id: "singleton",
         bootstrap_locked: true,
-        first_admin_uid: identity.uid,
-        admin_secret_hash: serverSecret ? hashSecretScrypt(serverSecret) : null,
-        locked_at: nowIso,
+        primary_admin_uid: identity.uid,
+        bootstrap_secret_hash: serverSecret ? hashSecretScrypt(serverSecret) : null,
+        claimed_at: nowIso,
+        updated_at: nowIso,
       }),
     }).catch(() => {});
 
@@ -181,7 +194,7 @@ export async function POST(req: Request) {
       action: "admin_bootstrap_completed",
       targetType: "user_profile",
       targetId: identity.uid,
-      summary: `Administrator "${adminName}" claimed governance via bootstrap.`,
+      summary: `Administrator "${adminName}" claimed governance via one-time bootstrap.`,
       metadata: { ip },
     });
 

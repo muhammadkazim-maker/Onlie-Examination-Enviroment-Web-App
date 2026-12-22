@@ -166,7 +166,9 @@ export async function PATCH(req: Request) {
       next.mustChangePassword = false;
     }
 
-    const saved = await upsertServerProfile(next);
+    const saved = await upsertServerProfile(next, {
+      updateBiometrics: body.faceDescriptor !== undefined,
+    });
 
     await recordAuditLogServer({
       actorUid: profile.uid,

@@ -52,6 +52,7 @@ const MAX_INLINE_IMAGE_CHARS = 180_000;
 interface StudentProfileRow {
   uid: string;
   email: string | null;
+  email_verified?: boolean | null;
   display_name: string | null;
   face_descriptor: unknown;
   updated_at: string | null;
@@ -81,6 +82,7 @@ interface PackedFaceDescriptorEnvelope {
   role?: UserRole;
   approvalStatus?: ApprovalStatus;
   mustChangePassword?: boolean;
+  emailVerified?: boolean;
   phone?: string | null;
   phoneVerified?: boolean;
   fatherName?: string | null;
@@ -367,6 +369,7 @@ function mapStudentProfileRowToUserProfile(row: StudentProfileRow): UserProfile 
     uid: row.uid,
     name: row.display_name?.trim() || row.email?.split("@")[0] || "User",
     email: (row.email || "").trim().toLowerCase(),
+    emailVerified: Boolean(row.email_verified ?? env.emailVerified ?? false),
     role,
     approvalStatus,
     mustChangePassword: Boolean(
@@ -1013,22 +1016,53 @@ export async function saveUserProfile(
   profile: Omit<UserProfile, "createdAt" | "updatedAt">
 ): Promise<void> {
   const nowIso = new Date().toISOString();
-  const payload = {
+  const existing = await getUserProfile(profile.uid).catch(() => null);
+  const parsedDescriptor = parseFaceDescriptorVector(profile.faceDescriptor);
+  const clampedPhoto = clampInlineImageDataUrl(profile.photoUrl);
+
+  const fullRow: Record<string, unknown> = {
     uid: profile.uid,
     email: profile.email.trim().toLowerCase(),
     display_name: profile.name.trim(),
-    face_descriptor: packProfileFaceDescriptor({
-      ...profile,
-      createdAt: nowIso,
-      lastLoginAt: nowIso,
-    }),
+    ...(clampedPhoto ? { photo_url: clampedPhoto } : {}),
     updated_at: nowIso,
   };
 
+  // Never allow client profile saves to overwrite existing stored role or wipe face_descriptor
+  if (!existing) {
+    fullRow.role = profile.role;
+    fullRow.institute_id = profile.instituteId ?? null;
+  }
+  if (parsedDescriptor) {
+    fullRow.face_descriptor = parsedDescriptor;
+  }
+
   try {
-    const { error } = await supabase
+    let { error } = await supabase
       .from("student_profiles")
-      .upsert(payload, { onConflict: "uid" });
+      .upsert(fullRow, { onConflict: "uid" });
+
+    if (error && (error.message?.includes("column") || error.code === "PGRST204")) {
+      const preservedDescriptor = parsedDescriptor ?? existing?.faceDescriptor ?? null;
+      const legacyPayload = {
+        uid: profile.uid,
+        email: profile.email.trim().toLowerCase(),
+        display_name: profile.name.trim(),
+        face_descriptor: packProfileFaceDescriptor({
+          ...(existing ?? {}),
+          ...profile,
+          role: existing?.role ?? profile.role,
+          faceDescriptor: preservedDescriptor,
+          createdAt: existing?.createdAt ?? nowIso,
+          lastLoginAt: nowIso,
+        }),
+        updated_at: nowIso,
+      };
+      const fallback = await supabase
+        .from("student_profiles")
+        .upsert(legacyPayload, { onConflict: "uid" });
+      error = fallback.error;
+    }
 
     if (error) {
       throw error;
@@ -1047,25 +1081,41 @@ export async function updateUserFaceProfile(
   try {
     const existing = await getUserProfile(uid);
     const nowIso = new Date().toISOString();
+    const parsedDescriptor = parseFaceDescriptorVector(faceDescriptor);
 
-    const payload = {
+    const payload: Record<string, unknown> = {
       uid,
       email: existing?.email ?? "",
       display_name: existing?.name ?? "Student",
-      face_descriptor: packProfileFaceDescriptor({
-        ...(existing ?? {}),
-        faceDescriptor,
-        role: existing?.role ?? "student",
-        photoUrl: inlinePhotoUrl || existing?.photoUrl || null,
-        createdAt: existing?.createdAt ?? nowIso,
-        lastLoginAt: nowIso,
-      }),
+      ...(inlinePhotoUrl ? { photo_url: inlinePhotoUrl } : {}),
+      ...(parsedDescriptor ? { face_descriptor: parsedDescriptor } : {}),
       updated_at: nowIso,
     };
 
-    const { error } = await supabase
+    let { error } = await supabase
       .from("student_profiles")
       .upsert(payload, { onConflict: "uid" });
+
+    if (error && (error.message?.includes("column") || error.code === "PGRST204")) {
+      const legacyPayload = {
+        uid,
+        email: existing?.email ?? "",
+        display_name: existing?.name ?? "Student",
+        face_descriptor: packProfileFaceDescriptor({
+          ...(existing ?? {}),
+          faceDescriptor: parsedDescriptor ?? existing?.faceDescriptor ?? null,
+          role: existing?.role ?? "student",
+          photoUrl: inlinePhotoUrl || existing?.photoUrl || null,
+          createdAt: existing?.createdAt ?? nowIso,
+          lastLoginAt: nowIso,
+        }),
+        updated_at: nowIso,
+      };
+      const fallback = await supabase
+        .from("student_profiles")
+        .upsert(legacyPayload, { onConflict: "uid" });
+      error = fallback.error;
+    }
 
     if (error) {
       throw error;

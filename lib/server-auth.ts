@@ -1,4 +1,5 @@
 import { randomBytes, scryptSync, timingSafeEqual } from "crypto";
+import { cleanEnvString, normalizeSupabaseUrl } from "@/lib/env-sanitize";
 import { parseFaceDescriptorVector } from "@/lib/face-vector";
 import {
   normalizeSubjectList,
@@ -14,11 +15,7 @@ import type {
 const SAFE_ID_RE = /^[a-zA-Z0-9_.:@-]{1,128}$/;
 
 export function cleanEnv(raw?: string): string {
-  const val = (raw ?? "").trim().replace(/^['"]|['"]$/g, "").trim();
-  if (!val || val === "undefined" || val === "null" || val.toLowerCase().startsWith("your_")) {
-    return "";
-  }
-  return val;
+  return cleanEnvString(raw);
 }
 
 export function getSupabaseServerCredentials(): {
@@ -26,9 +23,9 @@ export function getSupabaseServerCredentials(): {
   key: string;
   isServiceRole: boolean;
 } | null {
-  const url = cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_URL).replace(/\/+$/, "");
-  const serviceKey = cleanEnv(process.env.SUPABASE_SERVICE_ROLE_KEY);
-  const anonKey = cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
+  const url = normalizeSupabaseUrl(process.env.NEXT_PUBLIC_SUPABASE_URL);
+  const serviceKey = cleanEnvString(process.env.SUPABASE_SERVICE_ROLE_KEY);
+  const anonKey = cleanEnvString(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
   const key = serviceKey || anonKey;
   if (!url || !key) return null;
   return {
@@ -268,6 +265,7 @@ export interface ServerProfileRow {
   must_change_password?: boolean | null;
   phone?: string | null;
   phone_verified?: boolean | null;
+  email_verified?: boolean | null;
   father_name?: string | null;
   father_phone?: string | null;
   father_phone_verified?: boolean | null;
@@ -349,6 +347,7 @@ export function mapServerProfileRow(row: ServerProfileRow): UserProfile {
       (typeof env.phone === "string" && env.phone.trim()) ||
       null,
     phoneVerified: Boolean(row.phone_verified ?? env.phoneVerified ?? false),
+    emailVerified: Boolean(row.email_verified ?? env.emailVerified ?? false),
     fatherName:
       (typeof row.father_name === "string" && row.father_name.trim()) ||
       (typeof env.fatherName === "string" && env.fatherName.trim()) ||
@@ -417,7 +416,8 @@ export async function fetchAllServerProfiles(roleFilter?: UserRole): Promise<Use
 }
 
 export async function upsertServerProfile(
-  profile: Omit<UserProfile, "updatedAt">
+  profile: Omit<UserProfile, "updatedAt">,
+  options?: { updateBiometrics?: boolean }
 ): Promise<UserProfile> {
   const nowIso = new Date().toISOString();
   const clampedPhoto =
@@ -425,32 +425,13 @@ export async function upsertServerProfile(
       ? profile.photoUrl.trim()
       : null;
 
-  const packedEnvelope = {
-    __packedProfile: true,
-    descriptor: profile.faceDescriptor ?? null,
-    role: profile.role,
-    approvalStatus: profile.approvalStatus ?? "approved",
-    mustChangePassword: Boolean(profile.mustChangePassword),
-    phone: profile.phone ?? null,
-    phoneVerified: Boolean(profile.phoneVerified),
-    fatherName: profile.fatherName ?? null,
-    fatherPhone: profile.fatherPhone ?? null,
-    fatherPhoneVerified: Boolean(profile.fatherPhoneVerified),
-    dob: profile.dob ?? null,
-    classId: profile.classId ?? null,
-    className: profile.className ?? null,
-    studentCode: profile.studentCode ?? null,
-    subjects: normalizeSubjectList(profile.subjects ?? []),
-    authorizedClassIds: Array.from(new Set(profile.authorizedClassIds ?? [])),
-    photoUrl: clampedPhoto,
-    instituteId: profile.instituteId ?? null,
-    createdAt:
-      typeof profile.createdAt === "string" || typeof profile.createdAt === "number"
-        ? profile.createdAt
-        : nowIso,
-    lastLoginAt: profile.lastLoginAt ?? nowIso,
-  };
+  const normalizedSubjects = normalizeSubjectList(profile.subjects ?? []);
+  const normalizedAuthClasses = Array.from(new Set(profile.authorizedClassIds ?? []));
+  const parsedDescriptor = parseFaceDescriptorVector(profile.faceDescriptor);
 
+  // Full institutional row writes dedicated columns and keeps face_descriptor strictly
+  // as the isolated 128-D vector (or leaves existing face_descriptor untouched when
+  // routine non-biometric profile fields are edited).
   const fullRow: Record<string, unknown> = {
     uid: profile.uid,
     email: profile.email.trim().toLowerCase(),
@@ -460,6 +441,7 @@ export async function upsertServerProfile(
     must_change_password: Boolean(profile.mustChangePassword),
     phone: profile.phone ?? null,
     phone_verified: Boolean(profile.phoneVerified),
+    email_verified: Boolean(profile.emailVerified),
     father_name: profile.fatherName ?? null,
     father_phone: profile.fatherPhone ?? null,
     father_phone_verified: Boolean(profile.fatherPhoneVerified),
@@ -467,14 +449,17 @@ export async function upsertServerProfile(
     class_id: profile.classId ?? null,
     class_name: profile.className ?? null,
     student_code: profile.studentCode ?? null,
-    subjects: normalizeSubjectList(profile.subjects ?? []),
-    authorized_class_ids: Array.from(new Set(profile.authorizedClassIds ?? [])),
+    subjects: normalizedSubjects,
+    authorized_class_ids: normalizedAuthClasses,
     institute_id: profile.instituteId ?? null,
     photo_url: clampedPhoto,
-    face_descriptor: packedEnvelope,
     updated_at: nowIso,
     last_login_at: nowIso,
   };
+
+  if (options?.updateBiometrics !== false && parsedDescriptor) {
+    fullRow.face_descriptor = parsedDescriptor;
+  }
 
   let res = await serverSupabaseRest("student_profiles?on_conflict=uid", {
     method: "POST",
@@ -482,10 +467,37 @@ export async function upsertServerProfile(
     body: JSON.stringify(fullRow),
   });
 
-  // Fallback for databases where 20261221_001_hes_upgrade.sql hasn't been executed yet
+  // Fallback for pre-migration databases where extended columns don't exist yet
   if (!res.ok) {
     const text = await res.text().catch(() => "");
     if (res.status === 400 || text.includes("column") || text.includes("PGRST204")) {
+      const existing = parsedDescriptor ? null : await fetchServerProfile(profile.uid).catch(() => null);
+      const preservedDescriptor = parsedDescriptor ?? existing?.faceDescriptor ?? null;
+      const packedEnvelope = {
+        __packedProfile: true,
+        descriptor: preservedDescriptor,
+        role: profile.role,
+        approvalStatus: profile.approvalStatus ?? "approved",
+        mustChangePassword: Boolean(profile.mustChangePassword),
+        phone: profile.phone ?? null,
+        phoneVerified: Boolean(profile.phoneVerified),
+        fatherName: profile.fatherName ?? null,
+        fatherPhone: profile.fatherPhone ?? null,
+        fatherPhoneVerified: Boolean(profile.fatherPhoneVerified),
+        dob: profile.dob ?? null,
+        classId: profile.classId ?? null,
+        className: profile.className ?? null,
+        studentCode: profile.studentCode ?? null,
+        subjects: normalizedSubjects,
+        authorizedClassIds: normalizedAuthClasses,
+        photoUrl: clampedPhoto,
+        instituteId: profile.instituteId ?? null,
+        createdAt:
+          typeof profile.createdAt === "string" || typeof profile.createdAt === "number"
+            ? profile.createdAt
+            : nowIso,
+        lastLoginAt: profile.lastLoginAt ?? nowIso,
+      };
       const legacyRow = {
         uid: profile.uid,
         email: profile.email.trim().toLowerCase(),
@@ -560,13 +572,21 @@ export async function fetchServerClasses(): Promise<{
   classes: SchoolClass[];
   schemaMissing: boolean;
 }> {
-  const res = await serverSupabaseRest("school_classes?is_active=eq.true&order=name.asc");
-  if (!res.ok) {
-    if (res.status === 404 || res.status === 400) {
-      return { classes: [], schemaMissing: true };
-    }
-    throw new Error(`Unable to fetch school classes (status ${res.status}).`);
+  if (!getSupabaseServerCredentials()) {
+    return { classes: [], schemaMissing: true };
   }
+  try {
+    const res = await serverSupabaseRest("school_classes?is_active=eq.true&order=name.asc");
+    if (!res.ok) {
+      if (res.status === 404 || res.status === 400) {
+        return { classes: [], schemaMissing: true };
+      }
+      const txt = await res.text().catch(() => "");
+      if (txt.includes("PGRST205") || txt.includes("does not exist")) {
+        return { classes: [], schemaMissing: true };
+      }
+      throw new Error(`Unable to fetch school classes (status ${res.status}).`);
+    }
   const rows = (await res.json()) as Array<{
     id: string;
     name: string;
@@ -600,7 +620,14 @@ export async function fetchServerClasses(): Promise<{
     };
   });
 
-  return { classes, schemaMissing: false };
+    return { classes, schemaMissing: false };
+  } catch (err) {
+    console.warn(
+      "[fetchServerClasses] Degraded class fetch:",
+      err instanceof Error ? err.message : err
+    );
+    return { classes: [], schemaMissing: true };
+  }
 }
 
 export async function recordAuditLogServer(params: {

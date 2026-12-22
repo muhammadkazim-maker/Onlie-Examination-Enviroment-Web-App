@@ -2,9 +2,11 @@
 
 import * as React from "react";
 import {
+  browserLocalPersistence,
   createUserWithEmailAndPassword,
   onAuthStateChanged,
   sendPasswordResetEmail,
+  setPersistence,
   signInWithEmailAndPassword,
   signOut as firebaseSignOut,
   updateEmail,
@@ -17,6 +19,7 @@ import {
   isFirebaseConfigured,
   resetFirebaseDbInstance,
 } from "@/lib/firebase";
+import { getPostAuthDestination } from "@/lib/auth-routing";
 import { formatAuthError, getUserProfile } from "@/lib/firebase-db";
 import type { UserProfile, UserRole } from "@/types/exam";
 
@@ -76,47 +79,35 @@ interface AuthContextValue {
 const AuthContext = React.createContext<AuthContextValue | undefined>(undefined);
 
 async function fetchAuthoritativeProfile(user: User): Promise<UserProfile | null> {
-  try {
-    const token = await user.getIdToken();
-    const res = await fetch("/api/profile", {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
-      cache: "no-store",
-    });
-    if (res.ok) {
-      const json = (await res.json()) as { profile?: UserProfile };
-      if (json.profile) return json.profile;
-    }
-    if (res.status === 404) {
-      return null;
-    }
-  } catch {
-    // Fall back to direct Supabase proxy lookup if /api/profile is unreachable
+  const token = await user.getIdToken();
+  const res = await fetch("/api/profile", {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+    cache: "no-store",
+  });
+  if (res.ok) {
+    const json = (await res.json()) as { profile?: UserProfile };
+    if (json.profile) return json.profile;
+    return null;
   }
+  if (res.status === 404) {
+    return null;
+  }
+
+  const errPayload = (await res.json().catch(() => ({}))) as { error?: string };
+  if (res.status === 401 || res.status === 403 || res.status >= 500) {
+    throw new Error(
+      errPayload.error ||
+        `Unable to verify your account profile from the server (HTTP ${res.status}).`
+    );
+  }
+
   return getUserProfile(user.uid);
 }
 
-export function getPostAuthDestination(profile: UserProfile): string {
-  if (
-    profile.approvalStatus === "pending_approval" ||
-    profile.approvalStatus === "rejected" ||
-    profile.approvalStatus === "suspended"
-  ) {
-    return "/pending-approval";
-  }
-  if (profile.mustChangePassword) {
-    return "/force-password-change";
-  }
-  if (profile.role === "admin") {
-    return "/admin";
-  }
-  if (profile.role === "teacher") {
-    return "/teacher";
-  }
-  return "/student";
-}
+export { getPostAuthDestination };
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [firebaseUser, setFirebaseUser] = React.useState<User | null>(null);
@@ -164,6 +155,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     const auth = getFirebaseAuth();
+    // Persist user session across browser tab closes and restarts
+    void setPersistence(auth, browserLocalPersistence).catch(() => {});
+
     const unsub = onAuthStateChanged(auth, async (user) => {
       try {
         setFirebaseUser(user);
@@ -461,8 +455,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const refreshProfile = React.useCallback(async () => {
-    if (!firebaseUser) return null;
-    return loadProfile(firebaseUser);
+    const activeUser =
+      (isFirebaseConfigured ? getFirebaseAuth().currentUser : null) ??
+      firebaseUser;
+    if (!activeUser) return null;
+    return loadProfile(activeUser);
   }, [firebaseUser, loadProfile]);
 
   const getIdToken = React.useCallback(async () => {

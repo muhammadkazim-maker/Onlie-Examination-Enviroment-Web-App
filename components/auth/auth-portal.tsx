@@ -76,6 +76,7 @@ export function AuthPortal() {
     resetPassword,
     signOut,
     clearLocalSession,
+    refreshProfile,
   } = useAuth();
 
   const [mode, setMode] = React.useState<"login" | "register">("login");
@@ -118,6 +119,7 @@ export function AuthPortal() {
 
   const [submitting, setSubmitting] = React.useState(false);
   const [clearingSession, setClearingSession] = React.useState(false);
+  const [retryingProfile, setRetryingProfile] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
 
@@ -583,6 +585,64 @@ export function AuthPortal() {
                   </Button>
                 </CardContent>
               </Card>
+            ) : firebaseUser ? (
+              <Card className="border-amber-200/90 shadow-sm dark:border-amber-500/30 dark:bg-[#0A0D16]">
+                <CardHeader className="space-y-2">
+                  <CardTitle className="text-xl text-slate-900 dark:text-white">
+                    Unable to Load Account Profile
+                  </CardTitle>
+                  <CardDescription className="text-sm leading-relaxed">
+                    Signed in as{" "}
+                    <span className="font-medium text-slate-900 dark:text-zinc-100">
+                      {firebaseUser.email || firebaseUser.uid}
+                    </span>
+                    . Your stored role and portal permissions could not be loaded automatically.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <div className="rounded-xl border border-amber-200 bg-amber-50/90 p-3.5 text-xs leading-relaxed text-amber-900 dark:border-amber-500/30 dark:bg-amber-950/30 dark:text-amber-200">
+                    {profileError ||
+                      "No registered profile record was returned for this account. Retry loading your profile or sign out to switch accounts."}
+                  </div>
+
+                  <div className="flex flex-col gap-2.5 sm:flex-row">
+                    <Button
+                      type="button"
+                      disabled={retryingProfile || clearingSession}
+                      onClick={async () => {
+                        setRetryingProfile(true);
+                        try {
+                          await refreshProfile();
+                        } finally {
+                          setRetryingProfile(false);
+                        }
+                      }}
+                      className="min-h-[44px] flex-1 whitespace-nowrap"
+                    >
+                      {retryingProfile ? (
+                        <>
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                          Retrying...
+                        </>
+                      ) : (
+                        <>
+                          <RotateCcw className="h-4 w-4" />
+                          Retry Session
+                        </>
+                      )}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={clearingSession || retryingProfile}
+                      onClick={handleResetAll}
+                      className="min-h-[44px] whitespace-nowrap"
+                    >
+                      {clearingSession ? "Signing Out..." : "Sign Out"}
+                    </Button>
+                  </div>
+                </CardContent>
+              </Card>
             ) : (
               <Card className="border-slate-200/90 shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_20px_50px_-24px_rgba(15,23,42,0.2)] dark:border-white/[0.10] dark:bg-[#0A0D16] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_24px_60px_-26px_rgba(0,0,0,0.95)]">
                 <CardHeader className="space-y-4 pb-4">
@@ -651,30 +711,6 @@ export function AuthPortal() {
                 </CardHeader>
 
                 <CardContent className="space-y-4">
-                  {!submitting && !loading && firebaseUser && !profile && (
-                    <div className="flex flex-col gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
-                      <p>
-                        A previous session ({firebaseUser.email || firebaseUser.uid}) has no active profile record.
-                      </p>
-                      {profileError && (
-                        <p className="font-medium text-red-700 dark:text-red-300">
-                          {profileError}
-                        </p>
-                      )}
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        disabled={clearingSession}
-                        onClick={handleResetAll}
-                        className="min-h-[42px] w-fit"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        Clear Cached Session &amp; Start Fresh
-                      </Button>
-                    </div>
-                  )}
-
                   {notice && (
                     <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300">
                       {notice}
