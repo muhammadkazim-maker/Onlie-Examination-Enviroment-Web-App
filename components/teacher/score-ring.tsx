@@ -75,6 +75,13 @@ export function ScoreRingChart({
           ? "#e11d48"
           : "#6366f1";
 
+  const formattedDisplay =
+    percentage === null
+      ? "—"
+      : displayPct >= targetPct - 0.05
+        ? `${Number.isInteger(Math.round(targetPct * 10) / 10) ? Math.round(targetPct) : (Math.round(targetPct * 10) / 10).toFixed(1)}%`
+        : `${Math.round(displayPct)}%`;
+
   return (
     <div
       className="relative inline-flex w-full aspect-square items-center justify-center"
@@ -86,7 +93,7 @@ export function ScoreRingChart({
         aria-label={
           percentage !== null
             ? `${label}: ${Math.round(targetPct * 10) / 10}%`
-            : `${label}: Pending`
+            : `${label}: No Finalized Results Yet`
         }
         className="h-full w-full -rotate-90"
       >
@@ -97,7 +104,8 @@ export function ScoreRingChart({
           fill="none"
           stroke="currentColor"
           strokeWidth={strokeWidth}
-          className={onDark ? "text-white/20" : "text-slate-200 dark:text-slate-800"}
+          strokeDasharray={percentage === null ? "4 5" : undefined}
+          className={onDark ? "text-white/20" : "text-slate-200 dark:text-white/[0.12]"}
         />
         {percentage !== null && (
           <circle
@@ -115,11 +123,11 @@ export function ScoreRingChart({
       </svg>
       <div className="absolute inset-0 flex flex-col items-center justify-center px-3 text-center">
         <span
-          className={`portal-display text-3xl font-bold tracking-tight tabular-nums ${
-            onDark ? "text-white" : "text-slate-900 dark:text-white"
-          }`}
+          className={`portal-display font-bold tracking-tight tabular-nums ${
+            size <= 126 ? "text-xl sm:text-2xl" : "text-3xl"
+          } ${onDark ? "text-white" : "text-slate-900 dark:text-white"}`}
         >
-          {percentage !== null ? `${Math.round(displayPct)}%` : "—"}
+          {formattedDisplay}
         </span>
         <span
           className={`mt-0.5 text-[11px] font-semibold leading-tight ${

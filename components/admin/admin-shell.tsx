@@ -225,7 +225,7 @@ export function AdminShell({
       {/* Desktop Obsidian Governance Sidebar */}
       <aside
         className={cn(
-          "hidden lg:flex flex-col shrink-0 bg-gradient-to-b from-[#090d16] via-[#0d1322] to-[#111936] text-slate-200 border-r border-slate-800/80 dark:from-[#06060A] dark:via-[#09090F] dark:to-[#0A0A12] dark:border-white/[0.08] transition-[width] duration-200 ease-out sticky top-0 h-[100dvh]",
+          "print-hide hidden lg:flex flex-col shrink-0 bg-gradient-to-b from-[#090d16] via-[#0d1322] to-[#111936] text-slate-200 border-r border-slate-800/80 dark:from-[#06060A] dark:via-[#09090F] dark:to-[#0A0A12] dark:border-white/[0.08] transition-[width] duration-200 ease-out sticky top-0 h-[100dvh]",
           collapsed ? "w-[76px]" : "w-[258px]"
         )}
       >
@@ -465,7 +465,7 @@ export function AdminShell({
               : "pb-[calc(6rem+env(safe-area-inset-bottom,0px))]"
         )}
       >
-        <header className="sticky top-0 z-40 border-b border-slate-200/80 bg-white/88 glass-chrome portal-safe-top dark:border-white/[0.10] dark:bg-[#0A0A0E]/92">
+        <header className="print-hide sticky top-0 z-40 border-b border-slate-200/80 bg-white/88 glass-chrome portal-safe-top dark:border-white/[0.10] dark:bg-[#0A0A0E]/92">
           <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-2 px-3 sm:px-6 lg:h-auto lg:min-h-[64px] lg:gap-4 lg:py-3 lg:px-8">
             <div className="flex items-center gap-2 min-w-0 flex-1">
               <button
@@ -545,7 +545,7 @@ export function AdminShell({
         <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-5 sm:px-6 sm:py-6 lg:px-8 lg:py-8 space-y-6">
           {!isConfigured && <SetupBanner />}
           {actions && (
-            <div className="flex flex-wrap items-center justify-end gap-2 lg:hidden">
+            <div className="print-hide flex flex-wrap items-center justify-end gap-2 lg:hidden">
               {actions}
             </div>
           )}

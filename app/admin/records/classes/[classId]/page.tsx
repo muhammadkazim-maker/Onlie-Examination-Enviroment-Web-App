@@ -3,86 +3,63 @@
 import * as React from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { ArrowLeft, ArrowRight, ArrowUpDown, Search, Users } from "lucide-react";
+import {
+  ArrowLeft,
+  ArrowRight,
+  ArrowUpDown,
+  Download,
+  Printer,
+  Search,
+  Users,
+} from "lucide-react";
 import { AdminShell } from "@/components/admin/admin-shell";
-import { useAuth } from "@/components/providers/auth-provider";
 import { CohortAnalyticsPanel } from "@/components/teacher/teacher-analytics-panels";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { isAttemptTerminated } from "@/types/exam";
-import type {
-  PortalAttempt,
-  PortalExam,
-  SchoolClass,
-  StudentRecord,
-} from "@/types/teacher-portal";
+import {
+  selectLatestFinalizedAttemptsPerStudentExam,
+  summarizeStudentForRoster,
+} from "@/lib/academic-analytics";
+import { downloadCsvFile, slugifyReportFilename } from "@/lib/report-export";
+import { useTeacherGrandRecords } from "@/lib/teacher-grand-records";
+import type { PortalExam } from "@/types/teacher-portal";
 
 type SortKey = "name" | "code" | "attempts" | "average";
 
 export default function AdminClassRecordPage() {
   const params = useParams<{ classId: string }>();
   const classId = params?.classId ?? "";
-  const { getIdToken } = useAuth();
-
-  const [schoolClass, setSchoolClass] = React.useState<SchoolClass | null>(null);
-  const [students, setStudents] = React.useState<StudentRecord[]>([]);
-  const [exams, setExams] = React.useState<PortalExam[]>([]);
-  const [attempts, setAttempts] = React.useState<PortalAttempt[]>([]);
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<string | null>(null);
+  const {
+    classes,
+    students: allStudents,
+    exams,
+    attempts,
+    loading,
+    error,
+  } = useTeacherGrandRecords();
 
   const [searchQuery, setSearchQuery] = React.useState("");
   const [sortBy, setSortBy] = React.useState<SortKey>("name");
   const [sortAsc, setSortAsc] = React.useState(true);
 
-  React.useEffect(() => {
-    let active = true;
-    async function load() {
-      setLoading(true);
-      setError(null);
-      try {
-        const token = await getIdToken();
-        if (!token) return;
-        const res = await fetch("/api/teacher/grand-records", {
-          headers: { Authorization: `Bearer ${token}` },
-          cache: "no-store",
-        });
-        const body = (await res.json().catch(() => ({}))) as {
-          classes?: SchoolClass[];
-          students?: StudentRecord[];
-          exams?: PortalExam[];
-          attempts?: PortalAttempt[];
-          error?: string;
-        };
-        if (!res.ok) {
-          throw new Error(body.error || "Failed to load class record.");
-        }
-        if (active) {
-          const cls = (body.classes ?? []).find((c) => c.id === classId) ?? null;
-          setSchoolClass(cls);
-          setStudents(
-            (body.students ?? []).filter(
-              (s) => s.classId === classId || cls?.studentIds.includes(s.id)
-            )
-          );
-          setExams(body.exams ?? []);
-          setAttempts(body.attempts ?? []);
-        }
-      } catch (err) {
-        if (active) {
-          setError(
-            err instanceof Error ? err.message : "Failed to load class record."
-          );
-        }
-      } finally {
-        if (active) setLoading(false);
-      }
-    }
-    void load();
-    return () => {
-      active = false;
-    };
-  }, [classId, getIdToken]);
+  const schoolClass = React.useMemo(
+    () => classes.find((c) => c.id === classId) ?? null,
+    [classes, classId]
+  );
+
+  const students = React.useMemo(() => {
+    if (!schoolClass) return [];
+    const memberSet = new Set(schoolClass.studentIds);
+    return allStudents.filter(
+      (s) => s.classId === classId || memberSet.has(s.id)
+    );
+  }, [allStudents, schoolClass, classId]);
+
+  const examMap = React.useMemo(() => {
+    const map = new Map<string, PortalExam>();
+    exams.forEach((e) => map.set(e.id, e));
+    return map;
+  }, [exams]);
 
   const classStudentIds = React.useMemo(
     () => new Set(students.map((s) => s.id)),
@@ -109,29 +86,13 @@ export default function AdminClassRecordPage() {
 
   const studentRows = React.useMemo(() => {
     const rows = students.map((stu) => {
-      const stuAttempts = classAttempts.filter((a) => a.studentId === stu.id);
-      const finalized = stuAttempts.filter(
-        (a) =>
-          a.gradingStatus === "finalized" &&
-          typeof a.finalPercentage === "number"
-      );
-      const awaiting = stuAttempts.filter(
-        (a) =>
-          a.gradingStatus !== "finalized" &&
-          (a.status === "submitted" || isAttemptTerminated(a.status))
-      );
-      const avgFinal =
-        finalized.length > 0
-          ? finalized.reduce((s, a) => s + (a.finalPercentage ?? 0), 0) /
-            finalized.length
-          : null;
-
+      const summary = summarizeStudentForRoster(stu.id, classAttempts, examMap);
       return {
         student: stu,
-        attemptCount: stuAttempts.length,
-        finalizedCount: finalized.length,
-        awaitingCount: awaiting.length,
-        averageFinalPercent: avgFinal,
+        attemptCount: summary.attemptCount,
+        finalizedCount: summary.finalizedExamCount,
+        awaitingCount: summary.awaitingCount,
+        averageFinalPercent: summary.averageFinalPercent,
       };
     });
 
@@ -164,7 +125,49 @@ export default function AdminClassRecordPage() {
     });
 
     return filtered;
-  }, [students, classAttempts, searchQuery, sortBy, sortAsc]);
+  }, [students, classAttempts, examMap, searchQuery, sortBy, sortAsc]);
+
+  const classLatestFinalized = React.useMemo(
+    () => selectLatestFinalizedAttemptsPerStudentExam(classAttempts, examMap),
+    [classAttempts, examMap]
+  );
+
+  const classAvgFinal = React.useMemo(() => {
+    if (classLatestFinalized.length === 0) return null;
+    const sum = classLatestFinalized.reduce(
+      (acc, a) => acc + (a.finalPercentage ?? 0),
+      0
+    );
+    return Math.round((sum / classLatestFinalized.length) * 10) / 10;
+  }, [classLatestFinalized]);
+
+  const handleExportCsv = React.useCallback(() => {
+    if (!schoolClass) return;
+    const slug = slugifyReportFilename(`${schoolClass.name}-grand-report`);
+    downloadCsvFile(
+      `${slug}.csv`,
+      [
+        "Student Name",
+        "Roll / Student ID",
+        "Email",
+        "Class",
+        "Total Attempts",
+        "Finalized Exams (Latest Attempt)",
+        "Awaiting Grading",
+        "Finalized Average (%)",
+      ],
+      studentRows.map((row) => [
+        row.student.name,
+        row.student.studentCode,
+        row.student.email,
+        schoolClass.name,
+        row.attemptCount,
+        row.finalizedCount,
+        row.awaitingCount,
+        row.averageFinalPercent !== null ? `${row.averageFinalPercent.toFixed(1)}%` : "N/A",
+      ])
+    );
+  }, [schoolClass, studentRows]);
 
   const toggleSort = (key: SortKey) => {
     if (sortBy === key) setSortAsc((v) => !v);
@@ -224,132 +227,297 @@ export default function AdminClassRecordPage() {
         { label: schoolClass.name },
       ]}
       actions={
-        <Button asChild variant="outline" size="sm">
-          <Link href="/admin/records">
-            <ArrowLeft className="h-4 w-4" />
-            All Classes
-          </Link>
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={handleExportCsv}
+            className="min-h-[44px] lg:min-h-0 lg:h-9 gap-1.5"
+          >
+            <Download className="h-4 w-4" />
+            Export CSV
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => window.print()}
+            className="min-h-[44px] lg:min-h-0 lg:h-9 gap-1.5"
+          >
+            <Printer className="h-4 w-4" />
+            Print Report
+          </Button>
+          <Button asChild variant="outline" size="sm" className="min-h-[44px] lg:min-h-0 lg:h-9">
+            <Link href="/admin/records">
+              <ArrowLeft className="h-4 w-4" />
+              All Classes
+            </Link>
+          </Button>
+        </div>
       }
     >
-      <CohortAnalyticsPanel
-        title="Class Cohort Analytics"
-        subtitle={`Performance analytics across all subjects for ${schoolClass.name}.`}
-        studentsCount={students.length}
-        exams={classExams}
-        attempts={classAttempts}
-      />
-
-      <div className="rounded-2xl border border-slate-200 bg-white dark:border-white/[0.10] dark:bg-[#0A0A0E]">
-        <div className="flex flex-col gap-3 border-b border-slate-100 p-4 sm:flex-row sm:items-center sm:justify-between dark:border-white/[0.08]">
-          <div className="relative flex-1 max-w-md">
-            <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
-            <Input
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search enrolled students by name, code, or email..."
-              className="pl-9"
-            />
-          </div>
-          <p className="text-xs text-slate-500 tabular-nums dark:text-slate-400">
-            {studentRows.length} / {students.length} students
+      <div className="report-printable space-y-6">
+        {/* Print-only report masthead */}
+        <div className="hidden print:block border-b border-slate-300 pb-3">
+          <h2 className="text-xl font-bold text-slate-900">
+            Institutional Class Grand Report — {schoolClass.name}
+          </h2>
+          <p className="text-xs text-slate-600">
+            {schoolClass.section || "General Curriculum"} ·{" "}
+            {schoolClass.academicYear || "Active Term"} · Generated{" "}
+            {new Date().toLocaleDateString()}
           </p>
         </div>
 
-        {students.length === 0 ? (
-          <div className="px-6 py-14 text-center space-y-2">
-            <Users className="mx-auto h-7 w-7 text-slate-400" />
-            <p className="text-sm font-semibold text-slate-800 dark:text-white">
-              No students enrolled in this class yet
+        {/* Overview KPIs */}
+        <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Enrolled Students
+            </p>
+            <p className="mt-1.5 text-3xl font-bold text-slate-900 tabular-nums dark:text-white">
+              {students.length}
             </p>
           </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="border-b border-slate-100 bg-slate-50/70 text-xs font-semibold text-slate-500 dark:border-white/[0.08] dark:bg-[#101018] dark:text-slate-400">
-                <tr>
-                  <th className="px-5 py-3">
-                    <button
-                      type="button"
-                      onClick={() => toggleSort("name")}
-                      className="inline-flex items-center gap-1"
-                    >
-                      Student <ArrowUpDown className="h-3.5 w-3.5" />
-                    </button>
-                  </th>
-                  <th className="px-5 py-3">
-                    <button
-                      type="button"
-                      onClick={() => toggleSort("code")}
-                      className="inline-flex items-center gap-1"
-                    >
-                      Student ID <ArrowUpDown className="h-3.5 w-3.5" />
-                    </button>
-                  </th>
-                  <th className="px-5 py-3">
-                    <button
-                      type="button"
-                      onClick={() => toggleSort("attempts")}
-                      className="inline-flex items-center gap-1"
-                    >
-                      Attempts <ArrowUpDown className="h-3.5 w-3.5" />
-                    </button>
-                  </th>
-                  <th className="px-5 py-3">
-                    <button
-                      type="button"
-                      onClick={() => toggleSort("average")}
-                      className="inline-flex items-center gap-1"
-                    >
-                      Final Average <ArrowUpDown className="h-3.5 w-3.5" />
-                    </button>
-                  </th>
-                  <th className="px-5 py-3 text-right">Grand Report</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-white/[0.06]">
-                {studentRows.map((row) => (
-                  <tr
-                    key={row.student.id}
-                    className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]"
-                  >
-                    <td className="px-5 py-3.5">
-                      <Link
-                        href={`/admin/records/students/${row.student.id}`}
-                        className="font-semibold text-slate-900 hover:text-indigo-600 dark:text-white dark:hover:text-indigo-400"
-                      >
-                        {row.student.name}
-                      </Link>
-                      <p className="text-xs text-slate-500 dark:text-slate-400">
-                        {row.student.email}
-                      </p>
-                    </td>
-                    <td className="px-5 py-3.5 font-mono text-xs text-slate-600 dark:text-slate-300">
-                      {row.student.studentCode}
-                    </td>
-                    <td className="px-5 py-3.5 text-slate-700 tabular-nums dark:text-slate-300">
-                      {row.attemptCount} ({row.finalizedCount} finalized)
-                    </td>
-                    <td className="px-5 py-3.5 font-semibold text-slate-900 tabular-nums dark:text-white">
-                      {row.averageFinalPercent !== null
-                        ? `${row.averageFinalPercent.toFixed(1)}%`
-                        : "—"}
-                    </td>
-                    <td className="px-5 py-3.5 text-right">
-                      <Link
-                        href={`/admin/records/students/${row.student.id}`}
-                        className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-700 dark:text-indigo-400"
-                      >
-                        Open Report
-                        <ArrowRight className="h-3.5 w-3.5" />
-                      </Link>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Assigned Exams
+            </p>
+            <p className="mt-1.5 text-3xl font-bold text-slate-900 tabular-nums dark:text-white">
+              {classExams.length}
+            </p>
           </div>
-        )}
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Finalized Submissions
+            </p>
+            <p className="mt-1.5 text-3xl font-bold text-emerald-600 tabular-nums dark:text-emerald-400">
+              {classLatestFinalized.length}
+            </p>
+          </div>
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Class Final Average
+            </p>
+            <p className="mt-1.5 text-3xl font-bold text-indigo-600 tabular-nums dark:text-indigo-400">
+              {classAvgFinal !== null ? `${classAvgFinal.toFixed(1)}%` : "—"}
+            </p>
+            <p className="mt-1 text-[11px] text-slate-400">Latest finalized per exam</p>
+          </div>
+        </div>
+
+        <CohortAnalyticsPanel
+          title="Class Cohort Analytics"
+          subtitle={`Performance analytics across all subjects for ${schoolClass.name}.`}
+          studentsCount={students.length}
+          exams={classExams}
+          attempts={classAttempts}
+        />
+
+        <div className="rounded-2xl border border-slate-200 bg-white dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+          <div className="print-hide flex flex-col gap-3 border-b border-slate-100 p-4 sm:flex-row sm:items-center sm:justify-between dark:border-white/[0.08]">
+            <div className="relative flex-1 md:max-w-md">
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <Input
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search enrolled students by name, code, or email..."
+                className="h-11 sm:h-10 pl-9"
+              />
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 md:hidden flex-1">
+                <select
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as SortKey)}
+                  aria-label="Sort students"
+                  className="h-11 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 dark:border-white/[0.12] dark:bg-[#101018] dark:text-slate-200"
+                >
+                  <option value="name">Sort: Name</option>
+                  <option value="code">Sort: Student ID</option>
+                  <option value="attempts">Sort: Attempts</option>
+                  <option value="average">Sort: Final Avg</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setSortAsc((v) => !v)}
+                  aria-label={sortAsc ? "Sort descending" : "Sort ascending"}
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 dark:border-white/[0.12] dark:bg-[#101018] dark:text-slate-300 cursor-pointer"
+                >
+                  <ArrowUpDown className="h-4 w-4" />
+                </button>
+              </div>
+              <p className="shrink-0 text-xs text-slate-500 tabular-nums dark:text-slate-400">
+                {studentRows.length} / {students.length} students
+              </p>
+            </div>
+          </div>
+
+          {students.length === 0 ? (
+            <div className="px-6 py-14 text-center space-y-2">
+              <Users className="mx-auto h-7 w-7 text-slate-400" />
+              <p className="text-sm font-semibold text-slate-800 dark:text-white">
+                No students enrolled in this class yet
+              </p>
+            </div>
+          ) : (
+            <>
+              {/* Desktop Table */}
+              <div className="hidden overflow-x-auto md:block print:block">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-slate-100 bg-slate-50/70 text-xs font-semibold text-slate-500 dark:border-white/[0.08] dark:bg-[#101018] dark:text-slate-400">
+                    <tr>
+                      <th className="px-5 py-3">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort("name")}
+                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                        >
+                          Student <ArrowUpDown className="h-3.5 w-3.5" />
+                        </button>
+                      </th>
+                      <th className="px-5 py-3">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort("code")}
+                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                        >
+                          Student ID <ArrowUpDown className="h-3.5 w-3.5" />
+                        </button>
+                      </th>
+                      <th className="px-5 py-3">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort("attempts")}
+                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                        >
+                          Attempts <ArrowUpDown className="h-3.5 w-3.5" />
+                        </button>
+                      </th>
+                      <th className="px-5 py-3">Status</th>
+                      <th className="px-5 py-3">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort("average")}
+                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                        >
+                          Final Average <ArrowUpDown className="h-3.5 w-3.5" />
+                        </button>
+                      </th>
+                      <th className="print-hide px-5 py-3 text-right">Grand Report</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-white/[0.06]">
+                    {studentRows.map((row) => (
+                      <tr
+                        key={row.student.id}
+                        className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]"
+                      >
+                        <td className="px-5 py-3.5">
+                          <Link
+                            href={`/admin/records/students/${row.student.id}`}
+                            className="font-semibold text-slate-900 hover:text-indigo-600 dark:text-white dark:hover:text-indigo-400"
+                          >
+                            {row.student.name}
+                          </Link>
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
+                            {row.student.email}
+                          </p>
+                        </td>
+                        <td className="px-5 py-3.5 font-mono text-xs text-slate-600 tabular-nums dark:text-slate-300">
+                          {row.student.studentCode}
+                        </td>
+                        <td className="px-5 py-3.5 text-slate-700 tabular-nums dark:text-slate-300">
+                          {row.attemptCount}{" "}
+                          <span className="text-xs text-slate-400">
+                            ({row.finalizedCount} finalized)
+                          </span>
+                        </td>
+                        <td className="px-5 py-3.5">
+                          {row.awaitingCount > 0 ? (
+                            <span className="inline-flex items-center rounded-md bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700 dark:bg-amber-950/60 dark:text-amber-300">
+                              {row.awaitingCount} awaiting review
+                            </span>
+                          ) : row.finalizedCount > 0 ? (
+                            <span className="inline-flex items-center rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                              Up to date
+                            </span>
+                          ) : (
+                            <span className="text-xs text-slate-400">
+                              No submissions
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-5 py-3.5 font-semibold text-slate-900 tabular-nums dark:text-white">
+                          {row.averageFinalPercent !== null
+                            ? `${row.averageFinalPercent.toFixed(1)}%`
+                            : "—"}
+                        </td>
+                        <td className="print-hide px-5 py-3.5 text-right">
+                          <Link
+                            href={`/admin/records/students/${row.student.id}`}
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-700 dark:text-indigo-400"
+                          >
+                            Open Report
+                            <ArrowRight className="h-3.5 w-3.5" />
+                          </Link>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Mobile Cards (< md) */}
+              <div className="divide-y divide-slate-100 md:hidden print:hidden dark:divide-white/[0.06]">
+                {studentRows.map((row) => (
+                  <Link
+                    key={row.student.id}
+                    href={`/admin/records/students/${row.student.id}`}
+                    className="flex min-h-[72px] items-center justify-between gap-3 p-4 transition-colors active:bg-slate-50 hover:bg-slate-50 dark:hover:bg-white/[0.02]"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="truncate text-sm font-semibold text-slate-900 dark:text-white">
+                        {row.student.name}
+                      </p>
+                      <p className="truncate text-xs text-slate-500 tabular-nums dark:text-slate-400">
+                        {row.student.studentCode} · {row.attemptCount} attempt
+                        {row.attemptCount === 1 ? "" : "s"}
+                      </p>
+                      <p className="text-[11px] font-medium">
+                        {row.awaitingCount > 0 ? (
+                          <span className="text-amber-700 dark:text-amber-400">
+                            {row.awaitingCount} awaiting review
+                          </span>
+                        ) : row.finalizedCount > 0 ? (
+                          <span className="text-emerald-700 dark:text-emerald-400">
+                            {row.finalizedCount} finalized
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">
+                            No submissions yet
+                          </span>
+                        )}
+                      </p>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <p className="text-base font-bold text-slate-900 tabular-nums dark:text-white">
+                        {row.averageFinalPercent !== null
+                          ? `${row.averageFinalPercent.toFixed(1)}%`
+                          : "—"}
+                      </p>
+                      <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                        Open
+                        <ArrowRight className="h-3 w-3" />
+                      </span>
+                    </div>
+                  </Link>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
       </div>
     </AdminShell>
   );

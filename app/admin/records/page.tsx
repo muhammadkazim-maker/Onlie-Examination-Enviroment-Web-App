@@ -6,21 +6,21 @@ import {
   ArrowRight,
   FolderKanban,
   GraduationCap,
+  RefreshCw,
   Search,
   Users,
 } from "lucide-react";
 import { AdminShell } from "@/components/admin/admin-shell";
-import { useAuth } from "@/components/providers/auth-provider";
 import { CohortAnalyticsPanel } from "@/components/teacher/teacher-analytics-panels";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { isAttemptTerminated } from "@/types/exam";
-import type {
-  PortalAttempt,
-  PortalExam,
-  SchoolClass,
-  StudentRecord,
-} from "@/types/teacher-portal";
+import {
+  isAttemptAwaitingGrading,
+  selectLatestFinalizedAttemptsPerStudentExam,
+  type DateRangeKey,
+} from "@/lib/academic-analytics";
+import { useTeacherGrandRecords } from "@/lib/teacher-grand-records";
+import type { PortalExam, SchoolClass } from "@/types/teacher-portal";
 
 const TONE_STYLES: Record<
   NonNullable<SchoolClass["colorTone"]>,
@@ -65,63 +65,20 @@ const TONE_STYLES: Record<
 };
 
 export default function AdminRecordsPage() {
-  const { getIdToken } = useAuth();
-
-  const [classes, setClasses] = React.useState<SchoolClass[]>([]);
-  const [students, setStudents] = React.useState<StudentRecord[]>([]);
-  const [exams, setExams] = React.useState<PortalExam[]>([]);
-  const [attempts, setAttempts] = React.useState<PortalAttempt[]>([]);
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<string | null>(null);
+  const { classes, students, exams, attempts, loading, error, refresh } =
+    useTeacherGrandRecords();
 
   const [searchQuery, setSearchQuery] = React.useState("");
   const [selectedClassId, setSelectedClassId] = React.useState("all");
   const [selectedSubject, setSelectedSubject] = React.useState("all");
   const [selectedYear, setSelectedYear] = React.useState("all");
+  const [dateRange, setDateRange] = React.useState<DateRangeKey>("all");
 
-  React.useEffect(() => {
-    let active = true;
-    async function load() {
-      setLoading(true);
-      setError(null);
-      try {
-        const token = await getIdToken();
-        if (!token) return;
-        const res = await fetch("/api/teacher/grand-records", {
-          headers: { Authorization: `Bearer ${token}` },
-          cache: "no-store",
-        });
-        const body = (await res.json().catch(() => ({}))) as {
-          classes?: SchoolClass[];
-          students?: StudentRecord[];
-          exams?: PortalExam[];
-          attempts?: PortalAttempt[];
-          error?: string;
-        };
-        if (!res.ok) {
-          throw new Error(body.error || "Failed to load grand records.");
-        }
-        if (active) {
-          setClasses(body.classes ?? []);
-          setStudents(body.students ?? []);
-          setExams(body.exams ?? []);
-          setAttempts(body.attempts ?? []);
-        }
-      } catch (err) {
-        if (active) {
-          setError(
-            err instanceof Error ? err.message : "Failed to load grand records."
-          );
-        }
-      } finally {
-        if (active) setLoading(false);
-      }
-    }
-    void load();
-    return () => {
-      active = false;
-    };
-  }, [getIdToken]);
+  const examMap = React.useMemo(() => {
+    const map = new Map<string, PortalExam>();
+    exams.forEach((e) => map.set(e.id, e));
+    return map;
+  }, [exams]);
 
   const subjects = React.useMemo(() => {
     const set = new Set<string>();
@@ -159,7 +116,7 @@ export default function AdminRecordsPage() {
           (cls.section ?? "").toLowerCase().includes(q);
         const studentMatch = students.some(
           (s) =>
-            s.classId === cls.id &&
+            (s.classId === cls.id || cls.studentIds.includes(s.id)) &&
             (s.name.toLowerCase().includes(q) ||
               s.studentCode.toLowerCase().includes(q) ||
               s.email.toLowerCase().includes(q))
@@ -190,14 +147,14 @@ export default function AdminRecordsPage() {
     );
   }, [students, searchQuery, selectedClassId]);
 
-  const finalizedAttempts = React.useMemo(
-    () =>
-      attempts.filter(
-        (a) =>
-          a.gradingStatus === "finalized" &&
-          typeof a.finalPercentage === "number"
-      ),
-    [attempts]
+  const latestFinalized = React.useMemo(
+    () => selectLatestFinalizedAttemptsPerStudentExam(attempts, examMap),
+    [attempts, examMap]
+  );
+
+  const finalizedPairSet = React.useMemo(
+    () => new Set(latestFinalized.map((a) => `${a.studentId}::${a.examId}`)),
+    [latestFinalized]
   );
 
   return (
@@ -209,14 +166,29 @@ export default function AdminRecordsPage() {
         { label: "Grand Records" },
       ]}
       actions={
-        <Button asChild variant="outline" size="sm">
-          <Link href="/admin/classes">Manage Classes</Link>
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void refresh()}
+            disabled={loading}
+            className="min-h-[44px] lg:min-h-0 lg:h-9 gap-1.5"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            Refresh
+          </Button>
+          <Button asChild variant="outline" size="sm" className="min-h-[44px] lg:min-h-0 lg:h-9">
+            <Link href="/admin/classes">Manage Classes</Link>
+          </Button>
+        </div>
       }
     >
       {error && (
-        <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:border-rose-500/30 dark:bg-rose-950/30 dark:text-rose-200">
-          {error}
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:border-rose-500/30 dark:bg-rose-950/30 dark:text-rose-200">
+          <span>{error}</span>
+          <Button variant="outline" size="sm" onClick={() => void refresh()}>
+            Retry
+          </Button>
         </div>
       )}
 
@@ -236,11 +208,12 @@ export default function AdminRecordsPage() {
         <div className="space-y-6">
           <CohortAnalyticsPanel
             title="Institution-Wide Grand Analytics"
-            subtitle="Verified finalized results across all enrolled cohorts."
+            subtitle="Verified latest-finalized results across all enrolled cohorts."
             studentsCount={students.length}
             exams={exams}
             attempts={attempts}
             subject={selectedSubject}
+            dateRange={dateRange}
           />
 
           <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
@@ -270,10 +243,10 @@ export default function AdminRecordsPage() {
             </div>
             <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-white/[0.10] dark:bg-[#0A0A0E]">
               <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                Finalized Attempts
+                Finalized Results
               </p>
               <p className="mt-1.5 text-3xl font-bold text-emerald-600 tabular-nums dark:text-emerald-400">
-                {finalizedAttempts.length}
+                {latestFinalized.length}
               </p>
             </div>
           </div>
@@ -288,11 +261,12 @@ export default function AdminRecordsPage() {
                 className="pl-9"
               />
             </div>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 lg:flex lg:items-center">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:flex lg:flex-wrap lg:items-center">
               <select
                 value={selectedClassId}
                 onChange={(e) => setSelectedClassId(e.target.value)}
-                className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-white/[0.12] dark:bg-[#101018] dark:text-slate-200"
+                aria-label="Filter by class"
+                className="h-11 sm:h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-white/[0.12] dark:bg-[#101018] dark:text-slate-200"
               >
                 <option value="all">All Classes</option>
                 {classes.map((c) => (
@@ -304,7 +278,8 @@ export default function AdminRecordsPage() {
               <select
                 value={selectedSubject}
                 onChange={(e) => setSelectedSubject(e.target.value)}
-                className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-white/[0.12] dark:bg-[#101018] dark:text-slate-200"
+                aria-label="Filter by subject"
+                className="h-11 sm:h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-white/[0.12] dark:bg-[#101018] dark:text-slate-200"
               >
                 <option value="all">All Subjects</option>
                 {subjects.map((sub) => (
@@ -316,7 +291,8 @@ export default function AdminRecordsPage() {
               <select
                 value={selectedYear}
                 onChange={(e) => setSelectedYear(e.target.value)}
-                className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-white/[0.12] dark:bg-[#101018] dark:text-slate-200"
+                aria-label="Filter by academic year"
+                className="h-11 sm:h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-white/[0.12] dark:bg-[#101018] dark:text-slate-200"
               >
                 <option value="all">All Years</option>
                 {years.map((yr) => (
@@ -324,6 +300,18 @@ export default function AdminRecordsPage() {
                     {yr}
                   </option>
                 ))}
+              </select>
+              <select
+                value={dateRange}
+                onChange={(e) => setDateRange(e.target.value as DateRangeKey)}
+                aria-label="Filter analytics by date range"
+                className="h-11 sm:h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-white/[0.12] dark:bg-[#101018] dark:text-slate-200"
+              >
+                <option value="all">All Dates</option>
+                <option value="7d">Last 7 Days</option>
+                <option value="30d">Last 30 Days</option>
+                <option value="90d">Last 90 Days</option>
+                <option value="365d">Last 12 Months</option>
               </select>
             </div>
           </div>
@@ -338,7 +326,7 @@ export default function AdminRecordsPage() {
                   <Link
                     key={stu.id}
                     href={`/admin/records/students/${stu.id}`}
-                    className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2.5 transition-colors hover:border-indigo-300 hover:bg-indigo-50/40 dark:border-white/[0.10] dark:hover:border-indigo-700 dark:hover:bg-indigo-950/30"
+                    className="flex min-h-[52px] items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2.5 transition-colors hover:border-indigo-300 hover:bg-indigo-50/40 dark:border-white/[0.10] dark:hover:border-indigo-700 dark:hover:bg-indigo-950/30"
                   >
                     <div className="min-w-0">
                       <p className="truncate text-sm font-semibold text-slate-900 dark:text-white">
@@ -373,19 +361,35 @@ export default function AdminRecordsPage() {
               <p className="text-sm text-slate-600 dark:text-slate-300">
                 No classes match these filters.
               </p>
+              <Button
+                variant="outline"
+                size="sm"
+                className="mt-3"
+                onClick={() => {
+                  setSearchQuery("");
+                  setSelectedClassId("all");
+                  setSelectedSubject("all");
+                  setSelectedYear("all");
+                  setDateRange("all");
+                }}
+              >
+                Reset Filters
+              </Button>
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
               {filteredClasses.map((cls) => {
                 const tone = TONE_STYLES[cls.colorTone ?? "indigo"];
-                const classStudents = students.filter((s) => s.classId === cls.id);
+                const classStudents = students.filter(
+                  (s) => s.classId === cls.id || cls.studentIds.includes(s.id)
+                );
                 const classStudentIds = new Set(classStudents.map((s) => s.id));
                 const classExams = exams.filter(
                   (e) =>
                     e.assignedClassIds?.includes(cls.id) ||
                     e.assignedStudentIds?.some((sid) => classStudentIds.has(sid))
                 );
-                const classFinalized = finalizedAttempts.filter(
+                const classFinalized = latestFinalized.filter(
                   (a) => a.classId === cls.id || classStudentIds.has(a.studentId)
                 );
                 const avgPct =
@@ -396,8 +400,8 @@ export default function AdminRecordsPage() {
                 const pendingCount = attempts.filter(
                   (a) =>
                     (a.classId === cls.id || classStudentIds.has(a.studentId)) &&
-                    a.gradingStatus !== "finalized" &&
-                    (a.status === "submitted" || isAttemptTerminated(a.status))
+                    isAttemptAwaitingGrading(a) &&
+                    !finalizedPairSet.has(`${a.studentId}::${a.examId}`)
                 ).length;
 
                 return (
@@ -449,7 +453,7 @@ export default function AdminRecordsPage() {
                             Final Avg
                           </p>
                           <p className="text-base font-bold text-slate-900 tabular-nums dark:text-white">
-                            {avgPct !== null ? `${avgPct.toFixed(0)}%` : "—"}
+                            {avgPct !== null ? `${avgPct.toFixed(1)}%` : "—"}
                           </p>
                         </div>
                       </div>
@@ -465,7 +469,7 @@ export default function AdminRecordsPage() {
                       <span
                         className={`inline-flex items-center gap-1 text-xs font-semibold ${tone.ring}`}
                       >
-                        Open
+                        Open Class
                         <ArrowRight className="h-3.5 w-3.5" />
                       </span>
                     </div>

@@ -100,6 +100,29 @@ export interface McqVsWrittenSummary {
   writtenMax: number;
 }
 
+export interface SubjectRingExamItem {
+  examId: string;
+  title: string;
+  attemptId: string;
+  percentage: number;
+  obtained: number;
+  maxMarks: number;
+  dateLabel: string;
+}
+
+export interface SubjectRingSummary {
+  subject: string;
+  averagePercent: number | null;
+  finalizedCount: number;
+  pendingCount: number;
+  inProgressCount: number;
+  assignedCount: number;
+  obtainedTotal: number;
+  maxTotal: number;
+  formulaText: string;
+  examBreakdown: SubjectRingExamItem[];
+}
+
 export interface StudentAnalyticsResult {
   totalAssigned: number;
   totalAttempted: number;
@@ -117,9 +140,11 @@ export interface StudentAnalyticsResult {
     finalizedCount: number;
     obtained: number;
     max: number;
+    formulaText?: string;
   };
   trendPoints: StudentTrendPoint[];
   subjectBars: SubjectPerformanceDatum[];
+  subjectRings: SubjectRingSummary[];
   distributionBuckets: DistributionBucket[];
   hasEnoughDistributionData: boolean;
   mcqAnalysis: McqAnalysisSummary;
@@ -986,32 +1011,26 @@ export function computeStudentAnalytics({
   const attemptedExamIds = new Set(filteredAttempts.map((a) => a.examId));
   const submittedOrEndedAttempts = filteredAttempts.filter((a) => isAttemptSubmittedOrEnded(a));
   const inProgressAttempts = filteredAttempts.filter((a) => a.status === "in_progress");
-  const finalizedAttemptsRaw = submittedOrEndedAttempts.filter((a) =>
-    isAttemptFinalized(a)
-  );
-  // Confirmed multi-attempt policy: select the highest finalized score per exam
-  // (ties broken by most recent timestamp) for official aggregate analytics & charts,
+  const finalizedAttemptsRaw = submittedOrEndedAttempts.filter((a) => isAttemptFinalized(a));
+  // Confirmed Phase 4 multi-attempt policy: select the LATEST finalized attempt per exam
+  // (ties broken by attemptNumber) for official aggregate analytics, rings, and charts,
   // while preserving every individual attempt in history tables.
-  const bestFinalizedByExam = new Map<string, PortalAttempt>();
+  const latestFinalizedByExam = new Map<string, PortalAttempt>();
   for (const att of finalizedAttemptsRaw) {
-    const existing = bestFinalizedByExam.get(att.examId);
+    const existing = latestFinalizedByExam.get(att.examId);
     if (!existing) {
-      bestFinalizedByExam.set(att.examId, att);
+      latestFinalizedByExam.set(att.examId, att);
       continue;
     }
-    const existingPct = existing.finalPercentage ?? -Infinity;
-    const nextPct = att.finalPercentage ?? -Infinity;
-    if (nextPct > existingPct) {
-      bestFinalizedByExam.set(att.examId, att);
-    } else if (nextPct === existingPct) {
-      const existingTs = getEffectiveAttemptTimestamp(existing, examMap.get(existing.examId));
-      const nextTs = getEffectiveAttemptTimestamp(att, examMap.get(att.examId));
-      if (nextTs >= existingTs) {
-        bestFinalizedByExam.set(att.examId, att);
-      }
+    const existingTs = getEffectiveAttemptTimestamp(existing, examMap.get(existing.examId));
+    const nextTs = getEffectiveAttemptTimestamp(att, examMap.get(att.examId));
+    const existingAttemptNo = existing.attemptNumber ?? 1;
+    const nextAttemptNo = att.attemptNumber ?? 1;
+    if (nextTs > existingTs || (nextTs === existingTs && nextAttemptNo >= existingAttemptNo)) {
+      latestFinalizedByExam.set(att.examId, att);
     }
   }
-  const finalizedAttempts = Array.from(bestFinalizedByExam.values());
+  const finalizedAttempts = Array.from(latestFinalizedByExam.values());
   const finalizedExamIds = new Set(finalizedAttempts.map((a) => a.examId));
   const awaitingAttempts = submittedOrEndedAttempts.filter(
     (a) => !isAttemptFinalized(a) && !finalizedExamIds.has(a.examId)
@@ -1021,7 +1040,7 @@ export function computeStudentAnalytics({
     (e) => !attemptedExamIds.has(e.id)
   ).length;
 
-  // Finalized metrics (strictly excluding pending / missing scores; highest per exam)
+  // Finalized metrics (strictly excluding pending / missing scores; latest finalized per exam)
   const finalizedPercentages = finalizedAttempts
     .map((a) => a.finalPercentage as number)
     .filter((n) => Number.isFinite(n));
@@ -1069,7 +1088,7 @@ export function computeStudentAnalytics({
       ? round1((Math.min(totalAttempted, totalAssigned) / totalAssigned) * 100)
       : null;
 
-  // Chart 2: Chronological Exam-by-Exam Trend (best finalized score per exam)
+  // Chart 2: Chronological Exam-by-Exam Trend (latest finalized score per exam)
   const trendPoints: StudentTrendPoint[] = [...finalizedAttempts]
     .sort(
       (a, b) =>
@@ -1099,25 +1118,77 @@ export function computeStudentAnalytics({
       };
     });
 
-  // Chart 3: Subject-Wise Performance (best finalized % per exam, grouped by subject)
+  // Chart 3 & Dynamic Subject Mastery Rings: group every real subject dynamically
   const subjectBuckets = new Map<
     string,
-    { finalizedPcts: number[]; pendingCount: number }
+    {
+      finalizedPcts: number[];
+      pendingCount: number;
+      inProgressCount: number;
+      assignedExamIds: Set<string>;
+      obtainedTotal: number;
+      maxTotal: number;
+      examBreakdown: SubjectRingExamItem[];
+    }
   >();
+  const getSubjectBucket = (subjName: string) => {
+    const clean = subjName.trim() || "General";
+    let entry = subjectBuckets.get(clean);
+    if (!entry) {
+      entry = {
+        finalizedPcts: [],
+        pendingCount: 0,
+        inProgressCount: 0,
+        assignedExamIds: new Set<string>(),
+        obtainedTotal: 0,
+        maxTotal: 0,
+        examBreakdown: [],
+      };
+      subjectBuckets.set(clean, entry);
+    }
+    return entry;
+  };
+
+  for (const ex of filteredAssignedExams) {
+    getSubjectBucket(ex.subject || "General").assignedExamIds.add(ex.id);
+  }
   for (const att of finalizedAttempts) {
     const exam = examMap.get(att.examId);
-    const subj = (exam?.subject || "General").trim() || "General";
-    const entry = subjectBuckets.get(subj) ?? { finalizedPcts: [], pendingCount: 0 };
-    entry.finalizedPcts.push(att.finalPercentage as number);
-    subjectBuckets.set(subj, entry);
+    const entry = getSubjectBucket(exam?.subject || "General");
+    entry.assignedExamIds.add(att.examId);
+    const pct = round1(att.finalPercentage as number);
+    entry.finalizedPcts.push(pct);
+    const maxMarks =
+      (att.mcqMaxMarks || 0) + (att.writtenMaxMarks || 0) || exam?.totalMarks || 100;
+    const obtained = typeof att.finalScore === "number" ? att.finalScore : 0;
+    if (maxMarks > 0) {
+      entry.obtainedTotal += obtained;
+      entry.maxTotal += maxMarks;
+    }
+    const ts = getEffectiveAttemptTimestamp(att, exam);
+    entry.examBreakdown.push({
+      examId: att.examId,
+      title: exam?.title || att.examTitle || "Examination",
+      attemptId: att.id,
+      percentage: pct,
+      obtained: round1(obtained),
+      maxMarks: round1(maxMarks),
+      dateLabel: ts > 0 ? formatShortDate(ts) : "—",
+    });
   }
   for (const att of awaitingAttempts) {
     const exam = examMap.get(att.examId);
-    const subj = (exam?.subject || "General").trim() || "General";
-    const entry = subjectBuckets.get(subj) ?? { finalizedPcts: [], pendingCount: 0 };
+    const entry = getSubjectBucket(exam?.subject || "General");
+    entry.assignedExamIds.add(att.examId);
     entry.pendingCount += 1;
-    subjectBuckets.set(subj, entry);
   }
+  for (const att of inProgressAttempts) {
+    const exam = examMap.get(att.examId);
+    const entry = getSubjectBucket(exam?.subject || "General");
+    entry.assignedExamIds.add(att.examId);
+    entry.inProgressCount += 1;
+  }
+
   const subjectBars: SubjectPerformanceDatum[] = Array.from(subjectBuckets.entries())
     .filter(([, stats]) => stats.finalizedPcts.length > 0)
     .map(([subject, stats]) => ({
@@ -1129,6 +1200,51 @@ export function computeStudentAnalytics({
       pendingCount: stats.pendingCount,
     }))
     .sort((a, b) => b.averagePercent - a.averagePercent);
+
+  const subjectRings: SubjectRingSummary[] = Array.from(subjectBuckets.entries())
+    .filter(
+      ([, stats]) =>
+        stats.finalizedPcts.length > 0 ||
+        stats.pendingCount > 0 ||
+        stats.inProgressCount > 0
+    )
+    .map(([subject, stats]) => {
+      const avg =
+        stats.finalizedPcts.length > 0
+          ? round1(
+              stats.finalizedPcts.reduce((s, v) => s + v, 0) /
+                stats.finalizedPcts.length
+            )
+          : null;
+      const formulaText =
+        avg !== null
+          ? stats.finalizedPcts.length === 1
+            ? `Single finalized exam: ${stats.finalizedPcts[0]}% (latest attempt)`
+            : `(${stats.finalizedPcts.map((p) => `${p}%`).join(" + ")}) / ${stats.finalizedPcts.length} = ${avg}%`
+          : stats.pendingCount > 0
+            ? `${stats.pendingCount} submitted attempt${stats.pendingCount === 1 ? "" : "s"} awaiting grading`
+            : "No finalized results yet";
+      return {
+        subject,
+        averagePercent: avg,
+        finalizedCount: stats.finalizedPcts.length,
+        pendingCount: stats.pendingCount,
+        inProgressCount: stats.inProgressCount,
+        assignedCount: stats.assignedExamIds.size,
+        obtainedTotal: round1(stats.obtainedTotal),
+        maxTotal: round1(stats.maxTotal),
+        formulaText,
+        examBreakdown: stats.examBreakdown,
+      };
+    })
+    .sort((a, b) => {
+      if (a.averagePercent !== null && b.averagePercent !== null) {
+        return b.averagePercent - a.averagePercent;
+      }
+      if (a.averagePercent !== null) return -1;
+      if (b.averagePercent !== null) return 1;
+      return a.subject.localeCompare(b.subject);
+    });
 
   // Chart 4: Score Distribution Histogram (finalized only)
   const distributionBuckets = bucketPercentages(finalizedPercentages);
@@ -1299,6 +1415,13 @@ export function computeStudentAnalytics({
     writtenMax: round1(compWrittenMax),
   };
 
+  const overallFormulaText =
+    averageFinalizedPercent !== null
+      ? finalizedPercentages.length === 1
+        ? `Normalized % from 1 finalized exam (${finalizedPercentages[0]}%)`
+        : `Normalized mean of latest finalized attempt across ${finalizedPercentages.length} exams`
+      : "No finalized examinations recorded yet";
+
   return {
     totalAssigned,
     totalAttempted,
@@ -1316,9 +1439,11 @@ export function computeStudentAnalytics({
       finalizedCount: finalizedAttempts.length,
       obtained: round1(finalizedObtainedTotal),
       max: round1(finalizedMaxTotal),
+      formulaText: overallFormulaText,
     },
     trendPoints,
     subjectBars,
+    subjectRings,
     distributionBuckets,
     hasEnoughDistributionData: finalizedPercentages.length >= 2,
     mcqAnalysis: {
@@ -1497,7 +1622,74 @@ export function computeExamLevelAnalytics({
 }
 
 /**
- * Shared Cohort / Class Analytics for Teacher Grand Records and Class Analytics pages.
+/**
+ * Selects the latest finalized attempt per (studentId, examId) pair for cohort rollups.
+ */
+export function selectLatestFinalizedAttemptsPerStudentExam(
+  attempts: PortalAttempt[],
+  examMap?: Map<string, PortalExam>
+): PortalAttempt[] {
+  const latestMap = new Map<string, PortalAttempt>();
+  for (const att of deduplicateAttempts(attempts)) {
+    if (!isAttemptFinalized(att)) continue;
+    const key = `${att.studentId}::${att.examId}`;
+    const existing = latestMap.get(key);
+    if (!existing) {
+      latestMap.set(key, att);
+      continue;
+    }
+    const existingTs = getEffectiveAttemptTimestamp(existing, examMap?.get(existing.examId));
+    const nextTs = getEffectiveAttemptTimestamp(att, examMap?.get(att.examId));
+    const existingNo = existing.attemptNumber ?? 1;
+    const nextNo = att.attemptNumber ?? 1;
+    if (nextTs > existingTs || (nextTs === existingTs && nextNo >= existingNo)) {
+      latestMap.set(key, att);
+    }
+  }
+  return Array.from(latestMap.values());
+}
+
+/**
+ * Shared roster summary helper guaranteeing identical math across class rosters,
+ * class cards, and student Grand Report headers using latest finalized attempt per exam.
+ */
+export function summarizeStudentForRoster(
+  studentId: string,
+  attempts: PortalAttempt[],
+  examMap?: Map<string, PortalExam>
+): {
+  attemptCount: number;
+  finalizedExamCount: number;
+  awaitingCount: number;
+  averageFinalPercent: number | null;
+} {
+  const stuAttempts = deduplicateAttempts(attempts).filter((a) => a.studentId === studentId);
+  const latestFinalized = selectLatestFinalizedAttemptsPerStudentExam(stuAttempts, examMap);
+  const finalizedExamIds = new Set(latestFinalized.map((a) => a.examId));
+  const awaiting = stuAttempts.filter(
+    (a) =>
+      isAttemptSubmittedOrEnded(a) &&
+      !isAttemptFinalized(a) &&
+      !finalizedExamIds.has(a.examId)
+  );
+  const pcts = latestFinalized
+    .map((a) => a.finalPercentage)
+    .filter((n): n is number => typeof n === "number" && Number.isFinite(n));
+  const averageFinalPercent =
+    pcts.length > 0
+      ? round1(pcts.reduce((s, v) => s + v, 0) / pcts.length)
+      : null;
+
+  return {
+    attemptCount: stuAttempts.length,
+    finalizedExamCount: latestFinalized.length,
+    awaitingCount: awaiting.length,
+    averageFinalPercent,
+  };
+}
+
+/**
+ * Shared Cohort / Class Analytics for Admin & Teacher Grand Records pages.
  */
 export function computeCohortAnalytics({
   studentsCount,
@@ -1534,8 +1726,11 @@ export function computeCohortAnalytics({
 
   const inProgress = deduped.filter((a) => a.status === "in_progress");
   const submitted = deduped.filter((a) => isAttemptSubmittedOrEnded(a));
-  const finalized = submitted.filter((a) => isAttemptFinalized(a));
-  const awaiting = submitted.filter((a) => !isAttemptFinalized(a));
+  const finalized = selectLatestFinalizedAttemptsPerStudentExam(submitted, examMap);
+  const finalizedPairSet = new Set(finalized.map((a) => `${a.studentId}::${a.examId}`));
+  const awaiting = submitted.filter(
+    (a) => !isAttemptFinalized(a) && !finalizedPairSet.has(`${a.studentId}::${a.examId}`)
+  );
 
   const finalPcts = finalized
     .map((a) => a.finalPercentage as number)
@@ -1543,7 +1738,7 @@ export function computeCohortAnalytics({
 
   const studentsAwaitingGrading = new Set(awaiting.map((a) => a.studentId)).size;
 
-  // Chronological average per exam for cohort trend
+  // Chronological average per exam for cohort trend (using latest finalized per student+exam)
   const byExam = new Map<string, { ts: number; exam: PortalExam | undefined; pcts: number[] }>();
   for (const att of finalized) {
     const exam = examMap.get(att.examId);
@@ -1576,16 +1771,18 @@ export function computeCohortAnalytics({
       };
     });
 
-  // Subject bars (normalized finalized average %)
+  // Subject bars (normalized latest-finalized average %)
   const subjMap = new Map<string, { pcts: number[]; pendingCount: number }>();
-  for (const att of submitted) {
+  for (const att of finalized) {
     const subj = examMap.get(att.examId)?.subject || "General";
     const entry = subjMap.get(subj) ?? { pcts: [], pendingCount: 0 };
-    if (isAttemptFinalized(att)) {
-      entry.pcts.push(att.finalPercentage as number);
-    } else {
-      entry.pendingCount += 1;
-    }
+    entry.pcts.push(att.finalPercentage as number);
+    subjMap.set(subj, entry);
+  }
+  for (const att of awaiting) {
+    const subj = examMap.get(att.examId)?.subject || "General";
+    const entry = subjMap.get(subj) ?? { pcts: [], pendingCount: 0 };
+    entry.pendingCount += 1;
     subjMap.set(subj, entry);
   }
   const subjectBars: SubjectPerformanceDatum[] = Array.from(subjMap.entries())
@@ -1598,19 +1795,21 @@ export function computeCohortAnalytics({
     }))
     .sort((a, b) => b.averagePercent - a.averagePercent);
 
+  const uniqueStudentExamAttempts = new Set(
+    deduped.map((a) => `${a.studentId}::${a.examId}`)
+  ).size;
   const expectedAssignments = studentsCount * filteredExams.length;
-  const attemptedCount = deduped.length;
 
   return {
     totalStudents: studentsCount,
     examsAdministered: filteredExams.length,
-    totalAttempts: attemptedCount,
+    totalAttempts: deduped.length,
     finalizedCount: finalized.length,
     awaitingGradingCount: awaiting.length,
     inProgressCount: inProgress.length,
     gradingCompletionPercent:
-      submitted.length > 0
-        ? round1((finalized.length / submitted.length) * 100)
+      finalized.length + awaiting.length > 0
+        ? round1((finalized.length / (finalized.length + awaiting.length)) * 100)
         : null,
     averageFinalizedPercent:
       finalPcts.length > 0
@@ -1620,7 +1819,7 @@ export function computeCohortAnalytics({
     trendPoints,
     subjectBars,
     participation: {
-      assignedNotAttempted: Math.max(0, expectedAssignments - attemptedCount),
+      assignedNotAttempted: Math.max(0, expectedAssignments - uniqueStudentExamAttempts),
       inProgress: inProgress.length,
       awaitingGrading: awaiting.length,
       finalized: finalized.length,

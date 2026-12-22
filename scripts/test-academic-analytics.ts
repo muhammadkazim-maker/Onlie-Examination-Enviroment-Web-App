@@ -562,7 +562,7 @@ test("sanitizeExamForStudentActiveAttempt strips all answer keys, letters, rubri
   assert.equal(q.answerKey, undefined);
 });
 
-test("Multi-attempt student analytics selects highest finalized score per exam and preserves persisted MCQ counts", () => {
+test("Multi-attempt student analytics selects latest finalized score per exam and preserves persisted MCQ counts", () => {
   const rawExam = makeExam({
     id: "ex-multi",
     subject: "Biology",

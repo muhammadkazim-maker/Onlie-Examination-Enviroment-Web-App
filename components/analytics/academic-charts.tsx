@@ -21,6 +21,7 @@ import {
   BarChart3,
   CheckCircle2,
   GitCompare,
+  Info,
   Layers,
   PieChart as PieChartIcon,
   TrendingUp,
@@ -33,10 +34,26 @@ import type {
   ParticipationSummary,
   StudentTrendPoint,
   SubjectPerformanceDatum,
+  SubjectRingSummary,
   TopicPerformanceDatum,
 } from "@/lib/academic-analytics";
 
 export { ScoreRingChart };
+
+function usePrefersReducedMotion(): boolean {
+  const [reduced, setReduced] = React.useState(false);
+
+  React.useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const sync = () => setReduced(mq.matches);
+    sync();
+    mq.addEventListener?.("change", sync);
+    return () => mq.removeEventListener?.("change", sync);
+  }, []);
+
+  return reduced;
+}
 
 function useIsDarkMode(): boolean {
   const [isDark, setIsDark] = React.useState(false);
@@ -154,7 +171,9 @@ export function AcademicTrendLineChart({
   emptyTitle?: string;
   emptyDescription?: string;
 }) {
-  const theme = getChartTheme(useIsDarkMode());
+  const isDark = useIsDarkMode();
+  const reducedMotion = usePrefersReducedMotion();
+  const theme = getChartTheme(isDark);
   if (data.length === 0) {
     return (
       <ChartEmptyPanel
@@ -170,7 +189,7 @@ export function AcademicTrendLineChart({
       <ResponsiveContainer width="100%" height="100%">
         <LineChart
           data={data}
-          margin={{ top: 14, right: 16, left: -12, bottom: 8 }}
+          margin={{ top: 14, right: 14, left: -14, bottom: 8 }}
         >
           <CartesianGrid strokeDasharray="3 3" stroke={theme.gridStroke} vertical={false} />
           <XAxis
@@ -211,6 +230,7 @@ export function AcademicTrendLineChart({
             name="Finalized %"
             stroke="#6366f1"
             strokeWidth={2.75}
+            isAnimationActive={!reducedMotion}
             dot={{ r: 4.5, fill: theme.dotFill, stroke: "#6366f1", strokeWidth: 2.5 }}
             activeDot={{ r: 6.5, fill: "#6366f1", stroke: "#ffffff", strokeWidth: 2 }}
           />
@@ -228,7 +248,9 @@ export function SubjectWiseBarChart({
 }: {
   data: SubjectPerformanceDatum[];
 }) {
-  const theme = getChartTheme(useIsDarkMode());
+  const isDark = useIsDarkMode();
+  const reducedMotion = usePrefersReducedMotion();
+  const theme = getChartTheme(isDark);
   if (data.length === 0) {
     return (
       <ChartEmptyPanel
@@ -246,7 +268,7 @@ export function SubjectWiseBarChart({
       <ResponsiveContainer width="100%" height="100%">
         <BarChart
           data={data}
-          margin={{ top: 14, right: 16, left: -12, bottom: 8 }}
+          margin={{ top: 14, right: 14, left: -14, bottom: data.length > 4 ? 18 : 8 }}
         >
           <CartesianGrid strokeDasharray="3 3" stroke={theme.gridStroke} vertical={false} />
           <XAxis
@@ -255,6 +277,9 @@ export function SubjectWiseBarChart({
             tickLine={false}
             axisLine={{ stroke: theme.axisLineStroke }}
             interval={0}
+            angle={data.length > 5 ? -20 : 0}
+            textAnchor={data.length > 5 ? "end" : "middle"}
+            height={data.length > 5 ? 46 : 30}
             tickFormatter={(v: string) => (v.length > 11 ? `${v.slice(0, 10)}…` : v)}
           />
           <YAxis
@@ -275,7 +300,13 @@ export function SubjectWiseBarChart({
               return [`${Number(value ?? 0).toFixed(1)}%${suffix}`, "Avg Finalized"];
             }}
           />
-          <Bar dataKey="averagePercent" name="Average Finalized %" radius={[8, 8, 0, 0]} maxBarSize={48}>
+          <Bar
+            dataKey="averagePercent"
+            name="Average Finalized %"
+            radius={[8, 8, 0, 0]}
+            maxBarSize={48}
+            isAnimationActive={!reducedMotion}
+          >
             {data.map((entry, index) => (
               <Cell
                 key={entry.subject}
@@ -695,55 +726,203 @@ export function McqVsWrittenComparisonChart({
 }
 
 /**
- * Subject-Wise Animated Clockwise Score Rings (finalized scores only)
+ * Dynamic Subject-Wise Animated Clockwise Score Rings
+ * Supports both finalized averages AND pending-only subjects ("No Finalized Results Yet"),
+ * calculation tooltips, and interactive click-to-filter/inspect.
  */
 export function SubjectWiseScoreRings({
+  rings,
   data,
+  selectedSubject,
+  onSelectSubject,
 }: {
-  data: SubjectPerformanceDatum[];
+  rings?: SubjectRingSummary[];
+  data?: SubjectPerformanceDatum[];
+  selectedSubject?: string;
+  onSelectSubject?: (subject: string) => void;
 }) {
-  if (data.length === 0) {
+  const [expandedTooltipSubject, setExpandedTooltipSubject] = React.useState<string | null>(
+    null
+  );
+
+  const items: SubjectRingSummary[] = React.useMemo(() => {
+    if (rings && rings.length > 0) return rings;
+    if (!data || data.length === 0) return [];
+    return data.map((d) => ({
+      subject: d.subject,
+      averagePercent: d.averagePercent,
+      finalizedCount: d.finalizedCount,
+      pendingCount: d.pendingCount,
+      inProgressCount: 0,
+      assignedCount: d.finalizedCount + d.pendingCount,
+      obtainedTotal: 0,
+      maxTotal: 0,
+      formulaText: `Average of ${d.finalizedCount} finalized exam${d.finalizedCount === 1 ? "" : "s"}`,
+      examBreakdown: [],
+    }));
+  }, [rings, data]);
+
+  if (items.length === 0) {
     return (
       <ChartEmptyPanel
         icon={Award}
-        title="No subject results finalized yet"
-        description="Clockwise animated subject rings appear here once examinations with finalized results are recorded."
+        title="No subject results recorded yet"
+        description="Dynamic subject mastery rings appear here as soon as assessments across subjects are assigned or submitted."
       />
     );
   }
 
   return (
-    <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
-      {data.map((item) => {
-        const tone: "emerald" | "indigo" | "amber" =
-          item.averagePercent >= 75
-            ? "emerald"
-            : item.averagePercent >= 50
-              ? "indigo"
-              : "amber";
+    <div className="space-y-3">
+      <div className="grid grid-cols-1 gap-3.5 min-[420px]:grid-cols-2 md:grid-cols-3 xl:grid-cols-4">
+        {items.map((item) => {
+          const isFinalized = item.averagePercent !== null;
+          const isSelected =
+            Boolean(selectedSubject) &&
+            selectedSubject !== "all" &&
+            selectedSubject === item.subject;
+          const tooltipOpen = expandedTooltipSubject === item.subject;
+          const tone: "emerald" | "indigo" | "amber" =
+            item.averagePercent === null
+              ? "amber"
+              : item.averagePercent >= 75
+                ? "emerald"
+                : item.averagePercent >= 50
+                  ? "indigo"
+                  : "amber";
 
-        return (
-          <div
-            key={item.subject}
-            className="flex flex-col items-center justify-center rounded-xl border border-slate-100 bg-slate-50/60 p-3 dark:border-white/[0.08] dark:bg-[#101018]"
-          >
-            <ScoreRingChart
-              percentage={item.averagePercent}
-              label={
-                item.subject.length > 16
-                  ? `${item.subject.slice(0, 15)}…`
-                  : item.subject
-              }
-              sublabel={`${item.finalizedCount} finalized${
-                item.pendingCount > 0 ? ` · ${item.pendingCount} pending` : ""
+          return (
+            <div
+              key={item.subject}
+              className={`relative flex flex-col items-center justify-between rounded-xl border p-3.5 transition-colors ${
+                isSelected
+                  ? "border-indigo-500 bg-indigo-50/40 ring-2 ring-indigo-500/20 dark:border-indigo-400 dark:bg-indigo-950/30"
+                  : "border-slate-200/80 bg-slate-50/60 hover:border-slate-300 dark:border-white/[0.08] dark:bg-[#101018] dark:hover:border-white/[0.18]"
               }`}
-              tone={tone}
-              size={132}
-              strokeWidth={11}
-            />
-          </div>
-        );
-      })}
+            >
+              <div className="flex w-full items-center justify-between gap-2 mb-1">
+                <span className="truncate text-xs font-semibold text-slate-900 dark:text-white">
+                  {item.subject}
+                </span>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setExpandedTooltipSubject((cur) =>
+                      cur === item.subject ? null : item.subject
+                    );
+                  }}
+                  title={item.formulaText}
+                  aria-label={`Calculation formula for ${item.subject}: ${item.formulaText}`}
+                  aria-expanded={tooltipOpen}
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-white/[0.08] dark:hover:text-white cursor-pointer"
+                >
+                  <Info className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              {onSelectSubject ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onSelectSubject(isSelected ? "all" : item.subject)
+                  }
+                  aria-pressed={isSelected}
+                  className="flex w-full flex-col items-center justify-center py-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded-lg"
+                >
+                  <ScoreRingChart
+                    percentage={item.averagePercent}
+                    label={isFinalized ? "Finalized Avg" : "Pending"}
+                    sublabel={
+                      isFinalized
+                        ? `${item.finalizedCount} finalized${item.pendingCount > 0 ? ` · ${item.pendingCount} pending` : ""}`
+                        : "No Finalized Results Yet"
+                    }
+                    tone={tone}
+                    size={124}
+                    strokeWidth={11}
+                  />
+                </button>
+              ) : (
+                <div className="flex w-full flex-col items-center justify-center py-1">
+                  <ScoreRingChart
+                    percentage={item.averagePercent}
+                    label={isFinalized ? "Finalized Avg" : "Pending"}
+                    sublabel={
+                      isFinalized
+                        ? `${item.finalizedCount} finalized${item.pendingCount > 0 ? ` · ${item.pendingCount} pending` : ""}`
+                        : "No Finalized Results Yet"
+                    }
+                    tone={tone}
+                    size={124}
+                    strokeWidth={11}
+                  />
+                </div>
+              )}
+
+              <div className="mt-1.5 w-full text-center">
+                {isFinalized ? (
+                  <p className="text-[11px] text-slate-500 tabular-nums dark:text-slate-400 truncate">
+                    {item.obtainedTotal > 0 && item.maxTotal > 0
+                      ? `${item.obtainedTotal}/${item.maxTotal} marks · ${item.finalizedCount} exam${item.finalizedCount === 1 ? "" : "s"}`
+                      : `${item.finalizedCount} finalized exam${item.finalizedCount === 1 ? "" : "s"}`}
+                  </p>
+                ) : (
+                  <p className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                    No Finalized Results Yet
+                    {item.pendingCount > 0 ? ` · ${item.pendingCount} pending` : ""}
+                  </p>
+                )}
+              </div>
+
+              {tooltipOpen && (
+                <div className="mt-2.5 w-full rounded-lg border border-slate-200 bg-white p-2.5 text-left text-[11px] text-slate-600 shadow-xs dark:border-white/[0.12] dark:bg-[#0A0A0E] dark:text-slate-300 space-y-1.5">
+                  <p className="font-semibold text-slate-900 dark:text-white">
+                    Calculation Breakdown
+                  </p>
+                  <p className="tabular-nums text-[10px] leading-relaxed">
+                    {item.formulaText}
+                  </p>
+                  {item.examBreakdown.length > 0 && (
+                    <ul className="space-y-1 border-t border-slate-100 pt-1.5 dark:border-white/[0.08]">
+                      {item.examBreakdown.map((ex) => (
+                        <li
+                          key={ex.attemptId}
+                          className="flex items-center justify-between gap-2 text-[10px] tabular-nums"
+                        >
+                          <span className="truncate">{ex.title}</span>
+                          <span className="shrink-0 font-semibold text-slate-900 dark:text-white">
+                            {ex.percentage}%
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {onSelectSubject && (
+        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+          {selectedSubject && selectedSubject !== "all" ? (
+            <>
+              Showing history for <strong className="text-slate-800 dark:text-white">{selectedSubject}</strong>.{" "}
+              <button
+                type="button"
+                onClick={() => onSelectSubject("all")}
+                className="font-semibold text-indigo-600 hover:underline dark:text-indigo-400 cursor-pointer"
+              >
+                Show all subjects
+              </button>
+            </>
+          ) : (
+            "Click any subject ring to filter the examination history table, or tap the info icon to inspect the exact percentage breakdown."
+          )}
+        </p>
+      )}
     </div>
   );
 }

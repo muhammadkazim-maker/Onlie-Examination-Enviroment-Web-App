@@ -303,7 +303,7 @@ export function TeacherShell({
       {/* Desktop Midnight Navy / OLED Obsidian Sidebar */}
       <aside
         className={cn(
-          "hidden lg:flex flex-col shrink-0 bg-gradient-to-b from-[#0b1224] via-[#0f172a] to-[#111936] text-slate-200 border-r border-slate-800/80 dark:from-[#06060A] dark:via-[#09090F] dark:to-[#0A0A12] dark:border-white/[0.08] transition-[width] duration-200 ease-out sticky top-0 h-[100dvh]",
+          "print-hide hidden lg:flex flex-col shrink-0 bg-gradient-to-b from-[#0b1224] via-[#0f172a] to-[#111936] text-slate-200 border-r border-slate-800/80 dark:from-[#06060A] dark:via-[#09090F] dark:to-[#0A0A12] dark:border-white/[0.08] transition-[width] duration-200 ease-out sticky top-0 h-[100dvh]",
           collapsed ? "w-[76px]" : "w-[256px]"
         )}
       >
@@ -542,7 +542,7 @@ export function TeacherShell({
         )}
       >
         {/* Slim Sticky Top Bar (< 1024px) & Full Header (1024px+) */}
-        <header className="sticky top-0 z-40 border-b border-slate-200/80 bg-white/88 glass-chrome portal-safe-top dark:border-white/[0.10] dark:bg-[#0A0A0E]/92">
+        <header className="print-hide sticky top-0 z-40 border-b border-slate-200/80 bg-white/88 glass-chrome portal-safe-top dark:border-white/[0.10] dark:bg-[#0A0A0E]/92">
           <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-2 px-3 sm:px-6 lg:h-auto lg:min-h-[64px] lg:gap-4 lg:py-3 lg:px-8">
             <div className="flex items-center gap-2 min-w-0 flex-1">
               <button
@@ -771,7 +771,7 @@ export function TeacherShell({
 
           {/* Mobile/Tablet compact context row (parent back link + subtitle + page actions) */}
           {(parentCrumb || subtitle || actions) && (
-            <div className="flex flex-col gap-3 lg:hidden">
+            <div className="print-hide flex flex-col gap-3 lg:hidden">
               {(parentCrumb || subtitle) && (
                 <div className="space-y-1">
                   {parentCrumb?.href && (
@@ -806,7 +806,7 @@ export function TeacherShell({
       {!hideBottomNav && (
         <nav
           aria-label="Mobile quick navigation"
-          className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-4 border-t border-slate-200/85 bg-white/90 glass-chrome portal-safe-bottom dark:border-white/[0.10] dark:bg-[#0A0A0E]/95 lg:hidden"
+          className="print-hide fixed inset-x-0 bottom-0 z-30 grid grid-cols-4 border-t border-slate-200/85 bg-white/90 glass-chrome portal-safe-bottom dark:border-white/[0.10] dark:bg-[#0A0A0E]/95 lg:hidden"
         >
           {NAV_ITEMS.map((item) => {
             const active = isNavActive(item.href);

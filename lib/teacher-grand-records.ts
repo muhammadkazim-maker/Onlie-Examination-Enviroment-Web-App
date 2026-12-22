@@ -181,7 +181,25 @@ export function useTeacherGrandRecords(): TeacherGrandRecordsDataset {
         finalizedByName:
           savedFin?.finalizedByName ?? att.finalizedByName ?? null,
         finalizedAt: savedFin?.finalizedAt ?? att.finalizedAt ?? null,
-        securityEvents: [],
+        securityEvents: (att.violationLog ?? []).map((entry, idx) => ({
+          id: `${att.id}_log_${idx}`,
+          examId: att.examId,
+          attemptId: att.id,
+          studentId: att.studentId,
+          category: entry.type,
+          label: entry.type.replace(/_/g, " "),
+          timestamp: entry.timestamp,
+          description: entry.reason,
+          severity:
+            entry.strikeNumber >= 3
+              ? "critical"
+              : entry.strikeNumber === 2
+                ? "high"
+                : "medium",
+          snapshotUrl: null,
+          reviewStatus:
+            entry.strikeNumber >= 2 ? "confirmed" : "needs_review",
+        })),
       };
     });
 

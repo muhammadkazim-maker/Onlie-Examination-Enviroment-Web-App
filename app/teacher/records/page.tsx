@@ -15,9 +15,13 @@ import { CohortAnalyticsPanel } from "@/components/teacher/teacher-analytics-pan
 import { TeacherShell } from "@/components/teacher/teacher-shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  isAttemptAwaitingGrading,
+  selectLatestFinalizedAttemptsPerStudentExam,
+  type DateRangeKey,
+} from "@/lib/academic-analytics";
 import { useTeacherGrandRecords } from "@/lib/teacher-grand-records";
-import { isAttemptTerminated } from "@/types/exam";
-import type { SchoolClass } from "@/types/teacher-portal";
+import type { PortalExam, SchoolClass } from "@/types/teacher-portal";
 
 const TONE_STYLES: Record<
   NonNullable<SchoolClass["colorTone"]>,
@@ -69,6 +73,13 @@ export default function GrandRecordsPage() {
   const [selectedClassId, setSelectedClassId] = React.useState("all");
   const [selectedSubject, setSelectedSubject] = React.useState("all");
   const [selectedYear, setSelectedYear] = React.useState("all");
+  const [dateRange, setDateRange] = React.useState<DateRangeKey>("all");
+
+  const examMap = React.useMemo(() => {
+    const map = new Map<string, PortalExam>();
+    exams.forEach((e) => map.set(e.id, e));
+    return map;
+  }, [exams]);
 
   const subjects = React.useMemo(() => {
     const set = new Set<string>();
@@ -129,12 +140,14 @@ export default function GrandRecordsPage() {
     );
   }, [students, searchQuery, selectedClassId]);
 
-  const finalizedAttempts = React.useMemo(
-    () =>
-      attempts.filter(
-        (a) => a.gradingStatus === "finalized" && typeof a.finalPercentage === "number"
-      ),
-    [attempts]
+  const latestFinalized = React.useMemo(
+    () => selectLatestFinalizedAttemptsPerStudentExam(attempts, examMap),
+    [attempts, examMap]
+  );
+
+  const finalizedPairSet = React.useMemo(
+    () => new Set(latestFinalized.map((a) => `${a.studentId}::${a.examId}`)),
+    [latestFinalized]
   );
 
   return (
@@ -172,16 +185,17 @@ export default function GrandRecordsPage() {
           <>
             <CohortAnalyticsPanel
               title="Grand Records Analytics"
-              subtitle="Verified totals across your authorized classes, students, and finalized cross-subject evaluations."
+              subtitle="Verified totals across your authorized classes, students, and latest finalized cross-subject evaluations."
               studentsCount={students.length}
               exams={exams}
               attempts={attempts}
               subject={selectedSubject}
+              dateRange={dateRange}
             />
 
             {/* Summary Counters */}
             <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
-              <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs dark:border-white/[0.10] dark:bg-[#0A0A0E]">
                 <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
                   Authorized Classes
                 </p>
@@ -189,7 +203,7 @@ export default function GrandRecordsPage() {
                   {classes.length}
                 </p>
               </div>
-              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs dark:border-white/[0.10] dark:bg-[#0A0A0E]">
                 <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
                   Authorized Students
                 </p>
@@ -197,7 +211,7 @@ export default function GrandRecordsPage() {
                   {students.length}
                 </p>
               </div>
-              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs dark:border-white/[0.10] dark:bg-[#0A0A0E]">
                 <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
                   Evaluated Examinations
                 </p>
@@ -205,18 +219,18 @@ export default function GrandRecordsPage() {
                   {exams.length}
                 </p>
               </div>
-              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs dark:border-white/[0.10] dark:bg-[#0A0A0E]">
                 <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  Finalized Attempts
+                  Finalized Results
                 </p>
                 <p className="mt-1.5 text-3xl font-bold text-emerald-600 tabular-nums dark:text-emerald-400">
-                  {finalizedAttempts.length}
+                  {latestFinalized.length}
                 </p>
               </div>
             </div>
 
             {/* Search & Filters */}
-            <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs lg:flex-row lg:items-center dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs lg:flex-row lg:items-center dark:border-white/[0.10] dark:bg-[#0A0A0E]">
               <div className="relative flex-1">
                 <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <Input
@@ -226,12 +240,12 @@ export default function GrandRecordsPage() {
                   className="pl-9"
                 />
               </div>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 lg:flex lg:items-center">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:flex lg:flex-wrap lg:items-center">
                 <select
                   value={selectedClassId}
                   onChange={(e) => setSelectedClassId(e.target.value)}
                   aria-label="Filter by class"
-                  className="h-11 sm:h-10 w-full lg:w-auto rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+                  className="h-11 sm:h-10 w-full lg:w-auto rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-white/[0.12] dark:bg-[#101018] dark:text-slate-200"
                 >
                   <option value="all">All Classes</option>
                   {classes.map((c) => (
@@ -244,7 +258,7 @@ export default function GrandRecordsPage() {
                   value={selectedSubject}
                   onChange={(e) => setSelectedSubject(e.target.value)}
                   aria-label="Filter by subject"
-                  className="h-11 sm:h-10 w-full lg:w-auto rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+                  className="h-11 sm:h-10 w-full lg:w-auto rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-white/[0.12] dark:bg-[#101018] dark:text-slate-200"
                 >
                   <option value="all">All Subjects</option>
                   {subjects.map((sub) => (
@@ -257,7 +271,7 @@ export default function GrandRecordsPage() {
                   value={selectedYear}
                   onChange={(e) => setSelectedYear(e.target.value)}
                   aria-label="Filter by academic year"
-                  className="h-11 sm:h-10 w-full lg:w-auto rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+                  className="h-11 sm:h-10 w-full lg:w-auto rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-white/[0.12] dark:bg-[#101018] dark:text-slate-200"
                 >
                   <option value="all">All Years</option>
                   {years.map((yr) => (
@@ -266,12 +280,24 @@ export default function GrandRecordsPage() {
                     </option>
                   ))}
                 </select>
+                <select
+                  value={dateRange}
+                  onChange={(e) => setDateRange(e.target.value as DateRangeKey)}
+                  aria-label="Filter analytics by date range"
+                  className="h-11 sm:h-10 w-full lg:w-auto rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-white/[0.12] dark:bg-[#101018] dark:text-slate-200"
+                >
+                  <option value="all">All Dates</option>
+                  <option value="7d">Last 7 Days</option>
+                  <option value="30d">Last 30 Days</option>
+                  <option value="90d">Last 90 Days</option>
+                  <option value="365d">Last 12 Months</option>
+                </select>
               </div>
             </div>
 
             {/* Direct Student Search Matches */}
             {matchingStudents.length > 0 ? (
-              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-white/[0.10] dark:bg-[#0A0A0E]">
                 <h2 className="mb-3 text-sm font-semibold text-slate-900 dark:text-white">
                   Matching Students ({matchingStudents.length})
                 </h2>
@@ -280,7 +306,7 @@ export default function GrandRecordsPage() {
                     <Link
                       key={stu.id}
                       href={`/teacher/records/students/${stu.id}`}
-                      className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2.5 transition-colors hover:border-indigo-300 hover:bg-indigo-50/40 dark:border-slate-800 dark:hover:border-indigo-700 dark:hover:bg-indigo-950/30"
+                      className="flex min-h-[52px] items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2.5 transition-colors hover:border-indigo-300 hover:bg-indigo-50/40 dark:border-white/[0.08] dark:hover:border-indigo-700 dark:hover:bg-indigo-950/30"
                     >
                       <div className="min-w-0">
                         <p className="truncate text-sm font-semibold text-slate-900 dark:text-white">
@@ -299,7 +325,7 @@ export default function GrandRecordsPage() {
 
             {/* Classes Grid */}
             {classes.length === 0 ? (
-              <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center dark:border-slate-700 dark:bg-slate-900">
+              <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center dark:border-white/[0.12] dark:bg-[#0A0A0E]">
                 <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400">
                   <FolderKanban className="h-6 w-6" />
                 </div>
@@ -311,7 +337,7 @@ export default function GrandRecordsPage() {
                 </p>
               </div>
             ) : filteredClasses.length === 0 ? (
-              <div className="rounded-2xl border border-slate-200 bg-white px-6 py-12 text-center dark:border-slate-800 dark:bg-slate-900">
+              <div className="rounded-2xl border border-slate-200 bg-white px-6 py-12 text-center dark:border-white/[0.10] dark:bg-[#0A0A0E]">
                 <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
                   No classes match your current search or filters.
                 </p>
@@ -324,6 +350,7 @@ export default function GrandRecordsPage() {
                     setSelectedClassId("all");
                     setSelectedSubject("all");
                     setSelectedYear("all");
+                    setDateRange("all");
                   }}
                 >
                   Reset Filters
@@ -342,7 +369,7 @@ export default function GrandRecordsPage() {
                       e.assignedClassIds.includes(cls.id) ||
                       e.assignedStudentIds.some((sid) => classStudentIds.has(sid))
                   );
-                  const classFinalized = finalizedAttempts.filter(
+                  const classFinalized = latestFinalized.filter(
                     (a) => a.classId === cls.id || classStudentIds.has(a.studentId)
                   );
                   const avgPct =
@@ -353,15 +380,15 @@ export default function GrandRecordsPage() {
                   const pendingCount = attempts.filter(
                     (a) =>
                       (a.classId === cls.id || classStudentIds.has(a.studentId)) &&
-                      a.gradingStatus !== "finalized" &&
-                      (a.status === "submitted" || isAttemptTerminated(a.status))
+                      isAttemptAwaitingGrading(a) &&
+                      !finalizedPairSet.has(`${a.studentId}::${a.examId}`)
                   ).length;
 
                   return (
                     <Link
                       key={cls.id}
                       href={`/teacher/records/classes/${cls.id}`}
-                      className={`group flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-xs transition-all duration-150 ${tone.border} dark:border-slate-800 dark:bg-slate-900`}
+                      className={`group flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-xs transition-all duration-150 ${tone.border} dark:border-white/[0.10] dark:bg-[#0A0A0E]`}
                     >
                       <div>
                         <div className="flex items-start justify-between gap-3">
@@ -384,7 +411,7 @@ export default function GrandRecordsPage() {
                           {cls.section || "General Curriculum"}
                         </p>
 
-                        <div className="mt-5 grid grid-cols-3 gap-2 rounded-xl border border-slate-100 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/40">
+                        <div className="mt-5 grid grid-cols-3 gap-2 rounded-xl border border-slate-100 bg-slate-50/70 p-3 dark:border-white/[0.08] dark:bg-[#101018]">
                           <div>
                             <p className="text-[11px] text-slate-500 dark:text-slate-400">
                               Students
@@ -406,23 +433,23 @@ export default function GrandRecordsPage() {
                               Final Avg
                             </p>
                             <p className="text-base font-bold text-slate-900 tabular-nums dark:text-white">
-                              {avgPct !== null ? `${avgPct.toFixed(0)}%` : "—"}
+                              {avgPct !== null ? `${avgPct.toFixed(1)}%` : "—"}
                             </p>
                           </div>
                         </div>
                       </div>
 
-                      <div className="mt-4 flex items-center justify-between gap-2 pt-3 text-sm border-t border-slate-100 dark:border-slate-800">
+                      <div className="mt-4 flex items-center justify-between gap-2 pt-3 text-sm border-t border-slate-100 dark:border-white/[0.08]">
                         <span className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
                           <Users className="h-3.5 w-3.5" />
                           {pendingCount > 0
                             ? `${pendingCount} awaiting grading`
-                            : "View class roster"}
+                            : "Open class roster"}
                         </span>
                         <span
                           className={`inline-flex items-center gap-1 text-xs font-semibold ${tone.ring}`}
                         >
-                          Open
+                          Open Class
                           <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5 motion-reduce:transform-none" />
                         </span>
                       </div>

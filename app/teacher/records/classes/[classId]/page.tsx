@@ -7,7 +7,9 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUpDown,
+  Download,
   Loader2,
+  Printer,
   Search,
   Users,
 } from "lucide-react";
@@ -15,8 +17,13 @@ import { CohortAnalyticsPanel } from "@/components/teacher/teacher-analytics-pan
 import { TeacherShell } from "@/components/teacher/teacher-shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  selectLatestFinalizedAttemptsPerStudentExam,
+  summarizeStudentForRoster,
+} from "@/lib/academic-analytics";
+import { downloadCsvFile, slugifyReportFilename } from "@/lib/report-export";
 import { useTeacherGrandRecords } from "@/lib/teacher-grand-records";
-import { isAttemptTerminated } from "@/types/exam";
+import type { PortalExam } from "@/types/teacher-portal";
 
 type SortKey = "name" | "code" | "attempts" | "average";
 
@@ -49,29 +56,44 @@ export default function ClassRecordPage() {
     );
   }, [allStudents, schoolClass, classId]);
 
+  const examMap = React.useMemo(() => {
+    const map = new Map<string, PortalExam>();
+    exams.forEach((e) => map.set(e.id, e));
+    return map;
+  }, [exams]);
+
+  const classStudentIds = React.useMemo(
+    () => new Set(students.map((s) => s.id)),
+    [students]
+  );
+
+  const classExams = React.useMemo(
+    () =>
+      exams.filter(
+        (e) =>
+          e.assignedClassIds.includes(classId) ||
+          e.assignedStudentIds.some((sid) => classStudentIds.has(sid))
+      ),
+    [exams, classId, classStudentIds]
+  );
+
+  const classAttempts = React.useMemo(
+    () =>
+      attempts.filter(
+        (a) => a.classId === classId || classStudentIds.has(a.studentId)
+      ),
+    [attempts, classId, classStudentIds]
+  );
+
   const studentRows = React.useMemo(() => {
     const rows = students.map((stu) => {
-      const stuAttempts = attempts.filter((a) => a.studentId === stu.id);
-      const finalized = stuAttempts.filter(
-        (a) => a.gradingStatus === "finalized" && typeof a.finalPercentage === "number"
-      );
-      const awaiting = stuAttempts.filter(
-        (a) =>
-          a.gradingStatus !== "finalized" &&
-          (a.status === "submitted" || isAttemptTerminated(a.status))
-      );
-      const avgFinal =
-        finalized.length > 0
-          ? finalized.reduce((s, a) => s + (a.finalPercentage ?? 0), 0) /
-            finalized.length
-          : null;
-
+      const summary = summarizeStudentForRoster(stu.id, classAttempts, examMap);
       return {
         student: stu,
-        attemptCount: stuAttempts.length,
-        finalizedCount: finalized.length,
-        awaitingCount: awaiting.length,
-        averageFinalPercent: avgFinal,
+        attemptCount: summary.attemptCount,
+        finalizedCount: summary.finalizedExamCount,
+        awaitingCount: summary.awaitingCount,
+        averageFinalPercent: summary.averageFinalPercent,
       };
     });
 
@@ -106,44 +128,49 @@ export default function ClassRecordPage() {
     });
 
     return filtered;
-  }, [students, attempts, searchQuery, sortBy, sortAsc]);
+  }, [students, classAttempts, examMap, searchQuery, sortBy, sortAsc]);
 
-  const classStudentIds = React.useMemo(
-    () => new Set(students.map((s) => s.id)),
-    [students]
+  const classLatestFinalized = React.useMemo(
+    () => selectLatestFinalizedAttemptsPerStudentExam(classAttempts, examMap),
+    [classAttempts, examMap]
   );
 
-  const classExams = React.useMemo(
-    () =>
-      exams.filter(
-        (e) =>
-          e.assignedClassIds.includes(classId) ||
-          e.assignedStudentIds.some((sid) => classStudentIds.has(sid))
-      ),
-    [exams, classId, classStudentIds]
-  );
+  const classAvgFinal = React.useMemo(() => {
+    if (classLatestFinalized.length === 0) return null;
+    const sum = classLatestFinalized.reduce(
+      (acc, a) => acc + (a.finalPercentage ?? 0),
+      0
+    );
+    return Math.round((sum / classLatestFinalized.length) * 10) / 10;
+  }, [classLatestFinalized]);
 
-  const classAttempts = React.useMemo(
-    () =>
-      attempts.filter(
-        (a) => a.classId === classId || classStudentIds.has(a.studentId)
-      ),
-    [attempts, classId, classStudentIds]
-  );
-
-  const classFinalized = React.useMemo(
-    () =>
-      classAttempts.filter(
-        (a) => a.gradingStatus === "finalized" && typeof a.finalPercentage === "number"
-      ),
-    [classAttempts]
-  );
-
-  const classAvgFinal =
-    classFinalized.length > 0
-      ? classFinalized.reduce((s, a) => s + (a.finalPercentage ?? 0), 0) /
-        classFinalized.length
-      : null;
+  const handleExportCsv = React.useCallback(() => {
+    if (!schoolClass) return;
+    const slug = slugifyReportFilename(`${schoolClass.name}-grand-report`);
+    downloadCsvFile(
+      `${slug}.csv`,
+      [
+        "Student Name",
+        "Roll / Student ID",
+        "Email",
+        "Class",
+        "Total Attempts",
+        "Finalized Exams (Latest Attempt)",
+        "Awaiting Grading",
+        "Finalized Average (%)",
+      ],
+      studentRows.map((row) => [
+        row.student.name,
+        row.student.studentCode,
+        row.student.email,
+        schoolClass.name,
+        row.attemptCount,
+        row.finalizedCount,
+        row.awaitingCount,
+        row.averageFinalPercent !== null ? `${row.averageFinalPercent.toFixed(1)}%` : "N/A",
+      ])
+    );
+  }, [schoolClass, studentRows]);
 
   const toggleSort = (key: SortKey) => {
     if (sortBy === key) {
@@ -181,7 +208,7 @@ export default function ClassRecordPage() {
           { label: "Not Found" },
         ]}
       >
-        <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center dark:border-slate-800 dark:bg-slate-900">
+        <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center dark:border-white/[0.10] dark:bg-[#0A0A0E]">
           <p className="text-sm text-slate-600 dark:text-slate-400">
             {error ||
               "This class record was not found or is outside your authorized faculty class assignments."}
@@ -207,22 +234,54 @@ export default function ClassRecordPage() {
         { label: schoolClass.name },
       ]}
       actions={
-        <Button
-          asChild
-          variant="outline"
-          className="min-h-[44px] lg:h-9 lg:min-h-0 lg:px-3 lg:text-xs gap-1.5"
-        >
-          <Link href="/teacher/records">
-            <ArrowLeft className="h-4 w-4" />
-            All Classes
-          </Link>
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={handleExportCsv}
+            className="min-h-[44px] lg:h-9 lg:min-h-0 lg:px-3 lg:text-xs gap-1.5"
+          >
+            <Download className="h-4 w-4" />
+            Export CSV
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => window.print()}
+            className="min-h-[44px] lg:h-9 lg:min-h-0 lg:px-3 lg:text-xs gap-1.5"
+          >
+            <Printer className="h-4 w-4" />
+            Print Report
+          </Button>
+          <Button
+            asChild
+            variant="outline"
+            className="min-h-[44px] lg:h-9 lg:min-h-0 lg:px-3 lg:text-xs gap-1.5"
+          >
+            <Link href="/teacher/records">
+              <ArrowLeft className="h-4 w-4" />
+              All Classes
+            </Link>
+          </Button>
+        </div>
       }
     >
-      <div className="space-y-6">
+      <div className="report-printable space-y-6">
+        {/* Print-only report masthead */}
+        <div className="hidden print:block border-b border-slate-300 pb-3">
+          <h2 className="text-xl font-bold text-slate-900">
+            Class Grand Report — {schoolClass.name}
+          </h2>
+          <p className="text-xs text-slate-600">
+            {schoolClass.section || "General Curriculum"} ·{" "}
+            {schoolClass.academicYear || "Active Term"} · Generated{" "}
+            {new Date().toLocaleDateString()}
+          </p>
+        </div>
+
         {/* Overview KPIs */}
         <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs dark:border-white/[0.10] dark:bg-[#0A0A0E]">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
               Enrolled Students
             </p>
@@ -230,7 +289,7 @@ export default function ClassRecordPage() {
               {students.length}
             </p>
           </div>
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs dark:border-white/[0.10] dark:bg-[#0A0A0E]">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
               Assigned Exams
             </p>
@@ -238,22 +297,22 @@ export default function ClassRecordPage() {
               {classExams.length}
             </p>
           </div>
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs dark:border-white/[0.10] dark:bg-[#0A0A0E]">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
               Finalized Submissions
             </p>
             <p className="mt-1.5 text-3xl font-bold text-emerald-600 tabular-nums dark:text-emerald-400">
-              {classFinalized.length}
+              {classLatestFinalized.length}
             </p>
           </div>
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs dark:border-white/[0.10] dark:bg-[#0A0A0E]">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
               Class Final Average
             </p>
             <p className="mt-1.5 text-3xl font-bold text-indigo-600 tabular-nums dark:text-indigo-400">
               {classAvgFinal !== null ? `${classAvgFinal.toFixed(1)}%` : "—"}
             </p>
-            <p className="mt-1 text-[11px] text-slate-400">Finalized scores only</p>
+            <p className="mt-1 text-[11px] text-slate-400">Latest finalized per exam</p>
           </div>
         </div>
 
@@ -266,8 +325,8 @@ export default function ClassRecordPage() {
         />
 
         {/* Search & Roster Table */}
-        <div className="rounded-2xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900">
-          <div className="flex flex-col gap-3 border-b border-slate-100 p-4 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
+        <div className="rounded-2xl border border-slate-200 bg-white shadow-xs dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+          <div className="print-hide flex flex-col gap-3 border-b border-slate-100 p-4 sm:flex-row sm:items-center sm:justify-between dark:border-white/[0.08]">
             <div className="relative flex-1 md:max-w-md">
               <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <Input
@@ -283,7 +342,7 @@ export default function ClassRecordPage() {
                   value={sortBy}
                   onChange={(e) => setSortBy(e.target.value as SortKey)}
                   aria-label="Sort students"
-                  className="h-11 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+                  className="h-11 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 dark:border-white/[0.12] dark:bg-[#101018] dark:text-slate-200"
                 >
                   <option value="name">Sort: Name</option>
                   <option value="code">Sort: Student ID</option>
@@ -294,7 +353,7 @@ export default function ClassRecordPage() {
                   type="button"
                   onClick={() => setSortAsc((v) => !v)}
                   aria-label={sortAsc ? "Sort descending" : "Sort ascending"}
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300 cursor-pointer"
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 dark:border-white/[0.12] dark:bg-[#101018] dark:text-slate-300 cursor-pointer"
                 >
                   <ArrowUpDown className="h-4 w-4" />
                 </button>
@@ -307,7 +366,7 @@ export default function ClassRecordPage() {
 
           {students.length === 0 ? (
             <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
-              <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl bg-slate-100 text-slate-500 dark:bg-slate-800">
+              <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl bg-slate-100 text-slate-500 dark:bg-[#12121A]">
                 <Users className="h-5 w-5" />
               </div>
               <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
@@ -320,15 +379,15 @@ export default function ClassRecordPage() {
           ) : (
             <>
               {/* Desktop Table */}
-              <div className="hidden overflow-x-auto md:block">
+              <div className="hidden overflow-x-auto md:block print:block">
                 <table className="w-full text-left text-sm">
-                  <thead className="border-b border-slate-100 bg-slate-50/70 text-xs font-semibold text-slate-500 dark:border-slate-800 dark:bg-slate-950/40 dark:text-slate-400">
+                  <thead className="border-b border-slate-100 bg-slate-50/70 text-xs font-semibold text-slate-500 dark:border-white/[0.08] dark:bg-[#101018] dark:text-slate-400">
                     <tr>
                       <th className="px-5 py-3">
                         <button
                           type="button"
                           onClick={() => toggleSort("name")}
-                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white"
+                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer"
                         >
                           Student
                           <ArrowUpDown className="h-3.5 w-3.5" />
@@ -338,7 +397,7 @@ export default function ClassRecordPage() {
                         <button
                           type="button"
                           onClick={() => toggleSort("code")}
-                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white"
+                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer"
                         >
                           Student ID
                           <ArrowUpDown className="h-3.5 w-3.5" />
@@ -348,7 +407,7 @@ export default function ClassRecordPage() {
                         <button
                           type="button"
                           onClick={() => toggleSort("attempts")}
-                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white"
+                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer"
                         >
                           Attempts
                           <ArrowUpDown className="h-3.5 w-3.5" />
@@ -359,20 +418,20 @@ export default function ClassRecordPage() {
                         <button
                           type="button"
                           onClick={() => toggleSort("average")}
-                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white"
+                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer"
                         >
                           Final Average
                           <ArrowUpDown className="h-3.5 w-3.5" />
                         </button>
                       </th>
-                      <th className="px-5 py-3 text-right">Record</th>
+                      <th className="print-hide px-5 py-3 text-right">Record</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  <tbody className="divide-y divide-slate-100 dark:divide-white/[0.06]">
                     {studentRows.map((row) => (
                       <tr
                         key={row.student.id}
-                        className="transition-colors hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
+                        className="transition-colors hover:bg-slate-50/80 dark:hover:bg-white/[0.02]"
                       >
                         <td className="px-5 py-3.5">
                           <Link
@@ -414,12 +473,12 @@ export default function ClassRecordPage() {
                             ? `${row.averageFinalPercent.toFixed(1)}%`
                             : "—"}
                         </td>
-                        <td className="px-5 py-3.5 text-right">
+                        <td className="print-hide px-5 py-3.5 text-right">
                           <Link
                             href={`/teacher/records/students/${row.student.id}`}
                             className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-700 dark:text-indigo-400"
                           >
-                            View Profile
+                            View Report
                             <ArrowRight className="h-3.5 w-3.5" />
                           </Link>
                         </td>
@@ -429,13 +488,13 @@ export default function ClassRecordPage() {
                 </table>
               </div>
 
-              {/* Mobile Cards */}
-              <div className="divide-y divide-slate-100 md:hidden dark:divide-slate-800">
+              {/* Mobile Cards (< md) */}
+              <div className="divide-y divide-slate-100 md:hidden print:hidden dark:divide-white/[0.06]">
                 {studentRows.map((row) => (
                   <Link
                     key={row.student.id}
                     href={`/teacher/records/students/${row.student.id}`}
-                    className="flex min-h-[72px] items-center justify-between gap-3 p-4 transition-colors active:bg-slate-50 hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                    className="flex min-h-[72px] items-center justify-between gap-3 p-4 transition-colors active:bg-slate-50 hover:bg-slate-50 dark:hover:bg-white/[0.02]"
                   >
                     <div className="min-w-0 space-y-0.5">
                       <p className="truncate text-sm font-semibold text-slate-900 dark:text-white">
@@ -464,7 +523,7 @@ export default function ClassRecordPage() {
                     <div className="shrink-0 text-right">
                       <p className="text-base font-bold text-slate-900 tabular-nums dark:text-white">
                         {row.averageFinalPercent !== null
-                          ? `${row.averageFinalPercent.toFixed(0)}%`
+                          ? `${row.averageFinalPercent.toFixed(1)}%`
                           : "—"}
                       </p>
                       <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
