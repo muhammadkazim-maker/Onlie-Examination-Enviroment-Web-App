@@ -37,11 +37,14 @@ import {
 import { saveLocalEnrolledFace } from "@/lib/fast-face-engine";
 import { updateUserFaceProfile } from "@/lib/firebase-db";
 import {
+  formatPktDateTime,
+  resolveExamOwnerTeacherName,
+} from "@/lib/exam-availability";
+import {
   hasStudentFaceProfile,
   saveStudentFaceProfile,
 } from "@/lib/proctoring/face-registration-store";
 import { useStudentPortalData } from "@/lib/student-portal-data";
-import { formatDateTime } from "@/lib/utils";
 
 export default function StudentDashboardPage() {
   const { profile, loading: authLoading, isConfigured, refreshProfile } = useAuth();
@@ -341,24 +344,29 @@ export default function StudentDashboardPage() {
                       )}
                     </div>
                     <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {openOrActiveExams.slice(0, 2).map(({ exam, view }) => (
-                        <div
-                          key={exam.id}
-                          className="flex items-center justify-between gap-3 py-2.5 text-xs"
-                        >
-                          <div className="min-w-0">
-                            <p className="truncate font-semibold text-slate-900 dark:text-white">
-                              {exam.title}
-                            </p>
-                            <p className="truncate text-slate-500 dark:text-slate-400">
-                              {exam.subject || "General"} · {exam.durationMinutes} min
-                            </p>
+                      {openOrActiveExams.slice(0, 2).map(({ exam, view }) => {
+                        const teacherName = resolveExamOwnerTeacherName(exam);
+                        return (
+                          <div
+                            key={exam.id}
+                            className="flex items-center justify-between gap-3 py-2.5 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <p className="truncate font-semibold text-slate-900 dark:text-white">
+                                {exam.title}
+                              </p>
+                              <p className="truncate text-slate-500 dark:text-slate-400">
+                                {exam.subject || "General"}
+                                {teacherName ? ` · Teacher: ${teacherName}` : ""} ·{" "}
+                                {exam.durationMinutes} min
+                              </p>
+                            </div>
+                            <span className="shrink-0 font-semibold text-indigo-600 dark:text-indigo-400">
+                              {view.label}
+                            </span>
                           </div>
-                          <span className="shrink-0 font-semibold text-indigo-600 dark:text-indigo-400">
-                            {view.label}
-                          </span>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
                 )}
@@ -498,7 +506,7 @@ export default function StudentDashboardPage() {
                     <CardContent className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
                       <div className="min-w-0">
                         <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
-                          Final Result Released · {formatDateTime(pt.timestamp)}
+                          Final Result Released · {formatPktDateTime(pt.timestamp)}
                         </p>
                         <p className="mt-0.5 truncate text-sm font-bold text-slate-900 dark:text-white">
                           {pt.title}

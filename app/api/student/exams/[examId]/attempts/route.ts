@@ -34,21 +34,26 @@ export async function POST(
     return NextResponse.json({ error: "Authenticated student ID is required." }, { status: 400 });
   }
 
-  if (req.headers.get("authorization")) {
-    try {
-      const identity = await verifyBearerRequest(req);
-      if (identity.uid !== studentUid) {
-        return NextResponse.json(
-          { error: "Authenticated user does not match studentUid." },
-          { status: 403 }
-        );
-      }
-    } catch (authErr) {
+  try {
+    const identity = await verifyBearerRequest(req);
+    if (identity.uid !== studentUid) {
       return NextResponse.json(
-        { error: authErr instanceof Error ? authErr.message : "Unauthorized." },
-        { status: 401 }
+        { error: "Authenticated user does not match studentUid." },
+        { status: 403 }
       );
     }
+  } catch (authErr) {
+    const status =
+      authErr &&
+      typeof authErr === "object" &&
+      "status" in authErr &&
+      typeof (authErr as { status?: unknown }).status === "number"
+        ? (authErr as { status: number }).status
+        : 401;
+    return NextResponse.json(
+      { error: authErr instanceof Error ? authErr.message : "Unauthorized." },
+      { status }
+    );
   }
 
   try {

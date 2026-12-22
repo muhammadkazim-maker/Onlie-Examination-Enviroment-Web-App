@@ -45,9 +45,16 @@ import {
   type PdfExtractionProgress,
 } from "@/lib/pdf-client-chunker";
 import { CalendarClock, UserCheck } from "lucide-react";
-import { validateExamScheduleRange } from "@/lib/exam-scheduling";
+import {
+  INSTITUTION_TIMEZONE_LABEL,
+  formatPktDateTime,
+  fromPktDatetimeInputValue,
+  getExamAvailabilityBadge,
+  toPktDatetimeInputValue,
+  validateExamScheduleRange,
+} from "@/lib/exam-availability";
 import { savePortalExam } from "@/lib/teacher-portal-repo";
-import { formatDateTime, generateId } from "@/lib/utils";
+import { generateId } from "@/lib/utils";
 import type { UserProfile } from "@/types/exam";
 import type {
   ExamSecuritySettings,
@@ -59,24 +66,6 @@ import type {
   StudentRecord,
 } from "@/types/teacher-portal";
 import { DEFAULT_SECURITY_SETTINGS } from "@/types/teacher-portal";
-
-function toLocalDatetimeInputValue(iso?: string | null): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(
-    d.getHours()
-  )}:${pad(d.getMinutes())}`;
-}
-
-function fromLocalDatetimeInputValue(val: string): string | null {
-  const trimmed = val.trim();
-  if (!trimmed) return null;
-  const d = new Date(trimmed);
-  if (Number.isNaN(d.getTime())) return null;
-  return d.toISOString();
-}
 
 const STEPS = [
   { id: 1, title: "Upload Exam PDF", short: "PDF" },
@@ -178,10 +167,12 @@ function createEmptyWritten(): PortalQuestion {
 export function ExamPublisher({
   initialExam,
   adminDelegationMode = false,
+  initialOwnerTeacherId,
   redirectBasePath = "/teacher/exams",
 }: {
   initialExam?: PortalExam | null;
   adminDelegationMode?: boolean;
+  initialOwnerTeacherId?: string;
   redirectBasePath?: string;
 }) {
   const router = useRouter();
@@ -201,14 +192,15 @@ export function ExamPublisher({
     initialExam?.passingScorePercent ?? 50
   );
   const [scheduledAtInput, setScheduledAtInput] = React.useState(() =>
-    toLocalDatetimeInputValue(initialExam?.scheduledAt)
+    toPktDatetimeInputValue(initialExam?.scheduledAt)
   );
   const [scheduledEndAtInput, setScheduledEndAtInput] = React.useState(() =>
-    toLocalDatetimeInputValue(initialExam?.scheduledEndAt)
+    toPktDatetimeInputValue(initialExam?.scheduledEndAt)
   );
   const [ownerTeacherId, setOwnerTeacherId] = React.useState(
     initialExam?.ownerTeacherId ||
       initialExam?.createdBy ||
+      initialOwnerTeacherId ||
       (adminDelegationMode ? "" : profile?.uid ?? "")
   );
   const [approvedTeachers, setApprovedTeachers] = React.useState<UserProfile[]>([]);
@@ -262,6 +254,16 @@ export function ExamPublisher({
   const [toastMsg, setToastMsg] = React.useState<string | null>(null);
   const submitLockRef = React.useRef(false);
   const [keyboardOpen, setKeyboardOpen] = React.useState(false);
+  const [previewNowMs, setPreviewNowMs] = React.useState<number | null>(null);
+
+  React.useEffect(() => {
+    const t = window.setTimeout(() => setPreviewNowMs(Date.now()), 0);
+    const id = window.setInterval(() => setPreviewNowMs(Date.now()), 30_000);
+    return () => {
+      window.clearTimeout(t);
+      window.clearInterval(id);
+    };
+  }, []);
 
   React.useEffect(() => {
     let active = true;
@@ -519,11 +521,33 @@ export function ExamPublisher({
   const scheduleRangeValidation = React.useMemo(
     () =>
       validateExamScheduleRange({
-        scheduledAt: fromLocalDatetimeInputValue(scheduledAtInput),
-        scheduledEndAt: fromLocalDatetimeInputValue(scheduledEndAtInput),
+        scheduledAt: fromPktDatetimeInputValue(scheduledAtInput),
+        scheduledEndAt: fromPktDatetimeInputValue(scheduledEndAtInput),
       }),
     [scheduledAtInput, scheduledEndAtInput]
   );
+
+  const schedulePreviewBadge = React.useMemo(() => {
+    if (previewNowMs === null) {
+      return { windowState: "available" as const, label: "Available", variant: "success" as const };
+    }
+    const startIso = scheduleRangeValidation.scheduledAtIso;
+    const endIso = scheduleRangeValidation.scheduledEndAtIso;
+    const projectedStatus =
+      startIso && Date.parse(startIso) > previewNowMs ? "scheduled" : "published";
+    return getExamAvailabilityBadge(
+      {
+        status: projectedStatus,
+        scheduledAt: startIso,
+        scheduledEndAt: endIso,
+      },
+      previewNowMs
+    );
+  }, [
+    previewNowMs,
+    scheduleRangeValidation.scheduledAtIso,
+    scheduleRangeValidation.scheduledEndAtIso,
+  ]);
 
   const selectedOwnerTeacher = React.useMemo(
     () => approvedTeachers.find((t) => t.uid === ownerTeacherId) ?? null,
@@ -680,6 +704,46 @@ export function ExamPublisher({
 
   return (
     <div className="space-y-6">
+      {adminDelegationMode && (
+        <div
+          role="region"
+          aria-label="Delegated teacher publishing context"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-300/80 bg-indigo-50/80 px-4 py-3 text-sm dark:border-indigo-500/35 dark:bg-indigo-950/35"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white">
+              <UserCheck className="h-4.5 w-4.5" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-indigo-700 dark:text-indigo-300">
+                {selectedOwnerTeacher
+                  ? `Publishing on behalf of: ${selectedOwnerTeacher.name}`
+                  : "Delegated Admin Publishing"}
+              </p>
+              <p className="text-xs text-slate-600 dark:text-slate-300 truncate">
+                {selectedOwnerTeacher
+                  ? `${selectedOwnerTeacher.email} · Appears in this teacher's Published Exams & shows their name to students.`
+                  : "Select the responsible teacher below or in Step 2 (Exam Details)."}
+              </p>
+            </div>
+          </div>
+          {step !== 2 && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setPreviewMode(false);
+                setStep(2);
+              }}
+              className="shrink-0"
+            >
+              {selectedOwnerTeacher ? "Change Teacher" : "Select Teacher"}
+            </Button>
+          )}
+        </div>
+      )}
+
       {/* 4-Step Progress Stepper */}
       <nav
         aria-label="Exam publishing steps"
@@ -1555,14 +1619,22 @@ export function ExamPublisher({
 
                 {/* Scheduled Start & Expiry Window */}
                 <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/60 p-4 md:col-span-2 dark:border-slate-800 dark:bg-slate-950/40">
-                  <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
-                    <CalendarClock className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
-                    Schedule Window &amp; Automatic Expiry (Optional)
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+                      <CalendarClock className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                      Schedule Window &amp; Automatic Expiry (Optional)
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Badge variant="secondary">{INSTITUTION_TIMEZONE_LABEL}</Badge>
+                      <Badge variant={schedulePreviewBadge.variant}>
+                        {schedulePreviewBadge.label}
+                      </Badge>
+                    </div>
                   </div>
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div className="space-y-1.5">
                       <Label htmlFor="exam-scheduled-at" className="text-xs font-semibold">
-                        Scheduled Start Date &amp; Time
+                        Scheduled Start Date &amp; Time (PKT)
                       </Label>
                       <Input
                         id="exam-scheduled-at"
@@ -1571,12 +1643,12 @@ export function ExamPublisher({
                         onChange={(e) => setScheduledAtInput(e.target.value)}
                       />
                       <p className="text-[11px] text-slate-500">
-                        Leave blank to open immediately upon publishing.
+                        Leave blank to open immediately upon publishing. Interpreted in {INSTITUTION_TIMEZONE_LABEL}.
                       </p>
                     </div>
                     <div className="space-y-1.5">
                       <Label htmlFor="exam-scheduled-end-at" className="text-xs font-semibold">
-                        Expiry Date &amp; Time
+                        Expiry Date &amp; Time (PKT)
                       </Label>
                       <Input
                         id="exam-scheduled-end-at"
@@ -1585,7 +1657,7 @@ export function ExamPublisher({
                         onChange={(e) => setScheduledEndAtInput(e.target.value)}
                       />
                       <p className="text-[11px] text-slate-500">
-                        Active student attempts auto-submit immediately when expiry hits.
+                        Active attempts receive a 1-minute warning and auto-submit immediately at expiry.
                       </p>
                     </div>
                   </div>
@@ -1820,11 +1892,11 @@ export function ExamPublisher({
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     Window:{" "}
                     {scheduleRangeValidation.scheduledAtIso
-                      ? `Opens ${formatDateTime(scheduleRangeValidation.scheduledAtIso)}`
+                      ? `Opens ${formatPktDateTime(scheduleRangeValidation.scheduledAtIso)}`
                       : "Opens immediately"}
                     {" · "}
                     {scheduleRangeValidation.scheduledEndAtIso
-                      ? `Expires ${formatDateTime(scheduleRangeValidation.scheduledEndAtIso)}`
+                      ? `Expires ${formatPktDateTime(scheduleRangeValidation.scheduledEndAtIso)}`
                       : "No expiry date"}
                   </p>
                   {syllabus && (

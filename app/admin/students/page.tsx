@@ -2,13 +2,18 @@
 
 import * as React from "react";
 import { Suspense } from "react";
+import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import type { CountryCode } from "libphonenumber-js";
 import {
   ArrowRightLeft,
+  Ban,
   CheckCircle2,
   Edit3,
+  ExternalLink,
+  FileText,
   GraduationCap,
+  KeyRound,
   Loader2,
   Search,
   ShieldCheck,
@@ -24,14 +29,14 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { formatDateTime } from "@/lib/utils";
+import { formatPktDateTime } from "@/lib/exam-availability";
 import {
   formatCalendarDate,
   normalizePhoneToE164,
   validateDateOfBirth,
 } from "@/lib/validation";
-import type { UserProfile } from "@/types/exam";
-import type { ClassChangeRequest, SchoolClass } from "@/types/teacher-portal";
+import { isAttemptTerminated, type ApprovalStatus, type UserProfile } from "@/types/exam";
+import type { ClassChangeRequest, PortalAttempt, SchoolClass } from "@/types/teacher-portal";
 
 function AdminStudentsContent() {
   const searchParams = useSearchParams();
@@ -44,6 +49,7 @@ function AdminStudentsContent() {
   const [students, setStudents] = React.useState<UserProfile[]>([]);
   const [classes, setClasses] = React.useState<SchoolClass[]>([]);
   const [requests, setRequests] = React.useState<ClassChangeRequest[]>([]);
+  const [attempts, setAttempts] = React.useState<PortalAttempt[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
   const [toast, setToast] = React.useState<string | null>(null);
@@ -59,6 +65,7 @@ function AdminStudentsContent() {
     null
   );
   const [editName, setEditName] = React.useState("");
+  const [editStudentCode, setEditStudentCode] = React.useState("");
   const [editPhone, setEditPhone] = React.useState("");
   const [editPhoneCountry, setEditPhoneCountry] = React.useState<CountryCode>("PK");
   const [editPhoneVerified, setEditPhoneVerified] = React.useState(false);
@@ -70,6 +77,8 @@ function AdminStudentsContent() {
   const [editDob, setEditDob] = React.useState("");
   const [editClassId, setEditClassId] = React.useState("");
   const [savingStudent, setSavingStudent] = React.useState(false);
+  const [busyActionUid, setBusyActionUid] = React.useState<string | null>(null);
+  const [sendingResetUid, setSendingResetUid] = React.useState<string | null>(null);
   const [saveError, setSaveError] = React.useState<string | null>(null);
 
   // Request review state
@@ -86,10 +95,11 @@ function AdminStudentsContent() {
     if (!token) return null;
     const headers = { Authorization: `Bearer ${token}` };
 
-    const [usersRes, classesRes, reqRes] = await Promise.all([
+    const [usersRes, classesRes, reqRes, grandRes] = await Promise.all([
       fetch("/api/admin/users?role=student", { headers, cache: "no-store" }),
       fetch("/api/classes", { headers, cache: "no-store" }),
       fetch("/api/admin/class-change-requests", { headers, cache: "no-store" }),
+      fetch("/api/teacher/grand-records", { headers, cache: "no-store" }),
     ]);
 
     if (!usersRes.ok) {
@@ -104,11 +114,15 @@ function AdminStudentsContent() {
     const reqJson = reqRes.ok
       ? ((await reqRes.json()) as { requests?: ClassChangeRequest[] })
       : null;
+    const grandJson = grandRes.ok
+      ? ((await grandRes.json()) as { attempts?: PortalAttempt[] })
+      : null;
 
     return {
       students: usersJson.users ?? [],
       classes: clsJson?.classes ?? null,
       requests: reqJson?.requests ?? null,
+      attempts: grandJson?.attempts ?? null,
     };
   }, [getIdToken]);
 
@@ -121,6 +135,7 @@ function AdminStudentsContent() {
       setStudents(snap.students);
       if (snap.classes) setClasses(snap.classes);
       if (snap.requests) setRequests(snap.requests);
+      if (snap.attempts) setAttempts(snap.attempts);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load student data.");
     } finally {
@@ -136,6 +151,7 @@ function AdminStudentsContent() {
         setStudents(snap.students);
         if (snap.classes) setClasses(snap.classes);
         if (snap.requests) setRequests(snap.requests);
+        if (snap.attempts) setAttempts(snap.attempts);
       })
       .catch((err) => {
         if (!active) return;
@@ -166,10 +182,16 @@ function AdminStudentsContent() {
     [requests]
   );
 
+  const selectedStudentAttempts = React.useMemo(() => {
+    if (!selectedStudent) return [];
+    return attempts.filter((a) => a.studentId === selectedStudent.uid);
+  }, [attempts, selectedStudent]);
+
   const openInspector = (student: UserProfile) => {
     setSelectedStudent(student);
     setSaveError(null);
     setEditName(student.name || "");
+    setEditStudentCode(student.studentCode || "");
     setEditPhone(student.phone || "");
     setEditPhoneCountry("PK");
     setEditPhoneVerified(Boolean(student.phoneVerified));
@@ -179,6 +201,77 @@ function AdminStudentsContent() {
     setEditFatherPhoneVerified(Boolean(student.fatherPhoneVerified));
     setEditDob(student.dob || "");
     setEditClassId(student.classId || "");
+  };
+
+  const handleToggleStudentStatus = async (student: UserProfile) => {
+    const current = (student.approvalStatus ?? "approved") as ApprovalStatus;
+    const nextStatus: ApprovalStatus = current === "suspended" ? "approved" : "suspended";
+    setBusyActionUid(student.uid);
+    setSaveError(null);
+    try {
+      const token = await getIdToken();
+      if (!token) throw new Error("Session expired.");
+      const res = await fetch("/api/admin/users", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ uid: student.uid, approvalStatus: nextStatus }),
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        user?: UserProfile;
+        error?: string;
+      };
+      if (!res.ok || !body.user) {
+        throw new Error(body.error || "Failed to update account status.");
+      }
+      setStudents((prev) =>
+        prev.map((s) => (s.uid === student.uid ? body.user! : s))
+      );
+      if (selectedStudent?.uid === student.uid) {
+        setSelectedStudent(body.user);
+      }
+      setToast(
+        nextStatus === "approved"
+          ? `Reactivated student account for ${student.name}.`
+          : `Suspended student account for ${student.name}.`
+      );
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : "Failed to update status.");
+    } finally {
+      setBusyActionUid(null);
+    }
+  };
+
+  const handleTriggerPasswordReset = async (student: UserProfile) => {
+    if (sendingResetUid) return;
+    setSendingResetUid(student.uid);
+    setSaveError(null);
+    try {
+      const token = await getIdToken();
+      if (!token) throw new Error("Session expired.");
+      const res = await fetch("/api/admin/password-reset", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ uid: student.uid }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        email?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error || "Failed to send password reset email.");
+      }
+      setToast(`Firebase password reset email sent to ${data.email || student.email}.`);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : "Failed to trigger password reset.");
+    } finally {
+      setSendingResetUid(null);
+    }
   };
 
   const handleSaveStudent = async (e: React.FormEvent) => {
@@ -232,6 +325,7 @@ function AdminStudentsContent() {
       const payload: Record<string, unknown> = {
         uid: selectedStudent.uid,
         name: editName.trim(),
+        studentCode: editStudentCode.trim(),
         phoneVerified: editPhoneVerified,
         fatherName: editFatherName.trim(),
         fatherPhoneVerified: editFatherPhoneVerified,
@@ -350,7 +444,7 @@ function AdminStudentsContent() {
   return (
     <AdminShell
       title="Student Governance & Transfers"
-      subtitle="Inspect full student profiles, verify phone contacts, update class enrollments, and review transfer requests."
+      subtitle="Inspect full student profiles, update roll IDs and classes, inspect exam grading status, trigger password resets, and review transfers."
       breadcrumbs={[
         { label: "Overview", href: "/admin" },
         { label: "Students" },
@@ -467,10 +561,17 @@ function AdminStudentsContent() {
                   (s.classId && classMap.get(s.classId)?.name) ||
                   s.className ||
                   "Unassigned";
+                const isSuspended = s.approvalStatus === "suspended";
+                const studentAttemptCount = attempts.filter(
+                  (a) => a.studentId === s.uid
+                ).length;
+
                 return (
                   <Card
                     key={s.uid}
-                    className="border-slate-200 dark:border-white/[0.10] dark:bg-[#0A0A0E]"
+                    className={`border-slate-200 dark:border-white/[0.10] dark:bg-[#0A0A0E] ${
+                      isSuspended ? "opacity-75" : ""
+                    }`}
                   >
                     <CardContent className="flex flex-col gap-4 p-4 sm:p-5 lg:flex-row lg:items-center lg:justify-between">
                       <div className="flex items-start gap-3.5 min-w-0 flex-1">
@@ -496,18 +597,25 @@ function AdminStudentsContent() {
                               {s.studentCode || `HES-${s.uid.slice(-5).toUpperCase()}`}
                             </span>
                             <Badge variant="outline">{resolvedClass}</Badge>
-                            {s.photoUrl || (Array.isArray(s.faceDescriptor) && s.faceDescriptor.length === 128) ? (
+                            {isSuspended ? (
+                              <Badge variant="destructive">Suspended</Badge>
+                            ) : s.photoUrl ||
+                              (Array.isArray(s.faceDescriptor) &&
+                                s.faceDescriptor.length === 128) ? (
                               <Badge variant="success">Face ID Ready</Badge>
                             ) : (
                               <Badge variant="warning">Face ID Pending</Badge>
                             )}
+                            <Badge variant="secondary">
+                              {studentAttemptCount} Attempt{studentAttemptCount === 1 ? "" : "s"}
+                            </Badge>
                           </div>
 
                           <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                             {s.email}
                             {s.dob ? ` · DOB ${formatCalendarDate(s.dob)}` : ""}
                             {s.createdAt
-                              ? ` · Joined ${formatDateTime(s.createdAt)}`
+                              ? ` · Joined ${formatPktDateTime(s.createdAt)}`
                               : ""}
                           </p>
 
@@ -546,7 +654,13 @@ function AdminStudentsContent() {
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <Button asChild variant="outline" size="sm" className="min-h-[38px]">
+                          <Link href={`/admin/records/students/${encodeURIComponent(s.uid)}`}>
+                            <FileText className="h-3.5 w-3.5" />
+                            Grand Report
+                          </Link>
+                        </Button>
                         <Button
                           type="button"
                           variant="outline"
@@ -648,9 +762,9 @@ function AdminStudentsContent() {
                           </p>
                         )}
                         <p className="text-[11px] text-slate-400 tabular-nums">
-                          Submitted {formatDateTime(req.createdAt)}
+                          Submitted {formatPktDateTime(req.createdAt)}
                           {req.reviewedAt
-                            ? ` · Reviewed by ${req.reviewedByName || "Admin"} on ${formatDateTime(req.reviewedAt)}`
+                            ? ` · Reviewed by ${req.reviewedByName || "Admin"} on ${formatPktDateTime(req.reviewedAt)}`
                             : ""}
                         </p>
                         {req.reviewNotes && req.status !== "pending" && (
@@ -740,9 +854,16 @@ function AdminStudentsContent() {
                   </div>
                 )}
                 <div>
-                  <h2 className="portal-display text-lg font-bold text-slate-900 dark:text-white">
-                    {selectedStudent.name}
-                  </h2>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="portal-display text-lg font-bold text-slate-900 dark:text-white">
+                      {selectedStudent.name}
+                    </h2>
+                    {selectedStudent.approvalStatus === "suspended" ? (
+                      <Badge variant="destructive">Suspended</Badge>
+                    ) : (
+                      <Badge variant="success">Active</Badge>
+                    )}
+                  </div>
                   <p className="font-mono text-xs text-slate-500 dark:text-slate-400">
                     {selectedStudent.studentCode || selectedStudent.uid} ·{" "}
                     {selectedStudent.email}
@@ -758,9 +879,59 @@ function AdminStudentsContent() {
               </button>
             </div>
 
+            {/* Account Security & Grand Report Shortcuts */}
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-white/[0.08] dark:bg-[#101018]">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={sendingResetUid === selectedStudent.uid}
+                onClick={() => void handleTriggerPasswordReset(selectedStudent)}
+              >
+                {sendingResetUid === selectedStudent.uid ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <KeyRound className="h-3.5 w-3.5" />
+                )}
+                Trigger Password Reset
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busyActionUid === selectedStudent.uid}
+                onClick={() => void handleToggleStudentStatus(selectedStudent)}
+                className={
+                  selectedStudent.approvalStatus === "suspended"
+                    ? "text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400"
+                    : "text-rose-600 hover:bg-rose-50 dark:text-rose-400"
+                }
+              >
+                {selectedStudent.approvalStatus === "suspended" ? (
+                  <>
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    Reactivate Account
+                  </>
+                ) : (
+                  <>
+                    <Ban className="h-3.5 w-3.5" />
+                    Suspend Account
+                  </>
+                )}
+              </Button>
+              <Button asChild variant="outline" size="sm">
+                <Link
+                  href={`/admin/records/students/${encodeURIComponent(selectedStudent.uid)}`}
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  Open Student Grand Report
+                </Link>
+              </Button>
+            </div>
+
             <form onSubmit={handleSaveStudent} className="space-y-4">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="space-y-1.5">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="space-y-1.5 sm:col-span-2">
                   <Label htmlFor="edit-st-name" className="text-xs font-semibold">
                     Student Full Name *
                   </Label>
@@ -772,6 +943,21 @@ function AdminStudentsContent() {
                   />
                 </div>
                 <div className="space-y-1.5">
+                  <Label htmlFor="edit-st-code" className="text-xs font-semibold">
+                    Roll ID / Student Code
+                  </Label>
+                  <Input
+                    id="edit-st-code"
+                    value={editStudentCode}
+                    onChange={(e) => setEditStudentCode(e.target.value)}
+                    placeholder="HES-1001"
+                    className="font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="space-y-1.5">
                   <Label htmlFor="edit-st-dob" className="text-xs font-semibold">
                     Date of Birth
                   </Label>
@@ -782,9 +968,6 @@ function AdminStudentsContent() {
                     onChange={(e) => setEditDob(e.target.value)}
                   />
                 </div>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="space-y-1.5">
                   <Label htmlFor="edit-st-father" className="text-xs font-semibold">
                     Father / Guardian Name
@@ -870,16 +1053,82 @@ function AdminStudentsContent() {
                   <ShieldCheck className="h-4 w-4 text-indigo-500" />
                   Face Registration:{" "}
                   <strong className="text-slate-900 dark:text-white">
-                    {selectedStudent.photoUrl || (Array.isArray(selectedStudent.faceDescriptor) && selectedStudent.faceDescriptor.length === 128)
+                    {selectedStudent.photoUrl ||
+                    (Array.isArray(selectedStudent.faceDescriptor) &&
+                      selectedStudent.faceDescriptor.length === 128)
                       ? "Enrolled (5-angle descriptor)"
                       : "Not enrolled yet"}
                   </strong>
                 </span>
                 {Boolean(selectedStudent.lastLoginAt) ? (
                   <span className="tabular-nums">
-                    Last Sign-In: {formatDateTime(selectedStudent.lastLoginAt as string | number)}
+                    Last Sign-In:{" "}
+                    {formatPktDateTime(selectedStudent.lastLoginAt as string | number)}
                   </span>
                 ) : null}
+              </div>
+
+              {/* Exam Attempts & Grading Status */}
+              <div className="space-y-2">
+                <Label className="text-xs font-semibold">
+                  Exam Attempts &amp; Grading Status ({selectedStudentAttempts.length})
+                </Label>
+                {selectedStudentAttempts.length === 0 ? (
+                  <p className="rounded-xl border border-dashed border-slate-200 px-3.5 py-3 text-xs text-slate-500 dark:border-white/[0.10]">
+                    No exam attempts recorded yet for this student.
+                  </p>
+                ) : (
+                  <div className="max-h-44 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200 dark:divide-white/[0.06] dark:border-white/[0.10]">
+                    {selectedStudentAttempts.map((att) => {
+                      const pct =
+                        typeof att.finalPercentage === "number"
+                          ? att.finalPercentage
+                          : att.score;
+                      const isTerm = isAttemptTerminated(att.status);
+                      return (
+                        <div
+                          key={att.id}
+                          className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <p className="font-semibold text-slate-900 dark:text-white truncate">
+                              {att.examTitle || att.examId}
+                            </p>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                              {formatPktDateTime(att.submittedAt || att.startedAt)}
+                              {" · "}
+                              {att.gradingStatus === "finalized"
+                                ? "Finalized Grade"
+                                : "Awaiting Final Grading"}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <Badge
+                              variant={
+                                isTerm
+                                  ? "destructive"
+                                  : att.status === "in_progress"
+                                    ? "warning"
+                                    : "success"
+                              }
+                            >
+                              {att.status === "auto_submitted"
+                                ? "Auto-Submitted"
+                                : att.status === "submitted"
+                                  ? "Submitted"
+                                  : isTerm
+                                    ? "Terminated"
+                                    : "In Progress"}
+                            </Badge>
+                            <span className="font-mono font-bold text-slate-900 dark:text-white tabular-nums">
+                              {typeof pct === "number" ? `${Math.round(pct)}%` : "—"}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               {saveError && (

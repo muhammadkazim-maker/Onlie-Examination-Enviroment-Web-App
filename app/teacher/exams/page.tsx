@@ -22,14 +22,18 @@ import { TeacherShell } from "@/components/teacher/teacher-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatDurationReadable } from "@/lib/exam-grading";
-import { evaluateExamScheduleWindow } from "@/lib/exam-scheduling";
+import {
+  evaluateExamScheduleWindow,
+  formatPktDateTime,
+  getExamAvailabilityBadge,
+} from "@/lib/exam-availability";
 import {
   deletePortalExam,
   fetchPortalExamAttemptCount,
   subscribeAllPortalExams,
   toEpochTimestamp,
 } from "@/lib/teacher-portal-repo";
-import { cn, formatDateTime } from "@/lib/utils";
+import { cn } from "@/lib/utils";
 import type { ExamAttempt } from "@/types/exam";
 import type { ExtendedExamStatus, PortalExam, SchoolClass } from "@/types/teacher-portal";
 
@@ -41,25 +45,6 @@ const STATUS_FILTERS: Array<{ value: "all" | ExtendedExamStatus; label: string }
   { value: "completed", label: "Expired" },
   { value: "archived", label: "Archived" },
 ];
-
-function getScheduleBadge(exam: PortalExam): {
-  label: string;
-  variant: "success" | "warning" | "secondary" | "default" | "destructive";
-} {
-  const win = evaluateExamScheduleWindow(exam);
-  switch (win.windowState) {
-    case "available":
-      return { label: "Available", variant: "success" };
-    case "scheduled":
-      return { label: "Scheduled", variant: "default" };
-    case "expired":
-      return { label: "Expired", variant: "secondary" };
-    case "draft":
-      return { label: "Draft", variant: "warning" };
-    case "archived":
-      return { label: "Archived", variant: "secondary" };
-  }
-}
 
 export default function PublishedExamsListPage() {
   const { profile, isConfigured, getIdToken } = useAuth();
@@ -498,7 +483,7 @@ export default function PublishedExamsListPage() {
       ) : (
         <div className="grid grid-cols-1 gap-4 sm:gap-5 md:grid-cols-2 xl:grid-cols-3">
           {filtered.map((exam) => {
-            const scheduleBadge = getScheduleBadge(exam);
+            const scheduleBadge = getExamAvailabilityBadge(exam);
             const assignedClasses = exam.assignedClassIds
               .map((cid) => classMap.get(cid)?.name)
               .filter(Boolean) as string[];
@@ -579,13 +564,13 @@ export default function PublishedExamsListPage() {
                       {exam.scheduledAt && (
                         <p className="flex items-center gap-1.5">
                           <CalendarClock className="h-3 w-3 text-indigo-500 shrink-0" />
-                          <span>Opens: {formatDateTime(exam.scheduledAt)}</span>
+                          <span>Opens: {formatPktDateTime(exam.scheduledAt)}</span>
                         </p>
                       )}
                       {exam.scheduledEndAt && (
                         <p className="flex items-center gap-1.5">
                           <Clock className="h-3 w-3 text-amber-500 shrink-0" />
-                          <span>Expires: {formatDateTime(exam.scheduledEndAt)}</span>
+                          <span>Expires: {formatPktDateTime(exam.scheduledEndAt)}</span>
                         </p>
                       )}
                     </div>
@@ -645,7 +630,7 @@ export default function PublishedExamsListPage() {
 
                 <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs dark:border-slate-800">
                   <span className="text-slate-400 tabular-nums">
-                    {formatDateTime(exam.publishedAt || exam.createdAt)}
+                    {formatPktDateTime(exam.publishedAt || exam.createdAt)}
                   </span>
                   <span
                     aria-hidden="true"

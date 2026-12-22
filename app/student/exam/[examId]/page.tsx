@@ -10,9 +10,12 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { ErrorBoundary } from "@/components/ui/error-boundary";
 import { sanitizeExamForStudentActiveAttempt } from "@/lib/academic-analytics";
-import { evaluateExamScheduleWindow } from "@/lib/exam-scheduling";
+import {
+  evaluateExamScheduleWindow,
+  formatPktDateTime,
+  isStudentAssignedToExam,
+} from "@/lib/exam-availability";
 import { getExamById, startOrResumeAttempt } from "@/lib/firebase-db";
-import { formatDateTime } from "@/lib/utils";
 import {
   clearExamSessionState,
   type BaselineLocation,
@@ -70,15 +73,24 @@ function StudentExamPageContent() {
     (async () => {
       try {
         let fetched: ExamDoc | null = null;
+        let deniedError: string | null = null;
         // Prefer server-side sanitized endpoint so MCQ answer keys NEVER reach the browser
         try {
+          const token = await getIdToken().catch(() => null);
+          const headers: HeadersInit = {};
+          if (token) {
+            headers.Authorization = `Bearer ${token}`;
+          }
           const res = await fetch(
             `/api/student/exams/${encodeURIComponent(params.examId)}`,
-            { cache: "no-store" }
+            { cache: "no-store", headers }
           );
           if (res.ok) {
             const data = (await res.json()) as { exam?: ExamDoc };
             if (data.exam) fetched = data.exam;
+          } else if (res.status === 403 || res.status === 401) {
+            const data = (await res.json().catch(() => ({}))) as { error?: string };
+            deniedError = data.error || "You do not have permission to open this examination.";
           } else if (res.status === 404) {
             fetched = null;
           } else {
@@ -91,8 +103,17 @@ function StudentExamPageContent() {
         }
 
         if (!active) return;
-        if (!fetched) {
+        if (deniedError) {
+          setError(deniedError);
+        } else if (!fetched) {
           setError("Exam not found.");
+        } else if (
+          !isStudentAssignedToExam(fetched, {
+            uid: profile.uid,
+            classId: profile.classId,
+          })
+        ) {
+          setError("You are not assigned to this examination.");
         } else {
           const scheduleWin = evaluateExamScheduleWindow(fetched);
           if (scheduleWin.windowState === "draft" || scheduleWin.windowState === "archived") {
@@ -100,13 +121,13 @@ function StudentExamPageContent() {
           } else if (scheduleWin.isScheduledFuture) {
             setError(
               scheduleWin.startsAtMs
-                ? `This examination is scheduled to open at ${formatDateTime(scheduleWin.startsAtMs)}. You cannot enter early.`
+                ? `This examination is scheduled to open at ${formatPktDateTime(scheduleWin.startsAtMs)}. You cannot enter early.`
                 : "This examination is scheduled for a future date and has not opened yet."
             );
           } else if (scheduleWin.isExpired) {
             setError(
               scheduleWin.endsAtMs
-                ? `This examination expired at ${formatDateTime(scheduleWin.endsAtMs)} and is no longer accepting submissions.`
+                ? `This examination expired at ${formatPktDateTime(scheduleWin.endsAtMs)} and is no longer accepting submissions.`
                 : "This examination has expired."
             );
           } else {
@@ -127,7 +148,7 @@ function StudentExamPageContent() {
     return () => {
       active = false;
     };
-  }, [params.examId, profile, isConfigured]);
+  }, [params.examId, profile, isConfigured, getIdToken]);
 
   const handleUnlockExam = async ({
     stream,

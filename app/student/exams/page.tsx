@@ -23,9 +23,12 @@ import {
   toEpochMs,
   type ExamAvailabilityState,
 } from "@/lib/academic-analytics";
-import { formatRemainingCountdown } from "@/lib/exam-scheduling";
+import {
+  formatPktDateTime,
+  formatRemainingCountdown,
+  resolveExamOwnerTeacherName,
+} from "@/lib/exam-availability";
 import { useStudentPortalData } from "@/lib/student-portal-data";
-import { formatDateTime } from "@/lib/utils";
 
 const STATUS_BADGE_MAP: Record<
   ExamAvailabilityState,
@@ -240,11 +243,12 @@ export default function StudentAvailableExamsPage() {
         <section className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
           {filtered.map(({ exam, view }) => {
             const badgeCfg = STATUS_BADGE_MAP[view.state];
+            const teacherName = resolveExamOwnerTeacherName(exam);
             const dateLabel =
               view.scheduledStartMs !== null
-                ? formatDateTime(view.scheduledStartMs)
+                ? formatPktDateTime(view.scheduledStartMs)
                 : exam.publishedAt
-                  ? formatDateTime(exam.publishedAt)
+                  ? formatPktDateTime(exam.publishedAt)
                   : null;
 
             return (
@@ -256,6 +260,7 @@ export default function StudentAvailableExamsPage() {
                   <div className="flex items-start justify-between gap-2">
                     <span className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 truncate">
                       {exam.subject || "General"}
+                      {teacherName ? ` · ${teacherName}` : ""}
                     </span>
                     <Badge
                       variant={view.label === "Expired" ? "secondary" : badgeCfg.variant}
@@ -312,8 +317,8 @@ export default function StudentAvailableExamsPage() {
                           }
                         >
                           {view.label === "Expired"
-                            ? `Expired ${formatDateTime(view.scheduledEndMs)}`
-                            : `Closes ${formatDateTime(view.scheduledEndMs)} (${formatRemainingCountdown(view.scheduledEndMs - dataset.nowMs)})`}
+                            ? `Expired ${formatPktDateTime(view.scheduledEndMs)}`
+                            : `Closes ${formatPktDateTime(view.scheduledEndMs)} (${formatRemainingCountdown(view.scheduledEndMs - dataset.nowMs)})`}
                         </span>
                       </>
                     )}

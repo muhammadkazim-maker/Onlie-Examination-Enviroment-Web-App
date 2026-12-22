@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { verifyBearerRequest } from "@/lib/server-auth";
 import {
   fetchSanitizedExamForStudent,
   isSupabaseServerConfigured,
@@ -6,7 +7,7 @@ import {
 } from "@/lib/server-student-exams";
 
 export async function GET(
-  _req: Request,
+  req: Request,
   context: { params: Promise<{ examId: string }> }
 ) {
   const { examId } = await context.params;
@@ -19,8 +20,27 @@ export async function GET(
       { status: 503 }
     );
   }
+
+  let uid: string;
   try {
-    const exam = await fetchSanitizedExamForStudent(examId);
+    const identity = await verifyBearerRequest(req);
+    uid = identity.uid;
+  } catch (authErr) {
+    const status =
+      authErr &&
+      typeof authErr === "object" &&
+      "status" in authErr &&
+      typeof (authErr as { status?: unknown }).status === "number"
+        ? (authErr as { status: number }).status
+        : 401;
+    return NextResponse.json(
+      { error: authErr instanceof Error ? authErr.message : "Unauthorized." },
+      { status }
+    );
+  }
+
+  try {
+    const exam = await fetchSanitizedExamForStudent(examId, uid);
     if (!exam) {
       return NextResponse.json(
         { error: "Exam not found or not available." },
@@ -37,11 +57,18 @@ export async function GET(
       }
     );
   } catch (err) {
+    const status =
+      err &&
+      typeof err === "object" &&
+      "status" in err &&
+      typeof (err as { status?: unknown }).status === "number"
+        ? (err as { status: number }).status
+        : 500;
     return NextResponse.json(
       {
         error: err instanceof Error ? err.message : "Failed to load exam.",
       },
-      { status: 500 }
+      { status }
     );
   }
 }

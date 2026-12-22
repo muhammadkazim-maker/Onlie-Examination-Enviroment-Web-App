@@ -7,7 +7,7 @@ import { useAuth } from "@/components/providers/auth-provider";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { formatDateTime } from "@/lib/utils";
+import { formatPktDateTime } from "@/lib/exam-availability";
 import type { AuditLogEntry } from "@/types/teacher-portal";
 
 export default function AdminAuditLogsPage() {
@@ -153,7 +153,7 @@ export default function AdminAuditLogsPage() {
                   </p>
                 </div>
                 <span className="shrink-0 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                  {formatDateTime(entry.createdAt)}
+                  {formatPktDateTime(entry.createdAt)}
                 </span>
               </div>
             ))}

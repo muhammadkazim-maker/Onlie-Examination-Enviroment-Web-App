@@ -209,7 +209,11 @@ export function AdminShell({
   }
 
   const isNavActive = (href: string) =>
-    href === "/admin" ? pathname === "/admin" : pathname.startsWith(href);
+    href === "/admin"
+      ? pathname === "/admin"
+      : href === "/admin/exams"
+        ? pathname.startsWith("/admin/exams") || pathname.startsWith("/admin/publish")
+        : pathname.startsWith(href);
 
   const parentCrumb =
     breadcrumbs && breadcrumbs.length >= 2

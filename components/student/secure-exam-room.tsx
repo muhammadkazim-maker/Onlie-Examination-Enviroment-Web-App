@@ -50,7 +50,7 @@ import {
   syncAttemptProgress,
 } from "@/lib/firebase-db";
 import { getFirebaseAuth } from "@/lib/firebase";
-import { parseIsoTimestampMs } from "@/lib/exam-scheduling";
+import { formatPktDateTime, parseIsoTimestampMs } from "@/lib/exam-availability";
 import {
   evaluateAttempt,
   getSecuritySettingsFromExam,
@@ -2666,6 +2666,9 @@ export function SecureExamRoom({
     () => parseIsoTimestampMs(exam.scheduledEndAt),
     [exam.scheduledEndAt]
   );
+  const [expiryWarningSecLeft, setExpiryWarningSecLeft] = React.useState<number | null>(
+    null
+  );
 
   const handleTimerExpire = React.useCallback(() => {
     const expiredBySchedule =
@@ -2678,24 +2681,48 @@ export function SecureExamRoom({
     );
   }, [handleFinishExam, scheduledEndMs]);
 
-  // Dedicated scheduled-expiry guard so active attempts submit immediately when scheduledEndAt arrives
+  // Dedicated scheduled-expiry guard with 1-minute warning banner + immediate auto-submit when scheduledEndAt arrives
   React.useEffect(() => {
-    if (scheduledEndMs === null || finalResult || pendingSync) return;
-    const msLeft = scheduledEndMs - Date.now();
-    if (msLeft <= 0) {
-      void handleFinishExam(
-        "auto_submitted",
-        "Scheduled examination expiry reached — saved answers were automatically submitted."
-      );
+    if (scheduledEndMs === null || finalResult || pendingSync) {
       return;
     }
+
+    const updateCountdown = () => {
+      const msLeft = scheduledEndMs - Date.now();
+      if (msLeft <= 0) {
+        setExpiryWarningSecLeft(null);
+        void handleFinishExam(
+          "auto_submitted",
+          "Scheduled examination expiry reached — saved answers were automatically submitted."
+        );
+        return true;
+      }
+      if (msLeft <= 60_000) {
+        setExpiryWarningSecLeft(Math.max(1, Math.ceil(msLeft / 1000)));
+      } else {
+        setExpiryWarningSecLeft(null);
+      }
+      return false;
+    };
+
+    if (updateCountdown()) return;
+
+    const intervalId = window.setInterval(() => {
+      updateCountdown();
+    }, 1000);
+
+    const msLeft = scheduledEndMs - Date.now();
     const timeoutId = window.setTimeout(() => {
       void handleFinishExam(
         "auto_submitted",
         "Scheduled examination expiry reached — saved answers were automatically submitted."
       );
-    }, Math.min(msLeft, 2_147_483_647));
-    return () => window.clearTimeout(timeoutId);
+    }, Math.min(Math.max(0, msLeft), 2_147_483_647));
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.clearTimeout(timeoutId);
+    };
   }, [scheduledEndMs, finalResult, pendingSync, handleFinishExam]);
 
   // Debounced / Batched Progress Sync (every 12s after edits)
@@ -3748,6 +3775,28 @@ export function SecureExamRoom({
               </div>
             </CardContent>
           </Card>
+        </div>
+      )}
+
+      {/* 1-Minute Exam Window Expiry Warning Banner */}
+      {expiryWarningSecLeft !== null && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="sticky top-0 z-[46] border-b border-rose-500 bg-rose-600 px-4 py-2.5 text-white shadow-md"
+        >
+          <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-semibold">
+            <div className="flex items-center gap-2">
+              <Clock className="h-4 w-4 shrink-0 animate-pulse" />
+              <span>
+                Final 1-Minute Warning: This examination closes in{" "}
+                <span className="font-mono tabular-nums underline">
+                  {expiryWarningSecLeft}s
+                </span>{" "}
+                ({formatPktDateTime(exam.scheduledEndAt)}). All saved answers will auto-submit automatically.
+              </span>
+            </div>
+          </div>
         </div>
       )}
 

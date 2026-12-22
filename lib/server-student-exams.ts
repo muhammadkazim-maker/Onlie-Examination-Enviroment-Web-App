@@ -3,8 +3,10 @@ import {
   sanitizeExamForStudentActiveAttempt,
 } from "@/lib/academic-analytics";
 import { evaluateAttempt, normalizeQuestionToPortal } from "@/lib/exam-grading";
+import { isStudentAssignedToExam } from "@/lib/exam-availability";
 import { evaluateExamScheduleWindow } from "@/lib/exam-scheduling";
 import { buildAntiPatternSessionLayout, enforceTwoPhaseOnSavedOrder } from "@/lib/mcq-randomizer";
+import { fetchServerProfile } from "@/lib/server-auth";
 import type { AttemptStatus, ExamAttempt, ExamDoc, ExamQuestion } from "@/types/exam";
 import { isAttemptTerminated } from "@/types/exam";
 
@@ -326,7 +328,10 @@ export async function fetchAuthoritativeExamById(examId: string): Promise<ExamDo
   return unpackExamRow(rows[0]);
 }
 
-export async function fetchSanitizedExamForStudent(examId: string): Promise<ExamDoc | null> {
+export async function fetchSanitizedExamForStudent(
+  examId: string,
+  studentUid?: string
+): Promise<ExamDoc | null> {
   const exam = await fetchAuthoritativeExamById(examId);
   if (!exam) return null;
   if (
@@ -337,6 +342,33 @@ export async function fetchSanitizedExamForStudent(examId: string): Promise<Exam
   ) {
     return null;
   }
+
+  if (studentUid) {
+    const studentProfile = await fetchServerProfile(studentUid).catch(() => null);
+    if (studentProfile) {
+      if (
+        studentProfile.approvalStatus === "suspended" ||
+        studentProfile.approvalStatus === "rejected"
+      ) {
+        throw Object.assign(
+          new Error("Your account access has been suspended or disabled by an administrator."),
+          { status: 403 }
+        );
+      }
+      if (
+        studentProfile.role === "student" &&
+        !isStudentAssignedToExam(exam, {
+          uid: studentProfile.uid,
+          classId: studentProfile.classId,
+        })
+      ) {
+        throw Object.assign(new Error("You are not assigned to this examination."), {
+          status: 403,
+        });
+      }
+    }
+  }
+
   return sanitizeExamForStudentActiveAttempt(exam);
 }
 
@@ -351,6 +383,34 @@ export async function startOrResumeStudentAttemptServer(params: {
   const exam = await fetchAuthoritativeExamById(params.examId);
   if (!exam) {
     throw Object.assign(new Error("Examination not found."), { status: 404 });
+  }
+
+  const studentProfile = await fetchServerProfile(params.studentUid).catch(() => null);
+  if (studentProfile) {
+    if (
+      studentProfile.approvalStatus === "suspended" ||
+      studentProfile.approvalStatus === "rejected"
+    ) {
+      throw Object.assign(
+        new Error("Your account access has been suspended or disabled by an administrator."),
+        { status: 403 }
+      );
+    }
+    if (studentProfile.role !== "student") {
+      throw Object.assign(new Error("Only student accounts may start exam attempts."), {
+        status: 403,
+      });
+    }
+    if (
+      !isStudentAssignedToExam(exam, {
+        uid: studentProfile.uid,
+        classId: studentProfile.classId,
+      })
+    ) {
+      throw Object.assign(new Error("You are not assigned to this examination."), {
+        status: 403,
+      });
+    }
   }
 
   const scheduleEval = evaluateExamScheduleWindow(exam, Date.now());
@@ -583,6 +643,17 @@ export async function gradeAndSubmitStudentAttemptServer(params: {
     };
   }
 
+  const scheduleEval = evaluateExamScheduleWindow(exam, Date.now());
+  const effectiveStatus: AttemptStatus =
+    scheduleEval.isExpired && params.status === "submitted"
+      ? "auto_submitted"
+      : params.status;
+  const effectiveTerminatedReason =
+    params.terminatedReason ??
+    (scheduleEval.isExpired && params.status === "submitted"
+      ? "Exam expiry window reached — automatically submitted with saved answers."
+      : undefined);
+
   const portalQuestions = exam.questions.map((q, idx) =>
     normalizeQuestionToPortal(q, idx)
   );
@@ -621,7 +692,7 @@ export async function gradeAndSubmitStudentAttemptServer(params: {
     finalScore: evalSummary.finalScore,
     finalPercentage: evalSummary.finalPercentage,
     finalPassed: evalSummary.passed,
-    proctoringStatus: isAttemptTerminated(params.status) ? "violation" : "safe",
+    proctoringStatus: isAttemptTerminated(effectiveStatus) ? "violation" : "safe",
     liveFrameDataUrl: null,
     ...(params.answersByOptionId ? { answersByOptionId: params.answersByOptionId } : {}),
     ...(params.writtenAnswers ? { writtenAnswers: params.writtenAnswers } : {}),
@@ -643,11 +714,11 @@ export async function gradeAndSubmitStudentAttemptServer(params: {
 
   const updatePayload: Record<string, unknown> = {
     answers: packedAnswers,
-    status: params.status,
+    status: effectiveStatus,
     score: evalSummary.hasWrittenQuestions
       ? (evalSummary.finalPercentage ?? evalSummary.mcqPercentage)
       : evalSummary.mcqPercentage,
-    termination_reason: params.terminatedReason ?? null,
+    termination_reason: effectiveTerminatedReason ?? null,
     submitted_at: nowIso,
     updated_at: nowIso,
     ...(typeof params.strikes === "number" ? { strikes: params.strikes } : {}),

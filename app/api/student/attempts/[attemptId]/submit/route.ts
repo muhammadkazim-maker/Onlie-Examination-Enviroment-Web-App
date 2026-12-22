@@ -48,21 +48,26 @@ export async function POST(
     );
   }
 
-  if (req.headers.get("authorization")) {
-    try {
-      const identity = await verifyBearerRequest(req);
-      if (identity.uid !== studentUid) {
-        return NextResponse.json(
-          { error: "Authenticated user does not match studentUid." },
-          { status: 403 }
-        );
-      }
-    } catch (authErr) {
+  try {
+    const identity = await verifyBearerRequest(req);
+    if (identity.uid !== studentUid) {
       return NextResponse.json(
-        { error: authErr instanceof Error ? authErr.message : "Unauthorized." },
-        { status: 401 }
+        { error: "Authenticated user does not match studentUid." },
+        { status: 403 }
       );
     }
+  } catch (authErr) {
+    const statusCode =
+      authErr &&
+      typeof authErr === "object" &&
+      "status" in authErr &&
+      typeof (authErr as { status?: unknown }).status === "number"
+        ? (authErr as { status: number }).status
+        : 401;
+    return NextResponse.json(
+      { error: authErr instanceof Error ? authErr.message : "Unauthorized." },
+      { status: statusCode }
+    );
   }
 
   if (!ALLOWED_STATUSES.has(status)) {

@@ -21,8 +21,8 @@ import {
   evaluateExamScheduleWindow,
   resolveExamOwnerTeacherName,
 } from "@/lib/exam-scheduling";
+import { formatPktDateTime } from "@/lib/exam-availability";
 import { formatDurationReadable } from "@/lib/exam-grading";
-import { formatDateTime } from "@/lib/utils";
 import type { ExamDoc, UserProfile } from "@/types/exam";
 import type { SchoolClass } from "@/types/teacher-portal";
 
@@ -73,24 +73,6 @@ export default function AdminExamsPage() {
       teachers: tJson?.users ?? null,
     };
   }, [getIdToken]);
-
-  const loadData = React.useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const snap = await fetchExamsSnapshot();
-      if (!snap) return;
-      setExams(snap.exams);
-      if (snap.classes) setClasses(snap.classes);
-      if (snap.teachers) setTeachers(snap.teachers);
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to load examinations."
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [fetchExamsSnapshot]);
 
   React.useEffect(() => {
     let active = true;
@@ -188,7 +170,7 @@ export default function AdminExamsPage() {
           asChild
           className="min-h-[40px] bg-indigo-600 text-white hover:bg-indigo-700"
         >
-          <Link href="/admin/exams/new">
+          <Link href="/admin/publish">
             <FilePlus2 className="h-4 w-4" />
             Publish Exam for Teacher
           </Link>
@@ -268,7 +250,7 @@ export default function AdminExamsPage() {
               asChild
               className="bg-indigo-600 text-white hover:bg-indigo-700"
             >
-              <Link href="/admin/exams/new">Create Delegated Exam</Link>
+              <Link href="/admin/publish">Create Delegated Exam</Link>
             </Button>
           </CardContent>
         </Card>
@@ -318,11 +300,11 @@ export default function AdminExamsPage() {
 
                     <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                       {ex.scheduledAt
-                        ? `Starts ${formatDateTime(ex.scheduledAt)}`
+                        ? `Starts ${formatPktDateTime(ex.scheduledAt)}`
                         : "Open immediately"}
                       {" · "}
                       {ex.scheduledEndAt
-                        ? `Expires ${formatDateTime(ex.scheduledEndAt)}`
+                        ? `Expires ${formatPktDateTime(ex.scheduledEndAt)}`
                         : "No expiry"}
                       {ex.assignedClassIds && ex.assignedClassIds.length > 0
                         ? ` · Classes: ${ex.assignedClassIds

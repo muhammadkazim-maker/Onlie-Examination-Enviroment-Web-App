@@ -51,6 +51,10 @@ import {
   saveStudentFaceProfile,
 } from "@/lib/proctoring/face-registration-store";
 import {
+  formatPktDateTime,
+  resolveExamOwnerTeacherName,
+} from "@/lib/exam-availability";
+import {
   createOrResumeGestureAudioContext,
   isMobileBrowser,
   requestMicrophoneStream,
@@ -906,8 +910,12 @@ export function PreFlightCheck({
           {exam.title}
         </h1>
         <p className="text-sm text-slate-500 dark:text-slate-400">
+          {resolveExamOwnerTeacherName(exam)
+            ? `Teacher: ${resolveExamOwnerTeacherName(exam)} • `
+            : ""}
           {exam.questions.length} Questions • {exam.durationMinutes} Minutes •
           Max {exam.maxStrikes} Strikes ({exam.gracePeriodSec}s gaze grace)
+          {exam.scheduledEndAt ? ` • Closes ${formatPktDateTime(exam.scheduledEndAt)}` : ""}
         </p>
       </div>
 

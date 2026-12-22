@@ -1,10 +1,15 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import {
   Archive,
+  ArrowRight,
   BookOpenCheck,
   Edit3,
+  ExternalLink,
+  Eye,
+  GraduationCap,
   Layers,
   Loader2,
   Plus,
@@ -21,7 +26,12 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import type { UserProfile } from "@/types/exam";
+import {
+  formatPktDateTime,
+  getExamAvailabilityBadge,
+  resolveExamOwnerTeacherName,
+} from "@/lib/exam-availability";
+import type { ExamDoc, UserProfile } from "@/types/exam";
 import type { SchoolClass } from "@/types/teacher-portal";
 
 const TONE_OPTIONS: Array<{
@@ -42,10 +52,15 @@ export default function AdminClassesPage() {
 
   const [classes, setClasses] = React.useState<SchoolClass[]>([]);
   const [teachers, setTeachers] = React.useState<UserProfile[]>([]);
+  const [students, setStudents] = React.useState<UserProfile[]>([]);
+  const [exams, setExams] = React.useState<ExamDoc[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
   const [toast, setToast] = React.useState<string | null>(null);
   const [showArchived, setShowArchived] = React.useState(false);
+
+  // Cohort Inspector modal state
+  const [inspectClass, setInspectClass] = React.useState<SchoolClass | null>(null);
 
   // Create / Edit modal state
   const [modalOpen, setModalOpen] = React.useState(false);
@@ -72,12 +87,14 @@ export default function AdminClassesPage() {
     if (!token) return null;
     const headers = { Authorization: `Bearer ${token}` };
 
-    const [clsRes, teachersRes] = await Promise.all([
+    const [clsRes, teachersRes, studentsRes, examsRes] = await Promise.all([
       fetch("/api/classes", { headers, cache: "no-store" }),
       fetch("/api/admin/users?role=teacher&status=approved", {
         headers,
         cache: "no-store",
       }),
+      fetch("/api/admin/users?role=student", { headers, cache: "no-store" }),
+      fetch("/api/admin/exams", { headers, cache: "no-store" }),
     ]);
 
     if (!clsRes.ok) {
@@ -89,10 +106,18 @@ export default function AdminClassesPage() {
     const tJson = teachersRes.ok
       ? ((await teachersRes.json()) as { users?: UserProfile[] })
       : null;
+    const sJson = studentsRes.ok
+      ? ((await studentsRes.json()) as { users?: UserProfile[] })
+      : null;
+    const eJson = examsRes.ok
+      ? ((await examsRes.json()) as { exams?: ExamDoc[] })
+      : null;
 
     return {
       classes: clsJson.classes ?? [],
       teachers: tJson?.users ?? null,
+      students: sJson?.users ?? null,
+      exams: eJson?.exams ?? null,
     };
   }, [getIdToken]);
 
@@ -104,6 +129,8 @@ export default function AdminClassesPage() {
       if (!snap) return;
       setClasses(snap.classes);
       if (snap.teachers) setTeachers(snap.teachers);
+      if (snap.students) setStudents(snap.students);
+      if (snap.exams) setExams(snap.exams);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load classes.");
     } finally {
@@ -118,6 +145,8 @@ export default function AdminClassesPage() {
         if (!active || !snap) return;
         setClasses(snap.classes);
         if (snap.teachers) setTeachers(snap.teachers);
+        if (snap.students) setStudents(snap.students);
+        if (snap.exams) setExams(snap.exams);
       })
       .catch((err) => {
         if (!active) return;
@@ -308,10 +337,25 @@ export default function AdminClassesPage() {
     [classes]
   );
 
+  const inspectRoster = React.useMemo(() => {
+    if (!inspectClass) return [];
+    const rosterSet = new Set(inspectClass.studentIds ?? []);
+    return students.filter(
+      (s) => s.classId === inspectClass.id || rosterSet.has(s.uid)
+    );
+  }, [inspectClass, students]);
+
+  const inspectExams = React.useMemo(() => {
+    if (!inspectClass) return [];
+    return exams.filter((ex) =>
+      (ex.assignedClassIds ?? []).includes(inspectClass.id)
+    );
+  }, [inspectClass, exams]);
+
   return (
     <AdminShell
       title="Institutional Class Management"
-      subtitle="Create cohorts, assign approved teachers and subjects, and manage class visibility for student registration."
+      subtitle="Create cohorts, inspect student rosters & exam activity, assign approved teachers and subjects, and manage class visibility."
       breadcrumbs={[
         { label: "Overview", href: "/admin" },
         { label: "Classes" },
@@ -392,7 +436,13 @@ export default function AdminClassesPage() {
             const assignedTeachers = (cls.teacherIds ?? [])
               .map((id) => teacherNameMap.get(id) || id)
               .filter(Boolean);
-            const studentCount = cls.studentIds?.length ?? 0;
+            const rosterSet = new Set(cls.studentIds ?? []);
+            const enrolledCount = students.filter(
+              (s) => s.classId === cls.id || rosterSet.has(s.uid)
+            ).length || (cls.studentIds?.length ?? 0);
+            const classExamsCount = exams.filter((ex) =>
+              (ex.assignedClassIds ?? []).includes(cls.id)
+            ).length;
             const toneObj =
               TONE_OPTIONS.find((t) => t.value === cls.colorTone) ??
               TONE_OPTIONS[0];
@@ -428,10 +478,16 @@ export default function AdminClassesPage() {
                     </div>
 
                     <div className="space-y-1.5 text-xs text-slate-600 dark:text-slate-300">
-                      <p className="inline-flex items-center gap-1.5 tabular-nums font-medium">
-                        <Users className="h-3.5 w-3.5 text-slate-400" />
-                        {studentCount} enrolled student{studentCount === 1 ? "" : "s"}
-                      </p>
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                        <p className="inline-flex items-center gap-1.5 tabular-nums font-medium">
+                          <Users className="h-3.5 w-3.5 text-slate-400" />
+                          {enrolledCount} student{enrolledCount === 1 ? "" : "s"}
+                        </p>
+                        <p className="inline-flex items-center gap-1.5 tabular-nums font-medium">
+                          <GraduationCap className="h-3.5 w-3.5 text-slate-400" />
+                          {classExamsCount} exam{classExamsCount === 1 ? "" : "s"}
+                        </p>
+                      </div>
                       <p className="truncate">
                         <strong>Teachers:</strong>{" "}
                         {assignedTeachers.length > 0
@@ -455,8 +511,19 @@ export default function AdminClassesPage() {
                       variant="outline"
                       size="sm"
                       disabled={isBusy}
-                      onClick={() => openEditModal(cls)}
+                      onClick={() => setInspectClass(cls)}
                       className="flex-1 min-h-[36px]"
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                      Roster &amp; Activity
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={isBusy}
+                      onClick={() => openEditModal(cls)}
+                      className="min-h-[36px]"
                     >
                       <Edit3 className="h-3.5 w-3.5" />
                       Edit
@@ -497,6 +564,171 @@ export default function AdminClassesPage() {
               </Card>
             );
           })}
+        </div>
+      )}
+
+      {/* Class Roster, Exam Activity & Grand Report Inspector Modal */}
+      {inspectClass && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 overflow-y-auto"
+          onClick={() => setInspectClass(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-white/[0.12] dark:bg-[#0A0A0E] space-y-5 my-8"
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="portal-display text-lg font-bold text-slate-900 dark:text-white">
+                    {inspectClass.name}
+                  </h2>
+                  <Badge variant={inspectClass.isActive === false ? "secondary" : "success"}>
+                    {inspectClass.isActive === false ? "Archived" : "Active"}
+                  </Badge>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {inspectClass.section ? `Section ${inspectClass.section} · ` : ""}
+                  {inspectClass.academicYear || "Active Term"} · {inspectRoster.length} Students ·{" "}
+                  {inspectExams.length} Exams
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectClass(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-white/10"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Button asChild size="sm" className="bg-indigo-600 text-white hover:bg-indigo-700">
+                <Link href={`/admin/records/classes/${encodeURIComponent(inspectClass.id)}`}>
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  Open Class Grand Report
+                </Link>
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  const cls = inspectClass;
+                  setInspectClass(null);
+                  openEditModal(cls);
+                }}
+              >
+                <Edit3 className="h-3.5 w-3.5" />
+                Edit Class Settings
+              </Button>
+            </div>
+
+            {/* Authorized Teachers */}
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold">Authorized Teachers</Label>
+              <div className="flex flex-wrap gap-1.5">
+                {(inspectClass.teacherIds ?? []).length === 0 ? (
+                  <span className="text-xs text-slate-500">No teachers assigned yet.</span>
+                ) : (
+                  (inspectClass.teacherIds ?? []).map((tid) => (
+                    <Badge key={tid} variant="outline">
+                      {teacherNameMap.get(tid) || tid}
+                    </Badge>
+                  ))
+                )}
+              </div>
+            </div>
+
+            {/* Enrolled Student Roster */}
+            <div className="space-y-2">
+              <Label className="text-xs font-semibold">
+                Enrolled Student Roster ({inspectRoster.length})
+              </Label>
+              {inspectRoster.length === 0 ? (
+                <p className="rounded-xl border border-dashed border-slate-200 px-3.5 py-3 text-xs text-slate-500 dark:border-white/[0.10]">
+                  No students enrolled in this class yet.
+                </p>
+              ) : (
+                <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200 dark:divide-white/[0.06] dark:border-white/[0.10]">
+                  {inspectRoster.map((s) => (
+                    <div
+                      key={s.uid}
+                      className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-semibold text-slate-900 dark:text-white truncate">
+                          {s.name}{" "}
+                          <span className="font-mono text-[11px] font-normal text-indigo-600 dark:text-indigo-300">
+                            ({s.studentCode || `HES-${s.uid.slice(-5).toUpperCase()}`})
+                          </span>
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                          {s.email}
+                        </p>
+                      </div>
+                      <Link
+                        href={`/admin/records/students/${encodeURIComponent(s.uid)}`}
+                        className="inline-flex shrink-0 items-center gap-1 font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                      >
+                        Report
+                        <ArrowRight className="h-3 w-3" />
+                      </Link>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Class Exam Activity */}
+            <div className="space-y-2">
+              <Label className="text-xs font-semibold">
+                Class Exam Activity ({inspectExams.length})
+              </Label>
+              {inspectExams.length === 0 ? (
+                <p className="rounded-xl border border-dashed border-slate-200 px-3.5 py-3 text-xs text-slate-500 dark:border-white/[0.10]">
+                  No exams assigned to this class yet.
+                </p>
+              ) : (
+                <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200 dark:divide-white/[0.06] dark:border-white/[0.10]">
+                  {inspectExams.map((ex) => {
+                    const avail = getExamAvailabilityBadge(ex);
+                    return (
+                      <div
+                        key={ex.id}
+                        className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-slate-900 dark:text-white truncate">
+                              {ex.title}
+                            </span>
+                            <Badge variant={avail.variant}>{avail.label}</Badge>
+                          </div>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                            {resolveExamOwnerTeacherName(ex) || "Faculty"}
+                            {ex.scheduledAt
+                              ? ` · Starts ${formatPktDateTime(ex.scheduledAt)}`
+                              : ""}
+                            {ex.scheduledEndAt
+                              ? ` · Expires ${formatPktDateTime(ex.scheduledEndAt)}`
+                              : ""}
+                          </p>
+                        </div>
+                        <Link
+                          href={`/admin/exams/${ex.id}`}
+                          className="inline-flex shrink-0 items-center gap-1 font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                        >
+                          Inspect
+                          <ArrowRight className="h-3 w-3" />
+                        </Link>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
 

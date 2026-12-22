@@ -19,8 +19,11 @@ import { useAuth } from "@/components/providers/auth-provider";
 import { CohortAnalyticsPanel } from "@/components/teacher/teacher-analytics-panels";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { formatDateTime } from "@/lib/utils";
-import type { UserProfile } from "@/types/exam";
+import {
+  evaluateExamScheduleWindow,
+  formatPktDateTime,
+} from "@/lib/exam-availability";
+import { isAttemptTerminated, type UserProfile } from "@/types/exam";
 import type {
   AuditLogEntry,
   ClassChangeRequest,
@@ -102,12 +105,21 @@ export default function AdminOverviewPage() {
     (t) => (t.approvalStatus ?? "approved") === "approved"
   );
   const pendingClassRequests = requests.filter((r) => r.status === "pending");
-  const publishedExamsCount = exams.filter(
-    (e) =>
-      e.status === "published" ||
-      e.status === "scheduled" ||
-      e.status === "in_progress" ||
-      e.status === "completed"
+
+  let scheduledExamsCount = 0;
+  let availableExamsCount = 0;
+  let completedOrExpiredExamsCount = 0;
+  exams.forEach((ex) => {
+    const win = evaluateExamScheduleWindow(ex);
+    if (win.windowState === "scheduled") scheduledExamsCount += 1;
+    else if (win.windowState === "available") availableExamsCount += 1;
+    else if (win.windowState === "expired") completedOrExpiredExamsCount += 1;
+  });
+
+  const awaitingGradingCount = attempts.filter(
+    (a) =>
+      a.gradingStatus !== "finalized" &&
+      (a.status === "submitted" || isAttemptTerminated(a.status))
   ).length;
   const finalizedAttemptsCount = attempts.filter(
     (a) => a.gradingStatus === "finalized"
@@ -130,7 +142,7 @@ export default function AdminOverviewPage() {
             size="sm"
             className="min-h-[40px] bg-indigo-600 text-white hover:bg-indigo-700"
           >
-            <Link href="/admin/exams/new">
+            <Link href="/admin/publish">
               <BookOpenCheck className="h-4 w-4" />
               Publish Exam on Behalf
             </Link>
@@ -206,50 +218,91 @@ export default function AdminOverviewPage() {
           ))}
         </div>
       ) : (
-        <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6 tabular-nums">
-          <AdminStatTile
-            href="/admin/teachers"
-            icon={Clock}
-            tone="amber"
-            label="Pending Teachers"
-            value={pendingTeachers.length}
-          />
-          <AdminStatTile
-            href="/admin/teachers"
-            icon={UserCheck}
-            tone="indigo"
-            label="Approved Teachers"
-            value={approvedTeachers.length}
-          />
-          <AdminStatTile
-            href="/admin/students"
-            icon={Users}
-            tone="blue"
-            label="Students"
-            value={studentsCount}
-          />
-          <AdminStatTile
-            href="/admin/classes"
-            icon={GraduationCap}
-            tone="teal"
-            label="Classes"
-            value={classes.length}
-          />
-          <AdminStatTile
-            href="/admin/exams"
-            icon={BookOpenCheck}
-            tone="violet"
-            label="Active Exams"
-            value={publishedExamsCount}
-          />
-          <AdminStatTile
-            href="/admin/records"
-            icon={CheckCircle2}
-            tone="emerald"
-            label="Finalized Results"
-            value={finalizedAttemptsCount}
-          />
-        </section>
+        <div className="space-y-3">
+          <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6 tabular-nums">
+            <AdminStatTile
+              href="/admin/teachers"
+              icon={Clock}
+              tone="amber"
+              label="Pending Teachers"
+              value={pendingTeachers.length}
+            />
+            <AdminStatTile
+              href="/admin/teachers"
+              icon={UserCheck}
+              tone="indigo"
+              label="Active Teachers"
+              value={approvedTeachers.length}
+            />
+            <AdminStatTile
+              href="/admin/students"
+              icon={Users}
+              tone="blue"
+              label="Students"
+              value={studentsCount}
+            />
+            <AdminStatTile
+              href="/admin/classes"
+              icon={GraduationCap}
+              tone="teal"
+              label="Classes"
+              value={classes.length}
+            />
+            <AdminStatTile
+              href="/admin/exams"
+              icon={BookOpenCheck}
+              tone="violet"
+              label="Total Exams"
+              value={exams.length}
+            />
+            <AdminStatTile
+              href="/admin/records"
+              icon={CheckCircle2}
+              tone="emerald"
+              label="Awaiting Grading"
+              value={awaitingGradingCount}
+            />
+          </section>
+
+          <section className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 tabular-nums">
+            <Link
+              href="/admin/exams"
+              className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs transition-colors hover:border-indigo-300 dark:border-white/[0.10] dark:bg-[#0A0A0E]"
+            >
+              <span className="text-slate-500 dark:text-slate-400">Available Now</span>
+              <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                {availableExamsCount}
+              </span>
+            </Link>
+            <Link
+              href="/admin/exams"
+              className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs transition-colors hover:border-indigo-300 dark:border-white/[0.10] dark:bg-[#0A0A0E]"
+            >
+              <span className="text-slate-500 dark:text-slate-400">Scheduled</span>
+              <span className="font-bold text-amber-600 dark:text-amber-400">
+                {scheduledExamsCount}
+              </span>
+            </Link>
+            <Link
+              href="/admin/exams"
+              className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs transition-colors hover:border-indigo-300 dark:border-white/[0.10] dark:bg-[#0A0A0E]"
+            >
+              <span className="text-slate-500 dark:text-slate-400">Completed / Expired</span>
+              <span className="font-bold text-slate-800 dark:text-slate-200">
+                {completedOrExpiredExamsCount}
+              </span>
+            </Link>
+            <Link
+              href="/admin/records"
+              className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs transition-colors hover:border-indigo-300 dark:border-white/[0.10] dark:bg-[#0A0A0E]"
+            >
+              <span className="text-slate-500 dark:text-slate-400">Finalized Results</span>
+              <span className="font-bold text-indigo-600 dark:text-indigo-400">
+                {finalizedAttemptsCount}
+              </span>
+            </Link>
+          </section>
+        </div>
       )}
 
       {/* Institutional Analytics */}
@@ -355,7 +408,7 @@ export default function AdminOverviewPage() {
                       </p>
                     </div>
                     <span className="shrink-0 text-[11px] text-slate-400 tabular-nums">
-                      {formatDateTime(entry.createdAt)}
+                      {formatPktDateTime(entry.createdAt)}
                     </span>
                   </div>
                 ))}

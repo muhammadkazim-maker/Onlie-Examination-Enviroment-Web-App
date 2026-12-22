@@ -100,6 +100,26 @@ export async function PATCH(req: Request) {
     if (typeof body.mustChangePassword === "boolean") {
       next.mustChangePassword = body.mustChangePassword;
     }
+    let studentCodeUpdated = false;
+    if (typeof body.studentCode === "string") {
+      const trimmedCode = body.studentCode.trim();
+      if (!trimmedCode) {
+        next.studentCode = null;
+        studentCodeUpdated = existing.studentCode !== null;
+      } else {
+        if (!/^[a-zA-Z0-9_-]{2,40}$/.test(trimmedCode)) {
+          return NextResponse.json(
+            {
+              error:
+                "Student Roll ID must be 2–40 alphanumeric characters, hyphens, or underscores.",
+            },
+            { status: 400 }
+          );
+        }
+        next.studentCode = trimmedCode.toUpperCase();
+        studentCodeUpdated = next.studentCode !== existing.studentCode;
+      }
+    }
     if (typeof body.phone === "string" && body.phone.trim()) {
       const p = normalizePhoneToE164(body.phone, defaultCountry);
       if (!p.valid || !p.e164) {
@@ -233,6 +253,7 @@ export async function PATCH(req: Request) {
         previousStatus: existing.approvalStatus,
         newStatus: updated.approvalStatus,
         transferredClassName,
+        studentCodeUpdated,
       },
     });
 
