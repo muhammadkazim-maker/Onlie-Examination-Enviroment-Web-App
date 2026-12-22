@@ -941,7 +941,7 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-base">
-                <GraduationCap className="h-4 w-4 text-teal-600 dark:text-teal-400"/>
+                <GraduationCap className="h-4 w-4 text-sky-600 dark:text-sky-400" />
                 Class Assignment &amp; Transfer Request
               </CardTitle>
               <CardDescription>

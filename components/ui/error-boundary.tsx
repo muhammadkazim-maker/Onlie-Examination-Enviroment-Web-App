@@ -38,7 +38,7 @@ export class ErrorBoundary extends React.Component<
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo): void {
-    console.error("[SentinelExam ErrorBoundary] Caught runtime error:", error, info);
+    console.error("[HES Examination System ErrorBoundary] Caught runtime error:", error, info);
   }
 
   private handleResetView = () => {

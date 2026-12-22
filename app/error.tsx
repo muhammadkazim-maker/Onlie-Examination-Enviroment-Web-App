@@ -13,7 +13,7 @@ export default function AppErrorBoundary({
   reset: () => void;
 }) {
   React.useEffect(() => {
-    console.warn("[SentinelExam] Recovered page error:", error.message);
+    console.warn("[HES Examination System] Recovered page error:", error.message);
   }, [error]);
 
   return (

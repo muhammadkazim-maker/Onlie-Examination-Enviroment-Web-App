@@ -73,32 +73,36 @@ function useIsDarkMode(): boolean {
 
 function getChartTheme(isDark: boolean) {
   return {
-    gridStroke: isDark ? "rgba(232, 240, 238, 0.08)" : "rgba(19, 38, 43, 0.08)",
-    axisLineStroke: isDark ? "#24363A" : "#DCE4E1",
-    tickFill: isDark ? "#9DB0B2" : "#52646A",
-    dotFill: isDark ? "#111C1F" : "#FFFFFF",
-    primary: isDark ? "#4FC3B5" : "#0F6B63",
-    success: isDark ? "#7BD88F" : "#2F7D32",
-    accent: isDark ? "#F0B458" : "#E8A33D",
-    info: isDark ? "#8CC4F5" : "#25639E",
-    danger: isDark ? "#FF8A80" : "#B93228",
-    mutedBar: isDark ? "#5F7579" : "#9AAEB1",
+    gridStroke: isDark ? "rgba(148, 163, 184, 0.14)" : "rgba(15, 23, 42, 0.08)",
+    axisLineStroke: isDark ? "#1E293B" : "#E2E8F0",
+    tickFill: isDark ? "#94A3B8" : "#475569",
+    dotFill: isDark ? "#0A101D" : "#FFFFFF",
+    primary: "#2563EB",
+    sky: "#0EA5E9",
+    deepSky: "#0284C7",
+    brightSky: "#38BDF8",
+    teal: "#14B8A6",
+    success: "#10B981",
+    accent: "#F59E0B",
+    info: isDark ? "#38BDF8" : "#0EA5E9",
+    danger: "#EF4444",
+    mutedBar: isDark ? "#475569" : "#94A3B8",
     legendStyle: {
       fontSize: "12px",
-      color: isDark ? "#E8F0EE" : "#13262B",
+      color: isDark ? "#F8FAFC" : "#0F172A",
     },
     tooltipContentStyle: {
       borderRadius: "10px",
-      border: isDark ? "1px solid #24363A" : "1px solid #DCE4E1",
-      backgroundColor: isDark ? "#111C1F" : "#0C1F24",
-      color: "#E8F0EE",
+      border: isDark ? "1px solid #1E293B" : "1px solid #E2E8F0",
+      backgroundColor: isDark ? "#0A101D" : "#0B1528",
+      color: "#F8FAFC",
       fontSize: "12px",
       boxShadow: "var(--shadow-floating)",
       padding: "8px 12px",
     } satisfies React.CSSProperties,
-    tooltipItemStyle: { color: "#E8F0EE"},
+    tooltipItemStyle: { color: "#F8FAFC" },
     tooltipLabelStyle: {
-      color: "#9DB0B2",
+      color: "#94A3B8",
       marginBottom: 4,
       fontWeight: 600,
     },
@@ -252,7 +256,16 @@ export const SubjectWiseBarChart = React.memo(function SubjectWiseBarChart({
     );
   }
 
-  const barColors = [theme.primary, theme.info, theme.success, theme.accent, theme.danger];
+  const barColors = [
+    theme.primary,
+    theme.sky,
+    theme.deepSky,
+    theme.brightSky,
+    theme.teal,
+    theme.success,
+    theme.accent,
+    theme.danger,
+  ];
 
   return (
     <div className="w-full min-w-0 h-[250px] sm:h-[270px]">
@@ -745,11 +758,14 @@ export const SubjectWiseScoreRings = React.memo(function SubjectWiseScoreRings({
             selectedSubject !== "all" &&
             selectedSubject === item.subject;
           const tooltipOpen = expandedTooltipSubject === item.subject;
-          const tone: "emerald"| "indigo"| "amber"=
+          const tone: "emerald" | "blue" | "amber" =
             item.averagePercent === null
-              ? "amber" : item.averagePercent >= 75
-                ? "emerald" : item.averagePercent >= 50
-                  ? "indigo" : "amber";
+              ? "amber"
+              : item.averagePercent >= 75
+                ? "emerald"
+                : item.averagePercent >= 50
+                  ? "blue"
+                  : "amber";
 
           return (
             <div

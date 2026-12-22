@@ -30,13 +30,16 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
-  title: "SentinelExam",
+  title: {
+    default: "HES Examination System",
+    template: "%s | HES Examination System",
+  },
   description:
-  "Proctored online examination platform with automated PDF-to-MCQ generation, facial verification, gaze tracking, object detection, and live teacher monitoring.",
+    "HES Examination System — proctored institutional examination platform with automated PDF-to-MCQ generation, facial verification, gaze tracking, object detection, and live faculty monitoring.",
   icons: {
-    icon: [{ url: "/assets/exam-logo.jpg", type: "image/jpeg"}],
-    shortcut: [{ url: "/assets/exam-logo.jpg", type: "image/jpeg"}],
-    apple: [{ url: "/assets/exam-logo.jpg", type: "image/jpeg"}],
+    icon: [{ url: "/assets/exam-logo.jpg", type: "image/jpeg" }],
+    shortcut: [{ url: "/assets/exam-logo.jpg", type: "image/jpeg" }],
+    apple: [{ url: "/assets/exam-logo.jpg", type: "image/jpeg" }],
   },
 };
 

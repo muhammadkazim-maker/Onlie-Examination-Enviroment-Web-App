@@ -10,9 +10,9 @@ const buttonVariants = cva(
     variants: {
       variant: {
         default:
-        "border border-transparent bg-primary text-primary-foreground shadow-[var(--shadow-resting)] hover:bg-primary-hover",
+          "border border-transparent bg-gradient-to-r from-blue-600 to-sky-500 text-white shadow-md shadow-blue-600/20 hover:from-blue-700 hover:to-sky-600",
         primary:
-        "border border-transparent bg-primary text-primary-foreground shadow-[var(--shadow-resting)] hover:bg-primary-hover",
+          "border border-transparent bg-gradient-to-r from-blue-600 to-sky-500 text-white shadow-md shadow-blue-600/20 hover:from-blue-700 hover:to-sky-600",
         destructive:
         "border border-transparent bg-danger text-danger-foreground shadow-[var(--shadow-resting)] hover:opacity-92",
         outline:

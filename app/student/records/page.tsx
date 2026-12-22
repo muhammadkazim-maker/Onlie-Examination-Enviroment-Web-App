@@ -654,7 +654,7 @@ function SummaryStatCard({
   hint: string;
 }) {
   const toneClass =
-    tone === "emerald" ? "bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400" : tone === "teal" ? "bg-teal-50 text-teal-600 dark:bg-teal-950/40 dark:text-teal-400" : tone === "blue" ? "bg-blue-50 text-blue-600 dark:bg-blue-950/40 dark:text-blue-400" : tone === "violet" ? "bg-primary/10 text-primary " : tone === "amber" ? "bg-amber-50 text-amber-600 dark:bg-amber-950/40 dark:text-amber-400" : "bg-primary/10 text-primary ";
+    tone === "emerald" ? "bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400" : tone === "teal" ? "bg-sky-50 text-sky-600 dark:bg-sky-950/40 dark:text-sky-400" : tone === "blue" ? "bg-blue-50 text-blue-600 dark:bg-blue-950/40 dark:text-blue-400" : tone === "violet" ? "bg-primary/10 text-primary " : tone === "amber" ? "bg-amber-50 text-amber-600 dark:bg-amber-950/40 dark:text-amber-400" : "bg-primary/10 text-primary ";
 
   return (
     <Card className="min-w-0">

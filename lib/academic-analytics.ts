@@ -258,12 +258,12 @@ export interface CohortAnalyticsResult {
 }
 
 const DISTRIBUTION_BANDS: { range: string; min: number; max: number; color: string }[] = [
-  { range: "<50%", min: -Infinity, max: 50, color: "#e11d48" },
-  { range: "50–59%", min: 50, max: 60, color: "#f59e0b" },
-  { range: "60–69%", min: 60, max: 70, color: "#eab308" },
-  { range: "70–79%", min: 70, max: 80, color: "#2563eb" },
-  { range: "80–89%", min: 80, max: 90, color: "#4f46e5" },
-  { range: "90–100%", min: 90, max: Infinity, color: "#059669" },
+  { range: "<50%", min: -Infinity, max: 50, color: "#EF4444" },
+  { range: "50–59%", min: 50, max: 60, color: "#F59E0B" },
+  { range: "60–69%", min: 60, max: 70, color: "#38BDF8" },
+  { range: "70–79%", min: 70, max: 80, color: "#0EA5E9" },
+  { range: "80–89%", min: 80, max: 90, color: "#2563EB" },
+  { range: "90–100%", min: 90, max: Infinity, color: "#10B981" },
 ];
 
 export function toEpochMs(val: unknown): number | null {

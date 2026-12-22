@@ -469,37 +469,43 @@ export function AuthPortal() {
 
   return (
     <div className="portal-shell min-h-[100dvh] flex flex-col bg-background text-foreground portal-safe-bottom">
-      {/* Slim Sticky Frosted Header */}
-      <header className="sticky top-0 z-40 border-b border-border bg-card/88 sticky-glass portal-safe-top">
-        <div className="mx-auto flex min-h-[60px] max-w-7xl items-center justify-between gap-3 px-4 py-2 sm:px-6 lg:px-8">
+      {/* Curved Frosted Floating Pill Navbar */}
+      <header className="pointer-events-none sticky top-0 z-40 px-3 pt-2.5 sm:px-6 sm:pt-3 lg:px-8 portal-safe-top">
+        <div className="pointer-events-auto mx-auto flex min-h-[58px] max-w-7xl items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white/85 px-4 py-2 shadow-[var(--shadow-floating)] floating-nav-glass dark:border-slate-800/80 dark:bg-[#0A101D]/85 sm:min-h-[62px] sm:px-5">
           <div className="flex min-w-0 items-center gap-2.5">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-[10px] border border-border bg-white p-0.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-[10px] border border-blue-200/80 bg-white p-0.5 dark:border-blue-500/30">
               <Image
-                src="/assets/exam-logo.jpg" alt="SentinelExam logo" width={36}
+                src="/assets/exam-logo.jpg"
+                alt="HES Examination System logo"
+                width={36}
                 height={36}
                 unoptimized
                 priority
-                className="h-full w-full rounded-[8px] object-contain"/>
+                className="h-full w-full rounded-[8px] object-contain"
+              />
             </div>
-            <span className="portal-display truncate text-base font-bold tracking-[-0.02em] text-foreground">
-              SentinelExam
+            <span className="portal-display truncate text-base font-bold tracking-[-0.02em] text-foreground sm:hidden">
+              HES Exam
+            </span>
+            <span className="portal-display hidden truncate text-base font-bold tracking-[-0.02em] text-foreground sm:inline">
+              HES Examination System
             </span>
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
             <HelpSupportButton />
-            <ThemeToggle className="h-11 w-11 min-h-[44px] min-w-[44px] sm:h-9 sm:w-9 sm:min-h-[36px] sm:min-w-[36px] rounded-[10px]"/>
+            <ThemeToggle className="h-11 w-11 min-h-[44px] min-w-[44px] sm:h-9 sm:w-9 sm:min-h-[36px] sm:min-w-[36px] rounded-[10px]" />
           </div>
         </div>
       </header>
 
       <main className="page-enter mx-auto grid w-full min-w-0 max-w-7xl flex-1 grid-cols-1 gap-8 px-4 py-8 sm:px-6 lg:grid-cols-12 lg:items-stretch lg:gap-10 lg:px-8 lg:py-10">
-        {/* Left Brand Panel (Ink Surface on Desktop, Clean Summary on Mobile) */}
-        <section className="flex min-w-0 flex-col justify-between gap-8 rounded-[20px] border border-nav-border bg-nav p-6 text-nav-foreground sm:p-8 lg:col-span-6 lg:p-10">
+        {/* Left Brand Panel (Midnight Navy Surface) */}
+        <section className="flex min-w-0 flex-col justify-between gap-8 rounded-[20px] border border-blue-500/20 bg-nav p-6 text-nav-foreground shadow-[var(--shadow-floating)] sm:p-8 lg:col-span-6 lg:p-10">
           <div className="space-y-5">
-            <div className="inline-flex items-center gap-2 rounded-[8px] border border-nav-border bg-nav-hover px-3 py-1 text-xs font-semibold text-accent">
-              <ShieldCheck className="h-4 w-4 shrink-0"/>
-              <span>SentinelExam Institutional Portal</span>
+            <div className="inline-flex items-center gap-2 rounded-[8px] border border-blue-500/40 bg-blue-600/20 px-3 py-1 text-xs font-semibold text-sky-300">
+              <ShieldCheck className="h-4 w-4 shrink-0" />
+              <span>HES Examination System</span>
             </div>
 
             <div className="space-y-3">
@@ -540,8 +546,8 @@ export function AuthPortal() {
               <div
                 key={item.title}
                 className="flex min-w-0 items-start gap-3 rounded-[14px] border border-nav-border bg-nav-hover/60 p-4">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-nav-border bg-nav text-accent">
-                  <item.icon className="h-4 w-4"/>
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-blue-500/30 bg-blue-600/15 text-sky-300">
+                  <item.icon className="h-4 w-4" />
                 </div>
                 <div className="min-w-0">
                   <h2 className="text-sm font-semibold text-white">
@@ -652,7 +658,7 @@ export function AuthPortal() {
                 <CardHeader className="space-y-4 pb-4">
                   <div className="space-y-1">
                     <CardTitle className="text-xl">
-                      {mode === "login" ? "Sign In to SentinelExam" : "Create Your Account"}
+                      {mode === "login" ? "Sign In to HES Examination System" : "Create Your Account"}
                     </CardTitle>
                     <CardDescription>
                       {mode === "login" ? "Enter your email and password to open your dashboard" : "Choose Student Portal or Teacher Portal to register"}
@@ -662,16 +668,24 @@ export function AuthPortal() {
                   {/* Mode Switcher: Sign In vs Create Account */}
                   <div className="flex rounded-[10px] border border-border bg-muted p-1">
                     <button
-                      type="button" onClick={() => handleModeChange("login")}
+                      type="button"
+                      onClick={() => handleModeChange("login")}
                       className={`min-h-[42px] flex-1 rounded-[8px] py-2 text-sm font-semibold whitespace-nowrap transition-[transform,background-color,color,box-shadow] duration-[180ms] active:scale-[0.98] cursor-pointer touch-manipulation ${
-                        mode === "login" ? "bg-card text-foreground shadow-[var(--shadow-resting)]" : "text-muted-foreground hover:text-foreground"}`}
+                        mode === "login"
+                          ? "bg-gradient-to-r from-blue-600 to-sky-500 text-white shadow-md shadow-blue-600/20"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
                     >
                       Sign In
                     </button>
                     <button
-                      type="button" onClick={() => handleModeChange("register")}
+                      type="button"
+                      onClick={() => handleModeChange("register")}
                       className={`min-h-[42px] flex-1 rounded-[8px] py-2 text-sm font-semibold whitespace-nowrap transition-[transform,background-color,color,box-shadow] duration-[180ms] active:scale-[0.98] cursor-pointer touch-manipulation ${
-                        mode === "register" ? "bg-card text-foreground shadow-[var(--shadow-resting)]" : "text-muted-foreground hover:text-foreground"}`}
+                        mode === "register"
+                          ? "bg-gradient-to-r from-blue-600 to-sky-500 text-white shadow-md shadow-blue-600/20"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
                     >
                       Create Account
                     </button>

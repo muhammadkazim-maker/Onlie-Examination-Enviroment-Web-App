@@ -144,7 +144,9 @@ export function GrandAttemptReportContent({
   const ringLabel = isFinalized ? "Final Exam Score" : "MCQ Provisional Score";
   const ringTone = isFinalized
     ? summary.passed
-      ? "emerald" : "rose" : "indigo";
+      ? "emerald"
+      : "rose"
+    : "blue";
 
   const orderedQuestions = enforceTwoPhaseOnSavedOrder(
     exam.questions,
@@ -160,6 +162,19 @@ export function GrandAttemptReportContent({
 
   return (
     <div className="report-printable space-y-6">
+      {/* Print-only institutional masthead */}
+      <div className="hidden print:block border-b border-slate-300 pb-3">
+        <p className="text-xs font-semibold uppercase tracking-wider text-blue-700">
+          HES Examination System
+        </p>
+        <h2 className="text-xl font-bold text-slate-900">
+          Official Examination Attempt Report — {exam.title}
+        </h2>
+        <p className="text-xs text-slate-600">
+          Student: {student?.name || attempt.studentName} · ID: {student?.studentCode || attempt.studentCode} · Class: {student?.className || attempt.className || "Class"}
+        </p>
+      </div>
+
       {/* Top Toolbar */}
       <div className="print-hide flex flex-wrap items-center justify-between gap-3">
         <Button asChild variant="outline" className="min-h-[44px] sm:h-9 sm:min-h-0 gap-1.5">
@@ -275,7 +290,7 @@ export function GrandAttemptReportContent({
 
             <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5 dark:border-white/[0.08] dark:bg-card">
               <p className="text-xs text-slate-500 dark:text-slate-400">Written Section</p>
-              <p className="mt-1 portal-display text-2xl font-bold text-teal-700 dark:text-teal-300">
+              <p className="mt-1 portal-display text-2xl font-bold text-sky-700 dark:text-sky-300">
                 {summary.hasWrittenQuestions
                   ? summary.writtenPendingCount > 0
                     ? "Pending" : `${summary.writtenMarksAwarded} / ${summary.writtenMaxMarks}`
@@ -497,8 +512,8 @@ export function GrandAttemptReportContent({
             return (
               <React.Fragment key={q.id}>
                 {showWrittenHeader && (
-                  <div className="border-b border-teal-100 pt-2 pb-2 dark:border-teal-900/50">
-                    <span className="inline-flex items-center rounded-lg border border-teal-200/80 bg-teal-50 px-2.5 py-1 text-xs font-semibold text-teal-700 dark:border-teal-800/60 dark:bg-teal-950/50 dark:text-teal-200">
+                  <div className="border-b border-sky-200 pt-2 pb-2 dark:border-sky-900/50">
+                    <span className="inline-flex items-center rounded-lg border border-sky-200/80 bg-sky-50 px-2.5 py-1 text-xs font-semibold text-sky-700 dark:border-sky-800/60 dark:bg-sky-950/50 dark:text-sky-200">
                       {hasBothTypes
                         ? "Phase 2 of 2 • Written / Free-Response Questions" : "Written / Free-Response Questions"}
                     </span>

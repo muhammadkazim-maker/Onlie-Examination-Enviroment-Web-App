@@ -54,12 +54,12 @@ const TONE_OPTIONS: Array<{
   label: string;
   swatch: string;
 }> = [
-  { value: "indigo", label: "Indigo", swatch: "bg-primary"},
-  { value: "teal", label: "Teal", swatch: "bg-teal-500"},
-  { value: "violet", label: "Violet", swatch: "bg-primary"},
-  { value: "blue", label: "Blue", swatch: "bg-blue-500"},
-  { value: "emerald", label: "Emerald", swatch: "bg-emerald-500"},
-  { value: "amber", label: "Amber", swatch: "bg-amber-500"},
+  { value: "indigo", label: "Royal Blue", swatch: "bg-blue-600" },
+  { value: "teal", label: "Sky Cyan", swatch: "bg-sky-500" },
+  { value: "violet", label: "Deep Navy", swatch: "bg-slate-800" },
+  { value: "blue", label: "Azure", swatch: "bg-sky-600" },
+  { value: "emerald", label: "Emerald", swatch: "bg-emerald-500" },
+  { value: "amber", label: "Amber", swatch: "bg-amber-500" },
 ];
 
 export default function AdminClassesPage() {

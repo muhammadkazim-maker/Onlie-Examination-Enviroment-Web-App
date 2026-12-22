@@ -31,10 +31,10 @@ export interface PortalNavItem {
 const emptySubscribe = () => () => {};
 
 /**
- * Shared SentinelExam portal presentation chrome:
- * - Ink (#0C1F24) collapsible desktop sidebar with amber (#E8A33D) active indicator
+ * Shared HES Examination System portal presentation chrome:
+ * - Midnight navy (#0B1528 light / #050A14 dark) collapsible desktop sidebar with cobalt/sky active highlight
  * - Mobile slide-in drawer with enter/exit transition
- * - Slim sticky frosted-glass top header (the only place glass blur is used)
+ * - Curved frosted floating pill top navbar across all portals
  * - Optional mobile bottom navigation bar (4 tabs max)
  */
 export function PortalShellChrome({
@@ -150,10 +150,10 @@ export function PortalShellChrome({
             href={homeHref}
             className="flex items-center gap-3 min-w-0 rounded-[8px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           >
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-[10px] bg-white p-0.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-[10px] bg-white p-0.5 ring-1 ring-blue-400/30">
               <Image
                 src="/assets/exam-logo.jpg"
-                alt="SentinelExam logo"
+                alt="HES Examination System logo"
                 width={36}
                 height={36}
                 unoptimized
@@ -164,9 +164,9 @@ export function PortalShellChrome({
             {!collapsed && (
               <div className="min-w-0">
                 <p className="portal-display truncate text-sm font-bold leading-tight tracking-[-0.015em] text-white">
-                  SentinelExam
+                  HES Exam
                 </p>
-                <p className="truncate text-xs font-medium text-accent">
+                <p className="truncate text-xs font-medium text-sky-300">
                   {portalLabel}
                 </p>
               </div>
@@ -200,23 +200,23 @@ export function PortalShellChrome({
                 title={collapsed ? item.label : undefined}
                 aria-current={active ? "page" : undefined}
                 className={cn(
-                  "relative flex min-h-[44px] items-center gap-3 rounded-[10px] px-3 py-2 text-sm font-medium transition-[transform,background-color,color] duration-[160ms] ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.98] whitespace-nowrap touch-manipulation focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent",
+                  "relative flex min-h-[44px] items-center gap-3 rounded-[10px] border px-3 py-2 text-sm font-medium transition-[transform,background-color,border-color,color] duration-[160ms] ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.98] whitespace-nowrap touch-manipulation focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400",
                   active
-                    ? "bg-nav-hover text-white"
-                    : "text-nav-foreground/85 hover:bg-nav-hover hover:text-white",
+                    ? "border-blue-500/40 bg-blue-600/20 text-sky-300"
+                    : "border-transparent text-nav-foreground/85 hover:bg-nav-hover hover:text-white",
                   collapsed && "justify-center px-2"
                 )}
               >
                 {active && (
                   <span
                     aria-hidden="true"
-                    className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-accent"
+                    className="absolute left-0 top-2 bottom-2 w-[3px] rounded-r-full bg-gradient-to-b from-blue-400 to-sky-300"
                   />
                 )}
                 <item.icon
                   className={cn(
                     "h-[18px] w-[18px] shrink-0",
-                    active ? "text-accent" : "text-nav-muted"
+                    active ? "text-sky-300" : "text-nav-muted"
                   )}
                 />
                 {!collapsed && <span className="truncate">{item.label}</span>}
@@ -270,10 +270,10 @@ export function PortalShellChrome({
             >
               <div className="flex h-16 shrink-0 items-center justify-between border-b border-nav-border px-4">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-[10px] bg-white p-0.5">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-[10px] bg-white p-0.5 ring-1 ring-blue-400/30">
                     <Image
                       src="/assets/exam-logo.jpg"
-                      alt="SentinelExam logo"
+                      alt="HES Examination System logo"
                       width={36}
                       height={36}
                       unoptimized
@@ -282,9 +282,9 @@ export function PortalShellChrome({
                   </div>
                   <div className="min-w-0">
                     <p className="portal-display truncate text-sm font-bold leading-tight text-white">
-                      SentinelExam
+                      HES Exam
                     </p>
-                    <p className="truncate text-xs font-medium text-accent">
+                    <p className="truncate text-xs font-medium text-sky-300">
                       {portalLabel}
                     </p>
                   </div>
@@ -316,22 +316,22 @@ export function PortalShellChrome({
                       onClick={(e) => onMobileNav(e, item.href)}
                       aria-current={active ? "page" : undefined}
                       className={cn(
-                        "relative min-h-[48px] w-full flex items-center gap-3 rounded-[10px] px-3.5 py-2.5 text-left text-sm font-medium transition-[transform,background-color,color] duration-[160ms] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer touch-manipulation",
+                        "relative min-h-[48px] w-full flex items-center gap-3 rounded-[10px] border px-3.5 py-2.5 text-left text-sm font-medium transition-[transform,background-color,border-color,color] duration-[160ms] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 cursor-pointer touch-manipulation",
                         active
-                          ? "bg-nav-hover text-white"
-                          : "text-nav-foreground/85 hover:bg-nav-hover hover:text-white"
+                          ? "border-blue-500/40 bg-blue-600/20 text-sky-300"
+                          : "border-transparent text-nav-foreground/85 hover:bg-nav-hover hover:text-white"
                       )}
                     >
                       {active && (
                         <span
                           aria-hidden="true"
-                          className="absolute left-0 top-2.5 bottom-2.5 w-[3px] rounded-r-full bg-accent"
+                          className="absolute left-0 top-2.5 bottom-2.5 w-[3px] rounded-r-full bg-gradient-to-b from-blue-400 to-sky-300"
                         />
                       )}
                       <item.icon
                         className={cn(
                           "h-[18px] w-[18px] shrink-0",
-                          active ? "text-accent" : "text-nav-muted"
+                          active ? "text-sky-300" : "text-nav-muted"
                         )}
                       />
                       <span className="truncate">{item.label}</span>
@@ -364,9 +364,9 @@ export function PortalShellChrome({
 
       {/* Main Column */}
       <div className={cn("flex min-w-0 flex-1 flex-col lg:pb-0", bottomPaddingClass)}>
-        {/* Slim Sticky Frosted Header */}
-        <header className="print-hide sticky top-0 z-40 border-b border-border bg-card/88 sticky-glass portal-safe-top">
-          <div className="mx-auto flex min-h-[60px] max-w-7xl items-center justify-between gap-2 px-3.5 py-2 sm:min-h-[64px] sm:gap-3 sm:px-6 lg:px-8">
+        {/* Curved Frosted Floating Pill Navbar */}
+        <header className="print-hide pointer-events-none sticky top-0 z-40 px-3 pt-2.5 sm:px-6 sm:pt-3 lg:px-8 portal-safe-top">
+          <div className="pointer-events-auto mx-auto flex min-h-[58px] max-w-7xl items-center justify-between gap-2 rounded-2xl border border-slate-200/80 bg-white/85 px-3.5 py-2 shadow-[var(--shadow-floating)] floating-nav-glass dark:border-slate-800/80 dark:bg-[#0A101D]/85 sm:min-h-[62px] sm:gap-3 sm:px-5">
             <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
               <button
                 ref={menuButtonRef}
@@ -451,7 +451,7 @@ export function PortalShellChrome({
           </div>
         </header>
 
-        <main className="page-enter mx-auto w-full min-w-0 max-w-7xl flex-1 space-y-6 px-4 pt-6 pb-8 sm:px-6 lg:px-8">
+        <main className="page-enter mx-auto w-full min-w-0 max-w-7xl flex-1 space-y-6 px-4 pt-5 pb-8 sm:px-6 sm:pt-6 lg:px-8">
           {banner}
           {(subtitle || actions) && (
             <div className="print-hide flex flex-col gap-3 lg:hidden">
@@ -475,7 +475,7 @@ export function PortalShellChrome({
       {showBottomNav && !mobileMenuOpen && (
         <nav
           aria-label={bottomNavAriaLabel ?? navAriaLabel}
-          className="print-hide fixed inset-x-0 bottom-0 z-30 border-t border-border bg-card/92 sticky-glass portal-safe-bottom lg:hidden"
+          className="print-hide fixed inset-x-0 bottom-0 z-30 border-t border-slate-200/80 bg-white/90 floating-nav-glass portal-safe-bottom dark:border-slate-800/80 dark:bg-[#0A101D]/90 lg:hidden"
         >
           <div className="mx-auto grid h-16 max-w-lg grid-cols-4">
             {navItems.slice(0, 4).map((item) => {
@@ -496,7 +496,7 @@ export function PortalShellChrome({
                   {active && (
                     <span
                       aria-hidden="true"
-                      className="absolute top-0 h-[3px] w-8 rounded-b-full bg-accent"
+                      className="absolute top-0 h-[3px] w-9 rounded-b-full bg-gradient-to-r from-blue-600 to-sky-500"
                     />
                   )}
                   <item.icon className="h-5 w-5 shrink-0" />

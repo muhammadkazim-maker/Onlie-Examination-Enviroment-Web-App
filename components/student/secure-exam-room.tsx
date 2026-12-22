@@ -769,7 +769,7 @@ const ForensicWatermarkAndBlackoutShield = React.memo(
           </p>
           <p className="text-xs leading-relaxed text-slate-300">
             Screenshots, screen recording, snipping tools, printing, and OS
-            capture overlays are strictly prohibited during SentinelExam and
+            capture overlays are strictly prohibited during HES Examination System and
             are logged immediately to the Proctor War Room.
           </p>
         </div>
@@ -3737,8 +3737,8 @@ export function SecureExamRoom({
                         {mcqDone} / {mcqQs.length} answered
                       </p>
                     </div>
-                    <div className="rounded-xl bg-teal-50 px-3 py-2 dark:bg-teal-950/30">
-                      <p className="font-semibold text-teal-700 dark:text-teal-300">
+                    <div className="rounded-xl bg-sky-50 px-3 py-2 dark:bg-sky-950/30">
+                      <p className="font-semibold text-sky-700 dark:text-sky-300">
                         Phase 2 · Written
                       </p>
                       <p className="mt-0.5 text-slate-700 dark:text-slate-200">

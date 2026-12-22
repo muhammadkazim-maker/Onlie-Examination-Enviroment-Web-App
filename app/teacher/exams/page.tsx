@@ -629,7 +629,7 @@ export default function PublishedExamsListPage() {
                       </div>
                       <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
                         <div
-                          className="h-full rounded-full bg-teal-500 transition-all" style={{ width: `${gradingPct}%` }}
+                          className="h-full rounded-full bg-gradient-to-r from-blue-600 to-sky-500 transition-all" style={{ width: `${gradingPct}%` }}
                         />
                       </div>
                     </div>

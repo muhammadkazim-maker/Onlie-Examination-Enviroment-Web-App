@@ -205,8 +205,8 @@ export default function StudentExamDetailsPage() {
                     </div>
                   )}
                   {exam.writtenCount > 0 && (
-                    <div className="rounded-xl bg-teal-50/70 p-3.5 dark:bg-teal-950/30">
-                      <p className="text-xs font-semibold text-teal-700 dark:text-teal-300">
+                    <div className="rounded-xl bg-sky-50/70 p-3.5 dark:bg-sky-950/30">
+                      <p className="text-xs font-semibold text-sky-700 dark:text-sky-300">
                         {exam.mcqCount > 0 ? "Phase 2 · Written Responses" : "Written Responses"}
                       </p>
                       <p className="mt-1 text-sm font-bold text-slate-900 dark:text-white tabular-nums">

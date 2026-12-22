@@ -436,14 +436,14 @@ export default function ExamDetailsPage() {
           </div>
           <div>
             <p className="text-xs text-slate-500">Written</p>
-            <p className="mt-1 text-base font-bold text-teal-600 dark:text-teal-400">
+            <p className="mt-1 text-base font-bold text-sky-600 dark:text-sky-400">
               {exam.writtenCount}
             </p>
           </div>
           <div>
             <p className="text-xs text-slate-500">Assigned</p>
             <p className="mt-1 text-base font-bold text-slate-900 dark:text-white flex items-center gap-1">
-              <Users className="h-4 w-4 text-teal-500"/>
+              <Users className="h-4 w-4 text-sky-500" />
               {assignedStudentList.length}
             </p>
           </div>

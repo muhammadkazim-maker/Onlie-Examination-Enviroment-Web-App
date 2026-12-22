@@ -80,7 +80,7 @@ export default function TeacherDashboardPage() {
   const draftCount = exams.filter((e) => e.status === "draft").length;
 
   return (
-    <TeacherShell title="Dashboard" subtitle="SentinelExam · Teacher Portal">
+    <TeacherShell title="Dashboard" subtitle="HES Examination System · Teacher Portal">
       {/* Hero Greeting */}
       <section className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between border-b border-border pb-5 sm:pb-6">
         <div className="space-y-1.5 min-w-0">

@@ -146,7 +146,7 @@ export default function ClassRecordPage() {
 
   const handleExportCsv = React.useCallback(() => {
     if (!schoolClass) return;
-    const slug = slugifyReportFilename(`${schoolClass.name}-grand-report`);
+    const slug = slugifyReportFilename(`hes-examination-system-${schoolClass.name}-grand-report`);
     downloadCsvFile(
       `${slug}.csv`,
       [
@@ -259,6 +259,9 @@ export default function ClassRecordPage() {
       <div className="report-printable space-y-6">
         {/* Print-only report masthead */}
         <div className="hidden print:block border-b border-slate-300 pb-3">
+          <p className="text-xs font-semibold uppercase tracking-wider text-blue-700">
+            HES Examination System
+          </p>
           <h2 className="text-xl font-bold text-slate-900">
             Class Grand Report — {schoolClass.name}
           </h2>

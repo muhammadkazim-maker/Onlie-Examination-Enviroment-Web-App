@@ -220,6 +220,9 @@ export default function StudentAttemptReportPage() {
             <div className="overflow-hidden rounded-t-[calc(1rem-1px)] bg-nav px-6 py-6 text-white">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="space-y-1.5 min-w-0">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-sky-300">
+                    HES Examination System
+                  </p>
                   <p className="text-xs font-medium text-nav-foreground/90">
                     {exam?.subject || "General"}
                     {submittedMs ? ` · ${formatDateTime(submittedMs)}` : ""}
@@ -587,7 +590,7 @@ function BreakdownCard({
   tone: "emerald"| "rose"| "slate"| "indigo"| "amber"| "teal";
 }) {
   const valueClass =
-    tone === "emerald" ? "text-emerald-700 dark:text-emerald-400" : tone === "rose" ? "text-rose-700 dark:text-rose-400" : tone === "indigo" ? "text-primary " : tone === "amber" ? "text-amber-700 dark:text-amber-400" : tone === "teal" ? "text-teal-700 dark:text-teal-400" : "text-slate-700 dark:text-slate-200";
+    tone === "emerald" ? "text-emerald-700 dark:text-emerald-400" : tone === "rose" ? "text-rose-700 dark:text-rose-400" : tone === "indigo" ? "text-primary " : tone === "amber" ? "text-amber-700 dark:text-amber-400" : tone === "teal" ? "text-sky-700 dark:text-sky-400" : "text-slate-700 dark:text-slate-200";
 
   return (
     <Card className="min-w-0">

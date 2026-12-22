@@ -11,25 +11,28 @@ export default function GlobalError({
   reset: () => void;
 }) {
   React.useEffect(() => {
-    console.warn("[SentinelExam] Global error boundary triggered:", error.message);
+    console.warn("[HES Examination System] Global error boundary triggered:", error.message);
   }, [error]);
 
   return (
     <html lang="en">
-      <body className="min-h-[100dvh] flex items-center justify-center bg-[#f5f7f4] px-4 py-12 font-sans text-[#13262b] dark:bg-[#0a1214] dark:text-[#e8f0ee]">
-        <div className="w-full max-w-md space-y-4 rounded-[14px] border border-[#dce4e1] bg-white p-6 text-center shadow-[0_12px_32px_-10px_rgba(12,31,36,0.2)] dark:border-[#24363a] dark:bg-[#111c1f]">
+      <body className="min-h-[100dvh] flex items-center justify-center bg-[#f4f7fc] px-4 py-12 font-sans text-[#0f172a] dark:bg-[#000000] dark:text-[#f8fafc]">
+        <div className="w-full max-w-md space-y-4 rounded-[14px] border border-[#e2e8f0] bg-white p-6 text-center shadow-[0_14px_36px_-12px_rgba(37,99,235,0.15)] dark:border-[#1e293b] dark:bg-[#0a101d]">
           <h1 className="text-xl font-bold tracking-tight">Application Recovery</h1>
-          <p className="text-sm leading-relaxed text-[#52646a] dark:text-[#9db0b2]">
-            {error.message || "SentinelExam encountered a fatal rendering issue."}
+          <p className="text-sm leading-relaxed text-[#475569] dark:text-[#94a3b8]">
+            {error.message || "HES Examination System encountered a fatal rendering issue."}
           </p>
           <div className="flex flex-col gap-2.5 sm:flex-row sm:justify-center">
             <button
-              type="button" onClick={() => reset()}
-              className="min-h-[44px] rounded-[10px] bg-[#0f6b63] px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[#0b564f] dark:bg-[#4fc3b5] dark:text-[#05201d] dark:hover:bg-[#6fd3c6] cursor-pointer touch-manipulation">
+              type="button"
+              onClick={() => reset()}
+              className="min-h-[44px] rounded-[10px] bg-gradient-to-r from-[#2563eb] to-[#0ea5e9] px-5 py-2.5 text-sm font-semibold text-white shadow-md shadow-[#2563eb]/20 transition-opacity hover:opacity-95 cursor-pointer touch-manipulation"
+            >
               Reload View
             </button>
             <Link
-              href="/" className="inline-flex min-h-[44px] items-center justify-center rounded-[10px] border border-[#dce4e1] bg-white px-5 py-2.5 text-sm font-semibold text-[#13262b] transition-colors hover:bg-[#eaf0ed] dark:border-[#24363a] dark:bg-[#17262a] dark:text-[#e8f0ee] touch-manipulation"
+              href="/"
+              className="inline-flex min-h-[44px] items-center justify-center rounded-[10px] border border-[#e2e8f0] bg-white px-5 py-2.5 text-sm font-semibold text-[#0f172a] transition-colors hover:bg-[#eef3fa] dark:border-[#1e293b] dark:bg-[#0f172a] dark:text-[#f8fafc] touch-manipulation"
             >
               Return Home
             </Link>

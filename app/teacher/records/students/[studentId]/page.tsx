@@ -155,7 +155,7 @@ export default function StudentRecordPage() {
 
   const handleExportCsv = React.useCallback(() => {
     if (!student) return;
-    const slug = slugifyReportFilename(`${student.name}-${student.studentCode}-grand-report`);
+    const slug = slugifyReportFilename(`hes-examination-system-${student.name}-${student.studentCode}-grand-report`);
     downloadCsvFile(
       `${slug}.csv`,
       [
@@ -299,6 +299,9 @@ export default function StudentRecordPage() {
       <div className="report-printable space-y-6">
         {/* Print-only report masthead */}
         <div className="hidden print:block border-b border-slate-300 pb-3">
+          <p className="text-xs font-semibold uppercase tracking-wider text-blue-700">
+            HES Examination System
+          </p>
           <h2 className="text-xl font-bold text-slate-900">
             Student Academic Grand Report — {student.name}
           </h2>
@@ -431,7 +434,7 @@ export default function StudentRecordPage() {
           </div>
           <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs dark:border-white/[0.10] dark:bg-background">
             <div className="flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
-              <TrendingUp className="h-4 w-4 text-teal-600"/>
+              <TrendingUp className="h-4 w-4 text-sky-600 dark:text-sky-400" />
               Highest Final Score
             </div>
             <p className="mt-2 text-3xl font-bold text-slate-900 tabular-nums dark:text-white">

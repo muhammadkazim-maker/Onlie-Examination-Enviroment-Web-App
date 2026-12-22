@@ -772,7 +772,7 @@ export function ExamPublisher({
           </span>
           <span aria-hidden="true">·</span>
           <span>
-            <strong className="text-teal-600 dark:text-teal-400">{totals.writtenCount}</strong> Written
+            <strong className="text-sky-600 dark:text-sky-400">{totals.writtenCount}</strong> Written
           </span>
           <span aria-hidden="true">·</span>
           <span>
@@ -1114,7 +1114,7 @@ export function ExamPublisher({
                                 <button
                                   type="button" onClick={() => handleToggleType(q, "written")}
                                   className={`min-h-[44px] sm:min-h-[30px] rounded-lg px-3.5 sm:px-3 py-1.5 sm:py-1 text-xs sm:text-xs font-semibold cursor-pointer touch-manipulation ${
-                                    q.type === "written" ? "bg-white text-teal-700 shadow-xs dark:bg-slate-900 dark:text-teal-300" : "text-slate-600 dark:text-slate-400"}`}
+                                    q.type === "written" ? "bg-white text-sky-700 shadow-xs dark:bg-slate-900 dark:text-sky-300" : "text-slate-600 dark:text-slate-400"}`}
                                 >
                                   Written
                                 </button>
@@ -1491,7 +1491,7 @@ export function ExamPublisher({
                     <span>Total Questions: <strong className="text-slate-900 dark:text-white">{totals.totalQuestions}</strong></span>
                     <span>Total Marks: <strong className="text-slate-900 dark:text-white">{totals.totalMarks}</strong></span>
                     <span>MCQs: <strong className="text-primary">{totals.mcqCount}</strong></span>
-                    <span>Written: <strong className="text-teal-600 dark:text-teal-400">{totals.writtenCount}</strong></span>
+                    <span>Written: <strong className="text-sky-600 dark:text-sky-400">{totals.writtenCount}</strong></span>
                     <span>Needs Review: <strong className="text-amber-600 dark:text-amber-400">{totals.needsReviewCount}</strong></span>
                   </div>
                 </div>

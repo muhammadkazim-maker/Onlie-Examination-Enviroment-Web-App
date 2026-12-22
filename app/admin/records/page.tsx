@@ -33,10 +33,10 @@ const TONE_STYLES: Record<
     ring: "text-primary ",
   },
   teal: {
-    badge: "bg-teal-50 text-teal-700 dark:bg-teal-950/60 dark:text-teal-300",
-    iconBg: "bg-teal-600 text-white",
-    border: "hover:border-teal-300 dark:hover:border-teal-700",
-    ring: "text-teal-600 dark:text-teal-400",
+    badge: "bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300",
+    iconBg: "bg-sky-600 text-white",
+    border: "hover:border-sky-300 dark:hover:border-sky-700",
+    ring: "text-sky-600 dark:text-sky-400",
   },
   violet: {
     badge: "bg-primary/10 text-primary ",

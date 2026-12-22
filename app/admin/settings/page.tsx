@@ -67,7 +67,7 @@ export default function AdminSettingsPage() {
           <CardContent className="p-5 space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
-                <Phone className="h-5 w-5 text-teal-600 dark:text-teal-400"/>
+                <Phone className="h-5 w-5 text-sky-600 dark:text-sky-400" />
                 <h2 className="portal-display text-base font-bold text-slate-900 dark:text-white">
                   International Phone Validation
                 </h2>

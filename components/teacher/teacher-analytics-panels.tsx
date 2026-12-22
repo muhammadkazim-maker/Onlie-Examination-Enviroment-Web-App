@@ -309,7 +309,7 @@ function MetricMini({
   tone: "indigo"| "blue"| "teal"| "emerald"| "violet"| "amber";
 }) {
   const cls =
-    tone === "emerald" ? "text-emerald-600 bg-emerald-50 dark:bg-emerald-950/40 dark:text-emerald-400" : tone === "teal" ? "text-teal-600 bg-teal-50 dark:bg-teal-950/40 dark:text-teal-400" : tone === "blue" ? "text-blue-600 bg-blue-50 dark:bg-blue-950/40 dark:text-blue-400" : tone === "violet" ? "text-primary bg-primary/10 " : tone === "amber" ? "text-amber-600 bg-amber-50 dark:bg-amber-950/40 dark:text-amber-400" : "text-primary bg-primary/10 ";
+    tone === "emerald" ? "text-emerald-600 bg-emerald-50 dark:bg-emerald-950/40 dark:text-emerald-400" : tone === "teal" ? "text-sky-600 bg-sky-50 dark:bg-sky-950/40 dark:text-sky-400" : tone === "blue" ? "text-blue-600 bg-blue-50 dark:bg-blue-950/40 dark:text-blue-400" : tone === "violet" ? "text-primary bg-primary/10 " : tone === "amber" ? "text-amber-600 bg-amber-50 dark:bg-amber-950/40 dark:text-amber-400" : "text-primary bg-primary/10 ";
 
   return (
     <Card className="min-w-0">

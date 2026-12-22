@@ -6,7 +6,7 @@ export const ScoreRingChart = React.memo(function ScoreRingChart({
   percentage,
   label,
   sublabel,
-  tone = "indigo",
+  tone = "blue",
   size = 168,
   strokeWidth = 14,
   onDark = false,
@@ -14,7 +14,7 @@ export const ScoreRingChart = React.memo(function ScoreRingChart({
   percentage: number | null;
   label: string;
   sublabel?: string;
-  tone?: "emerald"| "indigo"| "amber"| "rose";
+  tone?: "emerald" | "blue" | "sky" | "indigo" | "amber" | "rose";
   size?: number;
   strokeWidth?: number;
   onDark?: boolean;
@@ -67,7 +67,15 @@ export const ScoreRingChart = React.memo(function ScoreRingChart({
   const dashOffset = circumference - (displayPct / 100) * circumference;
 
   const strokeColor =
-    tone === "emerald" ? "var(--success)" : tone === "amber" ? "var(--accent)" : tone === "rose" ? "var(--danger)" : "var(--primary)";
+    tone === "emerald"
+      ? "#10B981"
+      : tone === "amber"
+        ? "#F59E0B"
+        : tone === "rose"
+          ? "#EF4444"
+          : tone === "sky"
+            ? "#0EA5E9"
+            : "#2563EB";
 
   const formattedDisplay =
     percentage === null

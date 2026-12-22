@@ -174,7 +174,7 @@ export default function StudentDashboardPage() {
   return (
     <StudentShell
       title="Student Dashboard"
-      subtitle="SentinelExam · Student Portal"
+      subtitle="HES Examination System · Student Portal"
       notifications={dataset.notifications}
     >
       {authLoading || dataset.loading ? (

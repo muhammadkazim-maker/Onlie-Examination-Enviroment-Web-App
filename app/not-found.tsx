@@ -17,7 +17,7 @@ export default function NotFoundPage() {
             Exam or page does not exist
           </h1>
           <p className="text-sm leading-relaxed text-muted-foreground">
-            Verify the exam link shared by your instructor or return to the SentinelExam portal.
+            Verify the exam link shared by your instructor or return to the HES Examination System portal.
           </p>
         </div>
         <Button asChild size="lg" className="min-h-[44px] w-full">

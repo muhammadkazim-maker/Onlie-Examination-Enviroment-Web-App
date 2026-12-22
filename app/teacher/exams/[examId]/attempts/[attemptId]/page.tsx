@@ -359,7 +359,7 @@ export default function StudentAttemptDetailsPage() {
 
             <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/60">
               <p className="text-xs text-slate-500">Written Questions</p>
-              <p className="mt-1 portal-display text-2xl font-bold text-teal-700 dark:text-teal-300">
+              <p className="mt-1 portal-display text-2xl font-bold text-sky-700 dark:text-sky-300">
                 {summary.hasWrittenQuestions
                   ? summary.writtenPendingCount > 0
                     ? "Pending" : `${summary.writtenMarksAwarded} / ${summary.writtenMaxMarks}`
