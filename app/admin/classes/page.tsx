@@ -67,44 +67,69 @@ export default function AdminClassesPage() {
   const [confirmDeleteClass, setConfirmDeleteClass] =
     React.useState<SchoolClass | null>(null);
 
+  const fetchClassesSnapshot = React.useCallback(async () => {
+    const token = await getIdToken();
+    if (!token) return null;
+    const headers = { Authorization: `Bearer ${token}` };
+
+    const [clsRes, teachersRes] = await Promise.all([
+      fetch("/api/classes", { headers, cache: "no-store" }),
+      fetch("/api/admin/users?role=teacher&status=approved", {
+        headers,
+        cache: "no-store",
+      }),
+    ]);
+
+    if (!clsRes.ok) {
+      const b = (await clsRes.json().catch(() => ({}))) as { error?: string };
+      throw new Error(b.error || "Failed to load classes.");
+    }
+
+    const clsJson = (await clsRes.json()) as { classes?: SchoolClass[] };
+    const tJson = teachersRes.ok
+      ? ((await teachersRes.json()) as { users?: UserProfile[] })
+      : null;
+
+    return {
+      classes: clsJson.classes ?? [],
+      teachers: tJson?.users ?? null,
+    };
+  }, [getIdToken]);
+
   const loadData = React.useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const token = await getIdToken();
-      if (!token) return;
-      const headers = { Authorization: `Bearer ${token}` };
-
-      const [clsRes, teachersRes] = await Promise.all([
-        fetch("/api/classes", { headers, cache: "no-store" }),
-        fetch("/api/admin/users?role=teacher&status=approved", {
-          headers,
-          cache: "no-store",
-        }),
-      ]);
-
-      if (!clsRes.ok) {
-        const b = (await clsRes.json().catch(() => ({}))) as { error?: string };
-        throw new Error(b.error || "Failed to load classes.");
-      }
-
-      const clsJson = (await clsRes.json()) as { classes?: SchoolClass[] };
-      setClasses(clsJson.classes ?? []);
-
-      if (teachersRes.ok) {
-        const tJson = (await teachersRes.json()) as { users?: UserProfile[] };
-        setTeachers(tJson.users ?? []);
-      }
+      const snap = await fetchClassesSnapshot();
+      if (!snap) return;
+      setClasses(snap.classes);
+      if (snap.teachers) setTeachers(snap.teachers);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load classes.");
     } finally {
       setLoading(false);
     }
-  }, [getIdToken]);
+  }, [fetchClassesSnapshot]);
 
   React.useEffect(() => {
-    void loadData();
-  }, [loadData]);
+    let active = true;
+    fetchClassesSnapshot()
+      .then((snap) => {
+        if (!active || !snap) return;
+        setClasses(snap.classes);
+        if (snap.teachers) setTeachers(snap.teachers);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(err instanceof Error ? err.message : "Failed to load classes.");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [fetchClassesSnapshot]);
 
   React.useEffect(() => {
     if (!toast) return;

@@ -81,48 +81,73 @@ function AdminStudentsContent() {
   >({});
   const [busyReqId, setBusyReqId] = React.useState<string | null>(null);
 
+  const fetchStudentsSnapshot = React.useCallback(async () => {
+    const token = await getIdToken();
+    if (!token) return null;
+    const headers = { Authorization: `Bearer ${token}` };
+
+    const [usersRes, classesRes, reqRes] = await Promise.all([
+      fetch("/api/admin/users?role=student", { headers, cache: "no-store" }),
+      fetch("/api/classes", { headers, cache: "no-store" }),
+      fetch("/api/admin/class-change-requests", { headers, cache: "no-store" }),
+    ]);
+
+    if (!usersRes.ok) {
+      const b = (await usersRes.json().catch(() => ({}))) as { error?: string };
+      throw new Error(b.error || "Failed to load students.");
+    }
+
+    const usersJson = (await usersRes.json()) as { users?: UserProfile[] };
+    const clsJson = classesRes.ok
+      ? ((await classesRes.json()) as { classes?: SchoolClass[] })
+      : null;
+    const reqJson = reqRes.ok
+      ? ((await reqRes.json()) as { requests?: ClassChangeRequest[] })
+      : null;
+
+    return {
+      students: usersJson.users ?? [],
+      classes: clsJson?.classes ?? null,
+      requests: reqJson?.requests ?? null,
+    };
+  }, [getIdToken]);
+
   const loadData = React.useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const token = await getIdToken();
-      if (!token) return;
-      const headers = { Authorization: `Bearer ${token}` };
-
-      const [usersRes, classesRes, reqRes] = await Promise.all([
-        fetch("/api/admin/users?role=student", { headers, cache: "no-store" }),
-        fetch("/api/classes", { headers, cache: "no-store" }),
-        fetch("/api/admin/class-change-requests", { headers, cache: "no-store" }),
-      ]);
-
-      if (!usersRes.ok) {
-        const b = (await usersRes.json().catch(() => ({}))) as { error?: string };
-        throw new Error(b.error || "Failed to load students.");
-      }
-
-      const usersJson = (await usersRes.json()) as { users?: UserProfile[] };
-      setStudents(usersJson.users ?? []);
-
-      if (classesRes.ok) {
-        const clsJson = (await classesRes.json()) as { classes?: SchoolClass[] };
-        setClasses(clsJson.classes ?? []);
-      }
-      if (reqRes.ok) {
-        const reqJson = (await reqRes.json()) as {
-          requests?: ClassChangeRequest[];
-        };
-        setRequests(reqJson.requests ?? []);
-      }
+      const snap = await fetchStudentsSnapshot();
+      if (!snap) return;
+      setStudents(snap.students);
+      if (snap.classes) setClasses(snap.classes);
+      if (snap.requests) setRequests(snap.requests);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load student data.");
     } finally {
       setLoading(false);
     }
-  }, [getIdToken]);
+  }, [fetchStudentsSnapshot]);
 
   React.useEffect(() => {
-    void loadData();
-  }, [loadData]);
+    let active = true;
+    fetchStudentsSnapshot()
+      .then((snap) => {
+        if (!active || !snap) return;
+        setStudents(snap.students);
+        if (snap.classes) setClasses(snap.classes);
+        if (snap.requests) setRequests(snap.requests);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(err instanceof Error ? err.message : "Failed to load student data.");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [fetchStudentsSnapshot]);
 
   React.useEffect(() => {
     if (!toast) return;

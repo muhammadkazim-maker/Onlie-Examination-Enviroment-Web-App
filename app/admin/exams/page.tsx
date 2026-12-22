@@ -43,35 +43,46 @@ export default function AdminExamsPage() {
   const [confirmDeleteExam, setConfirmDeleteExam] =
     React.useState<ExamDoc | null>(null);
 
+  const fetchExamsSnapshot = React.useCallback(async () => {
+    const token = await getIdToken();
+    if (!token) return null;
+    const headers = { Authorization: `Bearer ${token}` };
+
+    const [exRes, clsRes, tRes] = await Promise.all([
+      fetch("/api/admin/exams", { headers, cache: "no-store" }),
+      fetch("/api/classes", { headers, cache: "no-store" }),
+      fetch("/api/admin/users?role=teacher", { headers, cache: "no-store" }),
+    ]);
+
+    if (!exRes.ok) {
+      const b = (await exRes.json().catch(() => ({}))) as { error?: string };
+      throw new Error(b.error || "Failed to load institutional exams.");
+    }
+
+    const exJson = (await exRes.json()) as { exams?: ExamDoc[] };
+    const clsJson = clsRes.ok
+      ? ((await clsRes.json()) as { classes?: SchoolClass[] })
+      : null;
+    const tJson = tRes.ok
+      ? ((await tRes.json()) as { users?: UserProfile[] })
+      : null;
+
+    return {
+      exams: exJson.exams ?? [],
+      classes: clsJson?.classes ?? null,
+      teachers: tJson?.users ?? null,
+    };
+  }, [getIdToken]);
+
   const loadData = React.useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const token = await getIdToken();
-      if (!token) return;
-      const headers = { Authorization: `Bearer ${token}` };
-
-      const [exRes, clsRes, tRes] = await Promise.all([
-        fetch("/api/admin/exams", { headers, cache: "no-store" }),
-        fetch("/api/classes", { headers, cache: "no-store" }),
-        fetch("/api/admin/users?role=teacher", { headers, cache: "no-store" }),
-      ]);
-
-      if (!exRes.ok) {
-        const b = (await exRes.json().catch(() => ({}))) as { error?: string };
-        throw new Error(b.error || "Failed to load institutional exams.");
-      }
-
-      const exJson = (await exRes.json()) as { exams?: ExamDoc[] };
-      setExams(exJson.exams ?? []);
-      if (clsRes.ok) {
-        const clsJson = (await clsRes.json()) as { classes?: SchoolClass[] };
-        setClasses(clsJson.classes ?? []);
-      }
-      if (tRes.ok) {
-        const tJson = (await tRes.json()) as { users?: UserProfile[] };
-        setTeachers(tJson.users ?? []);
-      }
+      const snap = await fetchExamsSnapshot();
+      if (!snap) return;
+      setExams(snap.exams);
+      if (snap.classes) setClasses(snap.classes);
+      if (snap.teachers) setTeachers(snap.teachers);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Failed to load examinations."
@@ -79,11 +90,30 @@ export default function AdminExamsPage() {
     } finally {
       setLoading(false);
     }
-  }, [getIdToken]);
+  }, [fetchExamsSnapshot]);
 
   React.useEffect(() => {
-    void loadData();
-  }, [loadData]);
+    let active = true;
+    fetchExamsSnapshot()
+      .then((snap) => {
+        if (!active || !snap) return;
+        setExams(snap.exams);
+        if (snap.classes) setClasses(snap.classes);
+        if (snap.teachers) setTeachers(snap.teachers);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(
+          err instanceof Error ? err.message : "Failed to load examinations."
+        );
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [fetchExamsSnapshot]);
 
   React.useEffect(() => {
     if (!toast) return;

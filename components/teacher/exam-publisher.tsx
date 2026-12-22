@@ -264,12 +264,6 @@ export function ExamPublisher({
   const [keyboardOpen, setKeyboardOpen] = React.useState(false);
 
   React.useEffect(() => {
-    if (!adminDelegationMode && profile?.uid && !ownerTeacherId) {
-      setOwnerTeacherId(profile.uid);
-    }
-  }, [adminDelegationMode, ownerTeacherId, profile?.uid]);
-
-  React.useEffect(() => {
     let active = true;
     async function loadRosters() {
       try {

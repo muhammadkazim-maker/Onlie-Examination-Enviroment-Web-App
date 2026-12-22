@@ -64,8 +64,21 @@ export async function GET(req: Request) {
         : {}),
     }));
 
+    const subjectSet = new Set<string>();
+    for (const cls of classes) {
+      for (const s of cls.subjectIds ?? []) {
+        const clean = String(s ?? "").replace(/\s+/g, " ").trim();
+        if (clean) subjectSet.add(clean);
+      }
+    }
+
     return NextResponse.json(
-      { classes: payload, configured: true, schemaMissing },
+      {
+        classes: payload,
+        subjects: Array.from(subjectSet).sort((a, b) => a.localeCompare(b)),
+        configured: true,
+        schemaMissing,
+      },
       { status: 200, headers: { "Cache-Control": "no-store" } }
     );
   } catch (err) {

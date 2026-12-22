@@ -32,9 +32,12 @@ import {
 import { HelpSupportButton } from "@/components/shared/help-support-button";
 import { PasswordInput } from "@/components/shared/password-input";
 import { PhoneInputField } from "@/components/shared/phone-input-field";
+import {
+  SearchableClassPicker,
+  type ClassPickerOption,
+} from "@/components/shared/searchable-class-picker";
 import { SetupBanner } from "@/components/shared/setup-banner";
 import { SubjectChipInput } from "@/components/shared/subject-chip-input";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -56,11 +59,12 @@ import {
   validateDateOfBirth,
 } from "@/lib/validation";
 
-interface PublicClassOption {
-  id: string;
-  name: string;
-  section?: string;
-  academicYear?: string;
+function getLocalTodayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
 }
 
 export function AuthPortal() {
@@ -83,7 +87,7 @@ export function AuthPortal() {
   const [regRole, setRegRole] = React.useState<"student" | "teacher">("student");
   const [studentStep, setStudentStep] = React.useState<1 | 2>(1);
 
-  // Shared credentials (preserved cleanly across validation/auth errors)
+  // Shared credentials (preserved across recoverable validation/auth errors)
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
 
@@ -108,8 +112,9 @@ export function AuthPortal() {
   const [capturedFace, setCapturedFace] =
     React.useState<FaceCaptureResult | null>(null);
 
-  // Live classes from /api/classes
-  const [classes, setClasses] = React.useState<PublicClassOption[]>([]);
+  // Live classes and school subject suggestions from /api/classes
+  const [classes, setClasses] = React.useState<ClassPickerOption[]>([]);
+  const [schoolSubjects, setSchoolSubjects] = React.useState<string[]>([]);
   const [classesLoading, setClassesLoading] = React.useState(true);
 
   // Inline password reset
@@ -129,9 +134,15 @@ export function AuthPortal() {
       try {
         const res = await fetch("/api/classes", { cache: "no-store" });
         if (!res.ok) return;
-        const json = (await res.json()) as { classes?: PublicClassOption[] };
+        const json = (await res.json()) as {
+          classes?: ClassPickerOption[];
+          subjects?: string[];
+        };
         if (active && Array.isArray(json.classes)) {
           setClasses(json.classes);
+        }
+        if (active && Array.isArray(json.subjects)) {
+          setSchoolSubjects(json.subjects);
         }
       } catch {
         // Non-fatal in unconfigured environments
@@ -279,7 +290,7 @@ export function AuthPortal() {
       return;
     }
     if (fatherName.trim().length < 2) {
-      setError("Enter Father / Guardian Full Name.");
+      setError("Enter Father / Guardian Name (at least 2 characters).");
       return;
     }
     const fatherPhoneCheck = normalizePhoneToE164(
@@ -337,7 +348,7 @@ export function AuthPortal() {
       return;
     }
     if (!isValidEmailFormat(email)) {
-      setError("Enter a valid Faculty Email Address.");
+      setError("Enter a valid Email Address.");
       return;
     }
     if (password.length < 6) {
@@ -384,7 +395,14 @@ export function AuthPortal() {
     const dobRes = validateDateOfBirth(dob);
     const matchedClass = classes.find((c) => c.id === classId);
 
-    if (!sPhone.valid || !sPhone.e164 || !fPhone.valid || !fPhone.e164 || !dobRes.valid || !dobRes.isoDate) {
+    if (
+      !sPhone.valid ||
+      !sPhone.e164 ||
+      !fPhone.valid ||
+      !fPhone.e164 ||
+      !dobRes.valid ||
+      !dobRes.isoDate
+    ) {
       setError("Please verify your phone numbers and date of birth in Step 1.");
       return;
     }
@@ -445,90 +463,85 @@ export function AuthPortal() {
     }
   };
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = getLocalTodayIso();
 
   return (
-    <div className="min-h-[100dvh] flex flex-col bg-gradient-to-br from-slate-50 via-white to-indigo-50/50 portal-safe-bottom dark:bg-black dark:from-black dark:via-[#04060d] dark:to-[#080d1e]">
-      {/* Compact Centered Pill-Shaped Floating Navbar */}
-      <div className="sticky top-0 z-30 px-3 pt-3 sm:px-6">
-        <header className="mx-auto flex h-13 max-w-3xl items-center justify-between gap-2 rounded-full border border-slate-200/85 bg-white/85 px-3 sm:px-4 glass-chrome shadow-[0_8px_30px_-14px_rgba(15,23,42,0.18)] dark:border-white/[0.12] dark:bg-[#0A0D18]/85 dark:shadow-[0_12px_36px_-14px_rgba(0,0,0,0.85)]">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full border border-slate-200/80 bg-white p-0.5 shadow-xs">
+    <div className="portal-shell min-h-[100dvh] flex flex-col bg-gradient-to-br from-slate-50 via-white to-indigo-50/45 portal-safe-bottom dark:bg-black dark:from-black dark:via-[#020307] dark:to-[#070b17]">
+      {/* Shorter Centered Floating Pill Top Bar */}
+      <div className="sticky top-0 z-30 px-3 pt-1 sm:px-6">
+        <header className="mx-auto mt-4 flex h-14 max-w-4xl items-center justify-between gap-2 rounded-full border border-slate-200/85 bg-white/85 px-3.5 sm:px-5 glass-chrome shadow-[0_12px_32px_-14px_rgba(15,23,42,0.16)] dark:border-white/[0.12] dark:bg-[#0A0D18]/90 dark:shadow-[0_14px_36px_-14px_rgba(0,0,0,0.92)]">
+          <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full border border-slate-200/90 bg-white p-0.5 shadow-xs dark:border-white/[0.15]">
               <Image
                 src="/assets/exam-logo.jpg"
                 alt="Online Examination System logo"
-                width={32}
-                height={32}
+                width={36}
+                height={36}
                 unoptimized
                 priority
                 className="h-full w-full rounded-full object-contain"
               />
             </div>
-            <span className="truncate text-sm font-bold tracking-tight text-slate-900 dark:text-white sm:text-base">
+            <span className="portal-display truncate text-sm font-bold tracking-tight text-slate-900 dark:text-white sm:text-base">
               Online Examination System
             </span>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <HelpSupportButton />
-            <ThemeToggle className="h-9 w-9 rounded-full" />
+            <ThemeToggle className="h-10 w-10 rounded-full" />
           </div>
         </header>
       </div>
 
       <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col justify-center gap-8 px-4 py-6 sm:px-6 lg:grid lg:grid-cols-12 lg:items-center lg:gap-12 lg:px-8 lg:py-10">
-        {/* Left Academic Overview & Highlights */}
+        {/* Left Academic Overview & School Highlights */}
         <section className="space-y-6 lg:col-span-6">
-          <div className="inline-flex items-center gap-2 rounded-full border border-indigo-200/80 bg-indigo-50/80 px-3 py-1 text-xs font-semibold text-indigo-700 dark:border-indigo-500/30 dark:bg-indigo-500/15 dark:text-indigo-200">
-            <ShieldCheck className="h-3.5 w-3.5" />
-            Academic Assessment &amp; Integrity Suite
-          </div>
+          <p className="inline-flex items-center gap-2 text-xs font-semibold tracking-tight text-indigo-700 dark:text-indigo-300">
+            <ShieldCheck className="h-4 w-4 shrink-0" />
+            <span>Institutional Assessment Portal</span>
+          </p>
 
           <div className="space-y-3">
-            <h1 className="portal-display text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white sm:text-4xl lg:text-5xl">
-              Scheduled, proctored exams built for{" "}
+            <h1 className="portal-display text-balance text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white sm:text-4xl lg:text-5xl">
+              Fair, scheduled exams built for{" "}
               <span className="bg-gradient-to-r from-indigo-600 via-blue-600 to-teal-500 bg-clip-text text-transparent dark:from-indigo-400 dark:via-blue-400 dark:to-teal-300">
-                real classrooms.
+                every classroom.
               </span>
             </h1>
-            <p className="max-w-xl text-sm leading-relaxed text-slate-600 dark:text-slate-400 sm:text-base">
-              Organize verified classes, schedule timed examination windows with
-              automatic expiry submission, monitor integrity via biometric Face
-              ID and live AI vision, and track longitudinal progress in Grand
-              Reports.
+            <p className="max-w-xl text-sm leading-relaxed text-slate-600 dark:text-zinc-400 sm:text-base">
+              Enroll students into verified class cohorts, manage timed exam
+              windows with automatic saving, confirm student identity before
+              entry, and review subject-wise Grand Reports in one place.
             </p>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
             {[
               {
                 icon: BookOpenCheck,
-                tone: "indigo",
-                title: "Timed Exam Windows",
-                desc: "Enforce exact open and expiry schedules with automatic saving.",
+                title: "Smart Assessment Delivery",
+                desc: "Clear scheduled start and closing windows with continuous answer saving.",
               },
               {
                 icon: ScanFace,
-                tone: "blue",
-                title: "5-Pose Face Enrollment",
-                desc: "Verified student identity checks before and during active attempts.",
+                title: "Verified Student Identity",
+                desc: "Guided five-angle photo enrollment confirms the right student begins each exam.",
               },
               {
                 icon: Eye,
-                tone: "teal",
-                title: "Live Proctoring War Room",
-                desc: "Real-time head posture, multi-person, device, and voice integrity.",
+                title: "Fair Proctored Testing",
+                desc: "Quiet examination monitoring keeps remote and classroom assessments fair.",
               },
               {
                 icon: BarChart3,
-                tone: "emerald",
-                title: "Subject-Wise Grand Reports",
-                desc: "Finalized cohort and student progress rings across every subject.",
+                title: "Instant Academic Reports",
+                desc: "Complete subject-by-subject scorecards and Grand Records for every class.",
               },
             ].map((item) => (
               <div
                 key={item.title}
-                className="flex items-start gap-3 rounded-2xl border border-slate-200/85 bg-white/90 p-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_6px_18px_-12px_rgba(15,23,42,0.14)] dark:border-white/[0.10] dark:bg-[#0A0D18]/90 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]"
+                className="flex items-start gap-3 rounded-2xl border border-slate-200/85 bg-white/95 p-4 dark:border-white/[0.10] dark:bg-[#0A0D16]"
               >
                 <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-indigo-200/70 bg-gradient-to-br from-indigo-50 to-teal-50 text-indigo-600 dark:border-indigo-500/30 dark:from-indigo-500/20 dark:to-teal-500/15 dark:text-indigo-300">
                   <item.icon className="h-4.5 w-4.5" />
@@ -537,7 +550,7 @@ export function AuthPortal() {
                   <h2 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-50">
                     {item.title}
                   </h2>
-                  <p className="mt-0.5 text-xs leading-relaxed text-slate-500 dark:text-zinc-400">
+                  <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-zinc-400">
                     {item.desc}
                   </p>
                 </div>
@@ -546,7 +559,7 @@ export function AuthPortal() {
           </div>
         </section>
 
-        {/* Right Sign-In & Multi-Role Registration Card */}
+        {/* Right Unified Sign-In & Role Registration Card */}
         <section className="lg:col-span-6">
           <div className="mx-auto w-full max-w-xl space-y-4">
             {!isConfigured && <SetupBanner />}
@@ -555,7 +568,7 @@ export function AuthPortal() {
               <Card>
                 <CardContent className="flex flex-col items-center justify-center py-16">
                   <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
-                  <p className="mt-3 text-sm text-slate-500">
+                  <p className="mt-3 text-sm text-slate-500 dark:text-zinc-400">
                     Restoring your session...
                   </p>
                 </CardContent>
@@ -644,21 +657,19 @@ export function AuthPortal() {
                 </CardContent>
               </Card>
             ) : (
-              <Card className="border-slate-200/90 shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_20px_50px_-24px_rgba(15,23,42,0.2)] dark:border-white/[0.10] dark:bg-[#0A0D16] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_24px_60px_-26px_rgba(0,0,0,0.95)]">
+              <Card className="border-slate-200/90 shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_20px_50px_-24px_rgba(15,23,42,0.18)] dark:border-white/[0.10] dark:bg-[#0A0D16] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_24px_60px_-26px_rgba(0,0,0,0.95)]">
                 <CardHeader className="space-y-4 pb-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <CardTitle className="text-xl">
-                        {mode === "login"
-                          ? "Sign In to Your Portal"
-                          : "Create Your Account"}
-                      </CardTitle>
-                      <CardDescription>
-                        {mode === "login"
-                          ? "Your role and permissions load automatically upon sign in"
-                          : "Register as a Student or Teacher"}
-                      </CardDescription>
-                    </div>
+                  <div className="space-y-1">
+                    <CardTitle className="portal-display text-xl">
+                      {mode === "login"
+                        ? "Sign In to Your Portal"
+                        : "Create Your Account"}
+                    </CardTitle>
+                    <CardDescription>
+                      {mode === "login"
+                        ? "Enter your email and password to open your dashboard"
+                        : "Choose Student Portal or Teacher Portal to register"}
+                    </CardDescription>
                   </div>
 
                   {/* Mode Switcher: Sign In vs Create Account */}
@@ -666,7 +677,7 @@ export function AuthPortal() {
                     <button
                       type="button"
                       onClick={() => handleModeChange("login")}
-                      className={`min-h-[44px] flex-1 rounded-lg py-2 text-xs font-semibold transition-all cursor-pointer touch-manipulation ${
+                      className={`min-h-[44px] flex-1 rounded-lg py-2 text-xs font-semibold whitespace-nowrap transition-all cursor-pointer touch-manipulation ${
                         mode === "login"
                           ? "bg-white text-indigo-600 shadow-xs dark:bg-[#1C2236] dark:text-indigo-300 dark:ring-1 dark:ring-white/10"
                           : "text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-100"
@@ -677,7 +688,7 @@ export function AuthPortal() {
                     <button
                       type="button"
                       onClick={() => handleModeChange("register")}
-                      className={`min-h-[44px] flex-1 rounded-lg py-2 text-xs font-semibold transition-all cursor-pointer touch-manipulation ${
+                      className={`min-h-[44px] flex-1 rounded-lg py-2 text-xs font-semibold whitespace-nowrap transition-all cursor-pointer touch-manipulation ${
                         mode === "register"
                           ? "bg-white text-indigo-600 shadow-xs dark:bg-[#1C2236] dark:text-indigo-300 dark:ring-1 dark:ring-white/10"
                           : "text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-100"
@@ -687,23 +698,23 @@ export function AuthPortal() {
                     </button>
                   </div>
 
-                  {/* Role selector strictly in registration mode — NEVER lists Admin */}
+                  {/* Portal selector shown ONLY in Create Account (never lists Admin) */}
                   {mode === "register" && (
                     <Tabs value={regRole} onValueChange={handleRoleTabChange}>
                       <TabsList className="grid h-auto w-full grid-cols-2 p-1">
                         <TabsTrigger
                           value="student"
-                          className="min-h-[44px] gap-1.5 py-2"
+                          className="min-h-[44px] gap-1.5 py-2 whitespace-nowrap"
                         >
-                          <GraduationCap className="h-4 w-4" />
-                          Student Registration
+                          <GraduationCap className="h-4 w-4 shrink-0" />
+                          <span>Student Portal</span>
                         </TabsTrigger>
                         <TabsTrigger
                           value="teacher"
-                          className="min-h-[44px] gap-1.5 py-2"
+                          className="min-h-[44px] gap-1.5 py-2 whitespace-nowrap"
                         >
-                          <UserCheck className="h-4 w-4" />
-                          Teacher Registration
+                          <UserCheck className="h-4 w-4 shrink-0" />
+                          <span>Teacher Portal</span>
                         </TabsTrigger>
                       </TabsList>
                     </Tabs>
@@ -723,12 +734,14 @@ export function AuthPortal() {
                     </div>
                   )}
 
-                  {/* SIGN IN FORM */}
+                  {/* UNIFIED SIGN IN FORM (no camera banner, auto-routes by stored DB role) */}
                   {mode === "login" ? (
                     forgotOpen ? (
                       <form onSubmit={handleForgotPassword} className="space-y-4">
                         <div className="space-y-1.5">
-                          <Label htmlFor="reset-email">Registered Email Address</Label>
+                          <Label htmlFor="reset-email">
+                            Registered Email Address <span className="text-rose-500">*</span>
+                          </Label>
                           <div className="relative">
                             <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                             <Input
@@ -770,7 +783,9 @@ export function AuthPortal() {
                     ) : (
                       <form onSubmit={handleLoginSubmit} className="space-y-4">
                         <div className="space-y-1.5">
-                          <Label htmlFor="login-email">Email Address</Label>
+                          <Label htmlFor="login-email">
+                            Email Address <span className="text-rose-500">*</span>
+                          </Label>
                           <div className="relative">
                             <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                             <Input
@@ -787,8 +802,10 @@ export function AuthPortal() {
                         </div>
 
                         <div className="space-y-1.5">
-                          <div className="flex items-center justify-between">
-                            <Label htmlFor="login-password">Password</Label>
+                          <div className="flex items-center justify-between gap-2">
+                            <Label htmlFor="login-password">
+                              Password <span className="text-rose-500">*</span>
+                            </Label>
                             <button
                               type="button"
                               onClick={() => {
@@ -832,11 +849,11 @@ export function AuthPortal() {
                       </form>
                     )
                   ) : regRole === "teacher" ? (
-                    /* TEACHER REGISTRATION — EXACT FIELD ORDER */
+                    /* TEACHER REGISTRATION — EXACT 5-FIELD ORDER */
                     <form onSubmit={handleTeacherRegister} className="space-y-3.5">
-                      <div className="rounded-xl border border-indigo-200/70 bg-indigo-50/70 px-3 py-2 text-[11px] font-medium text-indigo-800 dark:border-indigo-500/25 dark:bg-indigo-500/10 dark:text-indigo-200">
-                        New faculty registrations require administrator approval before portal access is activated.
-                      </div>
+                      <p className="text-xs leading-relaxed text-slate-600 dark:text-zinc-400">
+                        New faculty accounts await administrator approval before access to exam creation and records is enabled.
+                      </p>
 
                       {/* 1. Teacher Name */}
                       <div className="space-y-1.5">
@@ -867,6 +884,7 @@ export function AuthPortal() {
                         id="reg-teacher-subjects"
                         label="Subjects"
                         subjects={teacherSubjects}
+                        suggestions={schoolSubjects}
                         onChange={setTeacherSubjects}
                       />
 
@@ -924,11 +942,11 @@ export function AuthPortal() {
                   ) : studentStep === 1 ? (
                     /* STUDENT REGISTRATION STEP 1 — EXACT 8-FIELD ORDER */
                     <form onSubmit={handleStudentStep1Continue} className="space-y-3.5">
-                      <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-zinc-400">
                         <span className="font-semibold text-indigo-600 dark:text-indigo-400">
-                          Step 1 of 2: Student Profile Details
+                          Step 1 of 2 · Student Details
                         </span>
-                        <Badge variant="outline">Next: Live Face ID</Badge>
+                        <span>Next: 5-Angle Photo Setup</span>
                       </div>
 
                       {/* 1. Student Full Name */}
@@ -979,39 +997,18 @@ export function AuthPortal() {
                         onCountryChange={setFatherPhoneCountry}
                       />
 
-                      {/* 5. Student Class */}
-                      <div className="space-y-1.5">
-                        <Label htmlFor="reg-student-class">
-                          Student Class <span className="text-rose-500">*</span>
-                        </Label>
-                        {classesLoading ? (
-                          <div className="flex h-11 items-center gap-2 rounded-xl border border-slate-200 px-3 text-xs text-slate-500 dark:border-white/[0.12]">
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            Loading available classes...
-                          </div>
-                        ) : classes.length === 0 ? (
-                          <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
-                            No classes have been created yet. Ask an administrator to create a class in the Admin Portal before registering.
-                          </div>
-                        ) : (
-                          <select
-                            id="reg-student-class"
-                            required
-                            value={classId}
-                            onChange={(e) => setClassId(e.target.value)}
-                            className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 shadow-xs outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 dark:border-white/[0.12] dark:bg-[#121624] dark:text-zinc-100"
-                          >
-                            <option value="">Select your enrolled class...</option>
-                            {classes.map((cls) => (
-                              <option key={cls.id} value={cls.id}>
-                                {cls.name}
-                                {cls.section ? ` — ${cls.section}` : ""}
-                                {cls.academicYear ? ` (${cls.academicYear})` : ""}
-                              </option>
-                            ))}
-                          </select>
-                        )}
-                      </div>
+                      {/* 5. Student Class (Searchable real class picker) */}
+                      <SearchableClassPicker
+                        id="reg-student-class"
+                        label="Student Class"
+                        classes={classes}
+                        loading={classesLoading}
+                        value={classId}
+                        onChange={(nextId) => {
+                          setClassId(nextId);
+                          setError(null);
+                        }}
+                      />
 
                       {/* 6. Email Address */}
                       <div className="space-y-1.5">
@@ -1043,7 +1040,7 @@ export function AuthPortal() {
                             max={todayIso}
                             value={dob}
                             onChange={(e) => setDob(e.target.value)}
-                            className="pl-9 font-mono text-sm"
+                            className="pl-9 font-mono text-sm tabular-nums"
                           />
                         </div>
                       </div>
@@ -1070,30 +1067,29 @@ export function AuthPortal() {
                         className="w-full"
                         size="lg"
                       >
-                        Continue to 5-Pose Face ID Setup
+                        Continue to Live Face ID Setup
                         <ArrowRight className="h-4 w-4" />
                       </Button>
                     </form>
                   ) : (
-                    /* STUDENT REGISTRATION STEP 2 — LIVE 5-POSE FACE ENROLLMENT */
+                    /* STUDENT REGISTRATION STEP 2 — PRESERVED 5-POSE LIVE FACE ENROLLMENT */
                     <form onSubmit={handleStudentRegister} className="space-y-4">
-                      <div className="flex items-center justify-between text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                         <button
                           type="button"
                           onClick={() => setStudentStep(1)}
-                          className="inline-flex min-h-[44px] items-center gap-1 rounded-lg px-2 font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white cursor-pointer touch-manipulation"
+                          className="inline-flex min-h-[44px] items-center gap-1 rounded-lg px-2 font-medium text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-white cursor-pointer touch-manipulation"
                         >
                           <ArrowLeft className="h-3.5 w-3.5" />
                           Back to Profile Details
                         </button>
                         <span className="font-semibold text-indigo-600 dark:text-indigo-400">
-                          Step 2 of 2: Biometric Face Enrollment
+                          Step 2 of 2 · Face ID Enrollment
                         </span>
                       </div>
 
-                      <p className="text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                        Your reference photo and 128-point facial vector are saved
-                        securely for exam-day identity checks.
+                      <p className="text-xs leading-relaxed text-slate-600 dark:text-zinc-400">
+                        Your verification baseline photo is stored securely for exam-day check-in.
                       </p>
 
                       <FaceCaptureCard
@@ -1133,7 +1129,7 @@ export function AuthPortal() {
                       size="default"
                       disabled={clearingSession}
                       onClick={handleResetAll}
-                      className="min-h-[42px] w-full text-xs text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+                      className="min-h-[42px] w-full text-xs text-slate-500 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-100"
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
                       {clearingSession

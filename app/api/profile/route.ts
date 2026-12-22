@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { CountryCode } from "libphonenumber-js";
 import { parseFaceDescriptorVector } from "@/lib/face-vector";
+import { validateProfileSelfPatch } from "@/lib/profile-guard";
 import {
   fetchServerProfile,
   recordAuditLogServer,
@@ -51,20 +52,11 @@ export async function PATCH(req: Request) {
 
     const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
 
-    // Explicit security rejection if client attempts restricted privilege elevation fields
-    if ("role" in body || "approvalStatus" in body || "authorizedClassIds" in body) {
+    const guard = validateProfileSelfPatch(body);
+    if (!guard.allowed) {
       return NextResponse.json(
-        { error: "Role, approval status, and permissions cannot be self-modified." },
-        { status: 403 }
-      );
-    }
-    if ("classId" in body || "className" in body) {
-      return NextResponse.json(
-        {
-          error:
-            "Class changes require administrator approval. Please submit a Class Change Request.",
-        },
-        { status: 403 }
+        { error: guard.error || "Forbidden profile modification." },
+        { status: guard.status ?? 403 }
       );
     }
 
@@ -94,7 +86,10 @@ export async function PATCH(req: Request) {
           { status: 400 }
         );
       }
-      next.email = normalized;
+      if (normalized !== (profile.email || "").trim().toLowerCase()) {
+        next.email = normalized;
+        next.emailVerified = false;
+      }
     }
 
     if (typeof body.phone === "string" && body.phone.trim()) {
@@ -152,8 +147,11 @@ export async function PATCH(req: Request) {
       next.dob = dobRes.isoDate;
     }
 
-    if (typeof body.photoUrl === "string") {
-      next.photoUrl = body.photoUrl.trim() || null;
+    if ("photoUrl" in body) {
+      next.photoUrl =
+        typeof body.photoUrl === "string" && body.photoUrl.trim()
+          ? body.photoUrl.trim()
+          : null;
     }
     if (body.faceDescriptor !== undefined) {
       const vec = parseFaceDescriptorVector(body.faceDescriptor);

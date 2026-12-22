@@ -263,3 +263,44 @@ export function isValidEmailFormat(email: string): boolean {
   const trimmed = (email ?? "").trim();
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmed);
 }
+
+/**
+ * Infers the CountryCode from a stored E.164 phone string so profile forms
+ * preselect the right dial code without manual user guesswork.
+ */
+export function inferPhoneCountryAndLocal(
+  rawPhone?: string | null,
+  fallback: CountryCode = "PK"
+): { country: CountryCode; value: string } {
+  const trimmed = (rawPhone ?? "").trim();
+  if (!trimmed) return { country: fallback, value: "" };
+
+  const parsed = trimmed.startsWith("+")
+    ? parsePhoneNumberFromString(trimmed)
+    : parsePhoneNumberFromString(trimmed, fallback);
+
+  if (parsed?.country) {
+    return {
+      country: parsed.country,
+      value: parsed.nationalNumber ? String(parsed.nationalNumber) : trimmed,
+    };
+  }
+  return { country: fallback, value: trimmed };
+}
+
+/**
+ * Filters school class options case-insensitively across name, section, and academic year.
+ */
+export function filterSchoolClasses<
+  T extends { id: string; name: string; section?: string; academicYear?: string },
+>(classes: T[], rawQuery: string): T[] {
+  const q = (rawQuery ?? "").trim().toLowerCase();
+  if (!q) return classes;
+  return classes.filter((cls) => {
+    const haystack = [cls.name, cls.section ?? "", cls.academicYear ?? ""]
+      .join(" ")
+      .toLowerCase();
+    return haystack.includes(q);
+  });
+}
+

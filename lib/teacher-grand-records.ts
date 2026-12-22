@@ -48,36 +48,46 @@ export function useTeacherGrandRecords(): TeacherGrandRecordsDataset {
     return subscribeLocalDevStore(sync);
   }, []);
 
-  const refresh = React.useCallback(async () => {
+  const fetchRecordsSnapshot = React.useCallback(async () => {
     if (!isConfigured || !profile) {
-      setLoading(false);
-      return;
+      return null;
     }
+    const token = await getIdToken();
+    if (!token) {
+      throw new Error("Authentication session missing.");
+    }
+    const res = await fetch("/api/teacher/grand-records", {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+    });
+    const body = (await res.json().catch(() => ({}))) as {
+      classes?: SchoolClass[];
+      students?: StudentRecord[];
+      exams?: ExamDoc[];
+      attempts?: ExamAttempt[];
+      error?: string;
+    };
+    if (!res.ok) {
+      throw new Error(body.error || "Failed to load grand records.");
+    }
+    return {
+      classes: Array.isArray(body.classes) ? body.classes : [],
+      students: Array.isArray(body.students) ? body.students : [],
+      rawExams: Array.isArray(body.exams) ? body.exams : [],
+      rawAttempts: Array.isArray(body.attempts) ? body.attempts : [],
+    };
+  }, [isConfigured, profile, getIdToken]);
+
+  const refresh = React.useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const token = await getIdToken();
-      if (!token) {
-        throw new Error("Authentication session missing.");
-      }
-      const res = await fetch("/api/teacher/grand-records", {
-        headers: { Authorization: `Bearer ${token}` },
-        cache: "no-store",
-      });
-      const body = (await res.json().catch(() => ({}))) as {
-        classes?: SchoolClass[];
-        students?: StudentRecord[];
-        exams?: ExamDoc[];
-        attempts?: ExamAttempt[];
-        error?: string;
-      };
-      if (!res.ok) {
-        throw new Error(body.error || "Failed to load grand records.");
-      }
-      setClasses(Array.isArray(body.classes) ? body.classes : []);
-      setStudents(Array.isArray(body.students) ? body.students : []);
-      setRawExams(Array.isArray(body.exams) ? body.exams : []);
-      setRawAttempts(Array.isArray(body.attempts) ? body.attempts : []);
+      const snap = await fetchRecordsSnapshot();
+      if (!snap) return;
+      setClasses(snap.classes);
+      setStudents(snap.students);
+      setRawExams(snap.rawExams);
+      setRawAttempts(snap.rawAttempts);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Failed to load grand records."
@@ -85,11 +95,31 @@ export function useTeacherGrandRecords(): TeacherGrandRecordsDataset {
     } finally {
       setLoading(false);
     }
-  }, [isConfigured, profile, getIdToken]);
+  }, [fetchRecordsSnapshot]);
 
   React.useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    let active = true;
+    fetchRecordsSnapshot()
+      .then((snap) => {
+        if (!active || !snap) return;
+        setClasses(snap.classes);
+        setStudents(snap.students);
+        setRawExams(snap.rawExams);
+        setRawAttempts(snap.rawAttempts);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(
+          err instanceof Error ? err.message : "Failed to load grand records."
+        );
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [fetchRecordsSnapshot]);
 
   const hydrated = React.useMemo(() => {
     const exams = rawExams.map(mapExamDocToPortalExam);

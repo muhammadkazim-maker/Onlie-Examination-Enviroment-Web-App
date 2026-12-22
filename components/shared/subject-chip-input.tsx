@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { normalizeSubjectList } from "@/lib/validation";
 
-const SUGGESTED_SUBJECTS = [
+const DEFAULT_SUGGESTED_SUBJECTS = [
   "Mathematics",
   "Physics",
   "Chemistry",
@@ -22,6 +22,7 @@ interface SubjectChipInputProps {
   id?: string;
   label?: string;
   subjects: string[];
+  suggestions?: string[];
   onChange: (next: string[]) => void;
   required?: boolean;
 }
@@ -30,6 +31,7 @@ export function SubjectChipInput({
   id = "teacher-subjects-input",
   label = "Subjects",
   subjects,
+  suggestions = [],
   onChange,
   required = true,
 }: SubjectChipInputProps) {
@@ -53,22 +55,30 @@ export function SubjectChipInput({
     onChange(subjects.filter((s) => s.toLowerCase() !== target.toLowerCase()));
   };
 
-  const remainingSuggestions = SUGGESTED_SUBJECTS.filter(
+  const mergedPool = React.useMemo(
+    () => normalizeSubjectList([...suggestions, ...DEFAULT_SUGGESTED_SUBJECTS]),
+    [suggestions]
+  );
+
+  const remainingSuggestions = mergedPool.filter(
     (s) => !subjects.some((cur) => cur.toLowerCase() === s.toLowerCase())
   );
 
   return (
     <div className="space-y-2">
-      <Label htmlFor={id} className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+      <Label
+        htmlFor={id}
+        className="text-xs font-semibold text-slate-700 dark:text-slate-200"
+      >
         {label}
         {required && <span className="ml-0.5 text-rose-500">*</span>}
       </Label>
 
-      <div className="flex gap-2">
+      <div className="flex flex-col gap-2 sm:flex-row">
         <Input
           id={id}
           type="text"
-          placeholder="Type subject (e.g. Physics) & press Enter"
+          placeholder="Type any subject & press Enter"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
@@ -82,10 +92,10 @@ export function SubjectChipInput({
           type="button"
           variant="outline"
           onClick={() => addSubject(draft)}
-          className="shrink-0"
+          className="min-h-[44px] shrink-0 whitespace-nowrap"
         >
           <Plus className="h-4 w-4" />
-          Add
+          Add Subject
         </Button>
       </div>
 
@@ -94,14 +104,14 @@ export function SubjectChipInput({
           {subjects.map((sub) => (
             <span
               key={sub}
-              className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700 dark:border-indigo-500/35 dark:bg-indigo-500/15 dark:text-indigo-200"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700 dark:border-indigo-500/35 dark:bg-indigo-500/15 dark:text-indigo-200"
             >
-              {sub}
+              <span>{sub}</span>
               <button
                 type="button"
                 onClick={() => removeSubject(sub)}
                 aria-label={`Remove ${sub}`}
-                className="rounded p-0.5 hover:bg-indigo-200/70 dark:hover:bg-indigo-500/30 cursor-pointer"
+                className="flex h-5 w-5 items-center justify-center rounded hover:bg-indigo-200/70 dark:hover:bg-indigo-500/30 cursor-pointer"
               >
                 <X className="h-3 w-3" />
               </button>
@@ -113,14 +123,14 @@ export function SubjectChipInput({
       {remainingSuggestions.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
           <span className="text-[11px] text-slate-500 dark:text-slate-400">
-            Quick add:
+            School subjects:
           </span>
-          {remainingSuggestions.slice(0, 5).map((sub) => (
+          {remainingSuggestions.slice(0, 6).map((sub) => (
             <button
               key={sub}
               type="button"
               onClick={() => addSubject(sub)}
-              className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:border-indigo-300 hover:bg-indigo-50/70 hover:text-indigo-700 dark:border-white/[0.10] dark:bg-white/[0.04] dark:text-slate-300 dark:hover:border-indigo-400/40 dark:hover:text-indigo-200 cursor-pointer transition-colors"
+              className="min-h-[32px] rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:border-indigo-300 hover:bg-indigo-50/70 hover:text-indigo-700 dark:border-white/[0.10] dark:bg-white/[0.04] dark:text-slate-300 dark:hover:border-indigo-400/40 dark:hover:text-indigo-200 cursor-pointer transition-colors"
             >
               + {sub}
             </button>

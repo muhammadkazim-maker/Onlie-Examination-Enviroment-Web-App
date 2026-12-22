@@ -4,7 +4,10 @@ import * as React from "react";
 import {
   browserLocalPersistence,
   createUserWithEmailAndPassword,
+  EmailAuthProvider,
   onAuthStateChanged,
+  reauthenticateWithCredential,
+  sendEmailVerification,
   sendPasswordResetEmail,
   setPersistence,
   signInWithEmailAndPassword,
@@ -45,6 +48,7 @@ export interface RegisterInput {
 export interface ProfileUpdateInput {
   name?: string;
   email?: string;
+  currentPassword?: string;
   phone?: string;
   phoneCountry?: string;
   fatherName?: string;
@@ -363,34 +367,69 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         throw new Error("Please sign in again to update your profile.");
       }
 
-      if (typeof input.name === "string" && input.name.trim()) {
-        await updateProfile(current, { displayName: input.name.trim() }).catch(
-          () => {}
-        );
+      const { currentPassword, ...patchPayload } = input;
+      let forceFreshToken = false;
+
+      if (typeof patchPayload.name === "string" && patchPayload.name.trim()) {
+        await updateProfile(current, {
+          displayName: patchPayload.name.trim(),
+        }).catch(() => {});
       }
 
-      if (
-        typeof input.email === "string" &&
-        input.email.trim().toLowerCase() !== (current.email ?? "").trim().toLowerCase()
-      ) {
-        try {
-          await updateEmail(current, input.email.trim().toLowerCase());
-        } catch (err) {
-          throw new Error(
-            formatAuthError(err) ||
-              "Re-authenticate recently to change your account email address."
-          );
+      if (typeof patchPayload.email === "string") {
+        const nextEmail = patchPayload.email.trim().toLowerCase();
+        const prevEmail = (current.email ?? "").trim().toLowerCase();
+        if (nextEmail && nextEmail !== prevEmail) {
+          if (!currentPassword || !currentPassword.trim()) {
+            throw new Error(
+              "Please enter your current password to confirm changing your email address."
+            );
+          }
+          try {
+            if (current.email) {
+              const credential = EmailAuthProvider.credential(
+                current.email,
+                currentPassword
+              );
+              await reauthenticateWithCredential(current, credential);
+            }
+            await updateEmail(current, nextEmail);
+            await sendEmailVerification(current).catch(() => {});
+            forceFreshToken = true;
+          } catch (err) {
+            const code =
+              err && typeof err === "object" && "code" in err
+                ? String((err as { code?: unknown }).code ?? "")
+                : "";
+            if (
+              code === "auth/wrong-password" ||
+              code === "auth/invalid-credential"
+            ) {
+              throw new Error(
+                "Incorrect current password. Please verify your password and try again."
+              );
+            }
+            if (code === "auth/email-already-in-use") {
+              throw new Error(
+                "That email address is already linked to another account."
+              );
+            }
+            throw new Error(
+              formatAuthError(err) ||
+                "Unable to re-authenticate and update your email address."
+            );
+          }
         }
       }
 
-      const token = await current.getIdToken();
+      const token = await current.getIdToken(forceFreshToken);
       const res = await fetch("/api/profile", {
         method: "PATCH",
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify(input),
+        body: JSON.stringify(patchPayload),
       });
 
       const payload = (await res.json().catch(() => ({}))) as {
