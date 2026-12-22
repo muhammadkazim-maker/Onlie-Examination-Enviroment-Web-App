@@ -575,8 +575,8 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
   return (
     <div className="space-y-6">
       {/* Gemini PDF Upload Card */}
-      <Card className="overflow-hidden border-indigo-200/80 dark:border-indigo-900/50">
-        <CardHeader className="bg-gradient-to-r from-indigo-50/80 via-white to-violet-50/60 dark:from-indigo-950/30 dark:via-slate-900 dark:to-violet-950/20">
+      <Card className="border-indigo-200/80 dark:border-indigo-900/50">
+        <CardHeader className="overflow-hidden rounded-t-[calc(1rem-1px)] bg-gradient-to-r from-indigo-50/80 via-white to-violet-50/60 dark:from-indigo-950/30 dark:via-slate-900 dark:to-violet-950/20">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <CardTitle className="flex items-center gap-2 text-lg">

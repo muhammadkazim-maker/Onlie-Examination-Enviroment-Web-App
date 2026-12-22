@@ -158,7 +158,7 @@ export default function AdminBootstrapSetupPage() {
         <div className="flex items-center justify-between">
           <Link
             href="/"
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-indigo-600 dark:text-slate-300 dark:hover:text-indigo-400"
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-2 text-xs font-semibold text-slate-600 transition-[transform,colors] duration-150 hover:text-indigo-600 active:scale-[0.97] dark:text-slate-300 dark:hover:text-indigo-400"
           >
             <ArrowLeft className="h-4 w-4" />
             Back to Sign In
@@ -223,7 +223,7 @@ export default function AdminBootstrapSetupPage() {
                       <button
                         type="button"
                         onClick={() => setAuthMode("create")}
-                        className={`min-h-[38px] rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                        className={`min-h-[38px] rounded-lg text-xs font-semibold transition-[transform,colors] duration-150 active:scale-[0.97] cursor-pointer ${
                           authMode === "create"
                             ? "bg-white text-slate-900 shadow-xs dark:bg-[#1D1D29] dark:text-white"
                             : "text-slate-600 dark:text-slate-400"
@@ -234,7 +234,7 @@ export default function AdminBootstrapSetupPage() {
                       <button
                         type="button"
                         onClick={() => setAuthMode("signin")}
-                        className={`min-h-[38px] rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                        className={`min-h-[38px] rounded-lg text-xs font-semibold transition-[transform,colors] duration-150 active:scale-[0.97] cursor-pointer ${
                           authMode === "signin"
                             ? "bg-white text-slate-900 shadow-xs dark:bg-[#1D1D29] dark:text-white"
                             : "text-slate-600 dark:text-slate-400"

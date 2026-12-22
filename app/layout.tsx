@@ -3,6 +3,7 @@ import { DM_Sans, Geist, Geist_Mono, Plus_Jakarta_Sans } from "next/font/google"
 import { AuthProvider } from "@/components/providers/auth-provider";
 import { ThemeProvider } from "@/components/providers/theme-provider";
 import { RouteBodyLockReset } from "@/components/shared/route-body-lock-reset";
+import { TactileRippleLayer } from "@/components/shared/tactile-ripple";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -59,6 +60,7 @@ export default function RootLayout({
         <ThemeProvider>
           <AuthProvider>
             <RouteBodyLockReset />
+            <TactileRippleLayer />
             {children}
           </AuthProvider>
         </ThemeProvider>

@@ -42,6 +42,12 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  fetchPublicClassesCached,
+  fetchSwrDeduped,
+  getSwrEntry,
+  invalidateSwrPrefix,
+} from "@/lib/client-swr-cache";
 import { saveLocalEnrolledFace } from "@/lib/fast-face-engine";
 import { updateUserFaceProfile } from "@/lib/firebase-db";
 import {
@@ -196,42 +202,66 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
   const [faceError, setFaceError] = React.useState<string | null>(null);
 
   // Class change requests
-  const [classes, setClasses] = React.useState<SchoolClass[]>([]);
-  const [requests, setRequests] = React.useState<ClassChangeRequest[]>([]);
-  const [loadingRequests, setLoadingRequests] = React.useState(true);
+  const uidScope = profile?.uid ?? "";
+  const initialClasses = getSwrEntry<{ classes: SchoolClass[] }>(
+    "public",
+    "classes-payload"
+  )?.classes;
+  const initialRequests = uidScope
+    ? getSwrEntry<ClassChangeRequest[]>(uidScope, "student-class-requests")
+    : undefined;
+
+  const [classes, setClasses] = React.useState<SchoolClass[]>(
+    () => initialClasses ?? []
+  );
+  const [requests, setRequests] = React.useState<ClassChangeRequest[]>(
+    () => initialRequests ?? []
+  );
+  const [loadingRequests, setLoadingRequests] = React.useState(
+    () => !(initialClasses && initialRequests)
+  );
   const [targetClassId, setTargetClassId] = React.useState("");
   const [requestReason, setRequestReason] = React.useState("");
   const [submittingRequest, setSubmittingRequest] = React.useState(false);
   const [requestError, setRequestError] = React.useState<string | null>(null);
   const [requestNotice, setRequestNotice] = React.useState<string | null>(null);
 
-  const fetchClassesAndRequests = React.useCallback(async () => {
-    const token = await getIdToken();
-    const [clsRes, reqRes] = await Promise.all([
-      fetch("/api/classes", { cache: "no-store" }),
-      token
-        ? fetch("/api/profile/class-change-requests", {
-            headers: { Authorization: `Bearer ${token}` },
-            cache: "no-store",
-          })
-        : Promise.resolve(null),
-    ]);
-    const nextClasses = clsRes.ok
-      ? (((await clsRes.json()) as { classes?: SchoolClass[] }).classes ?? [])
-      : [];
-    const nextRequests = reqRes?.ok
-      ? (((await reqRes.json()) as { requests?: ClassChangeRequest[] })
-          .requests ?? [])
-      : [];
-    return {
-      classes: Array.isArray(nextClasses) ? nextClasses : [],
-      requests: Array.isArray(nextRequests) ? nextRequests : [],
-    };
-  }, [getIdToken]);
+  const fetchClassesAndRequests = React.useCallback(
+    async (force = false) => {
+      const token = await getIdToken();
+      const [nextClasses, nextRequests] = await Promise.all([
+        fetchPublicClassesCached({ force, ttlMs: 60_000 }) as Promise<SchoolClass[]>,
+        token && uidScope
+          ? fetchSwrDeduped<ClassChangeRequest[]>(
+              uidScope,
+              "student-class-requests",
+              async () => {
+                const reqRes = await fetch("/api/profile/class-change-requests", {
+                  headers: { Authorization: `Bearer ${token}` },
+                  cache: "no-store",
+                });
+                if (!reqRes.ok) return [];
+                const json = (await reqRes.json()) as {
+                  requests?: ClassChangeRequest[];
+                };
+                return Array.isArray(json.requests) ? json.requests : [];
+              },
+              { force, ttlMs: 12_000 }
+            )
+          : Promise.resolve<ClassChangeRequest[]>([]),
+      ]);
+      return {
+        classes: Array.isArray(nextClasses) ? nextClasses : [],
+        requests: Array.isArray(nextRequests) ? nextRequests : [],
+      };
+    },
+    [getIdToken, uidScope]
+  );
 
   React.useEffect(() => {
     let active = true;
-    fetchClassesAndRequests()
+    const hasCache = Boolean(initialClasses && initialRequests);
+    fetchClassesAndRequests(hasCache)
       .then(({ classes: nextClasses, requests: nextRequests }) => {
         if (!active) return;
         setClasses(nextClasses);
@@ -246,6 +276,7 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
     return () => {
       active = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fetchClassesAndRequests]);
 
   React.useEffect(() => {
@@ -531,7 +562,10 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
       setTargetClassId("");
       setRequestReason("");
       setRequestNotice("Class change request sent to Administrator for review.");
-      const updated = await fetchClassesAndRequests();
+      if (uidScope) {
+        invalidateSwrPrefix("student-class-requests");
+      }
+      const updated = await fetchClassesAndRequests(true);
       setClasses(updated.classes);
       setRequests(updated.requests);
     } catch (err) {
@@ -1131,15 +1165,15 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
           role="dialog"
           aria-modal="true"
           aria-labelledby="confirm-email-modal-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-3 sm:p-4 backdrop-blur-xs"
         >
-          <div className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-zinc-800 dark:bg-[#050507]">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2.5">
+          <div className="modal-enter flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-[#050507]">
+            <div className="flex shrink-0 items-start justify-between gap-3 border-b border-slate-100 px-5 py-4 sm:px-6 dark:border-zinc-800/80">
+              <div className="flex min-w-0 items-center gap-2.5">
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-100 text-indigo-700 dark:bg-indigo-950/70 dark:text-indigo-300">
                   <KeyRound className="h-5 w-5" />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <h3
                     id="confirm-email-modal-title"
                     className="text-base font-bold text-slate-900 dark:text-white"
@@ -1160,84 +1194,86 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
                   setConfirmModalError(null);
                 }}
                 aria-label="Close confirmation modal"
-                className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-zinc-900 dark:hover:text-zinc-200"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-400 transition-[transform,colors] duration-150 hover:bg-slate-100 hover:text-slate-700 active:scale-90 dark:hover:bg-zinc-900 dark:hover:text-zinc-200 cursor-pointer touch-manipulation"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs space-y-1 dark:border-zinc-800 dark:bg-black">
-              <p className="text-slate-500 dark:text-zinc-400">
-                Current:{" "}
-                <strong className="text-slate-800 dark:text-zinc-200">
-                  {profile?.email || "Not set"}
-                </strong>
-              </p>
-              <p className="text-slate-500 dark:text-zinc-400">
-                New:{" "}
-                <strong className="text-indigo-700 dark:text-indigo-300">
-                  {email.trim().toLowerCase()}
-                </strong>
-              </p>
-              <p className="pt-1 text-[11px] text-amber-700 dark:text-amber-300">
-                Your email status will reset to Unverified and a fresh
-                verification link will be sent.
-              </p>
-            </div>
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain p-5 sm:p-6">
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs space-y-1 dark:border-zinc-800 dark:bg-black">
+                <p className="break-all text-slate-500 dark:text-zinc-400">
+                  Current:{" "}
+                  <strong className="text-slate-800 dark:text-zinc-200">
+                    {profile?.email || "Not set"}
+                  </strong>
+                </p>
+                <p className="break-all text-slate-500 dark:text-zinc-400">
+                  New:{" "}
+                  <strong className="text-indigo-700 dark:text-indigo-300">
+                    {email.trim().toLowerCase()}
+                  </strong>
+                </p>
+                <p className="pt-1 text-[11px] text-amber-700 dark:text-amber-300">
+                  Your email status will reset to Unverified and a fresh
+                  verification link will be sent.
+                </p>
+              </div>
 
-            <form
-              onSubmit={(e) => void handleConfirmEmailUpdate(e)}
-              className="mt-4 space-y-4"
-            >
-              {confirmModalError && (
-                <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                  <span>{confirmModalError}</span>
+              <form
+                onSubmit={(e) => void handleConfirmEmailUpdate(e)}
+                className="mt-4 space-y-4"
+              >
+                {confirmModalError && (
+                  <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <span>{confirmModalError}</span>
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="confirm_current_password">
+                    Current Account Password <span className="text-rose-500">*</span>
+                  </Label>
+                  <PasswordInput
+                    id="confirm_current_password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Enter your current password"
+                    autoFocus
+                    required
+                  />
                 </div>
-              )}
 
-              <div className="space-y-1.5">
-                <Label htmlFor="confirm_current_password">
-                  Current Account Password <span className="text-rose-500">*</span>
-                </Label>
-                <PasswordInput
-                  id="confirm_current_password"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="Enter your current password"
-                  autoFocus
-                  required
-                />
-              </div>
-
-              <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={savingProfile}
-                  onClick={() => {
-                    setEmailConfirmOpen(false);
-                    setConfirmPassword("");
-                    setConfirmModalError(null);
-                  }}
-                  className="min-h-[44px]"
-                >
-                  Cancel
-                </Button>
-                <Button
-                  type="submit"
-                  disabled={savingProfile}
-                  className="min-h-[44px]"
-                >
-                  {savingProfile ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <ShieldCheck className="h-4 w-4" />
-                  )}
-                  {savingProfile ? "Verifying & Saving..." : "Confirm & Save Email"}
-                </Button>
-              </div>
-            </form>
+                <div className="flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:justify-end">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={savingProfile}
+                    onClick={() => {
+                      setEmailConfirmOpen(false);
+                      setConfirmPassword("");
+                      setConfirmModalError(null);
+                    }}
+                    className="min-h-[44px]"
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="submit"
+                    disabled={savingProfile}
+                    className="min-h-[44px]"
+                  >
+                    {savingProfile ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <ShieldCheck className="h-4 w-4" />
+                    )}
+                    {savingProfile ? "Verifying & Saving..." : "Confirm & Save Email"}
+                  </Button>
+                </div>
+              </form>
+            </div>
           </div>
         </div>
       )}

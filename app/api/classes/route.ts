@@ -33,7 +33,10 @@ export async function GET(req: Request) {
   if (req.headers.get("authorization")) {
     try {
       const identity = await verifyBearerRequest(req);
-      const profile = await fetchServerProfile(identity.uid);
+      const profile = await fetchServerProfile(identity.uid, {
+        includeBiometrics: false,
+        includePhoto: false,
+      });
       callerRole = profile?.role ?? null;
     } catch {
       callerRole = null;

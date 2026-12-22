@@ -6,7 +6,6 @@ import {
   ArrowRight,
   FolderKanban,
   GraduationCap,
-  Loader2,
   RefreshCw,
   Search,
   Users,
@@ -178,8 +177,24 @@ export default function GrandRecordsPage() {
         )}
 
         {loading ? (
-          <div className="flex items-center justify-center py-24">
-            <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
+          <div className="space-y-4">
+            <div className="h-56 animate-pulse rounded-2xl bg-slate-200/70 dark:bg-slate-800/60" />
+            <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+              {[1, 2, 3, 4].map((n) => (
+                <div
+                  key={n}
+                  className="h-24 animate-pulse rounded-2xl bg-slate-200/70 dark:bg-slate-800/60"
+                />
+              ))}
+            </div>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+              {[1, 2, 3].map((n) => (
+                <div
+                  key={n}
+                  className="h-44 animate-pulse rounded-2xl bg-slate-200/70 dark:bg-slate-800/60"
+                />
+              ))}
+            </div>
           </div>
         ) : (
           <>
@@ -306,7 +321,8 @@ export default function GrandRecordsPage() {
                     <Link
                       key={stu.id}
                       href={`/teacher/records/students/${stu.id}`}
-                      className="flex min-h-[52px] items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2.5 transition-colors hover:border-indigo-300 hover:bg-indigo-50/40 dark:border-white/[0.08] dark:hover:border-indigo-700 dark:hover:bg-indigo-950/30"
+                      prefetch={true}
+                      className="flex min-h-[52px] min-w-0 items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2.5 transition-[transform,border-color,background-color] duration-150 hover:border-indigo-300 hover:bg-indigo-50/40 active:scale-[0.985] dark:border-white/[0.08] dark:hover:border-indigo-700 dark:hover:bg-indigo-950/30"
                     >
                       <div className="min-w-0">
                         <p className="truncate text-sm font-semibold text-slate-900 dark:text-white">
@@ -388,7 +404,8 @@ export default function GrandRecordsPage() {
                     <Link
                       key={cls.id}
                       href={`/teacher/records/classes/${cls.id}`}
-                      className={`group flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-xs transition-all duration-150 ${tone.border} dark:border-white/[0.10] dark:bg-[#0A0A0E]`}
+                      prefetch={true}
+                      className={`group flex min-w-0 flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-xs transition-[transform,border-color,box-shadow] duration-150 active:scale-[0.985] ${tone.border} dark:border-white/[0.10] dark:bg-[#0A0A0E]`}
                     >
                       <div>
                         <div className="flex items-start justify-between gap-3">

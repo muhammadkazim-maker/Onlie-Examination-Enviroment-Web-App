@@ -119,20 +119,22 @@ export async function POST(req: Request) {
 
     if (authorizedClassIds.length > 0) {
       const { classes } = await fetchServerClasses();
-      for (const cls of classes) {
-        if (authorizedClassIds.includes(cls.id)) {
-          await serverSupabaseRest(
-            `school_classes?id=eq.${encodeURIComponent(cls.id)}`,
-            {
-              method: "PATCH",
-              body: JSON.stringify({
-                teacher_ids: Array.from(new Set([...(cls.teacherIds ?? []), fbUser.uid])),
-                updated_at: nowIso,
-              }),
-            }
-          ).catch(() => {});
-        }
-      }
+      await Promise.all(
+        classes
+          .filter((cls) => authorizedClassIds.includes(cls.id))
+          .map((cls) =>
+            serverSupabaseRest(
+              `school_classes?id=eq.${encodeURIComponent(cls.id)}`,
+              {
+                method: "PATCH",
+                body: JSON.stringify({
+                  teacher_ids: Array.from(new Set([...(cls.teacherIds ?? []), fbUser.uid])),
+                  updated_at: nowIso,
+                }),
+              }
+            ).catch(() => {})
+          )
+      );
     }
 
     await recordAuditLogServer({

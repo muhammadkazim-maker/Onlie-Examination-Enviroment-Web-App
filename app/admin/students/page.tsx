@@ -29,6 +29,13 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  fetchStaffClassesCached,
+  fetchSwrDeduped,
+  getSwrEntry,
+  invalidateSwrPrefix,
+  setSwrEntry,
+} from "@/lib/client-swr-cache";
 import { formatPktDateTime } from "@/lib/exam-availability";
 import {
   formatCalendarDate,
@@ -38,19 +45,43 @@ import {
 import { isAttemptTerminated, type ApprovalStatus, type UserProfile } from "@/types/exam";
 import type { ClassChangeRequest, PortalAttempt, SchoolClass } from "@/types/teacher-portal";
 
+interface AdminStudentsSnapshot {
+  students: UserProfile[];
+  classes: SchoolClass[] | null;
+  requests: ClassChangeRequest[] | null;
+  attempts: PortalAttempt[] | null;
+}
+
+const ADMIN_STUDENTS_KEY = "admin-students-snapshot";
+
 function AdminStudentsContent() {
   const searchParams = useSearchParams();
-  const { getIdToken } = useAuth();
+  const { profile, getIdToken } = useAuth();
+  const uidScope = profile?.uid ?? "";
+  const initialSnap = uidScope
+    ? getSwrEntry<AdminStudentsSnapshot>(uidScope, ADMIN_STUDENTS_KEY)
+    : undefined;
+  const initialClasses = uidScope
+    ? getSwrEntry<SchoolClass[]>(uidScope, "staff-classes")
+    : undefined;
 
   const initialTab =
     searchParams.get("tab") === "requests" ? "requests" : "directory";
   const [tab, setTab] = React.useState<"directory" | "requests">(initialTab);
 
-  const [students, setStudents] = React.useState<UserProfile[]>([]);
-  const [classes, setClasses] = React.useState<SchoolClass[]>([]);
-  const [requests, setRequests] = React.useState<ClassChangeRequest[]>([]);
-  const [attempts, setAttempts] = React.useState<PortalAttempt[]>([]);
-  const [loading, setLoading] = React.useState(true);
+  const [students, setStudents] = React.useState<UserProfile[]>(
+    () => initialSnap?.students ?? []
+  );
+  const [classes, setClasses] = React.useState<SchoolClass[]>(
+    () => initialSnap?.classes ?? initialClasses ?? []
+  );
+  const [requests, setRequests] = React.useState<ClassChangeRequest[]>(
+    () => initialSnap?.requests ?? []
+  );
+  const [attempts, setAttempts] = React.useState<PortalAttempt[]>(
+    () => initialSnap?.attempts ?? []
+  );
+  const [loading, setLoading] = React.useState(() => !initialSnap);
   const [error, setError] = React.useState<string | null>(null);
   const [toast, setToast] = React.useState<string | null>(null);
 
@@ -90,47 +121,63 @@ function AdminStudentsContent() {
   >({});
   const [busyReqId, setBusyReqId] = React.useState<string | null>(null);
 
-  const fetchStudentsSnapshot = React.useCallback(async () => {
-    const token = await getIdToken();
-    if (!token) return null;
-    const headers = { Authorization: `Bearer ${token}` };
+  const fetchStudentsSnapshot = React.useCallback(
+    async (force = false): Promise<AdminStudentsSnapshot | null> => {
+      if (!uidScope) return null;
+      return fetchSwrDeduped<AdminStudentsSnapshot>(
+        uidScope,
+        ADMIN_STUDENTS_KEY,
+        async () => {
+          const token = await getIdToken();
+          if (!token) {
+            return { students: [], classes: null, requests: null, attempts: null };
+          }
+          const headers = { Authorization: `Bearer ${token}` };
 
-    const [usersRes, classesRes, reqRes, grandRes] = await Promise.all([
-      fetch("/api/admin/users?role=student", { headers, cache: "no-store" }),
-      fetch("/api/classes", { headers, cache: "no-store" }),
-      fetch("/api/admin/class-change-requests", { headers, cache: "no-store" }),
-      fetch("/api/teacher/grand-records", { headers, cache: "no-store" }),
-    ]);
+          const [usersRes, staffClasses, reqRes, grandRes] = await Promise.all([
+            fetch("/api/admin/users?role=student", { headers, cache: "no-store" }),
+            fetchStaffClassesCached<SchoolClass>(uidScope, token, {
+              force,
+              ttlMs: 20_000,
+            }).catch(() => null),
+            fetch("/api/admin/class-change-requests", { headers, cache: "no-store" }),
+            fetch("/api/teacher/grand-records", { headers, cache: "no-store" }),
+          ]);
 
-    if (!usersRes.ok) {
-      const b = (await usersRes.json().catch(() => ({}))) as { error?: string };
-      throw new Error(b.error || "Failed to load students.");
-    }
+          if (!usersRes.ok) {
+            const b = (await usersRes.json().catch(() => ({}))) as { error?: string };
+            throw new Error(b.error || "Failed to load students.");
+          }
 
-    const usersJson = (await usersRes.json()) as { users?: UserProfile[] };
-    const clsJson = classesRes.ok
-      ? ((await classesRes.json()) as { classes?: SchoolClass[] })
-      : null;
-    const reqJson = reqRes.ok
-      ? ((await reqRes.json()) as { requests?: ClassChangeRequest[] })
-      : null;
-    const grandJson = grandRes.ok
-      ? ((await grandRes.json()) as { attempts?: PortalAttempt[] })
-      : null;
+          const usersJson = (await usersRes.json()) as { users?: UserProfile[] };
+          const reqJson = reqRes.ok
+            ? ((await reqRes.json()) as { requests?: ClassChangeRequest[] })
+            : null;
+          const grandJson = grandRes.ok
+            ? ((await grandRes.json()) as { attempts?: PortalAttempt[] })
+            : null;
 
-    return {
-      students: usersJson.users ?? [],
-      classes: clsJson?.classes ?? null,
-      requests: reqJson?.requests ?? null,
-      attempts: grandJson?.attempts ?? null,
-    };
-  }, [getIdToken]);
+          return {
+            students: usersJson.users ?? [],
+            classes: staffClasses,
+            requests: reqJson?.requests ?? null,
+            attempts: grandJson?.attempts ?? null,
+          };
+        },
+        { force, ttlMs: 12_000 }
+      );
+    },
+    [uidScope, getIdToken]
+  );
 
   const loadData = React.useCallback(async () => {
-    setLoading(true);
+    if (!uidScope) return;
+    if (!getSwrEntry(uidScope, ADMIN_STUDENTS_KEY)) {
+      setLoading(true);
+    }
     setError(null);
     try {
-      const snap = await fetchStudentsSnapshot();
+      const snap = await fetchStudentsSnapshot(true);
       if (!snap) return;
       setStudents(snap.students);
       if (snap.classes) setClasses(snap.classes);
@@ -141,11 +188,21 @@ function AdminStudentsContent() {
     } finally {
       setLoading(false);
     }
-  }, [fetchStudentsSnapshot]);
+  }, [uidScope, fetchStudentsSnapshot]);
 
   React.useEffect(() => {
+    if (!uidScope) return;
     let active = true;
-    fetchStudentsSnapshot()
+    const cached = getSwrEntry<AdminStudentsSnapshot>(uidScope, ADMIN_STUDENTS_KEY);
+    if (cached) {
+      setStudents(cached.students);
+      if (cached.classes) setClasses(cached.classes);
+      if (cached.requests) setRequests(cached.requests);
+      if (cached.attempts) setAttempts(cached.attempts);
+      setLoading(false);
+    }
+
+    fetchStudentsSnapshot(Boolean(cached))
       .then((snap) => {
         if (!active || !snap) return;
         setStudents(snap.students);
@@ -154,7 +211,7 @@ function AdminStudentsContent() {
         if (snap.attempts) setAttempts(snap.attempts);
       })
       .catch((err) => {
-        if (!active) return;
+        if (!active || cached) return;
         setError(err instanceof Error ? err.message : "Failed to load student data.");
       })
       .finally(() => {
@@ -163,7 +220,7 @@ function AdminStudentsContent() {
     return () => {
       active = false;
     };
-  }, [fetchStudentsSnapshot]);
+  }, [uidScope, fetchStudentsSnapshot]);
 
   React.useEffect(() => {
     if (!toast) return;
@@ -226,9 +283,20 @@ function AdminStudentsContent() {
       if (!res.ok || !body.user) {
         throw new Error(body.error || "Failed to update account status.");
       }
-      setStudents((prev) =>
-        prev.map((s) => (s.uid === student.uid ? body.user! : s))
-      );
+      setStudents((prev) => {
+        const next = prev.map((s) => (s.uid === student.uid ? body.user! : s));
+        if (uidScope) {
+          setSwrEntry(uidScope, ADMIN_STUDENTS_KEY, {
+            students: next,
+            classes,
+            requests,
+            attempts,
+          });
+        }
+        return next;
+      });
+      invalidateSwrPrefix("grand-records");
+      invalidateSwrPrefix("admin-overview");
       if (selectedStudent?.uid === student.uid) {
         setSelectedStudent(body.user);
       }
@@ -361,9 +429,23 @@ function AdminStudentsContent() {
         throw new Error(body.error || "Failed to update student profile.");
       }
 
-      setStudents((prev) =>
-        prev.map((s) => (s.uid === selectedStudent.uid ? body.user! : s))
-      );
+      setStudents((prev) => {
+        const next = prev.map((s) =>
+          s.uid === selectedStudent.uid ? body.user! : s
+        );
+        if (uidScope) {
+          setSwrEntry(uidScope, ADMIN_STUDENTS_KEY, {
+            students: next,
+            classes,
+            requests,
+            attempts,
+          });
+        }
+        return next;
+      });
+      invalidateSwrPrefix("grand-records");
+      invalidateSwrPrefix("admin-overview");
+      invalidateSwrPrefix("staff-classes");
       setSelectedStudent(null);
       setToast(`Updated student record for ${body.user.name}.`);
     } catch (err) {
@@ -405,6 +487,9 @@ function AdminStudentsContent() {
         throw new Error(body.error || "Failed to review request.");
       }
 
+      invalidateSwrPrefix("grand-records");
+      invalidateSwrPrefix("admin-overview");
+      invalidateSwrPrefix("staff-classes");
       setToast(
         `${decision === "approve" ? "Approved" : "Rejected"} class change for ${request.studentName}.`
       );
@@ -450,11 +535,11 @@ function AdminStudentsContent() {
         { label: "Students" },
       ]}
       actions={
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => setTab("directory")}
-            className={`min-h-[38px] rounded-xl px-3.5 text-xs font-semibold transition-colors cursor-pointer ${
+            className={`min-h-[38px] rounded-xl px-3.5 text-xs font-semibold transition-[transform,colors] duration-150 active:scale-[0.97] cursor-pointer ${
               tab === "directory"
                 ? "bg-indigo-600 text-white"
                 : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-white/[0.12] dark:bg-[#0A0A0E] dark:text-slate-200"
@@ -465,7 +550,7 @@ function AdminStudentsContent() {
           <button
             type="button"
             onClick={() => setTab("requests")}
-            className={`min-h-[38px] rounded-xl px-3.5 text-xs font-semibold transition-colors cursor-pointer ${
+            className={`min-h-[38px] rounded-xl px-3.5 text-xs font-semibold transition-[transform,colors] duration-150 active:scale-[0.97] cursor-pointer ${
               tab === "requests"
                 ? "bg-indigo-600 text-white"
                 : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-white/[0.12] dark:bg-[#0A0A0E] dark:text-slate-200"
@@ -611,8 +696,8 @@ function AdminStudentsContent() {
                             </Badge>
                           </div>
 
-                          <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                            {s.email}
+                          <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums break-words">
+                            <span className="break-all">{s.email}</span>
                             {s.dob ? ` · DOB ${formatCalendarDate(s.dob)}` : ""}
                             {s.createdAt
                               ? ` · Joined ${formatPktDateTime(s.createdAt)}`
@@ -696,10 +781,10 @@ function AdminStudentsContent() {
                   onClick={() =>
                     setRequestFilter(item.id as "pending" | "all")
                   }
-                  className={`min-h-[34px] rounded-xl px-3 text-xs font-medium cursor-pointer ${
+                  className={`min-h-[34px] rounded-xl px-3 text-xs font-medium transition-[transform,colors] duration-150 active:scale-[0.97] cursor-pointer ${
                     requestFilter === item.id
                       ? "bg-indigo-600 text-white"
-                      : "bg-slate-100 text-slate-600 dark:bg-[#12121A] dark:text-slate-300"
+                      : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-[#12121A] dark:text-slate-300 dark:hover:bg-[#1A1A26]"
                   }`}
                 >
                   {item.label}
@@ -832,30 +917,30 @@ function AdminStudentsContent() {
       {/* Full Profile Inspector / Edit Modal */}
       {selectedStudent && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 overflow-y-auto"
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-3 sm:p-4"
           onClick={() => !savingStudent && setSelectedStudent(null)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-2xl rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-white/[0.12] dark:bg-[#0A0A0E] space-y-5 my-8"
+            className="modal-enter flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-white/[0.12] dark:bg-[#0A0A0E]"
           >
-            <div className="flex items-start justify-between gap-4">
-              <div className="flex items-center gap-3">
+            <div className="flex shrink-0 items-start justify-between gap-4 border-b border-slate-200 px-5 py-4 dark:border-white/[0.08] sm:px-6">
+              <div className="flex min-w-0 items-center gap-3">
                 {selectedStudent.photoUrl ? (
                   // eslint-disable-next-line @next/next/no-img-element
                   <img
                     src={selectedStudent.photoUrl}
                     alt={selectedStudent.name}
-                    className="h-14 w-14 rounded-xl object-cover border border-slate-200 dark:border-white/15"
+                    className="h-14 w-14 shrink-0 rounded-xl object-cover border border-slate-200 dark:border-white/15"
                   />
                 ) : (
-                  <div className="flex h-14 w-14 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-300">
+                  <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-300">
                     <UserCircle2 className="h-7 w-7" />
                   </div>
                 )}
-                <div>
+                <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="portal-display text-lg font-bold text-slate-900 dark:text-white">
+                    <h2 className="portal-display text-lg font-bold text-slate-900 dark:text-white break-words">
                       {selectedStudent.name}
                     </h2>
                     {selectedStudent.approvalStatus === "suspended" ? (
@@ -864,7 +949,7 @@ function AdminStudentsContent() {
                       <Badge variant="success">Active</Badge>
                     )}
                   </div>
-                  <p className="font-mono text-xs text-slate-500 dark:text-slate-400">
+                  <p className="font-mono text-xs text-slate-500 dark:text-slate-400 break-all">
                     {selectedStudent.studentCode || selectedStudent.uid} ·{" "}
                     {selectedStudent.email}
                   </p>
@@ -872,272 +957,275 @@ function AdminStudentsContent() {
               </div>
               <button
                 type="button"
+                aria-label="Close modal"
                 onClick={() => setSelectedStudent(null)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-white/10"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-400 transition-[transform,colors] duration-150 hover:bg-slate-100 hover:text-slate-700 active:scale-90 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            {/* Account Security & Grand Report Shortcuts */}
-            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-white/[0.08] dark:bg-[#101018]">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={sendingResetUid === selectedStudent.uid}
-                onClick={() => void handleTriggerPasswordReset(selectedStudent)}
-              >
-                {sendingResetUid === selectedStudent.uid ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <KeyRound className="h-3.5 w-3.5" />
-                )}
-                Trigger Password Reset
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={busyActionUid === selectedStudent.uid}
-                onClick={() => void handleToggleStudentStatus(selectedStudent)}
-                className={
-                  selectedStudent.approvalStatus === "suspended"
-                    ? "text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400"
-                    : "text-rose-600 hover:bg-rose-50 dark:text-rose-400"
-                }
-              >
-                {selectedStudent.approvalStatus === "suspended" ? (
-                  <>
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    Reactivate Account
-                  </>
-                ) : (
-                  <>
-                    <Ban className="h-3.5 w-3.5" />
-                    Suspend Account
-                  </>
-                )}
-              </Button>
-              <Button asChild variant="outline" size="sm">
-                <Link
-                  href={`/admin/records/students/${encodeURIComponent(selectedStudent.uid)}`}
-                >
-                  <ExternalLink className="h-3.5 w-3.5" />
-                  Open Student Grand Report
-                </Link>
-              </Button>
-            </div>
-
-            <form onSubmit={handleSaveStudent} className="space-y-4">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div className="space-y-1.5 sm:col-span-2">
-                  <Label htmlFor="edit-st-name" className="text-xs font-semibold">
-                    Student Full Name *
-                  </Label>
-                  <Input
-                    id="edit-st-name"
-                    required
-                    value={editName}
-                    onChange={(e) => setEditName(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="edit-st-code" className="text-xs font-semibold">
-                    Roll ID / Student Code
-                  </Label>
-                  <Input
-                    id="edit-st-code"
-                    value={editStudentCode}
-                    onChange={(e) => setEditStudentCode(e.target.value)}
-                    placeholder="HES-1001"
-                    className="font-mono"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div className="space-y-1.5">
-                  <Label htmlFor="edit-st-dob" className="text-xs font-semibold">
-                    Date of Birth
-                  </Label>
-                  <Input
-                    id="edit-st-dob"
-                    type="date"
-                    value={editDob}
-                    onChange={(e) => setEditDob(e.target.value)}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="edit-st-father" className="text-xs font-semibold">
-                    Father / Guardian Name
-                  </Label>
-                  <Input
-                    id="edit-st-father"
-                    value={editFatherName}
-                    onChange={(e) => setEditFatherName(e.target.value)}
-                    placeholder="Full guardian name"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="edit-st-class" className="text-xs font-semibold">
-                    Assigned Class
-                  </Label>
-                  <select
-                    id="edit-st-class"
-                    value={editClassId}
-                    onChange={(e) => setEditClassId(e.target.value)}
-                    className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 dark:border-white/[0.12] dark:bg-[#101018] dark:text-white"
+            <form onSubmit={handleSaveStudent} className="flex min-h-0 flex-1 flex-col">
+              <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-y-contain px-5 py-4 sm:px-6">
+                {/* Account Security & Grand Report Shortcuts */}
+                <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-white/[0.08] dark:bg-[#101018]">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={sendingResetUid === selectedStudent.uid}
+                    onClick={() => void handleTriggerPasswordReset(selectedStudent)}
                   >
-                    <option value="">Unassigned</option>
-                    {classes.map((cls) => (
-                      <option key={cls.id} value={cls.id}>
-                        {cls.name}
-                        {cls.section ? ` (${cls.section})` : ""}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="space-y-2 rounded-xl border border-slate-200 p-3.5 dark:border-white/[0.10]">
-                <PhoneInputField
-                  id="edit-st-phone"
-                  label="Student Phone Number"
-                  value={editPhone}
-                  country={editPhoneCountry}
-                  onValueChange={setEditPhone}
-                  onCountryChange={setEditPhoneCountry}
-                  required={false}
-                  verified={editPhoneVerified}
-                  showVerificationBadge={Boolean(editPhone)}
-                />
-                <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer pt-1">
-                  <input
-                    type="checkbox"
-                    checked={editPhoneVerified}
-                    onChange={(e) => setEditPhoneVerified(e.target.checked)}
-                    className="h-4 w-4 rounded border-slate-300 text-indigo-600"
-                  />
-                  <span>Mark student phone number as verified</span>
-                </label>
-              </div>
-
-              <div className="space-y-2 rounded-xl border border-slate-200 p-3.5 dark:border-white/[0.10]">
-                <PhoneInputField
-                  id="edit-st-fphone"
-                  label="Father / Guardian Phone Number"
-                  value={editFatherPhone}
-                  country={editFatherPhoneCountry}
-                  onValueChange={setEditFatherPhone}
-                  onCountryChange={setEditFatherPhoneCountry}
-                  required={false}
-                  verified={editFatherPhoneVerified}
-                  showVerificationBadge={Boolean(editFatherPhone)}
-                />
-                <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer pt-1">
-                  <input
-                    type="checkbox"
-                    checked={editFatherPhoneVerified}
-                    onChange={(e) =>
-                      setEditFatherPhoneVerified(e.target.checked)
+                    {sendingResetUid === selectedStudent.uid ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <KeyRound className="h-3.5 w-3.5" />
+                    )}
+                    Trigger Password Reset
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={busyActionUid === selectedStudent.uid}
+                    onClick={() => void handleToggleStudentStatus(selectedStudent)}
+                    className={
+                      selectedStudent.approvalStatus === "suspended"
+                        ? "text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400"
+                        : "text-rose-600 hover:bg-rose-50 dark:text-rose-400"
                     }
-                    className="h-4 w-4 rounded border-slate-300 text-indigo-600"
-                  />
-                  <span>Mark father / guardian phone number as verified</span>
-                </label>
-              </div>
+                  >
+                    {selectedStudent.approvalStatus === "suspended" ? (
+                      <>
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        Reactivate Account
+                      </>
+                    ) : (
+                      <>
+                        <Ban className="h-3.5 w-3.5" />
+                        Suspend Account
+                      </>
+                    )}
+                  </Button>
+                  <Button asChild variant="outline" size="sm">
+                    <Link
+                      href={`/admin/records/students/${encodeURIComponent(selectedStudent.uid)}`}
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      Open Student Grand Report
+                    </Link>
+                  </Button>
+                </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3.5 py-2.5 text-xs text-slate-500 dark:bg-[#12121A] dark:text-slate-400">
-                <span className="inline-flex items-center gap-1.5">
-                  <ShieldCheck className="h-4 w-4 text-indigo-500" />
-                  Face Registration:{" "}
-                  <strong className="text-slate-900 dark:text-white">
-                    {selectedStudent.photoUrl ||
-                    (Array.isArray(selectedStudent.faceDescriptor) &&
-                      selectedStudent.faceDescriptor.length === 128)
-                      ? "Enrolled (5-angle descriptor)"
-                      : "Not enrolled yet"}
-                  </strong>
-                </span>
-                {Boolean(selectedStudent.lastLoginAt) ? (
-                  <span className="tabular-nums">
-                    Last Sign-In:{" "}
-                    {formatPktDateTime(selectedStudent.lastLoginAt as string | number)}
-                  </span>
-                ) : null}
-              </div>
-
-              {/* Exam Attempts & Grading Status */}
-              <div className="space-y-2">
-                <Label className="text-xs font-semibold">
-                  Exam Attempts &amp; Grading Status ({selectedStudentAttempts.length})
-                </Label>
-                {selectedStudentAttempts.length === 0 ? (
-                  <p className="rounded-xl border border-dashed border-slate-200 px-3.5 py-3 text-xs text-slate-500 dark:border-white/[0.10]">
-                    No exam attempts recorded yet for this student.
-                  </p>
-                ) : (
-                  <div className="max-h-44 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200 dark:divide-white/[0.06] dark:border-white/[0.10]">
-                    {selectedStudentAttempts.map((att) => {
-                      const pct =
-                        typeof att.finalPercentage === "number"
-                          ? att.finalPercentage
-                          : att.score;
-                      const isTerm = isAttemptTerminated(att.status);
-                      return (
-                        <div
-                          key={att.id}
-                          className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
-                        >
-                          <div className="min-w-0 space-y-0.5">
-                            <p className="font-semibold text-slate-900 dark:text-white truncate">
-                              {att.examTitle || att.examId}
-                            </p>
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                              {formatPktDateTime(att.submittedAt || att.startedAt)}
-                              {" · "}
-                              {att.gradingStatus === "finalized"
-                                ? "Finalized Grade"
-                                : "Awaiting Final Grading"}
-                            </p>
-                          </div>
-                          <div className="flex items-center gap-2 shrink-0">
-                            <Badge
-                              variant={
-                                isTerm
-                                  ? "destructive"
-                                  : att.status === "in_progress"
-                                    ? "warning"
-                                    : "success"
-                              }
-                            >
-                              {att.status === "auto_submitted"
-                                ? "Auto-Submitted"
-                                : att.status === "submitted"
-                                  ? "Submitted"
-                                  : isTerm
-                                    ? "Terminated"
-                                    : "In Progress"}
-                            </Badge>
-                            <span className="font-mono font-bold text-slate-900 dark:text-white tabular-nums">
-                              {typeof pct === "number" ? `${Math.round(pct)}%` : "—"}
-                            </span>
-                          </div>
-                        </div>
-                      );
-                    })}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="space-y-1.5 min-w-0 sm:col-span-2">
+                    <Label htmlFor="edit-st-name" className="text-xs font-semibold">
+                      Student Full Name *
+                    </Label>
+                    <Input
+                      id="edit-st-name"
+                      required
+                      value={editName}
+                      onChange={(e) => setEditName(e.target.value)}
+                    />
                   </div>
+                  <div className="space-y-1.5 min-w-0">
+                    <Label htmlFor="edit-st-code" className="text-xs font-semibold">
+                      Roll ID / Student Code
+                    </Label>
+                    <Input
+                      id="edit-st-code"
+                      value={editStudentCode}
+                      onChange={(e) => setEditStudentCode(e.target.value)}
+                      placeholder="HES-1001"
+                      className="font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div className="space-y-1.5 min-w-0">
+                    <Label htmlFor="edit-st-dob" className="text-xs font-semibold">
+                      Date of Birth
+                    </Label>
+                    <Input
+                      id="edit-st-dob"
+                      type="date"
+                      value={editDob}
+                      onChange={(e) => setEditDob(e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1.5 min-w-0">
+                    <Label htmlFor="edit-st-father" className="text-xs font-semibold">
+                      Father / Guardian Name
+                    </Label>
+                    <Input
+                      id="edit-st-father"
+                      value={editFatherName}
+                      onChange={(e) => setEditFatherName(e.target.value)}
+                      placeholder="Full guardian name"
+                    />
+                  </div>
+                  <div className="space-y-1.5 min-w-0">
+                    <Label htmlFor="edit-st-class" className="text-xs font-semibold">
+                      Assigned Class
+                    </Label>
+                    <select
+                      id="edit-st-class"
+                      value={editClassId}
+                      onChange={(e) => setEditClassId(e.target.value)}
+                      className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 dark:border-white/[0.12] dark:bg-[#101018] dark:text-white"
+                    >
+                      <option value="">Unassigned</option>
+                      {classes.map((cls) => (
+                        <option key={cls.id} value={cls.id}>
+                          {cls.name}
+                          {cls.section ? ` (${cls.section})` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="space-y-2 rounded-xl border border-slate-200 p-3.5 dark:border-white/[0.10]">
+                  <PhoneInputField
+                    id="edit-st-phone"
+                    label="Student Phone Number"
+                    value={editPhone}
+                    country={editPhoneCountry}
+                    onValueChange={setEditPhone}
+                    onCountryChange={setEditPhoneCountry}
+                    required={false}
+                    verified={editPhoneVerified}
+                    showVerificationBadge={Boolean(editPhone)}
+                  />
+                  <label className="flex min-h-[36px] items-center gap-2 pt-1 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editPhoneVerified}
+                      onChange={(e) => setEditPhoneVerified(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                    />
+                    <span>Mark student phone number as verified</span>
+                  </label>
+                </div>
+
+                <div className="space-y-2 rounded-xl border border-slate-200 p-3.5 dark:border-white/[0.10]">
+                  <PhoneInputField
+                    id="edit-st-fphone"
+                    label="Father / Guardian Phone Number"
+                    value={editFatherPhone}
+                    country={editFatherPhoneCountry}
+                    onValueChange={setEditFatherPhone}
+                    onCountryChange={setEditFatherPhoneCountry}
+                    required={false}
+                    verified={editFatherPhoneVerified}
+                    showVerificationBadge={Boolean(editFatherPhone)}
+                  />
+                  <label className="flex min-h-[36px] items-center gap-2 pt-1 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editFatherPhoneVerified}
+                      onChange={(e) =>
+                        setEditFatherPhoneVerified(e.target.checked)
+                      }
+                      className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                    />
+                    <span>Mark father / guardian phone number as verified</span>
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3.5 py-2.5 text-xs text-slate-500 dark:bg-[#12121A] dark:text-slate-400">
+                  <span className="inline-flex items-center gap-1.5">
+                    <ShieldCheck className="h-4 w-4 text-indigo-500" />
+                    Face Registration:{" "}
+                    <strong className="text-slate-900 dark:text-white">
+                      {selectedStudent.photoUrl ||
+                      (Array.isArray(selectedStudent.faceDescriptor) &&
+                        selectedStudent.faceDescriptor.length === 128)
+                        ? "Enrolled (5-angle descriptor)"
+                        : "Not enrolled yet"}
+                    </strong>
+                  </span>
+                  {Boolean(selectedStudent.lastLoginAt) ? (
+                    <span className="tabular-nums">
+                      Last Sign-In:{" "}
+                      {formatPktDateTime(selectedStudent.lastLoginAt as string | number)}
+                    </span>
+                  ) : null}
+                </div>
+
+                {/* Exam Attempts & Grading Status */}
+                <div className="space-y-2">
+                  <Label className="text-xs font-semibold">
+                    Exam Attempts &amp; Grading Status ({selectedStudentAttempts.length})
+                  </Label>
+                  {selectedStudentAttempts.length === 0 ? (
+                    <p className="rounded-xl border border-dashed border-slate-200 px-3.5 py-3 text-xs text-slate-500 dark:border-white/[0.10]">
+                      No exam attempts recorded yet for this student.
+                    </p>
+                  ) : (
+                    <div className="max-h-44 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200 dark:divide-white/[0.06] dark:border-white/[0.10]">
+                      {selectedStudentAttempts.map((att) => {
+                        const pct =
+                          typeof att.finalPercentage === "number"
+                            ? att.finalPercentage
+                            : att.score;
+                        const isTerm = isAttemptTerminated(att.status);
+                        return (
+                          <div
+                            key={att.id}
+                            className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
+                          >
+                            <div className="min-w-0 space-y-0.5">
+                              <p className="truncate font-semibold text-slate-900 dark:text-white">
+                                {att.examTitle || att.examId}
+                              </p>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                {formatPktDateTime(att.submittedAt || att.startedAt)}
+                                {" · "}
+                                {att.gradingStatus === "finalized"
+                                  ? "Finalized Grade"
+                                  : "Awaiting Final Grading"}
+                              </p>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-2">
+                              <Badge
+                                variant={
+                                  isTerm
+                                    ? "destructive"
+                                    : att.status === "in_progress"
+                                      ? "warning"
+                                      : "success"
+                                }
+                              >
+                                {att.status === "auto_submitted"
+                                  ? "Auto-Submitted"
+                                  : att.status === "submitted"
+                                    ? "Submitted"
+                                    : isTerm
+                                      ? "Terminated"
+                                      : "In Progress"}
+                              </Badge>
+                              <span className="font-mono font-bold text-slate-900 dark:text-white tabular-nums">
+                                {typeof pct === "number" ? `${Math.round(pct)}%` : "—"}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {saveError && (
+                  <p className="text-xs font-medium text-rose-600 dark:text-rose-400">
+                    {saveError}
+                  </p>
                 )}
               </div>
 
-              {saveError && (
-                <p className="text-xs font-medium text-rose-600 dark:text-rose-400">
-                  {saveError}
-                </p>
-              )}
-
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-slate-200 px-5 py-3.5 dark:border-white/[0.08] sm:px-6">
                 <Button
                   type="button"
                   variant="outline"

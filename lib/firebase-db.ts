@@ -206,6 +206,13 @@ interface AttemptAnswersMeta {
 
 const VIOLATION_METADATA_COLUMNS =
   "id, attempt_id, exam_id, student_uid, student_name, type, message, created_at";
+const VIOLATION_DETAIL_COLUMNS = `${VIOLATION_METADATA_COLUMNS}, snapshot_url`;
+const ATTEMPT_SELECT_COLUMNS =
+  "id, exam_id, student_uid, student_name, student_email, status, strikes, identity_strikes, answers, score, termination_reason, teacher_command, started_at, submitted_at, updated_at";
+const STUDENT_PROFILE_FULL_COLUMNS =
+  "uid, email, email_verified, display_name, face_descriptor, updated_at, role, approval_status, must_change_password, phone, phone_verified, father_name, father_phone, father_phone_verified, dob, class_id, class_name, student_code, subjects, authorized_class_ids, institute_id, photo_url, created_at, last_login_at";
+const STUDENT_PROFILE_LEGACY_COLUMNS =
+  "uid, email, display_name, face_descriptor, updated_at";
 
 interface ViolationRow {
   id: string;
@@ -996,11 +1003,24 @@ export async function getUserProfile(
 ): Promise<UserProfile | null> {
   void _explicitIdToken;
   try {
-    const { data, error } = await supabase
+    let { data, error } = await supabase
       .from("student_profiles")
-      .select("*")
+      .select(STUDENT_PROFILE_FULL_COLUMNS)
       .eq("uid", uid)
       .maybeSingle();
+
+    if (error) {
+      const msg = String((error as { message?: string }).message ?? "").toLowerCase();
+      if (msg.includes("column") || (error as { code?: string }).code === "PGRST204") {
+        const legacyRes = await supabase
+          .from("student_profiles")
+          .select(STUDENT_PROFILE_LEGACY_COLUMNS)
+          .eq("uid", uid)
+          .maybeSingle();
+        data = legacyRes.data as typeof data;
+        error = legacyRes.error;
+      }
+    }
 
     if (error) {
       throw error;
@@ -1407,7 +1427,7 @@ export function gradeAttempt(
 async function getAttemptRowById(attemptId: string): Promise<AttemptRow | null> {
   const { data, error } = await supabase
     .from("attempts")
-    .select("*")
+    .select(ATTEMPT_SELECT_COLUMNS)
     .eq("id", attemptId)
     .maybeSingle();
 
@@ -1428,7 +1448,7 @@ export async function startOrResumeAttempt(params: {
   try {
     const { data: existingRows, error: queryErr } = await supabase
       .from("attempts")
-      .select("*")
+      .select(ATTEMPT_SELECT_COLUMNS)
       .eq("student_uid", student.uid)
       .eq("exam_id", exam.id)
       .order("started_at", { ascending: false });
@@ -2300,7 +2320,7 @@ export async function getAttemptViolations(
     const rows = await withExponentialBackoff(async () => {
       const { data, error } = await supabase
         .from("violations")
-        .select("*")
+        .select(VIOLATION_DETAIL_COLUMNS)
         .eq("attempt_id", attemptId)
         .order("created_at", { ascending: false })
         .limit(100);
@@ -2373,7 +2393,7 @@ export function subscribeAttempt(
     try {
       const { data, error } = await supabase
         .from("attempts")
-        .select("*")
+        .select(ATTEMPT_SELECT_COLUMNS)
         .eq("id", attemptId)
         .maybeSingle();
 
@@ -2451,7 +2471,7 @@ export function subscribeStudentAttempts(
     try {
       const { data, error } = await supabase
         .from("attempts")
-        .select("*")
+        .select(ATTEMPT_SELECT_COLUMNS)
         .eq("student_uid", studentId)
         .order("started_at", { ascending: false });
 
@@ -2521,7 +2541,7 @@ export function subscribeExamAttempts(
         async () => {
           const { data, error } = await supabase
             .from("attempts")
-            .select("*")
+            .select(ATTEMPT_SELECT_COLUMNS)
             .eq("exam_id", examId)
             .order("started_at", { ascending: false });
 

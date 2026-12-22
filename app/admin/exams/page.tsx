@@ -18,6 +18,13 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import {
+  fetchStaffClassesCached,
+  fetchSwrDeduped,
+  getSwrEntry,
+  invalidateSwrPrefix,
+  setSwrEntry,
+} from "@/lib/client-swr-cache";
+import {
   evaluateExamScheduleWindow,
   resolveExamOwnerTeacherName,
 } from "@/lib/exam-scheduling";
@@ -26,13 +33,34 @@ import { formatDurationReadable } from "@/lib/exam-grading";
 import type { ExamDoc, UserProfile } from "@/types/exam";
 import type { SchoolClass } from "@/types/teacher-portal";
 
-export default function AdminExamsPage() {
-  const { getIdToken } = useAuth();
+interface AdminExamsSnapshot {
+  exams: ExamDoc[];
+  classes: SchoolClass[] | null;
+  teachers: UserProfile[] | null;
+}
 
-  const [exams, setExams] = React.useState<ExamDoc[]>([]);
-  const [classes, setClasses] = React.useState<SchoolClass[]>([]);
-  const [teachers, setTeachers] = React.useState<UserProfile[]>([]);
-  const [loading, setLoading] = React.useState(true);
+const ADMIN_EXAMS_KEY = "admin-exams-snapshot";
+
+export default function AdminExamsPage() {
+  const { profile, getIdToken } = useAuth();
+  const uidScope = profile?.uid ?? "";
+  const initialSnap = uidScope
+    ? getSwrEntry<AdminExamsSnapshot>(uidScope, ADMIN_EXAMS_KEY)
+    : undefined;
+  const initialClasses = uidScope
+    ? getSwrEntry<SchoolClass[]>(uidScope, "staff-classes")
+    : undefined;
+
+  const [exams, setExams] = React.useState<ExamDoc[]>(
+    () => initialSnap?.exams ?? []
+  );
+  const [classes, setClasses] = React.useState<SchoolClass[]>(
+    () => initialSnap?.classes ?? initialClasses ?? []
+  );
+  const [teachers, setTeachers] = React.useState<UserProfile[]>(
+    () => initialSnap?.teachers ?? []
+  );
+  const [loading, setLoading] = React.useState(() => !initialSnap);
   const [error, setError] = React.useState<string | null>(null);
   const [toast, setToast] = React.useState<string | null>(null);
 
@@ -43,40 +71,62 @@ export default function AdminExamsPage() {
   const [confirmDeleteExam, setConfirmDeleteExam] =
     React.useState<ExamDoc | null>(null);
 
-  const fetchExamsSnapshot = React.useCallback(async () => {
-    const token = await getIdToken();
-    if (!token) return null;
-    const headers = { Authorization: `Bearer ${token}` };
+  const fetchExamsSnapshot = React.useCallback(
+    async (force = false): Promise<AdminExamsSnapshot | null> => {
+      if (!uidScope) return null;
+      return fetchSwrDeduped<AdminExamsSnapshot>(
+        uidScope,
+        ADMIN_EXAMS_KEY,
+        async () => {
+          const token = await getIdToken();
+          if (!token) {
+            return { exams: [], classes: null, teachers: null };
+          }
+          const headers = { Authorization: `Bearer ${token}` };
 
-    const [exRes, clsRes, tRes] = await Promise.all([
-      fetch("/api/admin/exams", { headers, cache: "no-store" }),
-      fetch("/api/classes", { headers, cache: "no-store" }),
-      fetch("/api/admin/users?role=teacher", { headers, cache: "no-store" }),
-    ]);
+          const [exRes, staffClasses, tRes] = await Promise.all([
+            fetch("/api/admin/exams", { headers, cache: "no-store" }),
+            fetchStaffClassesCached<SchoolClass>(uidScope, token, {
+              force,
+              ttlMs: 20_000,
+            }).catch(() => null),
+            fetch("/api/admin/users?role=teacher", { headers, cache: "no-store" }),
+          ]);
 
-    if (!exRes.ok) {
-      const b = (await exRes.json().catch(() => ({}))) as { error?: string };
-      throw new Error(b.error || "Failed to load institutional exams.");
-    }
+          if (!exRes.ok) {
+            const b = (await exRes.json().catch(() => ({}))) as { error?: string };
+            throw new Error(b.error || "Failed to load institutional exams.");
+          }
 
-    const exJson = (await exRes.json()) as { exams?: ExamDoc[] };
-    const clsJson = clsRes.ok
-      ? ((await clsRes.json()) as { classes?: SchoolClass[] })
-      : null;
-    const tJson = tRes.ok
-      ? ((await tRes.json()) as { users?: UserProfile[] })
-      : null;
+          const exJson = (await exRes.json()) as { exams?: ExamDoc[] };
+          const tJson = tRes.ok
+            ? ((await tRes.json()) as { users?: UserProfile[] })
+            : null;
 
-    return {
-      exams: exJson.exams ?? [],
-      classes: clsJson?.classes ?? null,
-      teachers: tJson?.users ?? null,
-    };
-  }, [getIdToken]);
+          return {
+            exams: exJson.exams ?? [],
+            classes: staffClasses,
+            teachers: tJson?.users ?? null,
+          };
+        },
+        { force, ttlMs: 12_000 }
+      );
+    },
+    [uidScope, getIdToken]
+  );
 
   React.useEffect(() => {
+    if (!uidScope) return;
     let active = true;
-    fetchExamsSnapshot()
+    const cached = getSwrEntry<AdminExamsSnapshot>(uidScope, ADMIN_EXAMS_KEY);
+    if (cached) {
+      setExams(cached.exams);
+      if (cached.classes) setClasses(cached.classes);
+      if (cached.teachers) setTeachers(cached.teachers);
+      setLoading(false);
+    }
+
+    fetchExamsSnapshot(Boolean(cached))
       .then((snap) => {
         if (!active || !snap) return;
         setExams(snap.exams);
@@ -84,7 +134,7 @@ export default function AdminExamsPage() {
         if (snap.teachers) setTeachers(snap.teachers);
       })
       .catch((err) => {
-        if (!active) return;
+        if (!active || cached) return;
         setError(
           err instanceof Error ? err.message : "Failed to load examinations."
         );
@@ -95,7 +145,7 @@ export default function AdminExamsPage() {
     return () => {
       active = false;
     };
-  }, [fetchExamsSnapshot]);
+  }, [uidScope, fetchExamsSnapshot]);
 
   React.useEffect(() => {
     if (!toast) return;
@@ -128,7 +178,19 @@ export default function AdminExamsPage() {
         throw new Error(b.error || "Failed to delete exam.");
       }
       setToast(`Deleted exam "${confirmDeleteExam.title}".`);
-      setExams((prev) => prev.filter((e) => e.id !== confirmDeleteExam.id));
+      setExams((prev) => {
+        const next = prev.filter((e) => e.id !== confirmDeleteExam.id);
+        if (uidScope) {
+          setSwrEntry(uidScope, ADMIN_EXAMS_KEY, {
+            exams: next,
+            classes,
+            teachers,
+          });
+        }
+        return next;
+      });
+      invalidateSwrPrefix("grand-records");
+      invalidateSwrPrefix("admin-overview");
       setConfirmDeleteExam(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to delete exam.");
@@ -341,12 +403,12 @@ export default function AdminExamsPage() {
 
       {confirmDeleteExam && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-3 sm:p-4"
           onClick={() => !deletingId && setConfirmDeleteExam(null)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-white/[0.12] dark:bg-[#0A0A0E] space-y-4"
+            className="modal-enter max-h-[90dvh] w-full max-w-md space-y-4 overflow-y-auto overscroll-y-contain rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-white/[0.12] dark:bg-[#0A0A0E]"
           >
             <h2 className="portal-display text-lg font-bold text-slate-900 dark:text-white">
               Delete Institutional Exam?
@@ -355,7 +417,7 @@ export default function AdminExamsPage() {
               Permanently deletes <strong>{confirmDeleteExam.title}</strong> along
               with any associated attempts and violation records.
             </p>
-            <div className="flex justify-end gap-2">
+            <div className="flex flex-wrap justify-end gap-2">
               <Button
                 type="button"
                 variant="outline"

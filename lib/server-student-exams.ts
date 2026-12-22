@@ -424,8 +424,10 @@ export async function startOrResumeStudentAttemptServer(params: {
     });
   }
 
+  const ATTEMPT_SELECT_COLUMNS =
+    "id,exam_id,student_uid,student_name,student_email,status,strikes,identity_strikes,answers,score,termination_reason,teacher_command,started_at,submitted_at,updated_at";
   const attemptsRes = await supabaseRest(
-    `attempts?student_uid=eq.${encodeURIComponent(params.studentUid)}&exam_id=eq.${encodeURIComponent(params.examId)}&select=*&order=started_at.desc`
+    `attempts?student_uid=eq.${encodeURIComponent(params.studentUid)}&exam_id=eq.${encodeURIComponent(params.examId)}&select=${ATTEMPT_SELECT_COLUMNS}&order=started_at.desc`
   );
   if (!attemptsRes.ok) {
     throw new Error(`Unable to verify attempt history (status ${attemptsRes.status}).`);
@@ -584,7 +586,7 @@ export async function gradeAndSubmitStudentAttemptServer(params: {
   violationLog?: ExamAttempt["violationLog"];
 }) {
   const attemptRes = await supabaseRest(
-    `attempts?id=eq.${encodeURIComponent(params.attemptId)}&select=*&limit=1`
+    `attempts?id=eq.${encodeURIComponent(params.attemptId)}&select=id,exam_id,student_uid,student_name,student_email,status,strikes,identity_strikes,answers,score,termination_reason,teacher_command,started_at,submitted_at,updated_at&limit=1`
   );
   if (!attemptRes.ok) {
     throw new Error(`Unable to load attempt for grading (status ${attemptRes.status}).`);

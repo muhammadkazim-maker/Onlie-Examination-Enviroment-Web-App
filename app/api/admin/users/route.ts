@@ -32,10 +32,16 @@ export async function GET(req: Request) {
     const roleFilter = url.searchParams.get("role") as UserRole | null;
     const statusFilter = url.searchParams.get("status");
 
+    const summaryOnly = url.searchParams.get("summary") === "1";
+
     let users = await fetchAllServerProfiles(
       roleFilter === "admin" || roleFilter === "teacher" || roleFilter === "student"
         ? roleFilter
-        : undefined
+        : undefined,
+      {
+        includeBiometrics: false,
+        includePhoto: roleFilter !== "teacher" && !summaryOnly,
+      }
     );
     if (statusFilter) {
       users = users.filter((u) => (u.approvalStatus ?? "approved") === statusFilter);
@@ -180,60 +186,67 @@ export async function PATCH(req: Request) {
       }
       if (target) {
         const nowIso = new Date().toISOString();
+        const classUpdates: Array<Promise<unknown>> = [];
         if (existing.classId) {
           const oldCls = classes.find((c) => c.id === existing.classId);
           if (oldCls) {
-            await serverSupabaseRest(
-              `school_classes?id=eq.${encodeURIComponent(oldCls.id)}`,
-              {
-                method: "PATCH",
-                body: JSON.stringify({
-                  student_ids: (oldCls.studentIds ?? []).filter((id) => id !== uid),
-                  updated_at: nowIso,
-                }),
-              }
-            ).catch(() => {});
+            classUpdates.push(
+              serverSupabaseRest(
+                `school_classes?id=eq.${encodeURIComponent(oldCls.id)}`,
+                {
+                  method: "PATCH",
+                  body: JSON.stringify({
+                    student_ids: (oldCls.studentIds ?? []).filter((id) => id !== uid),
+                    updated_at: nowIso,
+                  }),
+                }
+              ).catch(() => {})
+            );
           }
         }
-        await serverSupabaseRest(
-          `school_classes?id=eq.${encodeURIComponent(target.id)}`,
-          {
-            method: "PATCH",
-            body: JSON.stringify({
-              student_ids: Array.from(new Set([...(target.studentIds ?? []), uid])),
-              updated_at: nowIso,
-            }),
-          }
-        ).catch(() => {});
+        classUpdates.push(
+          serverSupabaseRest(
+            `school_classes?id=eq.${encodeURIComponent(target.id)}`,
+            {
+              method: "PATCH",
+              body: JSON.stringify({
+                student_ids: Array.from(new Set([...(target.studentIds ?? []), uid])),
+                updated_at: nowIso,
+              }),
+            }
+          ).catch(() => {})
+        );
+        await Promise.all(classUpdates);
         next.classId = target.id;
         next.className = target.name;
         transferredClassName = target.name;
       }
     }
 
-    const updated = await upsertServerProfile(next);
+    const updated = await upsertServerProfile(next, { updateBiometrics: false });
 
     // Sync teacher class assignments if teacher authorizedClassIds updated
     if (Array.isArray(body.authorizedClassIds) && updated.role === "teacher") {
       const { classes } = await fetchServerClasses();
       const authSet = new Set(updated.authorizedClassIds ?? []);
       const nowIso = new Date().toISOString();
-      for (const cls of classes) {
-        const hasTeacher = cls.teacherIds?.includes(uid) ?? false;
-        const shouldHave = authSet.has(cls.id);
-        if (hasTeacher !== shouldHave) {
-          const nextTeachers = shouldHave
-            ? Array.from(new Set([...(cls.teacherIds ?? []), uid]))
-            : (cls.teacherIds ?? []).filter((t) => t !== uid);
-          await serverSupabaseRest(
-            `school_classes?id=eq.${encodeURIComponent(cls.id)}`,
-            {
-              method: "PATCH",
-              body: JSON.stringify({ teacher_ids: nextTeachers, updated_at: nowIso }),
-            }
-          ).catch(() => {});
-        }
-      }
+      await Promise.all(
+        classes
+          .filter((cls) => (cls.teacherIds?.includes(uid) ?? false) !== authSet.has(cls.id))
+          .map((cls) => {
+            const shouldHave = authSet.has(cls.id);
+            const nextTeachers = shouldHave
+              ? Array.from(new Set([...(cls.teacherIds ?? []), uid]))
+              : (cls.teacherIds ?? []).filter((t) => t !== uid);
+            return serverSupabaseRest(
+              `school_classes?id=eq.${encodeURIComponent(cls.id)}`,
+              {
+                method: "PATCH",
+                body: JSON.stringify({ teacher_ids: nextTeachers, updated_at: nowIso }),
+              }
+            ).catch(() => {});
+          })
+      );
     }
 
     await recordAuditLogServer({

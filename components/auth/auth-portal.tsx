@@ -50,6 +50,11 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
+import {
+  fetchPublicClassesPayloadCached,
+  getSwrEntry,
+  type PublicClassesPayload,
+} from "@/lib/client-swr-cache";
 import { saveLocalEnrolledFace } from "@/lib/fast-face-engine";
 import { saveStudentFaceProfileSync } from "@/lib/proctoring/face-registration-store";
 import {
@@ -112,10 +117,20 @@ export function AuthPortal() {
   const [capturedFace, setCapturedFace] =
     React.useState<FaceCaptureResult | null>(null);
 
-  // Live classes and school subject suggestions from /api/classes
-  const [classes, setClasses] = React.useState<ClassPickerOption[]>([]);
-  const [schoolSubjects, setSchoolSubjects] = React.useState<string[]>([]);
-  const [classesLoading, setClassesLoading] = React.useState(true);
+  // Live classes and school subject suggestions from /api/classes (SWR cached)
+  const cachedClassesPayload = getSwrEntry<PublicClassesPayload>(
+    "public",
+    "classes-payload"
+  );
+  const [classes, setClasses] = React.useState<ClassPickerOption[]>(
+    () => (cachedClassesPayload?.classes as ClassPickerOption[] | undefined) ?? []
+  );
+  const [schoolSubjects, setSchoolSubjects] = React.useState<string[]>(
+    () => cachedClassesPayload?.subjects ?? []
+  );
+  const [classesLoading, setClassesLoading] = React.useState(
+    () => !cachedClassesPayload
+  );
 
   // Inline password reset
   const [forgotOpen, setForgotOpen] = React.useState(false);
@@ -130,29 +145,22 @@ export function AuthPortal() {
 
   React.useEffect(() => {
     let active = true;
-    (async () => {
-      try {
-        const res = await fetch("/api/classes", { cache: "no-store" });
-        if (!res.ok) return;
-        const json = (await res.json()) as {
-          classes?: ClassPickerOption[];
-          subjects?: string[];
-        };
-        if (active && Array.isArray(json.classes)) {
-          setClasses(json.classes);
-        }
-        if (active && Array.isArray(json.subjects)) {
-          setSchoolSubjects(json.subjects);
-        }
-      } catch {
+    fetchPublicClassesPayloadCached({ force: Boolean(cachedClassesPayload) })
+      .then((payload) => {
+        if (!active) return;
+        setClasses(payload.classes as ClassPickerOption[]);
+        setSchoolSubjects(payload.subjects);
+      })
+      .catch(() => {
         // Non-fatal in unconfigured environments
-      } finally {
+      })
+      .finally(() => {
         if (active) setClassesLoading(false);
-      }
-    })();
+      });
     return () => {
       active = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const urlResetDoneRef = React.useRef(false);
@@ -468,8 +476,8 @@ export function AuthPortal() {
   return (
     <div className="portal-shell min-h-[100dvh] flex flex-col bg-gradient-to-br from-slate-50 via-white to-indigo-50/45 portal-safe-bottom dark:bg-black dark:from-black dark:via-[#020307] dark:to-[#070b17]">
       {/* Shorter Centered Floating Pill Top Bar */}
-      <div className="sticky top-0 z-30 px-3 pt-1 sm:px-6">
-        <header className="mx-auto mt-4 flex h-14 max-w-4xl items-center justify-between gap-2 rounded-full border border-slate-200/85 bg-white/85 px-3.5 sm:px-5 glass-chrome shadow-[0_12px_32px_-14px_rgba(15,23,42,0.16)] dark:border-white/[0.12] dark:bg-[#0A0D18]/90 dark:shadow-[0_14px_36px_-14px_rgba(0,0,0,0.92)]">
+      <div className="pointer-events-none sticky top-0 z-30 px-3 pt-3 sm:px-6 sm:pt-4 portal-safe-top">
+        <header className="pointer-events-auto mx-auto flex h-14 max-w-4xl items-center justify-between gap-2 rounded-full border border-slate-200/85 bg-white/88 px-3.5 sm:px-5 glass-chrome shadow-[0_12px_32px_-14px_rgba(15,23,42,0.16)] dark:border-white/[0.12] dark:bg-[#0A0D18]/92 dark:shadow-[0_14px_36px_-14px_rgba(0,0,0,0.92)]">
           <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full border border-slate-200/90 bg-white p-0.5 shadow-xs dark:border-white/[0.15]">
               <Image
@@ -494,9 +502,9 @@ export function AuthPortal() {
         </header>
       </div>
 
-      <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col justify-center gap-8 px-4 py-6 sm:px-6 lg:grid lg:grid-cols-12 lg:items-center lg:gap-12 lg:px-8 lg:py-10">
+      <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col justify-start gap-8 px-4 pt-6 pb-10 sm:px-6 sm:pt-8 lg:grid lg:grid-cols-12 lg:items-center lg:gap-12 lg:px-8 lg:py-10">
         {/* Left Academic Overview & School Highlights */}
-        <section className="space-y-6 lg:col-span-6">
+        <section className="min-w-0 space-y-6 lg:col-span-6">
           <p className="inline-flex items-center gap-2 text-xs font-semibold tracking-tight text-indigo-700 dark:text-indigo-300">
             <ShieldCheck className="h-4 w-4 shrink-0" />
             <span>Institutional Assessment Portal</span>
@@ -560,7 +568,7 @@ export function AuthPortal() {
         </section>
 
         {/* Right Unified Sign-In & Role Registration Card */}
-        <section className="lg:col-span-6">
+        <section className="min-w-0 lg:col-span-6">
           <div className="mx-auto w-full max-w-xl space-y-4">
             {!isConfigured && <SetupBanner />}
 
@@ -677,7 +685,7 @@ export function AuthPortal() {
                     <button
                       type="button"
                       onClick={() => handleModeChange("login")}
-                      className={`min-h-[44px] flex-1 rounded-lg py-2 text-xs font-semibold whitespace-nowrap transition-all cursor-pointer touch-manipulation ${
+                      className={`min-h-[44px] flex-1 rounded-lg py-2 text-xs font-semibold whitespace-nowrap transition-[transform,background-color,color,box-shadow] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.97] cursor-pointer touch-manipulation ${
                         mode === "login"
                           ? "bg-white text-indigo-600 shadow-xs dark:bg-[#1C2236] dark:text-indigo-300 dark:ring-1 dark:ring-white/10"
                           : "text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-100"
@@ -688,7 +696,7 @@ export function AuthPortal() {
                     <button
                       type="button"
                       onClick={() => handleModeChange("register")}
-                      className={`min-h-[44px] flex-1 rounded-lg py-2 text-xs font-semibold whitespace-nowrap transition-all cursor-pointer touch-manipulation ${
+                      className={`min-h-[44px] flex-1 rounded-lg py-2 text-xs font-semibold whitespace-nowrap transition-[transform,background-color,color,box-shadow] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.97] cursor-pointer touch-manipulation ${
                         mode === "register"
                           ? "bg-white text-indigo-600 shadow-xs dark:bg-[#1C2236] dark:text-indigo-300 dark:ring-1 dark:ring-white/10"
                           : "text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-100"
@@ -737,7 +745,7 @@ export function AuthPortal() {
                   {/* UNIFIED SIGN IN FORM (no camera banner, auto-routes by stored DB role) */}
                   {mode === "login" ? (
                     forgotOpen ? (
-                      <form onSubmit={handleForgotPassword} className="space-y-4">
+                      <form key="forgot-form" onSubmit={handleForgotPassword} className="tab-enter space-y-4">
                         <div className="space-y-1.5">
                           <Label htmlFor="reset-email">
                             Registered Email Address <span className="text-rose-500">*</span>
@@ -781,7 +789,7 @@ export function AuthPortal() {
                         </div>
                       </form>
                     ) : (
-                      <form onSubmit={handleLoginSubmit} className="space-y-4">
+                      <form key="login-form" onSubmit={handleLoginSubmit} className="tab-enter space-y-4">
                         <div className="space-y-1.5">
                           <Label htmlFor="login-email">
                             Email Address <span className="text-rose-500">*</span>
@@ -813,7 +821,7 @@ export function AuthPortal() {
                                 setForgotOpen(true);
                                 setError(null);
                               }}
-                              className="text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400 cursor-pointer"
+                              className="rounded-md px-1.5 py-1 text-xs font-medium text-indigo-600 transition-[transform,colors] duration-150 hover:underline active:scale-[0.97] dark:text-indigo-400 cursor-pointer touch-manipulation"
                             >
                               Forgot password?
                             </button>
@@ -850,7 +858,7 @@ export function AuthPortal() {
                     )
                   ) : regRole === "teacher" ? (
                     /* TEACHER REGISTRATION — EXACT 5-FIELD ORDER */
-                    <form onSubmit={handleTeacherRegister} className="space-y-3.5">
+                    <form key="teacher-reg-form" onSubmit={handleTeacherRegister} className="tab-enter space-y-3.5">
                       <p className="text-xs leading-relaxed text-slate-600 dark:text-zinc-400">
                         New faculty accounts await administrator approval before access to exam creation and records is enabled.
                       </p>
@@ -941,7 +949,7 @@ export function AuthPortal() {
                     </form>
                   ) : studentStep === 1 ? (
                     /* STUDENT REGISTRATION STEP 1 — EXACT 8-FIELD ORDER */
-                    <form onSubmit={handleStudentStep1Continue} className="space-y-3.5">
+                    <form key="student-step1-form" onSubmit={handleStudentStep1Continue} className="tab-enter space-y-3.5">
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-zinc-400">
                         <span className="font-semibold text-indigo-600 dark:text-indigo-400">
                           Step 1 of 2 · Student Details
@@ -1073,12 +1081,12 @@ export function AuthPortal() {
                     </form>
                   ) : (
                     /* STUDENT REGISTRATION STEP 2 — PRESERVED 5-POSE LIVE FACE ENROLLMENT */
-                    <form onSubmit={handleStudentRegister} className="space-y-4">
+                    <form key="student-step2-form" onSubmit={handleStudentRegister} className="tab-enter space-y-4">
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                         <button
                           type="button"
                           onClick={() => setStudentStep(1)}
-                          className="inline-flex min-h-[44px] items-center gap-1 rounded-lg px-2 font-medium text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-white cursor-pointer touch-manipulation"
+                          className="inline-flex min-h-[44px] items-center gap-1 rounded-lg px-2 font-medium text-slate-600 transition-[transform,colors] duration-150 hover:text-slate-900 active:scale-[0.97] dark:text-zinc-400 dark:hover:text-white cursor-pointer touch-manipulation"
                         >
                           <ArrowLeft className="h-3.5 w-3.5" />
                           Back to Profile Details

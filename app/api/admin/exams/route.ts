@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { validateExamScheduleRange } from "@/lib/exam-scheduling";
 import {
-  fetchAllServerProfiles,
+  fetchServerProfile,
   recordAuditLogServer,
   requireAuthorizedProfile,
   serverSupabaseRest,
@@ -173,9 +173,11 @@ export async function POST(req: Request) {
       );
     }
 
-    const teachers = await fetchAllServerProfiles("teacher");
-    const targetTeacher = teachers.find((t) => t.uid === ownerTeacherId);
-    if (!targetTeacher) {
+    const targetTeacher = await fetchServerProfile(ownerTeacherId, {
+      includeBiometrics: false,
+      includePhoto: false,
+    });
+    if (!targetTeacher || targetTeacher.role !== "teacher") {
       return NextResponse.json(
         { error: "Selected teacher account does not exist." },
         { status: 404 }

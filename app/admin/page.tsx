@@ -23,80 +23,126 @@ import {
   evaluateExamScheduleWindow,
   formatPktDateTime,
 } from "@/lib/exam-availability";
+import {
+  fetchSwrDeduped,
+  getSwrEntry,
+} from "@/lib/client-swr-cache";
+import { useTeacherGrandRecords } from "@/lib/teacher-grand-records";
 import { isAttemptTerminated, type UserProfile } from "@/types/exam";
 import type {
   AuditLogEntry,
   ClassChangeRequest,
-  PortalAttempt,
-  PortalExam,
-  SchoolClass,
 } from "@/types/teacher-portal";
 
-export default function AdminOverviewPage() {
-  const { getIdToken } = useAuth();
-  const [loading, setLoading] = React.useState(true);
-  const [error, setError] = React.useState<string | null>(null);
+interface AdminOverviewMetaSnapshot {
+  teachers: UserProfile[];
+  requests: ClassChangeRequest[];
+  logs: AuditLogEntry[];
+}
 
-  const [teachers, setTeachers] = React.useState<UserProfile[]>([]);
-  const [studentsCount, setStudentsCount] = React.useState(0);
-  const [classes, setClasses] = React.useState<SchoolClass[]>([]);
-  const [exams, setExams] = React.useState<PortalExam[]>([]);
-  const [attempts, setAttempts] = React.useState<PortalAttempt[]>([]);
-  const [requests, setRequests] = React.useState<ClassChangeRequest[]>([]);
-  const [logs, setLogs] = React.useState<AuditLogEntry[]>([]);
+const ADMIN_OVERVIEW_META_KEY = "admin-overview-meta";
+
+export default function AdminOverviewPage() {
+  const { profile, getIdToken } = useAuth();
+  const uidScope = profile?.uid ?? "";
+  const cachedMeta = uidScope
+    ? getSwrEntry<AdminOverviewMetaSnapshot>(uidScope, ADMIN_OVERVIEW_META_KEY)
+    : undefined;
+
+  const {
+    classes,
+    students,
+    exams,
+    attempts,
+    loading: grandLoading,
+    error: grandError,
+  } = useTeacherGrandRecords();
+
+  const [metaLoading, setMetaLoading] = React.useState(() => !cachedMeta);
+  const [metaError, setMetaError] = React.useState<string | null>(null);
+  const [teachers, setTeachers] = React.useState<UserProfile[]>(
+    () => cachedMeta?.teachers ?? []
+  );
+  const [requests, setRequests] = React.useState<ClassChangeRequest[]>(
+    () => cachedMeta?.requests ?? []
+  );
+  const [logs, setLogs] = React.useState<AuditLogEntry[]>(
+    () => cachedMeta?.logs ?? []
+  );
+
+  const studentsCount = students.length;
+  const loading = grandLoading || metaLoading;
+  const error = grandError ?? metaError;
 
   React.useEffect(() => {
+    if (!uidScope) return;
     let active = true;
-    (async () => {
-      try {
+
+    const cached = getSwrEntry<AdminOverviewMetaSnapshot>(
+      uidScope,
+      ADMIN_OVERVIEW_META_KEY
+    );
+    if (cached) {
+      setTeachers(cached.teachers);
+      setRequests(cached.requests);
+      setLogs(cached.logs);
+      setMetaLoading(false);
+    }
+
+    fetchSwrDeduped<AdminOverviewMetaSnapshot>(
+      uidScope,
+      ADMIN_OVERVIEW_META_KEY,
+      async () => {
         const token = await getIdToken();
-        if (!token) return;
+        if (!token) {
+          return { teachers: [], requests: [], logs: [] };
+        }
         const headers = { Authorization: `Bearer ${token}` };
-        const [teachersRes, grandRes, reqsRes, logsRes] = await Promise.all([
+        const [teachersRes, reqsRes, logsRes] = await Promise.all([
           fetch("/api/admin/users?role=teacher", { headers, cache: "no-store" }),
-          fetch("/api/teacher/grand-records", { headers, cache: "no-store" }),
           fetch("/api/admin/class-change-requests", { headers, cache: "no-store" }),
           fetch("/api/admin/audit-logs?limit=8", { headers, cache: "no-store" }),
         ]);
 
-        if (!active) return;
+        const teachersData = teachersRes.ok
+          ? ((await teachersRes.json()) as { users?: UserProfile[] })
+          : null;
+        const reqData = reqsRes.ok
+          ? ((await reqsRes.json()) as { requests?: ClassChangeRequest[] })
+          : null;
+        const logData = logsRes.ok
+          ? ((await logsRes.json()) as { logs?: AuditLogEntry[] })
+          : null;
 
-        if (teachersRes.ok) {
-          const data = (await teachersRes.json()) as { users?: UserProfile[] };
-          setTeachers(data.users ?? []);
+        return {
+          teachers: teachersData?.users ?? cached?.teachers ?? [],
+          requests: reqData?.requests ?? cached?.requests ?? [],
+          logs: logData?.logs ?? cached?.logs ?? [],
+        };
+      },
+      { force: Boolean(cached), ttlMs: 12_000 }
+    )
+      .then((snap) => {
+        if (!active) return;
+        setTeachers(snap.teachers);
+        setRequests(snap.requests);
+        setLogs(snap.logs);
+      })
+      .catch((err) => {
+        if (active && !cached) {
+          setMetaError(
+            err instanceof Error ? err.message : "Failed to load admin overview."
+          );
         }
-        if (grandRes.ok) {
-          const grand = (await grandRes.json()) as {
-            classes?: SchoolClass[];
-            students?: Array<{ id: string }>;
-            exams?: PortalExam[];
-            attempts?: PortalAttempt[];
-          };
-          setClasses(grand.classes ?? []);
-          setStudentsCount((grand.students ?? []).length);
-          setExams(grand.exams ?? []);
-          setAttempts(grand.attempts ?? []);
-        }
-        if (reqsRes.ok) {
-          const reqData = (await reqsRes.json()) as { requests?: ClassChangeRequest[] };
-          setRequests(reqData.requests ?? []);
-        }
-        if (logsRes.ok) {
-          const logData = (await logsRes.json()) as { logs?: AuditLogEntry[] };
-          setLogs(logData.logs ?? []);
-        }
-      } catch (err) {
-        if (active) {
-          setError(err instanceof Error ? err.message : "Failed to load admin overview.");
-        }
-      } finally {
-        if (active) setLoading(false);
-      }
-    })();
+      })
+      .finally(() => {
+        if (active) setMetaLoading(false);
+      });
+
     return () => {
       active = false;
     };
-  }, [getIdToken]);
+  }, [uidScope, getIdToken]);
 
   const pendingTeachers = teachers.filter(
     (t) => (t.approvalStatus ?? "approved") === "pending_approval"
@@ -162,7 +208,7 @@ export default function AdminOverviewPage() {
           {pendingTeachers.length > 0 && (
             <Link
               href="/admin/teachers"
-              className="flex items-center justify-between gap-4 rounded-2xl border border-amber-300/80 bg-amber-50/85 px-5 py-4 transition-colors hover:border-amber-400 dark:border-amber-500/35 dark:bg-amber-950/30"
+              className="flex min-w-0 items-center justify-between gap-4 rounded-2xl border border-amber-300/80 bg-amber-50/85 px-5 py-4 transition-[transform,border-color] duration-150 hover:border-amber-400 active:scale-[0.985] dark:border-amber-500/35 dark:bg-amber-950/30"
             >
               <div className="flex items-center gap-3 min-w-0">
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500 text-white">
@@ -185,7 +231,7 @@ export default function AdminOverviewPage() {
           {pendingClassRequests.length > 0 && (
             <Link
               href="/admin/students?tab=requests"
-              className="flex items-center justify-between gap-4 rounded-2xl border border-indigo-300/80 bg-indigo-50/85 px-5 py-4 transition-colors hover:border-indigo-400 dark:border-indigo-500/35 dark:bg-indigo-950/30"
+              className="flex min-w-0 items-center justify-between gap-4 rounded-2xl border border-indigo-300/80 bg-indigo-50/85 px-5 py-4 transition-[transform,border-color] duration-150 hover:border-indigo-400 active:scale-[0.985] dark:border-indigo-500/35 dark:bg-indigo-950/30"
             >
               <div className="flex items-center gap-3 min-w-0">
                 <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white">
@@ -267,34 +313,34 @@ export default function AdminOverviewPage() {
           <section className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 tabular-nums">
             <Link
               href="/admin/exams"
-              className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs transition-colors hover:border-indigo-300 dark:border-white/[0.10] dark:bg-[#0A0A0E]"
+              className="flex min-w-0 items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs transition-[transform,border-color] duration-150 hover:border-indigo-300 active:scale-[0.985] dark:border-white/[0.10] dark:bg-[#0A0A0E]"
             >
-              <span className="text-slate-500 dark:text-slate-400">Available Now</span>
-              <span className="font-bold text-emerald-600 dark:text-emerald-400">
+              <span className="truncate text-slate-500 dark:text-slate-400">Available Now</span>
+              <span className="shrink-0 font-bold text-emerald-600 dark:text-emerald-400">
                 {availableExamsCount}
               </span>
             </Link>
             <Link
               href="/admin/exams"
-              className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs transition-colors hover:border-indigo-300 dark:border-white/[0.10] dark:bg-[#0A0A0E]"
+              className="flex min-w-0 items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs transition-[transform,border-color] duration-150 hover:border-indigo-300 active:scale-[0.985] dark:border-white/[0.10] dark:bg-[#0A0A0E]"
             >
-              <span className="text-slate-500 dark:text-slate-400">Scheduled</span>
-              <span className="font-bold text-amber-600 dark:text-amber-400">
+              <span className="truncate text-slate-500 dark:text-slate-400">Scheduled</span>
+              <span className="shrink-0 font-bold text-amber-600 dark:text-amber-400">
                 {scheduledExamsCount}
               </span>
             </Link>
             <Link
               href="/admin/exams"
-              className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs transition-colors hover:border-indigo-300 dark:border-white/[0.10] dark:bg-[#0A0A0E]"
+              className="flex min-w-0 items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs transition-[transform,border-color] duration-150 hover:border-indigo-300 active:scale-[0.985] dark:border-white/[0.10] dark:bg-[#0A0A0E]"
             >
-              <span className="text-slate-500 dark:text-slate-400">Completed / Expired</span>
-              <span className="font-bold text-slate-800 dark:text-slate-200">
+              <span className="truncate text-slate-500 dark:text-slate-400">Completed / Expired</span>
+              <span className="shrink-0 font-bold text-slate-800 dark:text-slate-200">
                 {completedOrExpiredExamsCount}
               </span>
             </Link>
             <Link
               href="/admin/records"
-              className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs transition-colors hover:border-indigo-300 dark:border-white/[0.10] dark:bg-[#0A0A0E]"
+              className="flex min-w-0 items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs transition-[transform,border-color] duration-150 hover:border-indigo-300 active:scale-[0.985] dark:border-white/[0.10] dark:bg-[#0A0A0E]"
             >
               <span className="text-slate-500 dark:text-slate-400">Finalized Results</span>
               <span className="font-bold text-indigo-600 dark:text-indigo-400">
@@ -316,7 +362,7 @@ export default function AdminOverviewPage() {
 
       {/* Quick Admin Shortcuts & Recent Audit Trail */}
       <section className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-        <Card className="lg:col-span-5">
+        <Card className="min-w-0 lg:col-span-5">
           <CardHeader className="pb-3">
             <CardTitle className="text-base">Governance Shortcuts</CardTitle>
             <CardDescription className="text-xs">
@@ -353,7 +399,7 @@ export default function AdminOverviewPage() {
               <Link
                 key={item.href}
                 href={item.href}
-                className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-3 transition-colors hover:border-indigo-300 hover:bg-indigo-50/40 dark:border-white/[0.10] dark:hover:border-indigo-500/40 dark:hover:bg-indigo-950/20"
+                className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-3 transition-[transform,border-color,background-color] duration-150 hover:border-indigo-300 hover:bg-indigo-50/40 active:scale-[0.985] dark:border-white/[0.10] dark:hover:border-indigo-500/40 dark:hover:bg-indigo-950/20"
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-indigo-600 dark:bg-[#12121A] dark:text-indigo-400">
@@ -374,15 +420,15 @@ export default function AdminOverviewPage() {
           </CardContent>
         </Card>
 
-        <Card className="lg:col-span-7">
-          <CardHeader className="flex flex-row items-center justify-between pb-3">
-            <div>
+        <Card className="min-w-0 lg:col-span-7">
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 pb-3">
+            <div className="min-w-0">
               <CardTitle className="text-base">Recent Audit Activity</CardTitle>
               <CardDescription className="text-xs">
                 Latest sensitive administrative actions
               </CardDescription>
             </div>
-            <Button asChild variant="outline" size="sm">
+            <Button asChild variant="outline" size="sm" className="shrink-0">
               <Link href="/admin/audit-logs">View All</Link>
             </Button>
           </CardHeader>
@@ -450,7 +496,7 @@ function AdminStatTile({
   return (
     <Link
       href={href}
-      className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs transition-colors hover:border-indigo-300 dark:border-white/[0.10] dark:bg-[#0A0A0E] dark:hover:border-indigo-500/40"
+      className="min-w-0 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs transition-[transform,border-color] duration-150 hover:border-indigo-300 active:scale-[0.985] dark:border-white/[0.10] dark:bg-[#0A0A0E] dark:hover:border-indigo-500/40"
     >
       <div className="flex items-center justify-between gap-2">
         <span className="truncate text-[11px] font-medium text-slate-500 dark:text-slate-400">

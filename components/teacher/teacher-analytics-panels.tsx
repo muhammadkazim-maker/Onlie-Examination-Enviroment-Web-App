@@ -24,7 +24,7 @@ import {
 } from "@/lib/academic-analytics";
 import type { PortalAttempt, PortalExam } from "@/types/teacher-portal";
 
-export function CohortAnalyticsPanel({
+export const CohortAnalyticsPanel = React.memo(function CohortAnalyticsPanel({
   title = "Academic Cohort Analytics",
   subtitle = "Shared verified calculations excluding pending written exams from finalized averages.",
   studentsCount,
@@ -131,9 +131,9 @@ export function CohortAnalyticsPanel({
       )}
     </section>
   );
-}
+}););
 
-export function ExamAnalyticsPanel({
+export const ExamAnalyticsPanel = React.memo(function ExamAnalyticsPanel({
   exam,
   attempts,
   totalAssignedCount,
@@ -205,7 +205,7 @@ export function ExamAnalyticsPanel({
       </div>
 
       {/* Question-Level Accuracy Table */}
-      <Card className="min-w-0 overflow-hidden">
+      <Card className="min-w-0">
         <CardHeader className="pb-3">
           <CardTitle className="text-sm font-bold">
             Question-Level Performance

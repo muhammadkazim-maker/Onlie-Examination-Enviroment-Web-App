@@ -68,7 +68,13 @@ export async function PATCH(req: Request) {
     const nowIso = new Date().toISOString();
 
     if (decision === "approved") {
-      const { classes } = await fetchServerClasses();
+      const [{ classes }, student] = await Promise.all([
+        fetchServerClasses(),
+        fetchServerProfile(targetReq.studentUid, {
+          includeBiometrics: false,
+          includePhoto: false,
+        }),
+      ]);
       const targetClass = classes.find((c) => c.id === targetReq.toClassId);
       if (!targetClass) {
         return NextResponse.json(
@@ -77,49 +83,57 @@ export async function PATCH(req: Request) {
         );
       }
 
-      const student = await fetchServerProfile(targetReq.studentUid);
       if (!student) {
         return NextResponse.json({ error: "Student profile not found." }, { status: 404 });
       }
 
-      // Remove student from previous class roster
+      const rosterUpdates: Array<Promise<unknown>> = [];
       if (targetReq.fromClassId) {
         const prevClass = classes.find((c) => c.id === targetReq.fromClassId);
         if (prevClass) {
-          await serverSupabaseRest(
-            `school_classes?id=eq.${encodeURIComponent(prevClass.id)}`,
-            {
-              method: "PATCH",
-              body: JSON.stringify({
-                student_ids: (prevClass.studentIds ?? []).filter(
-                  (id) => id !== targetReq.studentUid
-                ),
-                updated_at: nowIso,
-              }),
-            }
-          ).catch(() => {});
+          rosterUpdates.push(
+            serverSupabaseRest(
+              `school_classes?id=eq.${encodeURIComponent(prevClass.id)}`,
+              {
+                method: "PATCH",
+                body: JSON.stringify({
+                  student_ids: (prevClass.studentIds ?? []).filter(
+                    (id) => id !== targetReq.studentUid
+                  ),
+                  updated_at: nowIso,
+                }),
+              }
+            ).catch(() => {})
+          );
         }
       }
 
-      // Add student to target class roster
-      await serverSupabaseRest(
-        `school_classes?id=eq.${encodeURIComponent(targetClass.id)}`,
-        {
-          method: "PATCH",
-          body: JSON.stringify({
-            student_ids: Array.from(
-              new Set([...(targetClass.studentIds ?? []), targetReq.studentUid])
-            ),
-            updated_at: nowIso,
-          }),
-        }
-      ).catch(() => {});
+      rosterUpdates.push(
+        serverSupabaseRest(
+          `school_classes?id=eq.${encodeURIComponent(targetClass.id)}`,
+          {
+            method: "PATCH",
+            body: JSON.stringify({
+              student_ids: Array.from(
+                new Set([...(targetClass.studentIds ?? []), targetReq.studentUid])
+              ),
+              updated_at: nowIso,
+            }),
+          }
+        ).catch(() => {})
+      );
 
-      await upsertServerProfile({
-        ...student,
-        classId: targetClass.id,
-        className: targetClass.name,
-      });
+      await Promise.all([
+        ...rosterUpdates,
+        upsertServerProfile(
+          {
+            ...student,
+            classId: targetClass.id,
+            className: targetClass.name,
+          },
+          { updateBiometrics: false }
+        ),
+      ]);
     }
 
     const patchRes = await serverSupabaseRest(

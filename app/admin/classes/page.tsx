@@ -27,12 +27,27 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
+  fetchStaffClassesCached,
+  fetchSwrDeduped,
+  getSwrEntry,
+  invalidateSwrPrefix,
+} from "@/lib/client-swr-cache";
+import {
   formatPktDateTime,
   getExamAvailabilityBadge,
   resolveExamOwnerTeacherName,
 } from "@/lib/exam-availability";
 import type { ExamDoc, UserProfile } from "@/types/exam";
 import type { SchoolClass } from "@/types/teacher-portal";
+
+interface AdminClassesSnapshot {
+  classes: SchoolClass[];
+  teachers: UserProfile[] | null;
+  students: UserProfile[] | null;
+  exams: ExamDoc[] | null;
+}
+
+const ADMIN_CLASSES_KEY = "admin-classes-snapshot";
 
 const TONE_OPTIONS: Array<{
   value: NonNullable<SchoolClass["colorTone"]>;
@@ -48,13 +63,28 @@ const TONE_OPTIONS: Array<{
 ];
 
 export default function AdminClassesPage() {
-  const { getIdToken } = useAuth();
+  const { profile, getIdToken } = useAuth();
+  const uidScope = profile?.uid ?? "";
+  const initialSnap = uidScope
+    ? getSwrEntry<AdminClassesSnapshot>(uidScope, ADMIN_CLASSES_KEY)
+    : undefined;
+  const initialClasses = uidScope
+    ? getSwrEntry<SchoolClass[]>(uidScope, "staff-classes")
+    : undefined;
 
-  const [classes, setClasses] = React.useState<SchoolClass[]>([]);
-  const [teachers, setTeachers] = React.useState<UserProfile[]>([]);
-  const [students, setStudents] = React.useState<UserProfile[]>([]);
-  const [exams, setExams] = React.useState<ExamDoc[]>([]);
-  const [loading, setLoading] = React.useState(true);
+  const [classes, setClasses] = React.useState<SchoolClass[]>(
+    () => initialSnap?.classes ?? initialClasses ?? []
+  );
+  const [teachers, setTeachers] = React.useState<UserProfile[]>(
+    () => initialSnap?.teachers ?? []
+  );
+  const [students, setStudents] = React.useState<UserProfile[]>(
+    () => initialSnap?.students ?? []
+  );
+  const [exams, setExams] = React.useState<ExamDoc[]>(
+    () => initialSnap?.exams ?? []
+  );
+  const [loading, setLoading] = React.useState(() => !initialSnap);
   const [error, setError] = React.useState<string | null>(null);
   const [toast, setToast] = React.useState<string | null>(null);
   const [showArchived, setShowArchived] = React.useState(false);
@@ -82,50 +112,67 @@ export default function AdminClassesPage() {
   const [confirmDeleteClass, setConfirmDeleteClass] =
     React.useState<SchoolClass | null>(null);
 
-  const fetchClassesSnapshot = React.useCallback(async () => {
-    const token = await getIdToken();
-    if (!token) return null;
-    const headers = { Authorization: `Bearer ${token}` };
+  const fetchClassesSnapshot = React.useCallback(
+    async (force = false): Promise<AdminClassesSnapshot | null> => {
+      if (!uidScope) return null;
+      return fetchSwrDeduped<AdminClassesSnapshot>(
+        uidScope,
+        ADMIN_CLASSES_KEY,
+        async () => {
+          const token = await getIdToken();
+          if (!token) {
+            return { classes: [], teachers: null, students: null, exams: null };
+          }
+          const headers = { Authorization: `Bearer ${token}` };
 
-    const [clsRes, teachersRes, studentsRes, examsRes] = await Promise.all([
-      fetch("/api/classes", { headers, cache: "no-store" }),
-      fetch("/api/admin/users?role=teacher&status=approved", {
-        headers,
-        cache: "no-store",
-      }),
-      fetch("/api/admin/users?role=student", { headers, cache: "no-store" }),
-      fetch("/api/admin/exams", { headers, cache: "no-store" }),
-    ]);
+          const [staffClasses, teachersRes, studentsRes, examsRes] =
+            await Promise.all([
+              fetchStaffClassesCached<SchoolClass>(uidScope, token, {
+                force,
+                ttlMs: 20_000,
+              }),
+              fetch("/api/admin/users?role=teacher&status=approved", {
+                headers,
+                cache: "no-store",
+              }),
+              fetch("/api/admin/users?role=student", {
+                headers,
+                cache: "no-store",
+              }),
+              fetch("/api/admin/exams", { headers, cache: "no-store" }),
+            ]);
 
-    if (!clsRes.ok) {
-      const b = (await clsRes.json().catch(() => ({}))) as { error?: string };
-      throw new Error(b.error || "Failed to load classes.");
-    }
+          const tJson = teachersRes.ok
+            ? ((await teachersRes.json()) as { users?: UserProfile[] })
+            : null;
+          const sJson = studentsRes.ok
+            ? ((await studentsRes.json()) as { users?: UserProfile[] })
+            : null;
+          const eJson = examsRes.ok
+            ? ((await examsRes.json()) as { exams?: ExamDoc[] })
+            : null;
 
-    const clsJson = (await clsRes.json()) as { classes?: SchoolClass[] };
-    const tJson = teachersRes.ok
-      ? ((await teachersRes.json()) as { users?: UserProfile[] })
-      : null;
-    const sJson = studentsRes.ok
-      ? ((await studentsRes.json()) as { users?: UserProfile[] })
-      : null;
-    const eJson = examsRes.ok
-      ? ((await examsRes.json()) as { exams?: ExamDoc[] })
-      : null;
-
-    return {
-      classes: clsJson.classes ?? [],
-      teachers: tJson?.users ?? null,
-      students: sJson?.users ?? null,
-      exams: eJson?.exams ?? null,
-    };
-  }, [getIdToken]);
+          return {
+            classes: staffClasses,
+            teachers: tJson?.users ?? null,
+            students: sJson?.users ?? null,
+            exams: eJson?.exams ?? null,
+          };
+        },
+        { force, ttlMs: 12_000 }
+      );
+    },
+    [uidScope, getIdToken]
+  );
 
   const loadData = React.useCallback(async () => {
-    setLoading(true);
+    if (!uidScope) return;
+    if (!getSwrEntry(uidScope, ADMIN_CLASSES_KEY)) {
+      setLoading(true);
+    }
     setError(null);
     try {
-      const snap = await fetchClassesSnapshot();
+      const snap = await fetchClassesSnapshot(true);
       if (!snap) return;
       setClasses(snap.classes);
       if (snap.teachers) setTeachers(snap.teachers);
@@ -136,11 +183,21 @@ export default function AdminClassesPage() {
     } finally {
       setLoading(false);
     }
-  }, [fetchClassesSnapshot]);
+  }, [uidScope, fetchClassesSnapshot]);
 
   React.useEffect(() => {
+    if (!uidScope) return;
     let active = true;
-    fetchClassesSnapshot()
+    const cached = getSwrEntry<AdminClassesSnapshot>(uidScope, ADMIN_CLASSES_KEY);
+    if (cached) {
+      setClasses(cached.classes);
+      if (cached.teachers) setTeachers(cached.teachers);
+      if (cached.students) setStudents(cached.students);
+      if (cached.exams) setExams(cached.exams);
+      setLoading(false);
+    }
+
+    fetchClassesSnapshot(Boolean(cached))
       .then((snap) => {
         if (!active || !snap) return;
         setClasses(snap.classes);
@@ -149,7 +206,7 @@ export default function AdminClassesPage() {
         if (snap.exams) setExams(snap.exams);
       })
       .catch((err) => {
-        if (!active) return;
+        if (!active || cached) return;
         setError(err instanceof Error ? err.message : "Failed to load classes.");
       })
       .finally(() => {
@@ -158,7 +215,7 @@ export default function AdminClassesPage() {
     return () => {
       active = false;
     };
-  }, [fetchClassesSnapshot]);
+  }, [uidScope, fetchClassesSnapshot]);
 
   React.useEffect(() => {
     if (!toast) return;
@@ -244,6 +301,10 @@ export default function AdminClassesPage() {
         throw new Error(body.error || "Failed to save class.");
       }
 
+      invalidateSwrPrefix("classes-payload");
+      invalidateSwrPrefix("staff-classes");
+      invalidateSwrPrefix("grand-records");
+      invalidateSwrPrefix("admin-overview");
       setModalOpen(false);
       setToast(
         editingClass
@@ -280,6 +341,10 @@ export default function AdminClassesPage() {
         throw new Error(b.error || "Failed to update class status.");
       }
 
+      invalidateSwrPrefix("classes-payload");
+      invalidateSwrPrefix("staff-classes");
+      invalidateSwrPrefix("grand-records");
+      invalidateSwrPrefix("admin-overview");
       setToast(
         nextActive
           ? `Restored class "${cls.name}".`
@@ -314,6 +379,10 @@ export default function AdminClassesPage() {
         throw new Error(b.error || "Failed to delete class.");
       }
 
+      invalidateSwrPrefix("classes-payload");
+      invalidateSwrPrefix("staff-classes");
+      invalidateSwrPrefix("grand-records");
+      invalidateSwrPrefix("admin-overview");
       setToast(`Deleted class "${confirmDeleteClass.name}".`);
       setConfirmDeleteClass(null);
       await loadData();
@@ -570,17 +639,17 @@ export default function AdminClassesPage() {
       {/* Class Roster, Exam Activity & Grand Report Inspector Modal */}
       {inspectClass && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 overflow-y-auto"
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-3 sm:p-4"
           onClick={() => setInspectClass(null)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-2xl rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-white/[0.12] dark:bg-[#0A0A0E] space-y-5 my-8"
+            className="modal-enter flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-white/[0.12] dark:bg-[#0A0A0E]"
           >
-            <div className="flex items-start justify-between gap-4">
-              <div>
+            <div className="flex shrink-0 items-start justify-between gap-4 border-b border-slate-200 px-5 py-4 dark:border-white/[0.08] sm:px-6">
+              <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="portal-display text-lg font-bold text-slate-900 dark:text-white">
+                  <h2 className="portal-display text-lg font-bold text-slate-900 dark:text-white break-words">
                     {inspectClass.name}
                   </h2>
                   <Badge variant={inspectClass.isActive === false ? "secondary" : "success"}>
@@ -595,138 +664,141 @@ export default function AdminClassesPage() {
               </div>
               <button
                 type="button"
+                aria-label="Close modal"
                 onClick={() => setInspectClass(null)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-white/10"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-400 transition-[transform,colors] duration-150 hover:bg-slate-100 hover:text-slate-700 active:scale-90 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <Button asChild size="sm" className="bg-indigo-600 text-white hover:bg-indigo-700">
-                <Link href={`/admin/records/classes/${encodeURIComponent(inspectClass.id)}`}>
-                  <ExternalLink className="h-3.5 w-3.5" />
-                  Open Class Grand Report
-                </Link>
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  const cls = inspectClass;
-                  setInspectClass(null);
-                  openEditModal(cls);
-                }}
-              >
-                <Edit3 className="h-3.5 w-3.5" />
-                Edit Class Settings
-              </Button>
-            </div>
-
-            {/* Authorized Teachers */}
-            <div className="space-y-1.5">
-              <Label className="text-xs font-semibold">Authorized Teachers</Label>
-              <div className="flex flex-wrap gap-1.5">
-                {(inspectClass.teacherIds ?? []).length === 0 ? (
-                  <span className="text-xs text-slate-500">No teachers assigned yet.</span>
-                ) : (
-                  (inspectClass.teacherIds ?? []).map((tid) => (
-                    <Badge key={tid} variant="outline">
-                      {teacherNameMap.get(tid) || tid}
-                    </Badge>
-                  ))
-                )}
+            <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-y-contain px-5 py-4 sm:px-6">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button asChild size="sm" className="bg-indigo-600 text-white hover:bg-indigo-700">
+                  <Link href={`/admin/records/classes/${encodeURIComponent(inspectClass.id)}`}>
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    Open Class Grand Report
+                  </Link>
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    const cls = inspectClass;
+                    setInspectClass(null);
+                    openEditModal(cls);
+                  }}
+                >
+                  <Edit3 className="h-3.5 w-3.5" />
+                  Edit Class Settings
+                </Button>
               </div>
-            </div>
 
-            {/* Enrolled Student Roster */}
-            <div className="space-y-2">
-              <Label className="text-xs font-semibold">
-                Enrolled Student Roster ({inspectRoster.length})
-              </Label>
-              {inspectRoster.length === 0 ? (
-                <p className="rounded-xl border border-dashed border-slate-200 px-3.5 py-3 text-xs text-slate-500 dark:border-white/[0.10]">
-                  No students enrolled in this class yet.
-                </p>
-              ) : (
-                <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200 dark:divide-white/[0.06] dark:border-white/[0.10]">
-                  {inspectRoster.map((s) => (
-                    <div
-                      key={s.uid}
-                      className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
-                    >
-                      <div className="min-w-0">
-                        <p className="font-semibold text-slate-900 dark:text-white truncate">
-                          {s.name}{" "}
-                          <span className="font-mono text-[11px] font-normal text-indigo-600 dark:text-indigo-300">
-                            ({s.studentCode || `HES-${s.uid.slice(-5).toUpperCase()}`})
-                          </span>
-                        </p>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                          {s.email}
-                        </p>
-                      </div>
-                      <Link
-                        href={`/admin/records/students/${encodeURIComponent(s.uid)}`}
-                        className="inline-flex shrink-0 items-center gap-1 font-medium text-indigo-600 hover:underline dark:text-indigo-400"
-                      >
-                        Report
-                        <ArrowRight className="h-3 w-3" />
-                      </Link>
-                    </div>
-                  ))}
+              {/* Authorized Teachers */}
+              <div className="space-y-1.5">
+                <Label className="text-xs font-semibold">Authorized Teachers</Label>
+                <div className="flex flex-wrap gap-1.5">
+                  {(inspectClass.teacherIds ?? []).length === 0 ? (
+                    <span className="text-xs text-slate-500">No teachers assigned yet.</span>
+                  ) : (
+                    (inspectClass.teacherIds ?? []).map((tid) => (
+                      <Badge key={tid} variant="outline">
+                        {teacherNameMap.get(tid) || tid}
+                      </Badge>
+                    ))
+                  )}
                 </div>
-              )}
-            </div>
+              </div>
 
-            {/* Class Exam Activity */}
-            <div className="space-y-2">
-              <Label className="text-xs font-semibold">
-                Class Exam Activity ({inspectExams.length})
-              </Label>
-              {inspectExams.length === 0 ? (
-                <p className="rounded-xl border border-dashed border-slate-200 px-3.5 py-3 text-xs text-slate-500 dark:border-white/[0.10]">
-                  No exams assigned to this class yet.
-                </p>
-              ) : (
-                <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200 dark:divide-white/[0.06] dark:border-white/[0.10]">
-                  {inspectExams.map((ex) => {
-                    const avail = getExamAvailabilityBadge(ex);
-                    return (
+              {/* Enrolled Student Roster */}
+              <div className="space-y-2">
+                <Label className="text-xs font-semibold">
+                  Enrolled Student Roster ({inspectRoster.length})
+                </Label>
+                {inspectRoster.length === 0 ? (
+                  <p className="rounded-xl border border-dashed border-slate-200 px-3.5 py-3 text-xs text-slate-500 dark:border-white/[0.10]">
+                    No students enrolled in this class yet.
+                  </p>
+                ) : (
+                  <div className="max-h-48 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200 dark:divide-white/[0.06] dark:border-white/[0.10]">
+                    {inspectRoster.map((s) => (
                       <div
-                        key={ex.id}
+                        key={s.uid}
                         className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
                       >
-                        <div className="min-w-0 space-y-0.5">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-semibold text-slate-900 dark:text-white truncate">
-                              {ex.title}
+                        <div className="min-w-0">
+                          <p className="truncate font-semibold text-slate-900 dark:text-white">
+                            {s.name}{" "}
+                            <span className="font-mono text-[11px] font-normal text-indigo-600 dark:text-indigo-300">
+                              ({s.studentCode || `HES-${s.uid.slice(-5).toUpperCase()}`})
                             </span>
-                            <Badge variant={avail.variant}>{avail.label}</Badge>
-                          </div>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                            {resolveExamOwnerTeacherName(ex) || "Faculty"}
-                            {ex.scheduledAt
-                              ? ` · Starts ${formatPktDateTime(ex.scheduledAt)}`
-                              : ""}
-                            {ex.scheduledEndAt
-                              ? ` · Expires ${formatPktDateTime(ex.scheduledEndAt)}`
-                              : ""}
+                          </p>
+                          <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                            {s.email}
                           </p>
                         </div>
                         <Link
-                          href={`/admin/exams/${ex.id}`}
-                          className="inline-flex shrink-0 items-center gap-1 font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                          href={`/admin/records/students/${encodeURIComponent(s.uid)}`}
+                          className="inline-flex shrink-0 items-center gap-1 font-medium text-indigo-600 transition-[transform,opacity] duration-150 hover:underline active:scale-[0.97] dark:text-indigo-400"
                         >
-                          Inspect
+                          Report
                           <ArrowRight className="h-3 w-3" />
                         </Link>
                       </div>
-                    );
-                  })}
-                </div>
-              )}
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Class Exam Activity */}
+              <div className="space-y-2">
+                <Label className="text-xs font-semibold">
+                  Class Exam Activity ({inspectExams.length})
+                </Label>
+                {inspectExams.length === 0 ? (
+                  <p className="rounded-xl border border-dashed border-slate-200 px-3.5 py-3 text-xs text-slate-500 dark:border-white/[0.10]">
+                    No exams assigned to this class yet.
+                  </p>
+                ) : (
+                  <div className="max-h-48 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200 dark:divide-white/[0.06] dark:border-white/[0.10]">
+                    {inspectExams.map((ex) => {
+                      const avail = getExamAvailabilityBadge(ex);
+                      return (
+                        <div
+                          key={ex.id}
+                          className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="truncate font-semibold text-slate-900 dark:text-white">
+                                {ex.title}
+                              </span>
+                              <Badge variant={avail.variant}>{avail.label}</Badge>
+                            </div>
+                            <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                              {resolveExamOwnerTeacherName(ex) || "Faculty"}
+                              {ex.scheduledAt
+                                ? ` · Starts ${formatPktDateTime(ex.scheduledAt)}`
+                                : ""}
+                              {ex.scheduledEndAt
+                                ? ` · Expires ${formatPktDateTime(ex.scheduledEndAt)}`
+                                : ""}
+                            </p>
+                          </div>
+                          <Link
+                            href={`/admin/exams/${ex.id}`}
+                            className="inline-flex shrink-0 items-center gap-1 font-medium text-indigo-600 transition-[transform,opacity] duration-150 hover:underline active:scale-[0.97] dark:text-indigo-400"
+                          >
+                            Inspect
+                            <ArrowRight className="h-3 w-3" />
+                          </Link>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
         </div>
@@ -735,15 +807,15 @@ export default function AdminClassesPage() {
       {/* Create / Edit Class Modal */}
       {modalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 overflow-y-auto"
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-3 sm:p-4"
           onClick={() => !saving && setModalOpen(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xl rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-white/[0.12] dark:bg-[#0A0A0E] space-y-4 my-8"
+            className="modal-enter flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-white/[0.12] dark:bg-[#0A0A0E]"
           >
-            <div className="flex items-center justify-between">
-              <div>
+            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-white/[0.08] sm:px-6">
+              <div className="min-w-0">
                 <h2 className="portal-display text-lg font-bold text-slate-900 dark:text-white">
                   {editingClass ? "Edit Class" : "Create New Class"}
                 </h2>
@@ -753,123 +825,126 @@ export default function AdminClassesPage() {
               </div>
               <button
                 type="button"
+                aria-label="Close modal"
                 onClick={() => setModalOpen(false)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-white/10"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-400 transition-[transform,colors] duration-150 hover:bg-slate-100 hover:text-slate-700 active:scale-90 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            <form onSubmit={handleSave} className="space-y-4">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label htmlFor="cls-name" className="text-xs font-semibold">
-                    Class Name *
-                  </Label>
-                  <Input
-                    id="cls-name"
-                    required
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="Grade 10 — Pre-Medical"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="cls-section" className="text-xs font-semibold">
-                    Section / Stream
-                  </Label>
-                  <Input
-                    id="cls-section"
-                    value={section}
-                    onChange={(e) => setSection(e.target.value)}
-                    placeholder="Section A / Science"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label htmlFor="cls-year" className="text-xs font-semibold">
-                    Academic Year
-                  </Label>
-                  <Input
-                    id="cls-year"
-                    value={academicYear}
-                    onChange={(e) => setAcademicYear(e.target.value)}
-                    placeholder="2026-2027"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label className="text-xs font-semibold">Color Accent</Label>
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    {TONE_OPTIONS.map((tone) => (
-                      <button
-                        key={tone.value}
-                        type="button"
-                        onClick={() => setColorTone(tone.value)}
-                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium cursor-pointer ${
-                          colorTone === tone.value
-                            ? "border-indigo-600 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-200"
-                            : "border-slate-200 text-slate-600 dark:border-white/10 dark:text-slate-300"
-                        }`}
-                      >
-                        <span className={`h-2.5 w-2.5 rounded-full ${tone.swatch}`} />
-                        {tone.label}
-                      </button>
-                    ))}
+            <form onSubmit={handleSave} className="flex min-h-0 flex-1 flex-col">
+              <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-y-contain px-5 py-4 sm:px-6">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5 min-w-0">
+                    <Label htmlFor="cls-name" className="text-xs font-semibold">
+                      Class Name *
+                    </Label>
+                    <Input
+                      id="cls-name"
+                      required
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      placeholder="Grade 10 — Pre-Medical"
+                    />
+                  </div>
+                  <div className="space-y-1.5 min-w-0">
+                    <Label htmlFor="cls-section" className="text-xs font-semibold">
+                      Section / Stream
+                    </Label>
+                    <Input
+                      id="cls-section"
+                      value={section}
+                      onChange={(e) => setSection(e.target.value)}
+                      placeholder="Section A / Science"
+                    />
                   </div>
                 </div>
-              </div>
 
-              <SubjectChipInput
-                id="cls-subjects"
-                label="Class Subjects (Optional)"
-                subjects={subjects}
-                onChange={setSubjects}
-                required={false}
-              />
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5 min-w-0">
+                    <Label htmlFor="cls-year" className="text-xs font-semibold">
+                      Academic Year
+                    </Label>
+                    <Input
+                      id="cls-year"
+                      value={academicYear}
+                      onChange={(e) => setAcademicYear(e.target.value)}
+                      placeholder="2026-2027"
+                    />
+                  </div>
+                  <div className="space-y-1.5 min-w-0">
+                    <Label className="text-xs font-semibold">Color Accent</Label>
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      {TONE_OPTIONS.map((tone) => (
+                        <button
+                          key={tone.value}
+                          type="button"
+                          onClick={() => setColorTone(tone.value)}
+                          className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-[transform,colors] duration-150 active:scale-[0.97] cursor-pointer ${
+                            colorTone === tone.value
+                              ? "border-indigo-600 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-200"
+                              : "border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-white/10 dark:text-slate-300 dark:hover:bg-white/5"
+                          }`}
+                        >
+                          <span className={`h-2.5 w-2.5 rounded-full ${tone.swatch}`} />
+                          {tone.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
 
-              <div className="space-y-1.5">
-                <Label className="text-xs font-semibold">
-                  Assigned Approved Teachers
-                </Label>
-                {teachers.length === 0 ? (
-                  <p className="text-xs text-slate-500">
-                    No approved teachers yet. Approve teachers from Admin → Teachers first.
+                <SubjectChipInput
+                  id="cls-subjects"
+                  label="Class Subjects (Optional)"
+                  subjects={subjects}
+                  onChange={setSubjects}
+                  required={false}
+                />
+
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-semibold">
+                    Assigned Approved Teachers
+                  </Label>
+                  {teachers.length === 0 ? (
+                    <p className="text-xs text-slate-500">
+                      No approved teachers yet. Approve teachers from Admin → Teachers first.
+                    </p>
+                  ) : (
+                    <div className="grid max-h-40 grid-cols-1 gap-1.5 overflow-y-auto rounded-xl border border-slate-200 p-2.5 dark:border-white/[0.12] sm:grid-cols-2">
+                      {teachers.map((t) => (
+                        <label
+                          key={t.uid}
+                          className="flex min-h-[36px] items-center gap-2 py-1 text-xs text-slate-700 dark:text-slate-200 cursor-pointer"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={selectedTeacherIds.includes(t.uid)}
+                            onChange={(e) =>
+                              setSelectedTeacherIds((prev) =>
+                                e.target.checked
+                                  ? [...prev, t.uid]
+                                  : prev.filter((id) => id !== t.uid)
+                              )
+                            }
+                            className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                          />
+                          <span className="truncate">{t.name}</span>
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {formError && (
+                  <p className="text-xs font-medium text-rose-600 dark:text-rose-400">
+                    {formError}
                   </p>
-                ) : (
-                  <div className="grid grid-cols-1 gap-1.5 max-h-40 overflow-y-auto rounded-xl border border-slate-200 p-2.5 dark:border-white/[0.12] sm:grid-cols-2">
-                    {teachers.map((t) => (
-                      <label
-                        key={t.uid}
-                        className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 cursor-pointer"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={selectedTeacherIds.includes(t.uid)}
-                          onChange={(e) =>
-                            setSelectedTeacherIds((prev) =>
-                              e.target.checked
-                                ? [...prev, t.uid]
-                                : prev.filter((id) => id !== t.uid)
-                            )
-                          }
-                          className="h-4 w-4 rounded border-slate-300 text-indigo-600"
-                        />
-                        <span className="truncate">{t.name}</span>
-                      </label>
-                    ))}
-                  </div>
                 )}
               </div>
 
-              {formError && (
-                <p className="text-xs font-medium text-rose-600 dark:text-rose-400">
-                  {formError}
-                </p>
-              )}
-
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-slate-200 px-5 py-3.5 dark:border-white/[0.08] sm:px-6">
                 <Button
                   type="button"
                   variant="outline"
@@ -895,12 +970,12 @@ export default function AdminClassesPage() {
       {/* Hard Delete Confirmation */}
       {confirmDeleteClass && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-3 sm:p-4"
           onClick={() => !busyId && setConfirmDeleteClass(null)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-white/[0.12] dark:bg-[#0A0A0E] space-y-4"
+            className="modal-enter max-h-[90dvh] w-full max-w-md space-y-4 overflow-y-auto overscroll-y-contain rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-white/[0.12] dark:bg-[#0A0A0E]"
           >
             <h2 className="portal-display text-lg font-bold text-slate-900 dark:text-white">
               Permanently Delete Class?
@@ -911,7 +986,7 @@ export default function AdminClassesPage() {
                 ? `${confirmDeleteClass.studentIds.length} enrolled students will lose their class reference. Consider Archiving instead.`
                 : "This action cannot be undone."}
             </p>
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="flex flex-wrap justify-end gap-2 pt-2">
               <Button
                 type="button"
                 variant="outline"

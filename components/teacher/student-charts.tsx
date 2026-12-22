@@ -50,12 +50,12 @@ function ChartEmptyState({
       <p className="mt-1 max-w-xs text-xs text-slate-500 dark:text-zinc-400">{description}</p>
     </div>
   );
-}
+});
 
 /**
  * 1. Exam Performance Trend (Line Chart of finalized percentages only)
  */
-export function PerformanceTrendChart({ data }: { data: TrendPoint[] }) {
+export const PerformanceTrendChart = React.memo(function PerformanceTrendChart({ data }: { data: TrendPoint[] }) {
   const containerRef = React.useRef<HTMLDivElement | null>(null);
   const [containerWidth, setContainerWidth] = React.useState(560);
   const [activeId, setActiveId] = React.useState<string | null>(null);
@@ -265,12 +265,12 @@ export function PerformanceTrendChart({ data }: { data: TrendPoint[] }) {
       </div>
     </div>
   );
-}
+});
 
 /**
  * 2. Subject-Wise Performance (Horizontal Bar Chart of finalized averages)
  */
-export function SubjectPerformanceChart({ data }: { data: SubjectAverage[] }) {
+export const SubjectPerformanceChart = React.memo(function SubjectPerformanceChart({ data }: { data: SubjectAverage[] }) {
   if (data.length === 0) {
     return (
       <ChartEmptyState
@@ -326,12 +326,12 @@ export function SubjectPerformanceChart({ data }: { data: SubjectAverage[] }) {
       })}
     </div>
   );
-}
+});
 
 /**
  * 3. Score Distribution (Accuracy & Written Marks Breakdown)
  */
-export function ScoreDistributionChart({ breakdown }: { breakdown: ScoreBreakdown }) {
+export const ScoreDistributionChart = React.memo(function ScoreDistributionChart({ breakdown }: { breakdown: ScoreBreakdown }) {
   const mcqTotal = breakdown.mcqCorrect + breakdown.mcqIncorrect + breakdown.unanswered;
   const hasAny = mcqTotal > 0 || breakdown.writtenMax > 0;
 
@@ -443,12 +443,12 @@ export function ScoreDistributionChart({ breakdown }: { breakdown: ScoreBreakdow
       ) : null}
     </div>
   );
-}
+});
 
 /**
  * 4. Exam Participation (SVG Donut Chart)
  */
-export function ExamParticipationChart({ counts }: { counts: ParticipationCounts }) {
+export const ExamParticipationChart = React.memo(function ExamParticipationChart({ counts }: { counts: ParticipationCounts }) {
   const total = counts.finalized + counts.awaitingGrading + counts.notAttempted;
 
   if (total === 0) {

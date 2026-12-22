@@ -28,6 +28,13 @@ import {
   getExamAvailabilityBadge,
 } from "@/lib/exam-availability";
 import {
+  fetchStaffClassesCached,
+  fetchSwrDeduped,
+  getSwrEntry,
+  invalidateSwrPrefix,
+  setSwrEntry,
+} from "@/lib/client-swr-cache";
+import {
   deletePortalExam,
   fetchPortalExamAttemptCount,
   subscribeAllPortalExams,
@@ -48,12 +55,20 @@ const STATUS_FILTERS: Array<{ value: "all" | ExtendedExamStatus; label: string }
 
 export default function PublishedExamsListPage() {
   const { profile, isConfigured, getIdToken } = useAuth();
-  const [exams, setExams] = React.useState<PortalExam[]>([]);
-  const [classes, setClasses] = React.useState<SchoolClass[]>([]);
+  const uidScope = profile?.uid ?? "";
+  const initialExams = uidScope
+    ? getSwrEntry<PortalExam[]>(uidScope, "teacher-exams-list")
+    : undefined;
+  const initialClasses = uidScope
+    ? getSwrEntry<SchoolClass[]>(uidScope, "staff-classes")
+    : undefined;
+
+  const [exams, setExams] = React.useState<PortalExam[]>(() => initialExams ?? []);
+  const [classes, setClasses] = React.useState<SchoolClass[]>(() => initialClasses ?? []);
   const [attemptStats, setAttemptStats] = React.useState<
     Record<string, { attempted: number; finalized: number; pending: number }>
   >({});
-  const [loading, setLoading] = React.useState(true);
+  const [loading, setLoading] = React.useState(() => !initialExams);
   const [error, setError] = React.useState<string | null>(null);
   const [retryKey, setRetryKey] = React.useState(0);
 
@@ -102,50 +117,75 @@ export default function PublishedExamsListPage() {
 
   React.useEffect(() => {
     let active = true;
+    const cachedExams = uidScope
+      ? getSwrEntry<PortalExam[]>(uidScope, "teacher-exams-list")
+      : undefined;
+    if (cachedExams) {
+      setExams(cachedExams);
+      setLoading(false);
+    }
 
     const loadContext = async () => {
       try {
         const token = await getIdToken();
-        if (!token) return;
-        const [recordsRes, classesRes] = await Promise.all([
-          fetch("/api/teacher/grand-records", {
-            headers: { Authorization: `Bearer ${token}` },
-            cache: "no-store",
-          }),
-          fetch("/api/classes", {
-            headers: { Authorization: `Bearer ${token}` },
-            cache: "no-store",
+        if (!token || !uidScope) return;
+        const [grandSnap, staffClasses] = await Promise.all([
+          fetchSwrDeduped<{ classes?: SchoolClass[]; rawAttempts?: ExamAttempt[] }>(
+            uidScope,
+            "grand-records",
+            async () => {
+              const res = await fetch("/api/teacher/grand-records", {
+                headers: { Authorization: `Bearer ${token}` },
+                cache: "no-store",
+              });
+              const json = (await res.json().catch(() => ({}))) as {
+                classes?: SchoolClass[];
+                students?: unknown[];
+                exams?: unknown[];
+                attempts?: ExamAttempt[];
+              };
+              if (!res.ok) {
+                throw new Error("Failed to load exam attempt stats.");
+              }
+              return {
+                classes: Array.isArray(json.classes) ? json.classes : [],
+                students: Array.isArray(json.students) ? json.students : [],
+                rawExams: Array.isArray(json.exams) ? json.exams : [],
+                rawAttempts: Array.isArray(json.attempts) ? json.attempts : [],
+              };
+            },
+            { force: retryKey > 0, ttlMs: 12_000 }
+          ),
+          fetchStaffClassesCached<SchoolClass>(uidScope, token, {
+            force: retryKey > 0,
+            ttlMs: 20_000,
           }),
         ]);
 
         if (!active) return;
 
-        if (classesRes.ok) {
-          const cJson = (await classesRes.json()) as { classes?: SchoolClass[] };
-          if (Array.isArray(cJson.classes)) {
-            setClasses(cJson.classes);
-          }
+        if (Array.isArray(staffClasses) && staffClasses.length > 0) {
+          setClasses(staffClasses);
+        } else if (Array.isArray(grandSnap?.classes)) {
+          setClasses(grandSnap.classes);
         }
 
-        if (recordsRes.ok) {
-          const rJson = (await recordsRes.json()) as {
-            classes?: SchoolClass[];
-            attempts?: ExamAttempt[];
+        const statsMap: Record<
+          string,
+          { attempted: number; finalized: number; pending: number }
+        > = {};
+        for (const att of grandSnap?.rawAttempts ?? []) {
+          const cur = statsMap[att.examId] ?? {
+            attempted: 0,
+            finalized: 0,
+            pending: 0,
           };
-          if (!classesRes.ok && Array.isArray(rJson.classes)) {
-            setClasses(rJson.classes);
-          }
-          const statsMap: Record<string, { attempted: number; finalized: number; pending: number }> =
-            {};
-          for (const att of rJson.attempts ?? []) {
-            const cur = statsMap[att.examId] ?? { attempted: 0, finalized: 0, pending: 0 };
-            cur.attempted += 1;
-            if (att.gradingStatus === "finalized") cur.finalized += 1;
-            else cur.pending += 1;
-            statsMap[att.examId] = cur;
-          }
-          setAttemptStats(statsMap);
+          cur.attempted += 1;
+          if (att.gradingStatus === "finalized") cur.finalized += 1;
+          else cur.pending += 1;
+          statsMap[att.examId] = cur;
         }
+        setAttemptStats(statsMap);
       } catch {
         // Non-blocking metrics load
       }
@@ -157,6 +197,9 @@ export default function PublishedExamsListPage() {
       profile?.uid ?? null,
       isConfigured,
       (list) => {
+        if (uidScope) {
+          setSwrEntry(uidScope, "teacher-exams-list", list);
+        }
         setExams(list);
         setLoading(false);
       },
@@ -170,7 +213,7 @@ export default function PublishedExamsListPage() {
       active = false;
       unsubExams();
     };
-  }, [profile?.uid, isConfigured, getIdToken, retryKey]);
+  }, [profile?.uid, uidScope, isConfigured, getIdToken, retryKey]);
 
   const subjects = React.useMemo(() => {
     const set = new Set<string>();
@@ -255,6 +298,8 @@ export default function PublishedExamsListPage() {
     setDeleteDialogError(null);
     try {
       await deletePortalExam(target);
+      invalidateSwrPrefix("grand-records");
+      invalidateSwrPrefix("teacher-exams-list");
       setPendingDelete(null);
       setToast({
         type: "success",

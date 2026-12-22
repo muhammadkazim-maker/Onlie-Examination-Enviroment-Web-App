@@ -226,12 +226,12 @@ export default function StudentGrandRecordsPage() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto sm:shrink-0">
           <select
             value={subjectFilter}
             onChange={(e) => setSubjectFilter(e.target.value)}
             aria-label="Filter analytics by subject"
-            className="min-h-[44px] rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+            className="min-h-[44px] min-w-0 max-w-full flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 sm:flex-none"
           >
             <option value="all">All Subjects</option>
             {subjects.map((subj) => (
@@ -245,7 +245,7 @@ export default function StudentGrandRecordsPage() {
             value={dateRange}
             onChange={(e) => setDateRange(e.target.value as DateRangeKey)}
             aria-label="Filter analytics by date range"
-            className="min-h-[44px] rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+            className="min-h-[44px] min-w-0 max-w-full flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 sm:flex-none"
           >
             <option value="all">All Time</option>
             <option value="7d">Last 7 Days</option>
@@ -543,14 +543,14 @@ export default function StudentGrandRecordsPage() {
             />
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto sm:shrink-0">
             <select
               value={historyStatus}
               onChange={(e) =>
                 setHistoryStatus(e.target.value as "all" | StudentHistoryStatus)
               }
               aria-label="Filter history by status"
-              className="min-h-[44px] rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+              className="min-h-[44px] min-w-0 max-w-full flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 sm:flex-none"
             >
               <option value="all">All Statuses</option>
               <option value="finalized">Final Result Released</option>
@@ -567,7 +567,7 @@ export default function StudentGrandRecordsPage() {
                 setHistorySort(e.target.value as "date_desc" | "date_asc" | "score_desc")
               }
               aria-label="Sort examination history"
-              className="min-h-[44px] rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+              className="min-h-[44px] min-w-0 max-w-full flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 sm:flex-none"
             >
               <option value="date_desc">Newest First</option>
               <option value="date_asc">Oldest First</option>

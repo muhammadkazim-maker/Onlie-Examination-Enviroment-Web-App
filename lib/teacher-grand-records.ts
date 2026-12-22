@@ -2,6 +2,11 @@
 
 import * as React from "react";
 import { useAuth } from "@/components/providers/auth-provider";
+import {
+  fetchSwrDeduped,
+  getSwrEntry,
+  setSwrEntry,
+} from "@/lib/client-swr-cache";
 import { isExamOwnedByTeacher } from "@/lib/exam-scheduling";
 import {
   hydratePortalAttempt,
@@ -27,18 +32,41 @@ export interface TeacherGrandRecordsDataset {
   refresh: () => Promise<void>;
 }
 
+interface GrandRecordsSnapshot {
+  classes: SchoolClass[];
+  students: StudentRecord[];
+  rawExams: ExamDoc[];
+  rawAttempts: ExamAttempt[];
+}
+
+const GRAND_RECORDS_KEY = "grand-records";
+
 /**
  * Fetches live authorized Grand Records from /api/teacher/grand-records.
  * Preserves server-persisted scores on cross-teacher exams where answer keys
  * are sanitized, while hydrating owned exams with local grading state.
+ * Uses UID-scoped SWR cache for instant display + background refresh.
  */
 export function useTeacherGrandRecords(): TeacherGrandRecordsDataset {
   const { profile, isConfigured, getIdToken } = useAuth();
-  const [classes, setClasses] = React.useState<SchoolClass[]>([]);
-  const [students, setStudents] = React.useState<StudentRecord[]>([]);
-  const [rawExams, setRawExams] = React.useState<ExamDoc[]>([]);
-  const [rawAttempts, setRawAttempts] = React.useState<ExamAttempt[]>([]);
-  const [loading, setLoading] = React.useState(true);
+  const uidScope = profile?.uid ?? "";
+  const initialCached = uidScope
+    ? getSwrEntry<GrandRecordsSnapshot>(uidScope, GRAND_RECORDS_KEY)
+    : undefined;
+
+  const [classes, setClasses] = React.useState<SchoolClass[]>(
+    () => initialCached?.classes ?? []
+  );
+  const [students, setStudents] = React.useState<StudentRecord[]>(
+    () => initialCached?.students ?? []
+  );
+  const [rawExams, setRawExams] = React.useState<ExamDoc[]>(
+    () => initialCached?.rawExams ?? []
+  );
+  const [rawAttempts, setRawAttempts] = React.useState<ExamAttempt[]>(
+    () => initialCached?.rawAttempts ?? []
+  );
+  const [loading, setLoading] = React.useState<boolean>(() => !initialCached);
   const [error, setError] = React.useState<string | null>(null);
   const [localStore, setLocalStore] = React.useState(() => readLocalDevStore());
 
@@ -48,46 +76,67 @@ export function useTeacherGrandRecords(): TeacherGrandRecordsDataset {
     return subscribeLocalDevStore(sync);
   }, []);
 
-  const fetchRecordsSnapshot = React.useCallback(async () => {
-    if (!isConfigured || !profile) {
-      return null;
-    }
-    const token = await getIdToken();
-    if (!token) {
-      throw new Error("Authentication session missing.");
-    }
-    const res = await fetch("/api/teacher/grand-records", {
-      headers: { Authorization: `Bearer ${token}` },
-      cache: "no-store",
-    });
-    const body = (await res.json().catch(() => ({}))) as {
-      classes?: SchoolClass[];
-      students?: StudentRecord[];
-      exams?: ExamDoc[];
-      attempts?: ExamAttempt[];
-      error?: string;
-    };
-    if (!res.ok) {
-      throw new Error(body.error || "Failed to load grand records.");
-    }
-    return {
-      classes: Array.isArray(body.classes) ? body.classes : [],
-      students: Array.isArray(body.students) ? body.students : [],
-      rawExams: Array.isArray(body.exams) ? body.exams : [],
-      rawAttempts: Array.isArray(body.attempts) ? body.attempts : [],
-    };
-  }, [isConfigured, profile, getIdToken]);
+  const fetchRecordsSnapshot = React.useCallback(
+    async (force = false): Promise<GrandRecordsSnapshot | null> => {
+      if (!isConfigured || !profile) {
+        return null;
+      }
+      return fetchSwrDeduped<GrandRecordsSnapshot>(
+        profile.uid,
+        GRAND_RECORDS_KEY,
+        async () => {
+          const token = await getIdToken();
+          if (!token) {
+            throw new Error("Authentication session missing.");
+          }
+          const res = await fetch("/api/teacher/grand-records", {
+            headers: { Authorization: `Bearer ${token}` },
+            cache: "no-store",
+          });
+          const body = (await res.json().catch(() => ({}))) as {
+            classes?: SchoolClass[];
+            students?: StudentRecord[];
+            exams?: ExamDoc[];
+            attempts?: ExamAttempt[];
+            error?: string;
+          };
+          if (!res.ok) {
+            throw new Error(body.error || "Failed to load grand records.");
+          }
+          return {
+            classes: Array.isArray(body.classes) ? body.classes : [],
+            students: Array.isArray(body.students) ? body.students : [],
+            rawExams: Array.isArray(body.exams) ? body.exams : [],
+            rawAttempts: Array.isArray(body.attempts) ? body.attempts : [],
+          };
+        },
+        { force, ttlMs: force ? 0 : 12_000 }
+      );
+    },
+    [isConfigured, profile, getIdToken]
+  );
+
+  const applySnapshot = React.useCallback((snap: GrandRecordsSnapshot) => {
+    setClasses(snap.classes);
+    setStudents(snap.students);
+    setRawExams(snap.rawExams);
+    setRawAttempts(snap.rawAttempts);
+  }, []);
 
   const refresh = React.useCallback(async () => {
-    setLoading(true);
+    if (!uidScope) return;
+    const hasCached = Boolean(
+      getSwrEntry<GrandRecordsSnapshot>(uidScope, GRAND_RECORDS_KEY)
+    );
+    if (!hasCached) {
+      setLoading(true);
+    }
     setError(null);
     try {
-      const snap = await fetchRecordsSnapshot();
+      const snap = await fetchRecordsSnapshot(true);
       if (!snap) return;
-      setClasses(snap.classes);
-      setStudents(snap.students);
-      setRawExams(snap.rawExams);
-      setRawAttempts(snap.rawAttempts);
+      setSwrEntry(uidScope, GRAND_RECORDS_KEY, snap);
+      applySnapshot(snap);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Failed to load grand records."
@@ -95,20 +144,29 @@ export function useTeacherGrandRecords(): TeacherGrandRecordsDataset {
     } finally {
       setLoading(false);
     }
-  }, [fetchRecordsSnapshot]);
+  }, [uidScope, fetchRecordsSnapshot, applySnapshot]);
 
   React.useEffect(() => {
     let active = true;
-    fetchRecordsSnapshot()
+    const cached = uidScope
+      ? getSwrEntry<GrandRecordsSnapshot>(uidScope, GRAND_RECORDS_KEY)
+      : undefined;
+
+    if (cached) {
+      applySnapshot(cached);
+      setLoading(false);
+    } else if (uidScope) {
+      setLoading(true);
+    }
+
+    // Background revalidation (uses in-flight deduping and updates live state)
+    fetchRecordsSnapshot(Boolean(cached))
       .then((snap) => {
         if (!active || !snap) return;
-        setClasses(snap.classes);
-        setStudents(snap.students);
-        setRawExams(snap.rawExams);
-        setRawAttempts(snap.rawAttempts);
+        applySnapshot(snap);
       })
       .catch((err) => {
-        if (!active) return;
+        if (!active || cached) return;
         setError(
           err instanceof Error ? err.message : "Failed to load grand records."
         );
@@ -119,7 +177,7 @@ export function useTeacherGrandRecords(): TeacherGrandRecordsDataset {
     return () => {
       active = false;
     };
-  }, [fetchRecordsSnapshot]);
+  }, [uidScope, fetchRecordsSnapshot, applySnapshot]);
 
   const hydrated = React.useMemo(() => {
     const exams = rawExams.map(mapExamDocToPortalExam);

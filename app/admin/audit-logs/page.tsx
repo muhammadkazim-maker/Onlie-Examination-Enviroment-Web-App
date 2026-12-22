@@ -7,26 +7,43 @@ import { useAuth } from "@/components/providers/auth-provider";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { fetchSwrDeduped, getSwrEntry } from "@/lib/client-swr-cache";
 import { formatPktDateTime } from "@/lib/exam-availability";
 import type { AuditLogEntry } from "@/types/teacher-portal";
 
-export default function AdminAuditLogsPage() {
-  const { getIdToken } = useAuth();
+const AUDIT_LOGS_KEY = "admin-audit-logs";
 
-  const [logs, setLogs] = React.useState<AuditLogEntry[]>([]);
-  const [loading, setLoading] = React.useState(true);
+export default function AdminAuditLogsPage() {
+  const { profile, getIdToken } = useAuth();
+  const uidScope = profile?.uid ?? "";
+  const initialLogs = uidScope
+    ? getSwrEntry<AuditLogEntry[]>(uidScope, AUDIT_LOGS_KEY)
+    : undefined;
+
+  const [logs, setLogs] = React.useState<AuditLogEntry[]>(() => initialLogs ?? []);
+  const [loading, setLoading] = React.useState(() => !initialLogs);
   const [error, setError] = React.useState<string | null>(null);
   const [search, setSearch] = React.useState("");
   const [roleFilter, setRoleFilter] = React.useState<string>("all");
 
   React.useEffect(() => {
+    if (!uidScope) return;
     let active = true;
-    async function load() {
+    const cached = getSwrEntry<AuditLogEntry[]>(uidScope, AUDIT_LOGS_KEY);
+    if (cached) {
+      setLogs(cached);
+      setLoading(false);
+    } else {
       setLoading(true);
-      setError(null);
-      try {
+    }
+    setError(null);
+
+    fetchSwrDeduped<AuditLogEntry[]>(
+      uidScope,
+      AUDIT_LOGS_KEY,
+      async () => {
         const token = await getIdToken();
-        if (!token) return;
+        if (!token) return [];
         const res = await fetch("/api/admin/audit-logs?limit=250", {
           headers: { Authorization: `Bearer ${token}` },
           cache: "no-store",
@@ -38,22 +55,28 @@ export default function AdminAuditLogsPage() {
         if (!res.ok) {
           throw new Error(body.error || "Failed to load audit logs.");
         }
-        if (active) setLogs(body.logs ?? []);
-      } catch (err) {
-        if (active) {
+        return body.logs ?? [];
+      },
+      { force: Boolean(cached), ttlMs: 12_000 }
+    )
+      .then((next) => {
+        if (active) setLogs(next);
+      })
+      .catch((err) => {
+        if (active && !cached) {
           setError(
             err instanceof Error ? err.message : "Failed to load audit logs."
           );
         }
-      } finally {
+      })
+      .finally(() => {
         if (active) setLoading(false);
-      }
-    }
-    void load();
+      });
+
     return () => {
       active = false;
     };
-  }, [getIdToken]);
+  }, [uidScope, getIdToken]);
 
   const filtered = React.useMemo(() => {
     const q = search.trim().toLowerCase();

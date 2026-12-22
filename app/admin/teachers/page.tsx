@@ -30,6 +30,13 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
+  fetchStaffClassesCached,
+  fetchSwrDeduped,
+  getSwrEntry,
+  invalidateSwrPrefix,
+  setSwrEntry,
+} from "@/lib/client-swr-cache";
+import {
   formatPktDateTime,
   getExamAvailabilityBadge,
   isExamOwnedByTeacher,
@@ -37,6 +44,14 @@ import {
 import { normalizePhoneToE164 } from "@/lib/validation";
 import type { ApprovalStatus, ExamDoc, UserProfile } from "@/types/exam";
 import type { SchoolClass } from "@/types/teacher-portal";
+
+interface AdminTeachersSnapshot {
+  teachers: UserProfile[];
+  classes: SchoolClass[] | null;
+  exams: ExamDoc[] | null;
+}
+
+const ADMIN_TEACHERS_KEY = "admin-teachers-snapshot";
 
 const STATUS_BADGE: Record<
   ApprovalStatus,
@@ -77,12 +92,25 @@ function generateTemporaryPassword(length = 12): string {
 }
 
 export default function AdminTeachersPage() {
-  const { getIdToken } = useAuth();
+  const { profile, getIdToken } = useAuth();
+  const uidScope = profile?.uid ?? "";
+  const initialSnap = uidScope
+    ? getSwrEntry<AdminTeachersSnapshot>(uidScope, ADMIN_TEACHERS_KEY)
+    : undefined;
+  const initialClasses = uidScope
+    ? getSwrEntry<SchoolClass[]>(uidScope, "staff-classes")
+    : undefined;
 
-  const [teachers, setTeachers] = React.useState<UserProfile[]>([]);
-  const [classes, setClasses] = React.useState<SchoolClass[]>([]);
-  const [exams, setExams] = React.useState<ExamDoc[]>([]);
-  const [loading, setLoading] = React.useState(true);
+  const [teachers, setTeachers] = React.useState<UserProfile[]>(
+    () => initialSnap?.teachers ?? []
+  );
+  const [classes, setClasses] = React.useState<SchoolClass[]>(
+    () => initialSnap?.classes ?? initialClasses ?? []
+  );
+  const [exams, setExams] = React.useState<ExamDoc[]>(
+    () => initialSnap?.exams ?? []
+  );
+  const [loading, setLoading] = React.useState(() => !initialSnap);
   const [error, setError] = React.useState<string | null>(null);
   const [toast, setToast] = React.useState<string | null>(null);
 
@@ -121,36 +149,58 @@ export default function AdminTeachersPage() {
   const [editError, setEditError] = React.useState<string | null>(null);
   const [savingEdit, setSavingEdit] = React.useState(false);
 
-  const fetchTeachersSnapshot = React.useCallback(async () => {
-    const token = await getIdToken();
-    if (!token) return null;
-    const headers = { Authorization: `Bearer ${token}` };
-    const [usersRes, classesRes, examsRes] = await Promise.all([
-      fetch("/api/admin/users?role=teacher", { headers, cache: "no-store" }),
-      fetch("/api/classes", { headers, cache: "no-store" }),
-      fetch("/api/admin/exams", { headers, cache: "no-store" }),
-    ]);
-    if (!usersRes.ok) {
-      const b = (await usersRes.json().catch(() => ({}))) as { error?: string };
-      throw new Error(b.error || "Failed to load teachers.");
-    }
-    const usersJson = (await usersRes.json()) as { users?: UserProfile[] };
-    const clsJson = classesRes.ok
-      ? ((await classesRes.json()) as { classes?: SchoolClass[] })
-      : null;
-    const exJson = examsRes.ok
-      ? ((await examsRes.json()) as { exams?: ExamDoc[] })
-      : null;
-    return {
-      teachers: usersJson.users ?? [],
-      classes: clsJson?.classes ?? null,
-      exams: exJson?.exams ?? null,
-    };
-  }, [getIdToken]);
+  const fetchTeachersSnapshot = React.useCallback(
+    async (force = false): Promise<AdminTeachersSnapshot | null> => {
+      if (!uidScope) return null;
+      return fetchSwrDeduped<AdminTeachersSnapshot>(
+        uidScope,
+        ADMIN_TEACHERS_KEY,
+        async () => {
+          const token = await getIdToken();
+          if (!token) {
+            return { teachers: [], classes: null, exams: null };
+          }
+          const headers = { Authorization: `Bearer ${token}` };
+          const [usersRes, staffClasses, examsRes] = await Promise.all([
+            fetch("/api/admin/users?role=teacher", { headers, cache: "no-store" }),
+            fetchStaffClassesCached<SchoolClass>(uidScope, token, {
+              force,
+              ttlMs: 20_000,
+            }).catch(() => null),
+            fetch("/api/admin/exams", { headers, cache: "no-store" }),
+          ]);
+          if (!usersRes.ok) {
+            const b = (await usersRes.json().catch(() => ({}))) as { error?: string };
+            throw new Error(b.error || "Failed to load teachers.");
+          }
+          const usersJson = (await usersRes.json()) as { users?: UserProfile[] };
+          const exJson = examsRes.ok
+            ? ((await examsRes.json()) as { exams?: ExamDoc[] })
+            : null;
+          return {
+            teachers: usersJson.users ?? [],
+            classes: staffClasses,
+            exams: exJson?.exams ?? null,
+          };
+        },
+        { force, ttlMs: 12_000 }
+      );
+    },
+    [uidScope, getIdToken]
+  );
 
   React.useEffect(() => {
+    if (!uidScope) return;
     let active = true;
-    fetchTeachersSnapshot()
+    const cached = getSwrEntry<AdminTeachersSnapshot>(uidScope, ADMIN_TEACHERS_KEY);
+    if (cached) {
+      setTeachers(cached.teachers);
+      if (cached.classes) setClasses(cached.classes);
+      if (cached.exams) setExams(cached.exams);
+      setLoading(false);
+    }
+
+    fetchTeachersSnapshot(Boolean(cached))
       .then((snap) => {
         if (!active || !snap) return;
         setTeachers(snap.teachers);
@@ -158,7 +208,7 @@ export default function AdminTeachersPage() {
         if (snap.exams) setExams(snap.exams);
       })
       .catch((err) => {
-        if (!active) return;
+        if (!active || cached) return;
         setError(err instanceof Error ? err.message : "Failed to load teachers.");
       })
       .finally(() => {
@@ -167,7 +217,7 @@ export default function AdminTeachersPage() {
     return () => {
       active = false;
     };
-  }, [fetchTeachersSnapshot]);
+  }, [uidScope, fetchTeachersSnapshot]);
 
   React.useEffect(() => {
     if (!toast) return;
@@ -205,9 +255,19 @@ export default function AdminTeachersPage() {
       if (!res.ok || !data.user) {
         throw new Error(data.error || "Failed to update teacher status.");
       }
-      setTeachers((prev) =>
-        prev.map((t) => (t.uid === teacher.uid ? data.user! : t))
-      );
+      setTeachers((prev) => {
+        const next = prev.map((t) => (t.uid === teacher.uid ? data.user! : t));
+        if (uidScope) {
+          setSwrEntry(uidScope, ADMIN_TEACHERS_KEY, {
+            teachers: next,
+            classes,
+            exams,
+          });
+        }
+        return next;
+      });
+      invalidateSwrPrefix("admin-overview");
+      invalidateSwrPrefix("staff-classes");
       if (editingTeacher?.uid === teacher.uid) {
         setEditingTeacher(data.user);
       }
@@ -297,7 +357,19 @@ export default function AdminTeachersPage() {
         throw new Error(body.error || "Failed to create teacher.");
       }
 
-      setTeachers((prev) => [body.user!, ...prev]);
+      setTeachers((prev) => {
+        const next = [body.user!, ...prev];
+        if (uidScope) {
+          setSwrEntry(uidScope, ADMIN_TEACHERS_KEY, {
+            teachers: next,
+            classes,
+            exams,
+          });
+        }
+        return next;
+      });
+      invalidateSwrPrefix("admin-overview");
+      invalidateSwrPrefix("staff-classes");
       setHandoffInfo({
         name: body.user.name,
         email: body.user.email,
@@ -380,9 +452,22 @@ export default function AdminTeachersPage() {
       if (!res.ok || !body.user) {
         throw new Error(body.error || "Failed to update teacher profile.");
       }
-      setTeachers((prev) =>
-        prev.map((item) => (item.uid === editingTeacher.uid ? body.user! : item))
-      );
+      setTeachers((prev) => {
+        const next = prev.map((item) =>
+          item.uid === editingTeacher.uid ? body.user! : item
+        );
+        if (uidScope) {
+          setSwrEntry(uidScope, ADMIN_TEACHERS_KEY, {
+            teachers: next,
+            classes,
+            exams,
+          });
+        }
+        return next;
+      });
+      invalidateSwrPrefix("admin-overview");
+      invalidateSwrPrefix("staff-classes");
+      invalidateSwrPrefix("grand-records");
       setEditingTeacher(null);
       setToast(`Updated profile and assignments for ${body.user.name}.`);
     } catch (err) {
@@ -530,7 +615,7 @@ export default function AdminTeachersPage() {
                 key={tab.id}
                 type="button"
                 onClick={() => setFilterStatus(tab.id as typeof filterStatus)}
-                className={`min-h-[36px] rounded-xl px-3 text-xs font-medium transition-colors cursor-pointer ${
+                className={`min-h-[36px] rounded-xl px-3 text-xs font-medium transition-[transform,colors] duration-150 active:scale-[0.97] cursor-pointer ${
                   filterStatus === tab.id
                     ? "bg-indigo-600 text-white"
                     : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-[#12121A] dark:text-slate-300 dark:hover:bg-[#1A1A26]"
@@ -603,8 +688,8 @@ export default function AdminTeachersPage() {
                       </Badge>
                     </div>
 
-                    <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                      {t.email}
+                    <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums break-words">
+                      <span className="break-all">{t.email}</span>
                       {t.phone ? ` · ${t.phone}` : ""}
                       {t.createdAt ? ` · Joined ${formatPktDateTime(t.createdAt)}` : ""}
                     </p>
@@ -704,15 +789,15 @@ export default function AdminTeachersPage() {
       {/* Add Approved Teacher Modal */}
       {addOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 overflow-y-auto"
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-3 sm:p-4"
           onClick={() => !creating && setAddOpen(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xl rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-white/[0.12] dark:bg-[#0A0A0E] space-y-4 my-8"
+            className="modal-enter flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-white/[0.12] dark:bg-[#0A0A0E]"
           >
-            <div className="flex items-center justify-between">
-              <div>
+            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-white/[0.08] sm:px-6">
+              <div className="min-w-0">
                 <h2 className="portal-display text-lg font-bold text-slate-900 dark:text-white">
                   Provision Approved Teacher
                 </h2>
@@ -722,123 +807,126 @@ export default function AdminTeachersPage() {
               </div>
               <button
                 type="button"
+                aria-label="Close modal"
                 onClick={() => setAddOpen(false)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-white/10"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-400 transition-[transform,colors] duration-150 hover:bg-slate-100 hover:text-slate-700 active:scale-90 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            <form onSubmit={handleCreateTeacher} className="space-y-4">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label htmlFor="new-teacher-name" className="text-xs font-semibold">
-                    Full Name *
-                  </Label>
-                  <Input
-                    id="new-teacher-name"
-                    required
-                    value={newName}
-                    onChange={(e) => setNewName(e.target.value)}
-                    placeholder="Dr. Ayesha Khan"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="new-teacher-email" className="text-xs font-semibold">
-                    Email *
-                  </Label>
-                  <Input
-                    id="new-teacher-email"
-                    type="email"
-                    required
-                    value={newEmail}
-                    onChange={(e) => setNewEmail(e.target.value)}
-                    placeholder="ayesha@school.edu"
-                  />
-                </div>
-              </div>
-
-              <PhoneInputField
-                id="new-teacher-phone"
-                label="Phone Number"
-                value={newPhone}
-                country={newPhoneCountry}
-                onValueChange={setNewPhone}
-                onCountryChange={setNewPhoneCountry}
-              />
-
-              <SubjectChipInput
-                id="new-teacher-subjects"
-                label="Assigned Subjects"
-                subjects={newSubjects}
-                onChange={setNewSubjects}
-              />
-
-              {classes.length > 0 && (
-                <div className="space-y-1.5">
-                  <Label className="text-xs font-semibold">Authorized Classes (Optional)</Label>
-                  <div className="grid grid-cols-1 gap-1.5 max-h-36 overflow-y-auto rounded-xl border border-slate-200 p-2.5 dark:border-white/[0.12] sm:grid-cols-2">
-                    {classes.map((cls) => {
-                      const checked = newClassIds.includes(cls.id);
-                      return (
-                        <label
-                          key={cls.id}
-                          className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 cursor-pointer"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={(e) =>
-                              setNewClassIds((prev) =>
-                                e.target.checked
-                                  ? [...prev, cls.id]
-                                  : prev.filter((id) => id !== cls.id)
-                              )
-                            }
-                            className="h-4 w-4 rounded border-slate-300 text-indigo-600"
-                          />
-                          <span className="truncate">{cls.name}</span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              <div className="space-y-1.5">
-                <Label htmlFor="new-teacher-pass" className="text-xs font-semibold">
-                  Initial Temporary Password *
-                </Label>
-                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                  <div className="flex-1">
-                    <PasswordInput
-                      id="new-teacher-pass"
+            <form onSubmit={handleCreateTeacher} className="flex min-h-0 flex-1 flex-col">
+              <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-y-contain px-5 py-4 sm:px-6">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5 min-w-0">
+                    <Label htmlFor="new-teacher-name" className="text-xs font-semibold">
+                      Full Name *
+                    </Label>
+                    <Input
+                      id="new-teacher-name"
                       required
-                      minLength={6}
-                      value={newTempPassword}
-                      onChange={(e) => setNewTempPassword(e.target.value)}
-                      placeholder="Enter custom or generate secure password"
+                      value={newName}
+                      onChange={(e) => setNewName(e.target.value)}
+                      placeholder="Dr. Ayesha Khan"
                     />
                   </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => setNewTempPassword(generateTemporaryPassword())}
-                    className="h-10 shrink-0"
-                  >
-                    <RefreshCw className="h-3.5 w-3.5" />
-                    Generate
-                  </Button>
+                  <div className="space-y-1.5 min-w-0">
+                    <Label htmlFor="new-teacher-email" className="text-xs font-semibold">
+                      Email *
+                    </Label>
+                    <Input
+                      id="new-teacher-email"
+                      type="email"
+                      required
+                      value={newEmail}
+                      onChange={(e) => setNewEmail(e.target.value)}
+                      placeholder="ayesha@school.edu"
+                    />
+                  </div>
                 </div>
+
+                <PhoneInputField
+                  id="new-teacher-phone"
+                  label="Phone Number"
+                  value={newPhone}
+                  country={newPhoneCountry}
+                  onValueChange={setNewPhone}
+                  onCountryChange={setNewPhoneCountry}
+                />
+
+                <SubjectChipInput
+                  id="new-teacher-subjects"
+                  label="Assigned Subjects"
+                  subjects={newSubjects}
+                  onChange={setNewSubjects}
+                />
+
+                {classes.length > 0 && (
+                  <div className="space-y-1.5">
+                    <Label className="text-xs font-semibold">Authorized Classes (Optional)</Label>
+                    <div className="grid max-h-36 grid-cols-1 gap-1.5 overflow-y-auto rounded-xl border border-slate-200 p-2.5 dark:border-white/[0.12] sm:grid-cols-2">
+                      {classes.map((cls) => {
+                        const checked = newClassIds.includes(cls.id);
+                        return (
+                          <label
+                            key={cls.id}
+                            className="flex min-h-[36px] items-center gap-2 py-1 text-xs text-slate-700 dark:text-slate-200 cursor-pointer"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) =>
+                                setNewClassIds((prev) =>
+                                  e.target.checked
+                                    ? [...prev, cls.id]
+                                    : prev.filter((id) => id !== cls.id)
+                                )
+                              }
+                              className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                            />
+                            <span className="truncate">{cls.name}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <Label htmlFor="new-teacher-pass" className="text-xs font-semibold">
+                    Initial Temporary Password *
+                  </Label>
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                    <div className="min-w-0 flex-1">
+                      <PasswordInput
+                        id="new-teacher-pass"
+                        required
+                        minLength={6}
+                        value={newTempPassword}
+                        onChange={(e) => setNewTempPassword(e.target.value)}
+                        placeholder="Enter custom or generate secure password"
+                      />
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => setNewTempPassword(generateTemporaryPassword())}
+                      className="h-10 shrink-0"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      Generate
+                    </Button>
+                  </div>
+                </div>
+
+                {createError && (
+                  <p className="text-xs font-medium text-rose-600 dark:text-rose-400">
+                    {createError}
+                  </p>
+                )}
               </div>
 
-              {createError && (
-                <p className="text-xs font-medium text-rose-600 dark:text-rose-400">
-                  {createError}
-                </p>
-              )}
-
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-slate-200 px-5 py-3.5 dark:border-white/[0.08] sm:px-6">
                 <Button
                   type="button"
                   variant="outline"
@@ -864,17 +952,17 @@ export default function AdminTeachersPage() {
       {/* Full Teacher Profile, Assignments & Owned Exams Inspector Modal */}
       {editingTeacher && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 overflow-y-auto"
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-3 sm:p-4"
           onClick={() => !savingEdit && setEditingTeacher(null)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-2xl rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-white/[0.12] dark:bg-[#0A0A0E] space-y-5 my-8"
+            className="modal-enter flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-white/[0.12] dark:bg-[#0A0A0E]"
           >
-            <div className="flex items-start justify-between gap-4">
-              <div>
+            <div className="flex shrink-0 items-start justify-between gap-4 border-b border-slate-200 px-5 py-4 dark:border-white/[0.08] sm:px-6">
+              <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="portal-display text-lg font-bold text-slate-900 dark:text-white">
+                  <h2 className="portal-display text-lg font-bold text-slate-900 dark:text-white break-words">
                     {editingTeacher.name}
                   </h2>
                   <Badge
@@ -889,7 +977,7 @@ export default function AdminTeachersPage() {
                     }
                   </Badge>
                 </div>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
+                <p className="text-xs text-slate-500 dark:text-slate-400 break-all">
                   {editingTeacher.email}
                   {editingTeacher.createdAt
                     ? ` · Joined ${formatPktDateTime(editingTeacher.createdAt)}`
@@ -898,201 +986,204 @@ export default function AdminTeachersPage() {
               </div>
               <button
                 type="button"
+                aria-label="Close modal"
                 onClick={() => setEditingTeacher(null)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-white/10"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-400 transition-[transform,colors] duration-150 hover:bg-slate-100 hover:text-slate-700 active:scale-90 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            {/* Account Security Actions */}
-            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-white/[0.08] dark:bg-[#101018]">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={sendingResetUid === editingTeacher.uid}
-                onClick={() => void handleTriggerPasswordReset(editingTeacher)}
-              >
-                {sendingResetUid === editingTeacher.uid ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <KeyRound className="h-3.5 w-3.5" />
-                )}
-                Trigger Password Reset
-              </Button>
-              {(editingTeacher.approvalStatus ?? "approved") === "approved" && (
-                <Button asChild variant="outline" size="sm">
-                  <Link
-                    href={`/admin/publish?teacherId=${encodeURIComponent(editingTeacher.uid)}`}
+            <form onSubmit={handleSaveEdit} className="flex min-h-0 flex-1 flex-col">
+              <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-y-contain px-5 py-4 sm:px-6">
+                {/* Account Security Actions */}
+                <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-white/[0.08] dark:bg-[#101018]">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={sendingResetUid === editingTeacher.uid}
+                    onClick={() => void handleTriggerPasswordReset(editingTeacher)}
                   >
-                    <BookOpenCheck className="h-3.5 w-3.5" />
-                    Publish Exam for Teacher
-                  </Link>
-                </Button>
-              )}
-              {(editingTeacher.approvalStatus ?? "approved") !== "approved" ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={busyUid === editingTeacher.uid}
-                  onClick={() => void handleStatusChange(editingTeacher, "approved")}
-                  className="bg-emerald-600 text-white hover:bg-emerald-700"
-                >
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  Approve Account
-                </Button>
-              ) : (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={busyUid === editingTeacher.uid}
-                  onClick={() => void handleStatusChange(editingTeacher, "suspended")}
-                  className="text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/30"
-                >
-                  <Ban className="h-3.5 w-3.5" />
-                  Suspend Account
-                </Button>
-              )}
-            </div>
+                    {sendingResetUid === editingTeacher.uid ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <KeyRound className="h-3.5 w-3.5" />
+                    )}
+                    Trigger Password Reset
+                  </Button>
+                  {(editingTeacher.approvalStatus ?? "approved") === "approved" && (
+                    <Button asChild variant="outline" size="sm">
+                      <Link
+                        href={`/admin/publish?teacherId=${encodeURIComponent(editingTeacher.uid)}`}
+                      >
+                        <BookOpenCheck className="h-3.5 w-3.5" />
+                        Publish Exam for Teacher
+                      </Link>
+                    </Button>
+                  )}
+                  {(editingTeacher.approvalStatus ?? "approved") !== "approved" ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={busyUid === editingTeacher.uid}
+                      onClick={() => void handleStatusChange(editingTeacher, "approved")}
+                      className="bg-emerald-600 text-white hover:bg-emerald-700"
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      Approve Account
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={busyUid === editingTeacher.uid}
+                      onClick={() => void handleStatusChange(editingTeacher, "suspended")}
+                      className="text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/30"
+                    >
+                      <Ban className="h-3.5 w-3.5" />
+                      Suspend Account
+                    </Button>
+                  )}
+                </div>
 
-            <form onSubmit={handleSaveEdit} className="space-y-4">
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label htmlFor="edit-teacher-name" className="text-xs font-semibold">
-                    Teacher Full Name *
-                  </Label>
-                  <Input
-                    id="edit-teacher-name"
-                    required
-                    value={editName}
-                    onChange={(e) => setEditName(e.target.value)}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5 min-w-0">
+                    <Label htmlFor="edit-teacher-name" className="text-xs font-semibold">
+                      Teacher Full Name *
+                    </Label>
+                    <Input
+                      id="edit-teacher-name"
+                      required
+                      value={editName}
+                      onChange={(e) => setEditName(e.target.value)}
+                    />
+                  </div>
+                  <PhoneInputField
+                    id="edit-teacher-phone"
+                    label="Phone Number"
+                    value={editPhone}
+                    country={editPhoneCountry}
+                    onValueChange={setEditPhone}
+                    onCountryChange={setEditPhoneCountry}
+                    required={false}
+                    verified={editPhoneVerified}
+                    showVerificationBadge={Boolean(editPhone)}
                   />
                 </div>
-                <PhoneInputField
-                  id="edit-teacher-phone"
-                  label="Phone Number"
-                  value={editPhone}
-                  country={editPhoneCountry}
-                  onValueChange={setEditPhone}
-                  onCountryChange={setEditPhoneCountry}
+
+                <SubjectChipInput
+                  id="edit-teacher-subjects"
+                  label="Assigned Subjects"
+                  subjects={editSubjects}
+                  onChange={setEditSubjects}
                   required={false}
-                  verified={editPhoneVerified}
-                  showVerificationBadge={Boolean(editPhone)}
                 />
-              </div>
 
-              <SubjectChipInput
-                id="edit-teacher-subjects"
-                label="Assigned Subjects"
-                subjects={editSubjects}
-                onChange={setEditSubjects}
-                required={false}
-              />
-
-              <div className="space-y-1.5">
-                <Label className="text-xs font-semibold">
-                  Authorized Classes for Grand Reports &amp; Rosters
-                </Label>
-                {classes.length === 0 ? (
-                  <p className="text-xs text-slate-500">
-                    No classes configured yet. Create classes in Admin → Classes first.
-                  </p>
-                ) : (
-                  <div className="grid grid-cols-1 gap-1.5 max-h-40 overflow-y-auto rounded-xl border border-slate-200 p-2.5 dark:border-white/[0.12] sm:grid-cols-2">
-                    {classes.map((cls) => (
-                      <label
-                        key={cls.id}
-                        className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 cursor-pointer"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={editClassIds.includes(cls.id)}
-                          onChange={(e) =>
-                            setEditClassIds((prev) =>
-                              e.target.checked
-                                ? [...prev, cls.id]
-                                : prev.filter((id) => id !== cls.id)
-                            )
-                          }
-                          className="h-4 w-4 rounded border-slate-300 text-indigo-600"
-                        />
-                        <span className="truncate">{cls.name}</span>
-                      </label>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {editPhone && (
-                <label className="flex items-center gap-2.5 rounded-xl border border-slate-200 p-3 text-xs font-medium text-slate-700 dark:border-white/[0.12] dark:text-slate-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={editPhoneVerified}
-                    onChange={(e) => setEditPhoneVerified(e.target.checked)}
-                    className="h-4 w-4 rounded border-slate-300 text-indigo-600"
-                  />
-                  <span>Mark phone verified</span>
-                </label>
-              )}
-
-              {/* Teacher-Created & Admin-Delegated Exams */}
-              <div className="space-y-2">
-                <Label className="text-xs font-semibold">
-                  Owned Examinations ({editingTeacherExams.length})
-                </Label>
-                {editingTeacherExams.length === 0 ? (
-                  <p className="rounded-xl border border-dashed border-slate-200 px-3.5 py-3 text-xs text-slate-500 dark:border-white/[0.10]">
-                    No exams created by or published on behalf of this teacher yet.
-                  </p>
-                ) : (
-                  <div className="max-h-44 overflow-y-auto divide-y divide-slate-100 rounded-xl border border-slate-200 dark:divide-white/[0.06] dark:border-white/[0.10]">
-                    {editingTeacherExams.map((ex) => {
-                      const avail = getExamAvailabilityBadge(ex);
-                      return (
-                        <div
-                          key={ex.id}
-                          className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-semibold">
+                    Authorized Classes for Grand Reports &amp; Rosters
+                  </Label>
+                  {classes.length === 0 ? (
+                    <p className="text-xs text-slate-500">
+                      No classes configured yet. Create classes in Admin → Classes first.
+                    </p>
+                  ) : (
+                    <div className="grid max-h-40 grid-cols-1 gap-1.5 overflow-y-auto rounded-xl border border-slate-200 p-2.5 dark:border-white/[0.12] sm:grid-cols-2">
+                      {classes.map((cls) => (
+                        <label
+                          key={cls.id}
+                          className="flex min-h-[36px] items-center gap-2 py-1 text-xs text-slate-700 dark:text-slate-200 cursor-pointer"
                         >
-                          <div className="min-w-0 space-y-0.5">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-semibold text-slate-900 dark:text-white truncate">
-                                {ex.title}
-                              </span>
-                              <Badge variant={avail.variant}>{avail.label}</Badge>
-                              {ex.publishedOnBehalfOfTeacher && (
-                                <Badge variant="outline">Published by Admin</Badge>
-                              )}
-                            </div>
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                              {ex.subject || "General"}
-                              {ex.scheduledEndAt
-                                ? ` · Expires ${formatPktDateTime(ex.scheduledEndAt)}`
-                                : ""}
-                            </p>
-                          </div>
-                          <Link
-                            href={`/admin/exams/${ex.id}`}
-                            className="inline-flex shrink-0 items-center gap-1 font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                          <input
+                            type="checkbox"
+                            checked={editClassIds.includes(cls.id)}
+                            onChange={(e) =>
+                              setEditClassIds((prev) =>
+                                e.target.checked
+                                  ? [...prev, cls.id]
+                                  : prev.filter((id) => id !== cls.id)
+                              )
+                            }
+                            className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                          />
+                          <span className="truncate">{cls.name}</span>
+                        </label>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {editPhone && (
+                  <label className="flex min-h-[44px] items-center gap-2.5 rounded-xl border border-slate-200 p-3 text-xs font-medium text-slate-700 dark:border-white/[0.12] dark:text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editPhoneVerified}
+                      onChange={(e) => setEditPhoneVerified(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                    />
+                    <span>Mark phone verified</span>
+                  </label>
+                )}
+
+                {/* Teacher-Created & Admin-Delegated Exams */}
+                <div className="space-y-2">
+                  <Label className="text-xs font-semibold">
+                    Owned Examinations ({editingTeacherExams.length})
+                  </Label>
+                  {editingTeacherExams.length === 0 ? (
+                    <p className="rounded-xl border border-dashed border-slate-200 px-3.5 py-3 text-xs text-slate-500 dark:border-white/[0.10]">
+                      No exams created by or published on behalf of this teacher yet.
+                    </p>
+                  ) : (
+                    <div className="max-h-44 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200 dark:divide-white/[0.06] dark:border-white/[0.10]">
+                      {editingTeacherExams.map((ex) => {
+                        const avail = getExamAvailabilityBadge(ex);
+                        return (
+                          <div
+                            key={ex.id}
+                            className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
                           >
-                            Inspect
-                            <ArrowRight className="h-3 w-3" />
-                          </Link>
-                        </div>
-                      );
-                    })}
-                  </div>
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="truncate font-semibold text-slate-900 dark:text-white">
+                                  {ex.title}
+                                </span>
+                                <Badge variant={avail.variant}>{avail.label}</Badge>
+                                {ex.publishedOnBehalfOfTeacher && (
+                                  <Badge variant="outline">Published by Admin</Badge>
+                                )}
+                              </div>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                {ex.subject || "General"}
+                                {ex.scheduledEndAt
+                                  ? ` · Expires ${formatPktDateTime(ex.scheduledEndAt)}`
+                                  : ""}
+                              </p>
+                            </div>
+                            <Link
+                              href={`/admin/exams/${ex.id}`}
+                              className="inline-flex shrink-0 items-center gap-1 font-medium text-indigo-600 transition-[transform,opacity] duration-150 hover:underline active:scale-[0.97] dark:text-indigo-400"
+                            >
+                              Inspect
+                              <ArrowRight className="h-3 w-3" />
+                            </Link>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {editError && (
+                  <p className="text-xs font-medium text-rose-600 dark:text-rose-400">
+                    {editError}
+                  </p>
                 )}
               </div>
 
-              {editError && (
-                <p className="text-xs font-medium text-rose-600 dark:text-rose-400">
-                  {editError}
-                </p>
-              )}
-
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-slate-200 px-5 py-3.5 dark:border-white/[0.08] sm:px-6">
                 <Button
                   type="button"
                   variant="outline"

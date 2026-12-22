@@ -131,7 +131,11 @@ export function ChartEmptyPanel({
  * Compact real-data sparkline preview for the Grand Previous Record card on /student.
  * Renders nothing fabricated when < 2 finalized data points exist.
  */
-export function MiniTrendSparkline({ values }: { values: number[] }) {
+export const MiniTrendSparkline = React.memo(function MiniTrendSparkline({
+  values,
+}: {
+  values: number[];
+}) {
   if (values.length < 2) return null;
   const chartData = values.map((v, idx) => ({ idx: idx + 1, pct: v }));
   return (
@@ -157,12 +161,12 @@ export function MiniTrendSparkline({ values }: { values: number[] }) {
       </ResponsiveContainer>
     </div>
   );
-}
+});
 
 /**
  * CHART 2 — Exam-by-Exam Performance Trend (Recharts LineChart, finalized only)
  */
-export function AcademicTrendLineChart({
+export const AcademicTrendLineChart = React.memo(function AcademicTrendLineChart({
   data,
   emptyTitle = "No finalized trend data yet",
   emptyDescription = "Only finalized examination scores appear here. Pending written-response exams are excluded until grading is complete.",
@@ -189,7 +193,7 @@ export function AcademicTrendLineChart({
       <ResponsiveContainer width="100%" height="100%">
         <LineChart
           data={data}
-          margin={{ top: 14, right: 14, left: -14, bottom: 8 }}
+          margin={{ top: 14, right: 14, left: -4, bottom: 8 }}
         >
           <CartesianGrid strokeDasharray="3 3" stroke={theme.gridStroke} vertical={false} />
           <XAxis
@@ -200,6 +204,7 @@ export function AcademicTrendLineChart({
             minTickGap={16}
           />
           <YAxis
+            width={44}
             domain={[0, 100]}
             ticks={[0, 25, 50, 75, 100]}
             tick={{ fontSize: 11, fill: theme.tickFill }}
@@ -238,12 +243,12 @@ export function AcademicTrendLineChart({
       </ResponsiveContainer>
     </div>
   );
-}
+});
 
 /**
  * CHART 3 — Subject-Wise Performance (Recharts BarChart, normalized %)
  */
-export function SubjectWiseBarChart({
+export const SubjectWiseBarChart = React.memo(function SubjectWiseBarChart({
   data,
 }: {
   data: SubjectPerformanceDatum[];
@@ -268,7 +273,7 @@ export function SubjectWiseBarChart({
       <ResponsiveContainer width="100%" height="100%">
         <BarChart
           data={data}
-          margin={{ top: 14, right: 14, left: -14, bottom: data.length > 4 ? 18 : 8 }}
+          margin={{ top: 14, right: 14, left: -4, bottom: data.length > 4 ? 18 : 8 }}
         >
           <CartesianGrid strokeDasharray="3 3" stroke={theme.gridStroke} vertical={false} />
           <XAxis
@@ -283,6 +288,7 @@ export function SubjectWiseBarChart({
             tickFormatter={(v: string) => (v.length > 11 ? `${v.slice(0, 10)}…` : v)}
           />
           <YAxis
+            width={44}
             domain={[0, 100]}
             ticks={[0, 25, 50, 75, 100]}
             tick={{ fontSize: 11, fill: theme.tickFill }}
@@ -318,12 +324,12 @@ export function SubjectWiseBarChart({
       </ResponsiveContainer>
     </div>
   );
-}
+});
 
 /**
  * CHART 4 — Examination Score Distribution (Recharts Histogram)
  */
-export function ScoreDistributionHistogram({
+export const ScoreDistributionHistogram = React.memo(function ScoreDistributionHistogram({
   buckets,
   hasEnoughData,
   emptyTitle = "Need more finalized exams",
@@ -353,7 +359,7 @@ export function ScoreDistributionHistogram({
       <ResponsiveContainer width="100%" height="100%">
         <BarChart
           data={buckets}
-          margin={{ top: 14, right: 12, left: -18, bottom: 8 }}
+          margin={{ top: 14, right: 12, left: -4, bottom: 8 }}
         >
           <CartesianGrid strokeDasharray="3 3" stroke={theme.gridStroke} vertical={false} />
           <XAxis
@@ -363,6 +369,7 @@ export function ScoreDistributionHistogram({
             axisLine={{ stroke: theme.axisLineStroke }}
           />
           <YAxis
+            width={36}
             allowDecimals={false}
             tick={{ fontSize: 11, fill: theme.tickFill }}
             tickLine={false}
@@ -383,12 +390,16 @@ export function ScoreDistributionHistogram({
       </ResponsiveContainer>
     </div>
   );
-}
+});
 
 /**
  * CHART 5 — Correct / Incorrect / Unanswered MCQ Analysis (Recharts Donut Pie)
  */
-export function McqAccuracyDonutChart({ data }: { data: McqAnalysisSummary }) {
+export const McqAccuracyDonutChart = React.memo(function McqAccuracyDonutChart({
+  data,
+}: {
+  data: McqAnalysisSummary;
+}) {
   const theme = getChartTheme(useIsDarkMode());
   if (data.totalQuestions === 0) {
     return (
@@ -473,12 +484,12 @@ export function McqAccuracyDonutChart({ data }: { data: McqAnalysisSummary }) {
       </div>
     </div>
   );
-}
+});
 
 /**
  * CHART 6 — Examination Participation Breakdown (Recharts Donut + Status Legend)
  */
-export function ParticipationBreakdownChart({
+export const ParticipationBreakdownChart = React.memo(function ParticipationBreakdownChart({
   data,
 }: {
   data: ParticipationSummary;
@@ -566,12 +577,12 @@ export function ParticipationBreakdownChart({
       </div>
     </div>
   );
-}
+});
 
 /**
  * CHART 7 — Performance by Topic or Chapter (strictly real tags only)
  */
-export function TopicPerformanceBarChart({
+export const TopicPerformanceBarChart = React.memo(function TopicPerformanceBarChart({
   available,
   items,
 }: {
@@ -595,7 +606,7 @@ export function TopicPerformanceBarChart({
         <BarChart
           data={items.slice(0, 8)}
           layout="vertical"
-          margin={{ top: 8, right: 20, left: 8, bottom: 8 }}
+          margin={{ top: 8, right: 20, left: 4, bottom: 8 }}
         >
           <CartesianGrid strokeDasharray="3 3" stroke={theme.gridStroke} horizontal={false} />
           <XAxis
@@ -609,11 +620,11 @@ export function TopicPerformanceBarChart({
           <YAxis
             type="category"
             dataKey="topic"
-            width={110}
+            width={88}
             tick={{ fontSize: 11, fill: theme.tickFill }}
             tickLine={false}
             axisLine={false}
-            tickFormatter={(v: string) => (v.length > 15 ? `${v.slice(0, 14)}…` : v)}
+            tickFormatter={(v: string) => (v.length > 12 ? `${v.slice(0, 11)}…` : v)}
           />
           <Tooltip
             contentStyle={theme.tooltipContentStyle}
@@ -632,12 +643,12 @@ export function TopicPerformanceBarChart({
       </ResponsiveContainer>
     </div>
   );
-}
+});
 
 /**
  * CHART 8 — MCQ vs. Written-Response Normalized % Comparison (finalized mixed exams only)
  */
-export function McqVsWrittenComparisonChart({
+export const McqVsWrittenComparisonChart = React.memo(function McqVsWrittenComparisonChart({
   data,
 }: {
   data: McqVsWrittenSummary;
@@ -674,7 +685,7 @@ export function McqVsWrittenComparisonChart({
         <ResponsiveContainer width="100%" height="100%">
           <BarChart
             data={chartData}
-            margin={{ top: 14, right: 20, left: -12, bottom: 8 }}
+            margin={{ top: 14, right: 20, left: -4, bottom: 8 }}
           >
             <CartesianGrid strokeDasharray="3 3" stroke={theme.gridStroke} vertical={false} />
             <XAxis
@@ -684,6 +695,7 @@ export function McqVsWrittenComparisonChart({
               axisLine={{ stroke: theme.axisLineStroke }}
             />
             <YAxis
+              width={44}
               domain={[0, 100]}
               ticks={[0, 25, 50, 75, 100]}
               tickFormatter={(v) => `${v}%`}
@@ -723,14 +735,14 @@ export function McqVsWrittenComparisonChart({
       </p>
     </div>
   );
-}
+});
 
 /**
  * Dynamic Subject-Wise Animated Clockwise Score Rings
  * Supports both finalized averages AND pending-only subjects ("No Finalized Results Yet"),
  * calculation tooltips, and interactive click-to-filter/inspect.
  */
-export function SubjectWiseScoreRings({
+export const SubjectWiseScoreRings = React.memo(function SubjectWiseScoreRings({
   rings,
   data,
   selectedSubject,
@@ -815,7 +827,7 @@ export function SubjectWiseScoreRings({
                   title={item.formulaText}
                   aria-label={`Calculation formula for ${item.subject}: ${item.formulaText}`}
                   aria-expanded={tooltipOpen}
-                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-white/[0.08] dark:hover:text-white cursor-pointer"
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-[transform,colors] duration-150 hover:bg-slate-200/70 hover:text-slate-700 active:scale-90 dark:hover:bg-white/[0.08] dark:hover:text-white cursor-pointer touch-manipulation"
                 >
                   <Info className="h-3.5 w-3.5" />
                 </button>
@@ -828,7 +840,7 @@ export function SubjectWiseScoreRings({
                     onSelectSubject(isSelected ? "all" : item.subject)
                   }
                   aria-pressed={isSelected}
-                  className="flex w-full flex-col items-center justify-center py-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 rounded-lg"
+                  className="flex w-full flex-col items-center justify-center rounded-lg py-1 transition-transform duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.97] cursor-pointer touch-manipulation focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
                 >
                   <ScoreRingChart
                     percentage={item.averagePercent}
@@ -925,5 +937,5 @@ export function SubjectWiseScoreRings({
       )}
     </div>
   );
-}
+});
 

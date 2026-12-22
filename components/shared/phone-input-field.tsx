@@ -56,12 +56,12 @@ export function PhoneInputField({
         )}
       </div>
 
-      <div className="flex flex-col gap-2 sm:flex-row">
+      <div className="flex min-w-0 flex-col gap-2 sm:flex-row">
         <select
           aria-label={`${label} country code`}
           value={country}
           onChange={(e) => onCountryChange(e.target.value as CountryCode)}
-          className="h-11 sm:w-[165px] shrink-0 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-800 shadow-xs outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 dark:border-white/[0.12] dark:bg-[#12121A] dark:text-zinc-100"
+          className="h-11 w-full max-w-full sm:w-[165px] shrink-0 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-800 shadow-xs outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 dark:border-white/[0.12] dark:bg-[#12121A] dark:text-zinc-100"
         >
           {options.map((opt) => (
             <option key={opt.code} value={opt.code}>
@@ -70,7 +70,7 @@ export function PhoneInputField({
           ))}
         </select>
 
-        <div className="relative flex-1">
+        <div className="relative min-w-0 flex-1">
           <Phone className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
           <Input
             id={id}

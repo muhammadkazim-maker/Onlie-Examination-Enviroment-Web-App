@@ -102,7 +102,7 @@ export function SearchableClassPicker({
             aria-expanded={open}
             onClick={() => setOpen((prev) => !prev)}
             className={cn(
-              "flex min-h-[44px] w-full items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 text-left text-sm shadow-xs outline-none transition focus-visible:border-indigo-500 focus-visible:ring-2 focus-visible:ring-indigo-500/20 dark:border-white/[0.12] dark:bg-[#121624] cursor-pointer touch-manipulation",
+              "flex min-h-[44px] w-full items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 text-left text-sm shadow-xs outline-none transition-[transform,border-color,box-shadow] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.985] focus-visible:border-indigo-500 focus-visible:ring-2 focus-visible:ring-indigo-500/20 dark:border-white/[0.12] dark:bg-[#121624] cursor-pointer touch-manipulation",
               selected
                 ? "text-slate-900 dark:text-zinc-100"
                 : "text-slate-500 dark:text-zinc-400"
@@ -126,7 +126,7 @@ export function SearchableClassPicker({
             <div
               role="listbox"
               aria-label="Available classes"
-              className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white p-2 shadow-xl dark:border-white/[0.14] dark:bg-[#0D101B] dark:shadow-[0_18px_40px_-14px_rgba(0,0,0,0.95)]"
+              className="popover-enter mt-1.5 w-full rounded-xl border border-slate-200 bg-white p-2 shadow-xl dark:border-white/[0.14] dark:bg-[#0D101B] dark:shadow-[0_18px_40px_-14px_rgba(0,0,0,0.95)]"
             >
               <div className="relative mb-2">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
@@ -143,7 +143,7 @@ export function SearchableClassPicker({
                     type="button"
                     aria-label="Clear class search"
                     onClick={() => setQuery("")}
-                    className="absolute right-1.5 top-1/2 -translate-y-1/2 flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 flex h-7 w-7 items-center justify-center rounded-md text-slate-400 transition-[transform,colors] duration-150 hover:bg-slate-200/70 hover:text-slate-700 active:scale-90 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer touch-manipulation"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
@@ -170,7 +170,7 @@ export function SearchableClassPicker({
                           setQuery("");
                         }}
                         className={cn(
-                          "flex min-h-[42px] w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-xs transition-colors cursor-pointer touch-manipulation",
+                          "flex min-h-[42px] w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-xs transition-[transform,colors] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.97] cursor-pointer touch-manipulation",
                           isSelected
                             ? "bg-indigo-50 font-semibold text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-200"
                             : "text-slate-700 hover:bg-slate-100 dark:text-zinc-200 dark:hover:bg-white/[0.06]"

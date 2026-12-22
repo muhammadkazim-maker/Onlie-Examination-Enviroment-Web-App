@@ -213,11 +213,16 @@ export async function GET(req: Request) {
 
     const [{ classes }, allUsers, examsRes, attemptsRes] = await Promise.all([
       fetchServerClasses(),
-      fetchAllServerProfiles("student"),
+      fetchAllServerProfiles("student", {
+        includeBiometrics: false,
+        includePhoto: false,
+      }),
       serverSupabaseRest(
         "exams?select=id,title,description,duration_minutes,questions,created_by,created_at,updated_at&order=created_at.desc"
       ),
-      serverSupabaseRest("attempts?select=*&order=started_at.desc"),
+      serverSupabaseRest(
+        "attempts?select=id,exam_id,student_uid,student_name,student_email,status,strikes,identity_strikes,answers,score,termination_reason,started_at,submitted_at&order=started_at.desc"
+      ),
     ]);
 
     const allowedClassIds = getAuthorizedClassIdsForUser(profile, classes);
@@ -246,7 +251,7 @@ export async function GET(req: Request) {
           dob: u.dob ?? null,
           classId: cls?.id ?? u.classId ?? "",
           className: cls?.name ?? u.className ?? "Unassigned",
-          photoUrl: u.photoUrl ?? null,
+          photoUrl: null,
           createdAt: String(u.createdAt ?? new Date().toISOString()),
         };
       });

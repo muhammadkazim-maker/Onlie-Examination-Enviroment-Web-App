@@ -23,6 +23,7 @@ import {
   resetFirebaseDbInstance,
 } from "@/lib/firebase";
 import { getPostAuthDestination } from "@/lib/auth-routing";
+import { clearSwrCache } from "@/lib/client-swr-cache";
 import { formatAuthError, getUserProfile } from "@/lib/firebase-db";
 import type { UserProfile, UserRole } from "@/types/exam";
 
@@ -121,6 +122,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const authOpInFlightRef = React.useRef(false);
   const authGenRef = React.useRef(0);
+  const prevUidRef = React.useRef<string | null>(null);
 
   const loadProfile = React.useCallback(async (user: User | null) => {
     const reqGen = ++authGenRef.current;
@@ -164,6 +166,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const unsub = onAuthStateChanged(auth, async (user) => {
       try {
+        const nextUid = user?.uid ?? null;
+        if (prevUidRef.current !== nextUid) {
+          clearSwrCache(true);
+          prevUidRef.current = nextUid;
+        }
         setFirebaseUser(user);
         if (authOpInFlightRef.current) {
           return;
@@ -448,6 +455,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signOut = React.useCallback(async () => {
     authGenRef.current += 1;
+    prevUidRef.current = null;
+    clearSwrCache(true);
     try {
       if (isFirebaseConfigured) {
         await Promise.race([
@@ -468,6 +477,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const clearLocalSession = React.useCallback(async () => {
+    prevUidRef.current = null;
+    clearSwrCache(false);
     if (isFirebaseConfigured) {
       try {
         await Promise.race([

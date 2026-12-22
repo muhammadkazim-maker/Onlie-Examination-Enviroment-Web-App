@@ -135,14 +135,14 @@ export default function StudentAvailableExamsPage() {
             />
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+          <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto sm:shrink-0">
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 sm:flex-none">
               <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
               <select
                 value={subjectFilter}
                 onChange={(e) => setSubjectFilter(e.target.value)}
                 aria-label="Filter by subject"
-                className="min-h-[44px] rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+                className="min-h-[44px] w-full min-w-0 max-w-full rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 sm:w-auto"
               >
                 <option value="all">All Subjects</option>
                 {subjects.map((subj) => (
@@ -159,7 +159,7 @@ export default function StudentAvailableExamsPage() {
                 setSortBy(e.target.value as "date_desc" | "date_asc" | "title" | "duration")
               }
               aria-label="Sort examinations"
-              className="min-h-[44px] rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+              className="min-h-[44px] min-w-0 max-w-full flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 sm:flex-none"
             >
               <option value="date_desc">Newest First</option>
               <option value="date_asc">Earliest First</option>
@@ -177,7 +177,7 @@ export default function StudentAvailableExamsPage() {
                 key={f.value}
                 type="button"
                 onClick={() => setStatusFilter(f.value)}
-                className={`min-h-[44px] sm:min-h-[34px] shrink-0 rounded-lg px-3.5 sm:px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer touch-manipulation ${
+                className={`min-h-[44px] sm:min-h-[34px] shrink-0 rounded-lg px-3.5 sm:px-3 py-1.5 text-xs font-medium transition-[transform,colors] duration-150 active:scale-[0.97] whitespace-nowrap cursor-pointer touch-manipulation ${
                   active
                     ? "bg-indigo-600 text-white shadow-xs"
                     : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
@@ -254,7 +254,7 @@ export default function StudentAvailableExamsPage() {
             return (
               <Card
                 key={exam.id}
-                className="flex h-full flex-col justify-between transition-all duration-200 hover:border-indigo-300 hover:shadow-md dark:hover:border-indigo-700"
+                className="flex h-full min-w-0 flex-col justify-between transition-[border-color,box-shadow] duration-200 hover:border-indigo-300 hover:shadow-md dark:hover:border-indigo-700"
               >
                 <div className="space-y-3 p-5">
                   <div className="flex items-start justify-between gap-2">

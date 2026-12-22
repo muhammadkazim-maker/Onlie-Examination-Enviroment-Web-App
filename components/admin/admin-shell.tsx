@@ -260,7 +260,7 @@ export function AdminShell({
             type="button"
             onClick={() => setCollapsed((c) => !c)}
             aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-            className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer shrink-0"
+            className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white transition-[transform,colors] duration-150 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer shrink-0 touch-manipulation"
           >
             {collapsed ? (
               <ChevronRight className="h-4 w-4" />
@@ -280,10 +280,11 @@ export function AdminShell({
               <Link
                 key={item.href}
                 href={item.href}
+                prefetch={true}
                 title={collapsed ? item.label : undefined}
                 aria-current={active ? "page" : undefined}
                 className={cn(
-                  "flex min-h-[42px] items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-[background-color,border-color,box-shadow,color] duration-150 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400",
+                  "flex min-h-[42px] items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-[transform,background-color,border-color,box-shadow,color] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.97] whitespace-nowrap touch-manipulation focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400",
                   active
                     ? "bg-gradient-to-r from-indigo-500/30 to-violet-500/20 text-white border border-indigo-400/35 shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_4px_14px_-6px_rgba(99,102,241,0.5)]"
                     : "text-slate-300 border border-transparent hover:bg-slate-800/75 hover:text-white",
@@ -320,7 +321,7 @@ export function AdminShell({
             disabled={isSigningOut}
             onClick={(e) => void handleSignOut(e)}
             className={cn(
-              "flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-slate-700/80 bg-slate-800/50 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800 hover:text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer touch-manipulation disabled:opacity-60",
+              "flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-slate-700/80 bg-slate-800/50 px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800 hover:text-white transition-[transform,colors] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer touch-manipulation disabled:opacity-60",
               collapsed && "px-2"
             )}
             title="Sign out"
@@ -350,7 +351,7 @@ export function AdminShell({
               aria-modal="true"
               aria-label="Administrator navigation menu"
               onClick={(e) => e.stopPropagation()}
-              className="print-hide fixed inset-y-0 left-0 z-[100] flex h-[100dvh] w-[285px] max-w-[85vw] flex-col bg-gradient-to-b from-[#090d16] via-[#0d1322] to-[#111936] dark:from-[#06060A] dark:via-[#09090F] dark:to-[#0A0A12] dark:border-r dark:border-white/[0.08] text-slate-100 shadow-2xl pointer-events-auto portal-safe-top lg:hidden"
+              className="drawer-enter print-hide fixed inset-y-0 left-0 z-[100] flex h-[100dvh] w-[285px] max-w-[85vw] flex-col bg-gradient-to-b from-[#090d16] via-[#0d1322] to-[#111936] dark:from-[#06060A] dark:via-[#09090F] dark:to-[#0A0A12] dark:border-r dark:border-white/[0.08] text-slate-100 shadow-2xl pointer-events-auto portal-safe-top lg:hidden"
             >
               <div className="flex h-14 shrink-0 items-center justify-between border-b border-slate-800 dark:border-white/[0.08] px-4">
                 <div className="flex items-center gap-2.5 min-w-0">
@@ -381,7 +382,7 @@ export function AdminShell({
                     closeDrawer();
                   }}
                   aria-label="Close navigation menu"
-                  className="flex h-12 w-12 min-h-[48px] min-w-[48px] -mr-2 shrink-0 items-center justify-center rounded-xl text-slate-300 hover:bg-slate-800 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer touch-manipulation"
+                  className="flex h-12 w-12 min-h-[48px] min-w-[48px] -mr-2 shrink-0 items-center justify-center rounded-xl text-slate-300 transition-[transform,colors] duration-150 active:scale-90 hover:bg-slate-800 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer touch-manipulation"
                 >
                   <X className="h-5 w-5" />
                 </button>
@@ -400,7 +401,7 @@ export function AdminShell({
                       onClick={(e) => handleMobileNav(e, item.href)}
                       aria-current={active ? "page" : undefined}
                       className={cn(
-                        "min-h-[48px] w-full flex items-center gap-3 rounded-xl px-3.5 py-3 text-left text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer touch-manipulation",
+                        "min-h-[48px] w-full flex items-center gap-3 rounded-xl px-3.5 py-3 text-left text-sm font-medium transition-[transform,colors] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 cursor-pointer touch-manipulation",
                         active
                           ? "bg-indigo-600/25 text-white border border-indigo-400/30"
                           : "text-slate-300 border border-transparent hover:bg-slate-800 active:bg-slate-800"
@@ -472,7 +473,7 @@ export function AdminShell({
                 ref={menuButtonRef}
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
-                className="flex h-11 w-11 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-white/[0.12] dark:bg-[#12121A] dark:text-zinc-200 dark:hover:bg-[#1C1C26] lg:hidden cursor-pointer touch-manipulation"
+                className="flex h-11 w-11 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 transition-[transform,colors] duration-150 hover:bg-slate-100 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-white/[0.12] dark:bg-[#12121A] dark:text-zinc-200 dark:hover:bg-[#1C1C26] lg:hidden cursor-pointer touch-manipulation"
                 aria-label="Open navigation menu"
                 aria-expanded={mobileMenuOpen}
               >
@@ -566,9 +567,10 @@ export function AdminShell({
                 <Link
                   key={item.href}
                   href={item.href}
+                  prefetch={true}
                   aria-current={active ? "page" : undefined}
                   className={cn(
-                    "flex flex-col items-center justify-center gap-1 min-h-[48px] text-[11px] font-medium transition-colors touch-manipulation",
+                    "flex flex-col items-center justify-center gap-1 min-h-[48px] text-[11px] font-medium transition-[transform,colors] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.95] touch-manipulation",
                     active
                       ? "text-indigo-600 dark:text-indigo-400"
                       : "text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200"

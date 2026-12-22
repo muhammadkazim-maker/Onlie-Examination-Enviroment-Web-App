@@ -326,7 +326,7 @@ export default function AdminRecordsPage() {
                   <Link
                     key={stu.id}
                     href={`/admin/records/students/${stu.id}`}
-                    className="flex min-h-[52px] items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2.5 transition-colors hover:border-indigo-300 hover:bg-indigo-50/40 dark:border-white/[0.10] dark:hover:border-indigo-700 dark:hover:bg-indigo-950/30"
+                    className="flex min-h-[52px] min-w-0 items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2.5 transition-[transform,border-color,background-color] duration-150 hover:border-indigo-300 hover:bg-indigo-50/40 active:scale-[0.985] dark:border-white/[0.10] dark:hover:border-indigo-700 dark:hover:bg-indigo-950/30"
                   >
                     <div className="min-w-0">
                       <p className="truncate text-sm font-semibold text-slate-900 dark:text-white">
@@ -408,7 +408,7 @@ export default function AdminRecordsPage() {
                   <Link
                     key={cls.id}
                     href={`/admin/records/classes/${cls.id}`}
-                    className={`group flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 transition-all ${tone.border} dark:border-white/[0.10] dark:bg-[#0A0A0E]`}
+                    className={`group flex min-w-0 flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 transition-[transform,border-color,box-shadow] duration-150 active:scale-[0.985] ${tone.border} dark:border-white/[0.10] dark:bg-[#0A0A0E]`}
                   >
                     <div>
                       <div className="flex items-start justify-between gap-3">

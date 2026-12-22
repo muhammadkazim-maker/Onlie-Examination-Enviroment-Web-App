@@ -72,6 +72,7 @@
 
 html {
   scroll-behavior: smooth;
+  scroll-padding-top: 6.5rem;
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
 }
@@ -320,9 +321,110 @@ label {
   display: none;
 }
 
+@keyframes tab-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes modal-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes dialog-enter {
+  from {
+    opacity: 0;
+    transform: translate(-50%, calc(-50% + 6px)) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+@keyframes drawer-enter {
+  from {
+    opacity: 0.75;
+    transform: translateX(-14px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes popover-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.tab-enter {
+  animation: tab-enter 160ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.modal-enter {
+  animation: modal-enter 160ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.dialog-enter {
+  animation: dialog-enter 160ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.drawer-enter {
+  animation: drawer-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.popover-enter {
+  animation: popover-enter 160ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.tactile-press {
+  transition:
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 150ms ease;
+  touch-action: manipulation;
+}
+
+.tactile-press:active {
+  transform: scale(0.97);
+}
+
+.tactile-icon-press {
+  transition:
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 150ms ease;
+  touch-action: manipulation;
+}
+
+.tactile-icon-press:active {
+  transform: scale(0.9);
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
+  }
+  .tactile-press:active,
+  .tactile-icon-press:active {
+    transform: none !important;
   }
   *,
   *::before,

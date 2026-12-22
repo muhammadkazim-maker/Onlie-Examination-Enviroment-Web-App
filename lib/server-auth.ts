@@ -389,29 +389,114 @@ export function mapServerProfileRow(row: ServerProfileRow): UserProfile {
   };
 }
 
-export async function fetchServerProfile(uid: string): Promise<UserProfile | null> {
+const PROFILE_SUMMARY_COLUMNS =
+  "uid,email,display_name,role,approval_status,must_change_password,phone,phone_verified,email_verified,father_name,father_phone,father_phone_verified,dob,class_id,class_name,student_code,subjects,authorized_class_ids,institute_id,created_at,updated_at,last_login_at";
+const PROFILE_WITH_PHOTO_COLUMNS = `${PROFILE_SUMMARY_COLUMNS},photo_url`;
+const PROFILE_FULL_COLUMNS = `${PROFILE_WITH_PHOTO_COLUMNS},face_descriptor`;
+const PROFILE_LEGACY_COLUMNS = "uid,email,display_name,face_descriptor,updated_at";
+
+export interface ProfileQueryOptions {
+  includeBiometrics?: boolean;
+  includePhoto?: boolean;
+}
+
+function getProfileSelectColumns(options?: ProfileQueryOptions): string {
+  const includeBiometrics = options?.includeBiometrics !== false;
+  const includePhoto = options?.includePhoto !== false;
+  if (includeBiometrics) return PROFILE_FULL_COLUMNS;
+  if (includePhoto) return PROFILE_WITH_PHOTO_COLUMNS;
+  return PROFILE_SUMMARY_COLUMNS;
+}
+
+function isMissingColumnResponse(status: number, text: string): boolean {
+  return (
+    status === 400 ||
+    text.includes("column") ||
+    text.includes("PGRST204")
+  );
+}
+
+export async function fetchServerProfile(
+  uid: string,
+  options?: ProfileQueryOptions
+): Promise<UserProfile | null> {
   if (!SAFE_ID_RE.test(uid)) return null;
-  const res = await serverSupabaseRest(
-    `student_profiles?uid=eq.${encodeURIComponent(uid)}&select=*&limit=1`
+  const selectCols = getProfileSelectColumns(options);
+  let res = await serverSupabaseRest(
+    `student_profiles?uid=eq.${encodeURIComponent(uid)}&select=${selectCols}&limit=1`
   );
   if (!res.ok) {
-    throw new Error(`Failed to fetch user profile (status ${res.status}).`);
+    const errText = await res.text().catch(() => "");
+    if (isMissingColumnResponse(res.status, errText)) {
+      res = await serverSupabaseRest(
+        `student_profiles?uid=eq.${encodeURIComponent(uid)}&select=${PROFILE_LEGACY_COLUMNS}&limit=1`
+      );
+      if (!res.ok) {
+        throw new Error(`Failed to fetch user profile (status ${res.status}).`);
+      }
+    } else {
+      throw new Error(`Failed to fetch user profile (status ${res.status}).`);
+    }
   }
   const rows = (await res.json()) as ServerProfileRow[];
   if (!Array.isArray(rows) || rows.length === 0) return null;
-  return mapServerProfileRow(rows[0]);
+  const row = rows[0];
+  // Legacy packed row might lack dedicated `role` column even when `role` exists on newer rows
+  if (!row.role && options?.includeBiometrics === false) {
+    const fallbackRes = await serverSupabaseRest(
+      `student_profiles?uid=eq.${encodeURIComponent(uid)}&select=${PROFILE_FULL_COLUMNS}&limit=1`
+    );
+    if (fallbackRes.ok) {
+      const fbRows = (await fallbackRes.json()) as ServerProfileRow[];
+      if (Array.isArray(fbRows) && fbRows.length > 0) {
+        const mapped = mapServerProfileRow(fbRows[0]);
+        if (options?.includeBiometrics === false) mapped.faceDescriptor = null;
+        if (options?.includePhoto === false) mapped.photoUrl = null;
+        return mapped;
+      }
+    }
+  }
+  const mapped = mapServerProfileRow(row);
+  if (options?.includeBiometrics === false) mapped.faceDescriptor = null;
+  if (options?.includePhoto === false) mapped.photoUrl = null;
+  return mapped;
 }
 
-export async function fetchAllServerProfiles(roleFilter?: UserRole): Promise<UserProfile[]> {
-  const query = roleFilter
-    ? `student_profiles?select=*&order=updated_at.desc`
-    : `student_profiles?select=*&order=updated_at.desc`;
-  const res = await serverSupabaseRest(query);
+export async function fetchAllServerProfiles(
+  roleFilter?: UserRole,
+  options?: ProfileQueryOptions
+): Promise<UserProfile[]> {
+  const effectiveOpts: ProfileQueryOptions = {
+    includeBiometrics: options?.includeBiometrics ?? false,
+    includePhoto: options?.includePhoto ?? true,
+  };
+  const selectCols = getProfileSelectColumns(effectiveOpts);
+  const roleClause = roleFilter
+    ? `or=(role.eq.${encodeURIComponent(roleFilter)},role.is.null)&`
+    : "";
+  let res = await serverSupabaseRest(
+    `student_profiles?${roleClause}select=${selectCols}&order=updated_at.desc`
+  );
   if (!res.ok) {
-    throw new Error(`Failed to list profiles (status ${res.status}).`);
+    const errText = await res.text().catch(() => "");
+    if (isMissingColumnResponse(res.status, errText)) {
+      res = await serverSupabaseRest(
+        `student_profiles?select=${PROFILE_LEGACY_COLUMNS}&order=updated_at.desc`
+      );
+      if (!res.ok) {
+        throw new Error(`Failed to list profiles (status ${res.status}).`);
+      }
+    } else {
+      throw new Error(`Failed to list profiles (status ${res.status}).`);
+    }
   }
   const rows = (await res.json()) as ServerProfileRow[];
-  const mapped = (Array.isArray(rows) ? rows : []).map(mapServerProfileRow);
+  const mapped = (Array.isArray(rows) ? rows : []).map((row) => {
+    const profile = mapServerProfileRow(row);
+    if (effectiveOpts.includeBiometrics === false) profile.faceDescriptor = null;
+    if (effectiveOpts.includePhoto === false) profile.photoUrl = null;
+    return profile;
+  });
   return roleFilter ? mapped.filter((p) => p.role === roleFilter) : mapped;
 }
 
@@ -535,7 +620,10 @@ export async function requireAuthorizedProfile(
   }
 ): Promise<{ identity: VerifiedFirebaseIdentity; profile: UserProfile }> {
   const identity = await verifyBearerRequest(req);
-  const profile = await fetchServerProfile(identity.uid);
+  const profile = await fetchServerProfile(identity.uid, {
+    includeBiometrics: false,
+    includePhoto: false,
+  });
   if (!profile) {
     throw Object.assign(new Error("User profile record not found."), { status: 403 });
   }
@@ -576,7 +664,9 @@ export async function fetchServerClasses(): Promise<{
     return { classes: [], schemaMissing: true };
   }
   try {
-    const res = await serverSupabaseRest("school_classes?is_active=eq.true&order=name.asc");
+    const res = await serverSupabaseRest(
+      "school_classes?select=id,name,section,academic_year,color_tone,teacher_ids,subject_ids,student_ids,is_active,created_by,created_at,updated_at&is_active=eq.true&order=name.asc"
+    );
     if (!res.ok) {
       if (res.status === 404 || res.status === 400) {
         return { classes: [], schemaMissing: true };
@@ -682,7 +772,7 @@ export async function recordAuditLogServer(params: {
 
 export async function fetchAuditLogsServer(limit = 100): Promise<AuditLogEntry[]> {
   const res = await serverSupabaseRest(
-    `audit_logs?select=*&order=created_at.desc&limit=${Math.min(500, Math.max(1, limit))}`
+    `audit_logs?select=id,actor_uid,actor_role,actor_name,action,target_type,target_id,summary,metadata,created_at&order=created_at.desc&limit=${Math.min(500, Math.max(1, limit))}`
   );
   if (!res.ok) return [];
   const rows = (await res.json()) as Array<{
@@ -719,7 +809,7 @@ export async function fetchClassChangeRequestsServer(
     ? `student_uid=eq.${encodeURIComponent(studentUid)}&`
     : "";
   const res = await serverSupabaseRest(
-    `class_change_requests?${filter}select=*&order=created_at.desc&limit=200`
+    `class_change_requests?${filter}select=id,student_uid,student_name,from_class_id,from_class_name,to_class_id,to_class_name,reason,status,reviewed_by,reviewed_by_name,reviewed_at,review_notes,created_at&order=created_at.desc&limit=200`
   );
   if (!res.ok) return [];
   const rows = (await res.json()) as Array<{

@@ -111,7 +111,7 @@ export function SubjectChipInput({
                 type="button"
                 onClick={() => removeSubject(sub)}
                 aria-label={`Remove ${sub}`}
-                className="flex h-5 w-5 items-center justify-center rounded hover:bg-indigo-200/70 dark:hover:bg-indigo-500/30 cursor-pointer"
+                className="flex h-6 w-6 items-center justify-center rounded transition-[transform,colors] duration-150 hover:bg-indigo-200/70 active:scale-90 dark:hover:bg-indigo-500/30 cursor-pointer touch-manipulation"
               >
                 <X className="h-3 w-3" />
               </button>
@@ -130,7 +130,7 @@ export function SubjectChipInput({
               key={sub}
               type="button"
               onClick={() => addSubject(sub)}
-              className="min-h-[32px] rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:border-indigo-300 hover:bg-indigo-50/70 hover:text-indigo-700 dark:border-white/[0.10] dark:bg-white/[0.04] dark:text-slate-300 dark:hover:border-indigo-400/40 dark:hover:text-indigo-200 cursor-pointer transition-colors"
+              className="min-h-[32px] rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600 transition-[transform,colors] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-indigo-300 hover:bg-indigo-50/70 hover:text-indigo-700 active:scale-[0.97] dark:border-white/[0.10] dark:bg-white/[0.04] dark:text-slate-300 dark:hover:border-indigo-400/40 dark:hover:text-indigo-200 cursor-pointer touch-manipulation"
             >
               + {sub}
             </button>

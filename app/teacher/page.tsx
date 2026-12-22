@@ -13,57 +13,53 @@ import {
 import { useAuth } from "@/components/providers/auth-provider";
 import { TeacherShell } from "@/components/teacher/teacher-shell";
 import { Button } from "@/components/ui/button";
+import { getSwrEntry, setSwrEntry } from "@/lib/client-swr-cache";
 import { evaluateExamScheduleWindow } from "@/lib/exam-scheduling";
+import { useTeacherGrandRecords } from "@/lib/teacher-grand-records";
 import { subscribeAllPortalExams } from "@/lib/teacher-portal-repo";
-import type { PortalExam, SchoolClass, StudentRecord } from "@/types/teacher-portal";
+import type { PortalExam } from "@/types/teacher-portal";
+
+const TEACHER_EXAMS_KEY = "teacher-exams-list";
 
 export default function TeacherDashboardPage() {
-  const { profile, isConfigured, getIdToken } = useAuth();
+  const { profile, isConfigured } = useAuth();
+  const uidScope = profile?.uid ?? "";
+  const initialExams = uidScope
+    ? getSwrEntry<PortalExam[]>(uidScope, TEACHER_EXAMS_KEY)
+    : undefined;
 
-  const [exams, setExams] = React.useState<PortalExam[]>([]);
-  const [loading, setLoading] = React.useState(true);
-  const [classCount, setClassCount] = React.useState(0);
-  const [studentCount, setStudentCount] = React.useState(0);
+  const { classes, students } = useTeacherGrandRecords();
+  const classCount = classes.length;
+  const studentCount = students.length;
+
+  const [exams, setExams] = React.useState<PortalExam[]>(() => initialExams ?? []);
+  const [loading, setLoading] = React.useState(() => !initialExams);
 
   React.useEffect(() => {
-    let active = true;
-    const loadCounts = async () => {
-      try {
-        const token = await getIdToken();
-        if (!token) return;
-        const res = await fetch("/api/teacher/grand-records", {
-          headers: { Authorization: `Bearer ${token}` },
-          cache: "no-store",
-        });
-        if (!res.ok || !active) return;
-        const json = (await res.json()) as {
-          classes?: SchoolClass[];
-          students?: StudentRecord[];
-        };
-        if (!active) return;
-        setClassCount(Array.isArray(json.classes) ? json.classes.length : 0);
-        setStudentCount(Array.isArray(json.students) ? json.students.length : 0);
-      } catch {
-        // Ignore transient network failures on summary counters
-      }
-    };
-
-    void loadCounts();
+    const cached = uidScope
+      ? getSwrEntry<PortalExam[]>(uidScope, TEACHER_EXAMS_KEY)
+      : undefined;
+    if (cached) {
+      setExams(cached);
+      setLoading(false);
+    }
 
     const unsubExams = subscribeAllPortalExams(
       profile?.uid ?? null,
       isConfigured,
       (list) => {
+        if (uidScope) {
+          setSwrEntry(uidScope, TEACHER_EXAMS_KEY, list);
+        }
         setExams(list);
         setLoading(false);
       },
       () => setLoading(false)
     );
     return () => {
-      active = false;
       unsubExams();
     };
-  }, [profile?.uid, isConfigured, getIdToken]);
+  }, [profile?.uid, uidScope, isConfigured]);
 
   const publishedCount = exams.filter(
     (e) =>
@@ -113,11 +109,11 @@ export default function TeacherDashboardPage() {
       {/* Two Primary Balanced Cards */}
       <section className="grid grid-cols-1 gap-5 sm:gap-6 lg:grid-cols-2 items-stretch">
         {/* CARD 1: Published Exams — valid non-nested sibling links */}
-        <article className="group relative flex flex-col justify-between overflow-hidden rounded-2xl border border-indigo-200/85 bg-white/95 p-5 sm:p-7 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_2px_6px_rgba(15,23,42,0.04),0_12px_32px_-16px_rgba(79,70,229,0.16)] transition-[transform,box-shadow,border-color] duration-200 ease-out [@media(hover:hover)]:hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-[0_18px_40px_-18px_rgba(79,70,229,0.24)] dark:border-indigo-900/60 dark:bg-slate-900/92 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_12px_34px_-16px_rgba(0,0,0,0.65)] dark:hover:border-indigo-700">
+        <article className="group relative flex min-w-0 flex-col justify-between rounded-2xl border border-indigo-200/85 bg-white/95 p-5 sm:p-7 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_2px_6px_rgba(15,23,42,0.04),0_12px_32px_-16px_rgba(79,70,229,0.16)] transition-[transform,box-shadow,border-color] duration-200 ease-out [@media(hover:hover)]:hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-[0_18px_40px_-18px_rgba(79,70,229,0.24)] dark:border-indigo-900/60 dark:bg-slate-900/92 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_12px_34px_-16px_rgba(0,0,0,0.65)] dark:hover:border-indigo-700">
           {/* Subtle Top Accent Gradient Wash */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-br from-indigo-600/12 via-violet-500/8 to-transparent dark:from-indigo-500/20 dark:via-violet-500/10"
+            className="pointer-events-none absolute inset-x-0 top-0 h-28 overflow-hidden rounded-t-2xl bg-gradient-to-br from-indigo-600/12 via-violet-500/8 to-transparent dark:from-indigo-500/20 dark:via-violet-500/10"
           />
 
           <div className="relative space-y-4 sm:space-y-5">
@@ -185,11 +181,11 @@ export default function TeacherDashboardPage() {
         <Link
           href="/teacher/records"
           aria-label="Open Grand Records"
-          className="group relative flex flex-col justify-between overflow-hidden rounded-2xl border border-teal-200/85 bg-white/95 p-5 sm:p-7 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_2px_6px_rgba(15,23,42,0.04),0_12px_32px_-16px_rgba(13,148,136,0.16)] transition-[transform,box-shadow,border-color] duration-200 ease-out [@media(hover:hover)]:hover:-translate-y-0.5 hover:border-teal-300 hover:shadow-[0_18px_40px_-18px_rgba(13,148,136,0.24)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 dark:border-teal-900/60 dark:bg-slate-900/92 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_12px_34px_-16px_rgba(0,0,0,0.65)] dark:hover:border-teal-700 touch-manipulation"
+          className="group relative flex min-w-0 flex-col justify-between rounded-2xl border border-teal-200/85 bg-white/95 p-5 sm:p-7 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_2px_6px_rgba(15,23,42,0.04),0_12px_32px_-16px_rgba(13,148,136,0.16)] transition-[transform,box-shadow,border-color] duration-200 ease-out [@media(hover:hover)]:hover:-translate-y-0.5 hover:border-teal-300 hover:shadow-[0_18px_40px_-18px_rgba(13,148,136,0.24)] active:scale-[0.985] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-500 dark:border-teal-900/60 dark:bg-slate-900/92 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_12px_34px_-16px_rgba(0,0,0,0.65)] dark:hover:border-teal-700 touch-manipulation"
         >
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-br from-teal-500/12 via-blue-500/8 to-transparent dark:from-teal-500/20 dark:via-blue-500/10"
+            className="pointer-events-none absolute inset-x-0 top-0 h-28 overflow-hidden rounded-t-2xl bg-gradient-to-br from-teal-500/12 via-blue-500/8 to-transparent dark:from-teal-500/20 dark:via-blue-500/10"
           />
 
           <div className="relative space-y-4 sm:space-y-5">

@@ -9,6 +9,7 @@ import {
   sanitizePortalExamForStudent,
   toEpochMs,
 } from "@/lib/academic-analytics";
+import { getSwrEntry, setSwrEntry } from "@/lib/client-swr-cache";
 import {
   subscribePublishedExams,
   subscribeStudentAttempts,
@@ -36,18 +37,38 @@ export interface StudentPortalDataset {
   error: string | null;
 }
 
+const STUDENT_EXAMS_KEY = "student-exams";
+const STUDENT_ATTEMPTS_KEY = "student-attempts";
+
 /**
  * Unified student data hook reading strictly live backend records
  * assigned to or submitted by the signed-in student.
+ * Uses UID-scoped SWR memory cache so tab switches render instantly.
  */
 export function useStudentPortalData(
   studentUid: string | null | undefined,
   isConfigured: boolean,
   profileClassId?: string | null
 ): StudentPortalDataset {
-  const [remoteExams, setRemoteExams] = React.useState<ExamDoc[]>([]);
-  const [remoteAttempts, setRemoteAttempts] = React.useState<ExamAttempt[]>([]);
-  const [readyKey, setReadyKey] = React.useState<string>("");
+  const initialExams = studentUid
+    ? getSwrEntry<ExamDoc[]>(studentUid, STUDENT_EXAMS_KEY)
+    : undefined;
+  const initialAttempts = studentUid
+    ? getSwrEntry<ExamAttempt[]>(studentUid, STUDENT_ATTEMPTS_KEY)
+    : undefined;
+  const hasInitialCache = Boolean(
+    studentUid && initialExams !== undefined && initialAttempts !== undefined
+  );
+
+  const [remoteExams, setRemoteExams] = React.useState<ExamDoc[]>(
+    () => initialExams ?? []
+  );
+  const [remoteAttempts, setRemoteAttempts] = React.useState<ExamAttempt[]>(
+    () => initialAttempts ?? []
+  );
+  const [readyKey, setReadyKey] = React.useState<string>(() =>
+    hasInitialCache && studentUid ? studentUid : ""
+  );
   const [localStore, setLocalStore] = React.useState(() => readLocalDevStore());
   const [error, setError] = React.useState<string | null>(null);
   const [nowMs, setNowMs] = React.useState<number>(() => Date.now());
@@ -72,6 +93,17 @@ export function useStudentPortalData(
       return;
     }
 
+    const cachedExams = getSwrEntry<ExamDoc[]>(studentUid, STUDENT_EXAMS_KEY);
+    const cachedAttempts = getSwrEntry<ExamAttempt[]>(
+      studentUid,
+      STUDENT_ATTEMPTS_KEY
+    );
+    if (cachedExams !== undefined && cachedAttempts !== undefined) {
+      setRemoteExams(cachedExams);
+      setRemoteAttempts(cachedAttempts);
+      setReadyKey(studentUid);
+    }
+
     let gotExams = false;
     let gotAttempts = false;
     const checkDone = () => {
@@ -80,6 +112,7 @@ export function useStudentPortalData(
 
     const unsubExams = subscribePublishedExams(
       (list) => {
+        setSwrEntry(studentUid, STUDENT_EXAMS_KEY, list);
         setRemoteExams(list);
         gotExams = true;
         checkDone();
@@ -92,6 +125,7 @@ export function useStudentPortalData(
     );
 
     const unsubAttempts = subscribeStudentAttempts(studentUid, (list) => {
+      setSwrEntry(studentUid, STUDENT_ATTEMPTS_KEY, list);
       setRemoteAttempts(list);
       gotAttempts = true;
       checkDone();

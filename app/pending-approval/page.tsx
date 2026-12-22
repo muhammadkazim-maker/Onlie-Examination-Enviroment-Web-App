@@ -101,18 +101,18 @@ export default function PendingApprovalPage() {
         </CardHeader>
         <CardContent className="space-y-5">
           <div className="rounded-2xl border border-slate-200/80 bg-slate-50/80 p-4 text-xs space-y-2 dark:border-white/[0.08] dark:bg-[#12121A]">
-            <div className="flex justify-between gap-2">
-              <span className="text-slate-500 dark:text-slate-400">Name</span>
-              <span className="font-semibold text-slate-900 dark:text-white">{profile.name}</span>
+            <div className="flex min-w-0 items-start justify-between gap-3">
+              <span className="shrink-0 text-slate-500 dark:text-slate-400">Name</span>
+              <span className="min-w-0 text-right font-semibold text-slate-900 dark:text-white break-words">{profile.name}</span>
             </div>
-            <div className="flex justify-between gap-2">
-              <span className="text-slate-500 dark:text-slate-400">Email</span>
-              <span className="font-mono text-slate-800 dark:text-slate-200">{profile.email}</span>
+            <div className="flex min-w-0 items-start justify-between gap-3">
+              <span className="shrink-0 text-slate-500 dark:text-slate-400">Email</span>
+              <span className="min-w-0 text-right font-mono text-slate-800 dark:text-slate-200 break-all">{profile.email}</span>
             </div>
             {profile.phone && (
-              <div className="flex justify-between gap-2">
-                <span className="text-slate-500 dark:text-slate-400">Phone</span>
-                <span className="font-mono text-slate-800 dark:text-slate-200">{profile.phone}</span>
+              <div className="flex min-w-0 items-start justify-between gap-3">
+                <span className="shrink-0 text-slate-500 dark:text-slate-400">Phone</span>
+                <span className="min-w-0 text-right font-mono text-slate-800 dark:text-slate-200 break-all">{profile.phone}</span>
               </div>
             )}
             {profile.subjects && profile.subjects.length > 0 && (

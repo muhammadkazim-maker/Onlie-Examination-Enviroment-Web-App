@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-export function ScoreRingChart({
+export const ScoreRingChart = React.memo(function ScoreRingChart({
   percentage,
   label,
   sublabel,
@@ -148,4 +148,4 @@ export function ScoreRingChart({
       </div>
     </div>
   );
-}
+});
