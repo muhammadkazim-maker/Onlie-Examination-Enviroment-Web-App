@@ -127,8 +127,8 @@ export async function POST(request: NextRequest) {
 
     const compositeImg = stripDataUrlPrefix(body.compositeImageBase64);
     const triggerNote = body.triggerReason
-      ? `Verification trigger: ${body.triggerReason}.`
-      : "Compare REGISTERED STUDENT (left) vs LIVE CANDIDATE (right).";
+      ? `Trigger: ${body.triggerReason}.`
+      : "Verify identity.";
 
     const parts: Array<
       | { text: string }
@@ -141,7 +141,7 @@ export async function POST(request: NextRequest) {
         },
       },
       {
-        text: `${triggerNote} Compare REGISTERED STUDENT (left) vs LIVE CANDIDATE (right) across bone structure, eyes, eyebrows, nose, mouth, jawline, ears, skin tone, facial hair, and age/gender. Ignore lighting, expression, slight angle, or glasses, but decisively flag different individuals. Return strict JSON only.`,
+        text: `${triggerNote} Compare LEFT (registered) vs RIGHT (live) across bone structure, eyes, brows, nose, mouth, jaw, ears, skin, facial hair, age/gender. Ignore lighting/expression/angle/glasses. Flag different people decisively. JSON only.`,
       },
     ];
 
@@ -161,9 +161,9 @@ export async function POST(request: NextRequest) {
                 responseMimeType: "application/json",
                 responseSchema: VERIFY_IDENTITY_SCHEMA,
                 temperature: 0,
-                maxOutputTokens: 120,
+                maxOutputTokens: 90,
                 thinkingConfig: {
-                  thinkingLevel: ThinkingLevel.MINIMAL,
+                  thinkingBudget: 0,
                 },
               }
             : {
@@ -190,8 +190,8 @@ export async function POST(request: NextRequest) {
           `[/api/proctoring/verify-identity] model ${model} failed:`,
           errMsg
         );
-        // If Flash Lite rejected thinkingConfig specifically, retry once without thinkingConfig before falling back
-        if (isFlashLite && /thinking/i.test(errMsg)) {
+        // If Flash Lite rejected thinkingConfig/thinkingBudget specifically, retry once without thinkingConfig before falling back
+        if (isFlashLite && /thinking|budget/i.test(errMsg)) {
           try {
             const retryRes = await ai.models.generateContent({
               model,
@@ -201,7 +201,7 @@ export async function POST(request: NextRequest) {
                 responseMimeType: "application/json",
                 responseSchema: VERIFY_IDENTITY_SCHEMA,
                 temperature: 0,
-                maxOutputTokens: 120,
+                maxOutputTokens: 90,
               },
             });
             const retryText = (retryRes.text ?? "").trim();

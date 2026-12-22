@@ -10,7 +10,9 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { ErrorBoundary } from "@/components/ui/error-boundary";
 import { sanitizeExamForStudentActiveAttempt } from "@/lib/academic-analytics";
+import { evaluateExamScheduleWindow } from "@/lib/exam-scheduling";
 import { getExamById, startOrResumeAttempt } from "@/lib/firebase-db";
+import { formatDateTime } from "@/lib/utils";
 import {
   clearExamSessionState,
   type BaselineLocation,
@@ -23,7 +25,7 @@ function StudentExamPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const isRetakeParam = searchParams.get("retake") === "1";
-  const { profile, loading: authLoading, isConfigured } = useAuth();
+  const { profile, loading: authLoading, isConfigured, getIdToken } = useAuth();
 
   const [exam, setExam] = React.useState<ExamDoc | null>(null);
   const [attempt, setAttempt] = React.useState<ExamAttempt | null>(null);
@@ -53,6 +55,8 @@ function StudentExamPageContent() {
     if (!authLoading && isConfigured) {
       if (!profile) {
         router.replace("/");
+      } else if (profile.role === "admin") {
+        router.replace("/admin");
       } else if (profile.role !== "student") {
         router.replace("/teacher");
       }
@@ -89,10 +93,25 @@ function StudentExamPageContent() {
         if (!active) return;
         if (!fetched) {
           setError("Exam not found.");
-        } else if (fetched.status !== "published" && fetched.status !== "in_progress") {
-          setError("This exam is not currently published.");
         } else {
-          setExam(sanitizeExamForStudentActiveAttempt(fetched));
+          const scheduleWin = evaluateExamScheduleWindow(fetched);
+          if (scheduleWin.windowState === "draft" || scheduleWin.windowState === "archived") {
+            setError("This exam is not currently published.");
+          } else if (scheduleWin.isScheduledFuture) {
+            setError(
+              scheduleWin.startsAtMs
+                ? `This examination is scheduled to open at ${formatDateTime(scheduleWin.startsAtMs)}. You cannot enter early.`
+                : "This examination is scheduled for a future date and has not opened yet."
+            );
+          } else if (scheduleWin.isExpired) {
+            setError(
+              scheduleWin.endsAtMs
+                ? `This examination expired at ${formatDateTime(scheduleWin.endsAtMs)} and is no longer accepting submissions.`
+                : "This examination has expired."
+            );
+          } else {
+            setExam(sanitizeExamForStudentActiveAttempt(fetched));
+          }
         }
       } catch (err) {
         if (active) {
@@ -134,11 +153,16 @@ function StudentExamPageContent() {
 
       // Authoritative server-side attempt creation enforces maxAttempts & increments attemptNumber
       try {
+        const token = await getIdToken();
+        const headers: HeadersInit = { "Content-Type": "application/json" };
+        if (token) {
+          headers.Authorization = `Bearer ${token}`;
+        }
         const res = await fetch(
           `/api/student/exams/${encodeURIComponent(exam.id)}/attempts`,
           {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers,
             body: JSON.stringify({
               studentUid: profile.uid,
               studentName: profile.name,
@@ -167,7 +191,9 @@ function StudentExamPageContent() {
         if (
           serverErr instanceof Error &&
           (serverErr.message.includes("Maximum attempts reached") ||
-            serverErr.message.includes("not currently open"))
+            serverErr.message.includes("not currently open") ||
+            serverErr.message.includes("scheduled") ||
+            serverErr.message.includes("expired"))
         ) {
           throw serverErr;
         }

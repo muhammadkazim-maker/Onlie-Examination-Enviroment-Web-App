@@ -35,7 +35,7 @@ export default function StudentAttemptReportPage() {
   const params = useParams<{ attemptId: string }>();
   const attemptId = params.attemptId;
   const { profile, isConfigured } = useAuth();
-  const dataset = useStudentPortalData(profile?.uid, isConfigured);
+  const dataset = useStudentPortalData(profile?.uid, isConfigured, profile?.classId);
 
   // Strict ownership guarantee: useStudentPortalData only ever contains profile.uid's own attempts!
   const attempt = React.useMemo(
@@ -203,7 +203,6 @@ export default function StudentAttemptReportPage() {
         ) : undefined
       }
       notifications={dataset.notifications}
-      hasLocalDemoData={dataset.hasLocalDemoData}
     >
       {dataset.loading ? (
         <div className="flex items-center justify-center py-24">

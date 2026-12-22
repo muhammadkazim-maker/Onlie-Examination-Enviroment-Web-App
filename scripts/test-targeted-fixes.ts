@@ -50,30 +50,18 @@ function run() {
     );
   });
 
-  check("voice VAD gate uses tightened whisper constants (0.0025, 1.35x, 90ms)", () => {
+  check("voice VAD gate uses tightened whisper constants (0.0025, 1.35x, 80ms)", () => {
     assert.equal(VOCAL_GATE_MIN_RMS, 0.0025);
     assert.equal(VOCAL_GATE_FLOOR_MULTIPLIER, 1.35);
-    assert.equal(MOBILE_VOCAL_GATE_SUSTAINED_MS, 90);
+    assert.equal(MOBILE_VOCAL_GATE_SUSTAINED_MS, 80);
     assert.equal(evaluateSpeechBandGate(0.0026, 0.001).isActive, true);
     assert.equal(evaluateSpeechBandGate(0.002, 0.001).isActive, false);
   });
 
-  check("purgeExamFromLocalStore cleanly removes exam, attempts, violations, grades, finalizations, and notifications without affecting other exams", () => {
+  check("purgeExamFromLocalStore cleanly removes grades, finalizations, and notifications without affecting other exams", () => {
     const store: LocalDevStoreData = {
       classes: [],
       students: [],
-      demoExams: [
-        { id: "exam_drop", title: "Drop Me" } as LocalDevStoreData["demoExams"][number],
-        { id: "exam_keep", title: "Keep Me" } as LocalDevStoreData["demoExams"][number],
-      ],
-      demoAttempts: [
-        { id: "att_drop_1", examId: "exam_drop" } as LocalDevStoreData["demoAttempts"][number],
-        { id: "att_keep_1", examId: "exam_keep" } as LocalDevStoreData["demoAttempts"][number],
-      ],
-      demoViolations: [
-        { id: "vio_drop_1", examId: "exam_drop" } as LocalDevStoreData["demoViolations"][number],
-        { id: "vio_keep_1", examId: "exam_keep" } as LocalDevStoreData["demoViolations"][number],
-      ],
       writtenGradesByAttempt: {
         att_drop_1: {},
         att_remote_drop: {},
@@ -152,14 +140,13 @@ function run() {
           href: "/teacher/exams/exam_keep",
         },
       ],
-      demoLoaded: true,
       updatedAt: "2026-01-01T00:00:00Z",
     };
 
-    const next = purgeExamFromLocalStore(store, "exam_drop", ["att_remote_drop"]);
-    assert.deepEqual(next.demoExams.map((e) => e.id), ["exam_keep"]);
-    assert.deepEqual(next.demoAttempts.map((a) => a.id), ["att_keep_1"]);
-    assert.deepEqual(next.demoViolations.map((v) => v.id), ["vio_keep_1"]);
+    const next = purgeExamFromLocalStore(store, "exam_drop", [
+      "att_drop_1",
+      "att_remote_drop",
+    ]);
     assert.deepEqual(Object.keys(next.writtenGradesByAttempt), ["att_keep_1"]);
     assert.deepEqual(Object.keys(next.attemptFinalizations), ["att_keep_1"]);
     assert.deepEqual(next.notifications.map((n) => n.id), ["n3"]);

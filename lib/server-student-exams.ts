@@ -3,6 +3,7 @@ import {
   sanitizeExamForStudentActiveAttempt,
 } from "@/lib/academic-analytics";
 import { evaluateAttempt, normalizeQuestionToPortal } from "@/lib/exam-grading";
+import { evaluateExamScheduleWindow } from "@/lib/exam-scheduling";
 import { buildAntiPatternSessionLayout, enforceTwoPhaseOnSavedOrder } from "@/lib/mcq-randomizer";
 import type { AttemptStatus, ExamAttempt, ExamDoc, ExamQuestion } from "@/types/exam";
 import { isAttemptTerminated } from "@/types/exam";
@@ -162,6 +163,21 @@ function unpackExamRow(row: RawExamRow): ExamDoc {
     completedAt: typeof meta.completedAt === "string" ? meta.completedAt : null,
     scheduledAt: typeof meta.scheduledAt === "string" ? meta.scheduledAt : null,
     scheduledEndAt: typeof meta.scheduledEndAt === "string" ? meta.scheduledEndAt : null,
+    ownerTeacherId:
+      typeof meta.ownerTeacherId === "string" && meta.ownerTeacherId.trim()
+        ? meta.ownerTeacherId.trim()
+        : (row.created_by ?? ""),
+    ownerTeacherName:
+      typeof meta.ownerTeacherName === "string" && meta.ownerTeacherName.trim()
+        ? meta.ownerTeacherName.trim()
+        : typeof meta.createdByName === "string"
+          ? meta.createdByName
+          : null,
+    createdByAdminId:
+      typeof meta.createdByAdminId === "string" ? meta.createdByAdminId : null,
+    publishedByAdminId:
+      typeof meta.publishedByAdminId === "string" ? meta.publishedByAdminId : null,
+    publishedOnBehalfOfTeacher: Boolean(meta.publishedOnBehalfOfTeacher),
     sourcePdfMeta: isPlainObject(meta.sourcePdfMeta)
       ? (meta.sourcePdfMeta as unknown as ExamDoc["sourcePdfMeta"])
       : null,
@@ -336,10 +352,18 @@ export async function startOrResumeStudentAttemptServer(params: {
 }): Promise<{ attempt: ExamAttempt; isResumed: boolean; attemptNumber: number }> {
   const exam = await fetchAuthoritativeExamById(params.examId);
   if (!exam) {
-    throw new Error("Examination not found.");
+    throw Object.assign(new Error("Examination not found."), { status: 404 });
   }
-  if (exam.status !== "published" && exam.status !== "in_progress") {
-    throw new Error("This examination is not currently open.");
+
+  const scheduleEval = evaluateExamScheduleWindow(exam, Date.now());
+  if (
+    exam.status !== "published" &&
+    exam.status !== "scheduled" &&
+    exam.status !== "in_progress"
+  ) {
+    throw Object.assign(new Error("This examination is not currently open."), {
+      status: 403,
+    });
   }
 
   const attemptsRes = await supabaseRest(
@@ -354,7 +378,35 @@ export async function startOrResumeStudentAttemptServer(params: {
   const inProgress = existing.find((a) => a.status === "in_progress");
   const completedCount = existing.filter((a) => a.status !== "in_progress").length;
 
-  // Always resume an existing active attempt without consuming a new attempt
+  // If an active attempt exists AFTER the exam expiry timestamp, auto-submit it immediately with saved answers
+  if (inProgress && scheduleEval.isExpired) {
+    await gradeAndSubmitStudentAttemptServer({
+      attemptId: inProgress.id,
+      examId: exam.id,
+      studentUid: params.studentUid,
+      answers: inProgress.answers ?? {},
+      answersByOptionId: inProgress.answersByOptionId,
+      writtenAnswers: inProgress.writtenAnswers,
+      status: "auto_submitted",
+      terminatedReason:
+        "Exam expiry window reached — automatically submitted with saved answers.",
+    });
+    throw Object.assign(
+      new Error(
+        "This examination window has expired. Your in-progress answers have been automatically submitted."
+      ),
+      { status: 403 }
+    );
+  }
+
+  if (!scheduleEval.isOpen) {
+    const message = scheduleEval.isScheduledFuture
+      ? "This examination is scheduled for a future time and has not opened yet."
+      : "This examination window has expired and is closed to new attempts.";
+    throw Object.assign(new Error(message), { status: 403 });
+  }
+
+  // Always resume an existing active attempt while window is open without consuming a new attempt
   if (inProgress) {
     const enforcedOrder = enforceTwoPhaseOnSavedOrder(exam.questions, inProgress.questionOrder);
     const attemptNumber =
@@ -460,7 +512,10 @@ export async function gradeAndSubmitStudentAttemptServer(params: {
   answers: Record<string, number>;
   answersByOptionId?: Record<string, string>;
   writtenAnswers?: Record<string, string>;
-  status: Extract<AttemptStatus, "submitted" | "terminated" | "terminated_violation">;
+  status: Extract<
+    AttemptStatus,
+    "submitted" | "terminated" | "terminated_violation" | "auto_submitted" | "forced_submit"
+  >;
   terminatedReason?: string;
   strikes?: number;
   faceStrikes?: number;
@@ -501,6 +556,33 @@ export async function gradeAndSubmitStudentAttemptServer(params: {
   const exam = await fetchAuthoritativeExamById(params.examId);
   if (!exam) {
     throw new Error("Authoritative exam record not found.");
+  }
+
+  // Idempotent protection: if already submitted/auto_submitted/terminated, return existing result safely
+  if (row.status && row.status !== "in_progress") {
+    const { attempt: existingAttempt } = unpackAttemptRow(row);
+    const mcqCount = exam.questions.filter((q) => q.type !== "written").length;
+    const writtenCount = exam.questions.filter((q) => q.type === "written").length;
+    return {
+      score: existingAttempt.mcqPercentage ?? existingAttempt.score ?? 0,
+      correctCount: existingAttempt.correctCount ?? 0,
+      totalQuestions: existingAttempt.totalQuestions || mcqCount || exam.questions.length,
+      passed: Boolean(existingAttempt.passed),
+      mcqScore: existingAttempt.mcqScore ?? 0,
+      mcqMaxMarks: existingAttempt.mcqMaxMarks ?? mcqCount,
+      mcqPercentage: existingAttempt.mcqPercentage ?? existingAttempt.score ?? 0,
+      mcqCorrectCount: existingAttempt.mcqCorrectCount ?? existingAttempt.correctCount ?? 0,
+      mcqIncorrectCount: existingAttempt.mcqIncorrectCount ?? 0,
+      unansweredMcqCount: existingAttempt.unansweredMcqCount ?? 0,
+      writtenMaxMarks: existingAttempt.writtenMaxMarks ?? writtenCount,
+      hasWrittenQuestions: writtenCount > 0,
+      gradingStatus: existingAttempt.gradingStatus ?? "mcq_available",
+      resultReleaseStatus: existingAttempt.resultReleaseStatus ?? "released",
+      finalScore: existingAttempt.finalScore ?? null,
+      finalPercentage: existingAttempt.finalPercentage ?? null,
+      finalPassed: existingAttempt.finalPassed ?? Boolean(existingAttempt.passed),
+      alreadyFinalized: true,
+    };
   }
 
   const portalQuestions = exam.questions.map((q, idx) =>

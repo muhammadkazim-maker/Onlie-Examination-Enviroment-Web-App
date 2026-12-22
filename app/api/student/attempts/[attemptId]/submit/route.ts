@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { verifyBearerRequest } from "@/lib/server-auth";
 import {
   gradeAndSubmitStudentAttemptServer,
   isSupabaseServerConfigured,
@@ -10,6 +11,8 @@ const ALLOWED_STATUSES = new Set<string>([
   "submitted",
   "terminated",
   "terminated_violation",
+  "auto_submitted",
+  "forced_submit",
 ]);
 
 export async function POST(
@@ -44,6 +47,24 @@ export async function POST(
       { status: 400 }
     );
   }
+
+  if (req.headers.get("authorization")) {
+    try {
+      const identity = await verifyBearerRequest(req);
+      if (identity.uid !== studentUid) {
+        return NextResponse.json(
+          { error: "Authenticated user does not match studentUid." },
+          { status: 403 }
+        );
+      }
+    } catch (authErr) {
+      return NextResponse.json(
+        { error: authErr instanceof Error ? authErr.message : "Unauthorized." },
+        { status: 401 }
+      );
+    }
+  }
+
   if (!ALLOWED_STATUSES.has(status)) {
     return NextResponse.json({ error: "Invalid submission status." }, { status: 400 });
   }
@@ -87,7 +108,7 @@ export async function POST(
       writtenAnswers,
       status: status as Extract<
         AttemptStatus,
-        "submitted" | "terminated" | "terminated_violation"
+        "submitted" | "terminated" | "terminated_violation" | "auto_submitted" | "forced_submit"
       >,
       terminatedReason:
         typeof body.terminatedReason === "string" ? body.terminatedReason : undefined,

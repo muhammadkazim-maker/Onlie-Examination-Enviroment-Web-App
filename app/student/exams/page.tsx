@@ -23,6 +23,7 @@ import {
   toEpochMs,
   type ExamAvailabilityState,
 } from "@/lib/academic-analytics";
+import { formatRemainingCountdown } from "@/lib/exam-scheduling";
 import { useStudentPortalData } from "@/lib/student-portal-data";
 import { formatDateTime } from "@/lib/utils";
 
@@ -50,7 +51,7 @@ const STATUS_FILTERS: { value: "all" | ExamAvailabilityState; label: string }[] 
 
 export default function StudentAvailableExamsPage() {
   const { profile, isConfigured } = useAuth();
-  const dataset = useStudentPortalData(profile?.uid, isConfigured);
+  const dataset = useStudentPortalData(profile?.uid, isConfigured, profile?.classId);
 
   const [searchQuery, setSearchQuery] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState<"all" | ExamAvailabilityState>("all");
@@ -116,7 +117,6 @@ export default function StudentAvailableExamsPage() {
         { label: "New Exam Available" },
       ]}
       notifications={dataset.notifications}
-      hasLocalDemoData={dataset.hasLocalDemoData}
     >
       {/* Responsive Search & Filter Controls */}
       <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900 space-y-3">
@@ -257,7 +257,10 @@ export default function StudentAvailableExamsPage() {
                     <span className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 truncate">
                       {exam.subject || "General"}
                     </span>
-                    <Badge variant={badgeCfg.variant} className="shrink-0">
+                    <Badge
+                      variant={view.label === "Expired" ? "secondary" : badgeCfg.variant}
+                      className="shrink-0"
+                    >
                       {view.label}
                     </Badge>
                   </div>
@@ -297,6 +300,22 @@ export default function StudentAvailableExamsPage() {
                         <Calendar className="h-3 w-3" />
                         {view.state === "upcoming" ? `Starts ${dateLabel}` : dateLabel}
                       </span>
+                    )}
+                    {view.scheduledEndMs !== null && (
+                      <>
+                        {dateLabel && <span aria-hidden="true">·</span>}
+                        <span
+                          className={
+                            view.label === "Expired"
+                              ? "text-rose-600 dark:text-rose-400 font-medium"
+                              : "text-amber-700 dark:text-amber-300 font-medium"
+                          }
+                        >
+                          {view.label === "Expired"
+                            ? `Expired ${formatDateTime(view.scheduledEndMs)}`
+                            : `Closes ${formatDateTime(view.scheduledEndMs)} (${formatRemainingCountdown(view.scheduledEndMs - dataset.nowMs)})`}
+                        </span>
+                      </>
                     )}
                     {exam.writtenCount > 0 && (
                       <>

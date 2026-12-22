@@ -1,0 +1,371 @@
+"use client";
+
+import * as React from "react";
+import Link from "next/link";
+import {
+  ArrowRight,
+  CalendarClock,
+  FilePlus2,
+  Loader2,
+  Search,
+  Trash2,
+  UserCheck,
+} from "lucide-react";
+import { AdminShell } from "@/components/admin/admin-shell";
+import { useAuth } from "@/components/providers/auth-provider";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import {
+  evaluateExamScheduleWindow,
+  resolveExamOwnerTeacherName,
+} from "@/lib/exam-scheduling";
+import { formatDurationReadable } from "@/lib/exam-grading";
+import { formatDateTime } from "@/lib/utils";
+import type { ExamDoc, UserProfile } from "@/types/exam";
+import type { SchoolClass } from "@/types/teacher-portal";
+
+export default function AdminExamsPage() {
+  const { getIdToken } = useAuth();
+
+  const [exams, setExams] = React.useState<ExamDoc[]>([]);
+  const [classes, setClasses] = React.useState<SchoolClass[]>([]);
+  const [teachers, setTeachers] = React.useState<UserProfile[]>([]);
+  const [loading, setLoading] = React.useState(true);
+  const [error, setError] = React.useState<string | null>(null);
+  const [toast, setToast] = React.useState<string | null>(null);
+
+  const [search, setSearch] = React.useState("");
+  const [teacherFilter, setTeacherFilter] = React.useState("all");
+  const [statusFilter, setStatusFilter] = React.useState("all");
+  const [deletingId, setDeletingId] = React.useState<string | null>(null);
+  const [confirmDeleteExam, setConfirmDeleteExam] =
+    React.useState<ExamDoc | null>(null);
+
+  const loadData = React.useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const token = await getIdToken();
+      if (!token) return;
+      const headers = { Authorization: `Bearer ${token}` };
+
+      const [exRes, clsRes, tRes] = await Promise.all([
+        fetch("/api/admin/exams", { headers, cache: "no-store" }),
+        fetch("/api/classes", { headers, cache: "no-store" }),
+        fetch("/api/admin/users?role=teacher", { headers, cache: "no-store" }),
+      ]);
+
+      if (!exRes.ok) {
+        const b = (await exRes.json().catch(() => ({}))) as { error?: string };
+        throw new Error(b.error || "Failed to load institutional exams.");
+      }
+
+      const exJson = (await exRes.json()) as { exams?: ExamDoc[] };
+      setExams(exJson.exams ?? []);
+      if (clsRes.ok) {
+        const clsJson = (await clsRes.json()) as { classes?: SchoolClass[] };
+        setClasses(clsJson.classes ?? []);
+      }
+      if (tRes.ok) {
+        const tJson = (await tRes.json()) as { users?: UserProfile[] };
+        setTeachers(tJson.users ?? []);
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to load examinations."
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [getIdToken]);
+
+  React.useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  React.useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 4000);
+    return () => window.clearTimeout(t);
+  }, [toast]);
+
+  const classMap = React.useMemo(() => {
+    const map = new Map<string, SchoolClass>();
+    classes.forEach((c) => map.set(c.id, c));
+    return map;
+  }, [classes]);
+
+  const handleDelete = async () => {
+    if (!confirmDeleteExam || deletingId) return;
+    setDeletingId(confirmDeleteExam.id);
+    setError(null);
+    try {
+      const token = await getIdToken();
+      if (!token) throw new Error("Session expired.");
+      const res = await fetch(
+        `/api/admin/exams?examId=${encodeURIComponent(confirmDeleteExam.id)}`,
+        {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${token}` },
+        }
+      );
+      if (!res.ok) {
+        const b = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(b.error || "Failed to delete exam.");
+      }
+      setToast(`Deleted exam "${confirmDeleteExam.title}".`);
+      setExams((prev) => prev.filter((e) => e.id !== confirmDeleteExam.id));
+      setConfirmDeleteExam(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete exam.");
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const filtered = React.useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return exams.filter((ex) => {
+      const ownerId = ex.ownerTeacherId || ex.createdBy || "";
+      if (teacherFilter !== "all" && ownerId !== teacherFilter) return false;
+
+      const win = evaluateExamScheduleWindow(ex);
+      if (statusFilter !== "all" && win.windowState !== statusFilter) {
+        return false;
+      }
+
+      if (q) {
+        const ownerName = resolveExamOwnerTeacherName(ex) || "";
+        const hay = `${ex.title} ${ex.subject ?? ""} ${ownerName}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [exams, teacherFilter, statusFilter, search]);
+
+  return (
+    <AdminShell
+      title="Institutional Examinations"
+      subtitle="Oversee every examination, audit scheduled expiry windows, and create or publish exams on behalf of approved teachers."
+      breadcrumbs={[
+        { label: "Overview", href: "/admin" },
+        { label: "Exams" },
+      ]}
+      actions={
+        <Button
+          asChild
+          className="min-h-[40px] bg-indigo-600 text-white hover:bg-indigo-700"
+        >
+          <Link href="/admin/exams/new">
+            <FilePlus2 className="h-4 w-4" />
+            Publish Exam for Teacher
+          </Link>
+        </Button>
+      }
+    >
+      {error && (
+        <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:border-rose-500/30 dark:bg-rose-950/30 dark:text-rose-200">
+          {error}
+        </div>
+      )}
+
+      {toast && (
+        <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-900 dark:border-emerald-500/30 dark:bg-emerald-950/30 dark:text-emerald-200">
+          {toast}
+        </div>
+      )}
+
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
+          <div className="relative md:col-span-6">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <Input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search exam title, subject, or teacher..."
+              className="pl-9"
+            />
+          </div>
+          <div className="md:col-span-3">
+            <select
+              value={teacherFilter}
+              onChange={(e) => setTeacherFilter(e.target.value)}
+              className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 dark:border-white/[0.12] dark:bg-[#101018] dark:text-white"
+            >
+              <option value="all">All Teachers</option>
+              {teachers.map((t) => (
+                <option key={t.uid} value={t.uid}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="md:col-span-3">
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value)}
+              className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 dark:border-white/[0.12] dark:bg-[#101018] dark:text-white"
+            >
+              <option value="all">All Schedule States</option>
+              <option value="available">Open / Available</option>
+              <option value="scheduled">Scheduled (Upcoming)</option>
+              <option value="expired">Expired / Completed</option>
+              <option value="draft">Draft</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {loading ? (
+        <div className="space-y-3">
+          {[1, 2, 3].map((n) => (
+            <div
+              key={n}
+              className="h-24 animate-pulse rounded-2xl bg-slate-200/70 dark:bg-slate-800/60"
+            />
+          ))}
+        </div>
+      ) : filtered.length === 0 ? (
+        <Card>
+          <CardContent className="py-12 text-center space-y-3">
+            <CalendarClock className="mx-auto h-8 w-8 text-slate-400" />
+            <p className="text-sm font-semibold text-slate-800 dark:text-white">
+              No exams match these filters
+            </p>
+            <Button
+              asChild
+              className="bg-indigo-600 text-white hover:bg-indigo-700"
+            >
+              <Link href="/admin/exams/new">Create Delegated Exam</Link>
+            </Button>
+          </CardContent>
+        </Card>
+      ) : (
+        <div className="space-y-3">
+          {filtered.map((ex) => {
+            const win = evaluateExamScheduleWindow(ex);
+            const ownerName = resolveExamOwnerTeacherName(ex) || "Faculty";
+            const badgeVariant =
+              win.windowState === "available"
+                ? "success"
+                : win.windowState === "scheduled"
+                  ? "warning"
+                  : win.windowState === "expired"
+                    ? "destructive"
+                    : "secondary";
+
+            return (
+              <Card
+                key={ex.id}
+                className="border-slate-200 dark:border-white/[0.10] dark:bg-[#0A0A0E]"
+              >
+                <CardContent className="flex flex-col gap-4 p-4 sm:p-5 lg:flex-row lg:items-center lg:justify-between">
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                        {ex.title}
+                      </h3>
+                      <Badge variant={badgeVariant}>{win.label}</Badge>
+                      {ex.publishedOnBehalfOfTeacher && (
+                        <Badge variant="outline">Published by Admin</Badge>
+                      )}
+                    </div>
+
+                    <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                      <span className="inline-flex items-center gap-1 font-medium text-slate-700 dark:text-slate-200">
+                        <UserCheck className="h-3.5 w-3.5 text-indigo-500" />
+                        Owner: {ownerName}
+                      </span>
+                      {" · "}
+                      {ex.subject || "General"}
+                      {" · "}
+                      {formatDurationReadable(ex.durationMinutes)}
+                      {" · "}
+                      {ex.questions.length} questions
+                    </p>
+
+                    <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                      {ex.scheduledAt
+                        ? `Starts ${formatDateTime(ex.scheduledAt)}`
+                        : "Open immediately"}
+                      {" · "}
+                      {ex.scheduledEndAt
+                        ? `Expires ${formatDateTime(ex.scheduledEndAt)}`
+                        : "No expiry"}
+                      {ex.assignedClassIds && ex.assignedClassIds.length > 0
+                        ? ` · Classes: ${ex.assignedClassIds
+                            .map((cid) => classMap.get(cid)?.name || cid)
+                            .join(", ")}`
+                        : ""}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Button asChild variant="outline" size="sm">
+                      <Link href={`/admin/exams/${ex.id}`}>
+                        Inspect / Edit
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </Link>
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setConfirmDeleteExam(ex)}
+                      className="text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/30"
+                      aria-label={`Delete ${ex.title}`}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </CardContent>
+              </Card>
+            );
+          })}
+        </div>
+      )}
+
+      {confirmDeleteExam && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          onClick={() => !deletingId && setConfirmDeleteExam(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-white/[0.12] dark:bg-[#0A0A0E] space-y-4"
+          >
+            <h2 className="portal-display text-lg font-bold text-slate-900 dark:text-white">
+              Delete Institutional Exam?
+            </h2>
+            <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              Permanently deletes <strong>{confirmDeleteExam.title}</strong> along
+              with any associated attempts and violation records.
+            </p>
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setConfirmDeleteExam(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="destructive"
+                disabled={Boolean(deletingId)}
+                onClick={() => void handleDelete()}
+              >
+                {deletingId ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : null}
+                Delete Exam
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+    </AdminShell>
+  );
+}

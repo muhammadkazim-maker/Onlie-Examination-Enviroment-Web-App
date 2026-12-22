@@ -154,52 +154,46 @@ export async function POST(request: NextRequest) {
       .map((opt, idx) => `${String.fromCharCode(65 + idx)}: ${opt}`)
       .join("\n");
 
-    const promptText = `ACTIVE_QUESTION:
-"${questionText}"
-
-ACTIVE_OPTIONS:
+    const promptText = `Q: "${questionText}"
+OPTIONS:
 ${formattedOptions}
 
-ULTRA-SENSITIVE SINGLE-WORD WHISPER PROCTORING RULES:
-1. This 2-second audio clip is gain-boosted to detect VERY QUIET, FAINT, MURMURED, OR WHISPERED speech (including South Asian / Pakistani-accented English).
-2. Listen with maximum sensitivity for EVEN A SINGLE word, syllable cluster, number, or option letter spoken softly or slightly mispronounced. Transcribe verbatim into "transcript".
-3. Set "isViolation": true if you detect ANY of the following with confidence >= 0.45:
-   - EVEN ONE SINGLE WORD, partial term, number, formula, or option value related to ACTIVE_QUESTION or ACTIVE_OPTIONS (even short words like "mass", "ion", "cell", "acid", "9.8", "Na", "photo").
-   - Any spoken option letter or choice ("A", "B", "C", "D", "option A", "option B", "option C", "option D", "number A/B/C/D").
-   - Any quiet help-seeking word or phrase ("answer", "tell me", "what is the answer").
-4. Set "isViolation": false ONLY if the clip is pure silence, non-speech noise (fan, AC, breathing, sigh, cough, keyboard click, mouse click), or clear speech completely unrelated to the exam question, options, or answers -> return "isViolation": false, "matchedContent": [], "reason": "none".`;
+AUDIO RULES (gain-boosted burst clip, incl. Pakistani/South Asian English):
+- Transcribe verbatim into "transcript" ("" if pure silence/noise/breathing/clicks).
+- isViolation=true (confidence>=0.45) if ANY single word, partial term, number, formula, option letter ("A/B/C/D", "option A..D"), or help-seeking cue ("answer", "tell me") relates to Q or OPTIONS.
+- Otherwise isViolation=false, matchedContent=[], reason="none".`;
 
     let rawJsonText = "";
     let lastErr: unknown = null;
+    const flashLiteSystemInstruction =
+      "Ultra-sensitive exam audio proctor. Detect even a single faint/whispered exam word, partial term, number, formula, option letter, or help cue. Ignore silence, fan/AC, breathing, clicks, and unrelated speech. Return JSON only.";
 
     for (const model of MODEL_CANDIDATES) {
       const isFlashLite = model === "gemini-3.5-flash-lite";
+      const parts = [
+        {
+          inlineData: {
+            mimeType: audioData.mimeType,
+            data: audioData.data,
+          },
+        },
+        { text: promptText },
+      ];
       try {
         const response = await ai.models.generateContent({
           model,
-          contents: {
-            parts: [
-              {
-                inlineData: {
-                  mimeType: audioData.mimeType,
-                  data: audioData.data,
-                },
-              },
-              { text: promptText },
-            ],
-          },
+          contents: { parts },
           config: isFlashLite
             ? {
-                systemInstruction:
-                  "You are an ultra-sensitive exam audio proctor analyzing a 2-second gain-boosted clip for even a single faint, murmured, or whispered exam word, option letter, number, formula, or help-seeking word (including Pakistani-accented English). Ignore only pure silence, non-speech noise (fan, AC, breathing, cough, sigh, keyboard/mouse clicks), and unrelated speech. Return raw JSON only.",
+                systemInstruction: flashLiteSystemInstruction,
                 responseMimeType: "application/json",
                 responseSchema: CHECK_SPEECH_SCHEMA,
-                maxOutputTokens: 256,
-                thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+                temperature: 0,
+                maxOutputTokens: 90,
+                thinkingConfig: { thinkingBudget: 0 },
               }
             : {
-                systemInstruction:
-                  "You are an ultra-sensitive exam audio proctor analyzing a 2-second gain-boosted clip for even a single faint, murmured, or whispered exam word, option letter, number, formula, or help-seeking word (including Pakistani-accented English). Ignore only pure silence, non-speech noise (fan, AC, breathing, cough, sigh, keyboard/mouse clicks), and unrelated speech. Return raw JSON only.",
+                systemInstruction: flashLiteSystemInstruction,
                 responseMimeType: "application/json",
                 responseSchema: CHECK_SPEECH_SCHEMA,
                 thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
@@ -209,10 +203,35 @@ ULTRA-SENSITIVE SINGLE-WORD WHISPER PROCTORING RULES:
         if (rawJsonText) break;
       } catch (err) {
         lastErr = err;
+        const errMsg = err instanceof Error ? err.message : String(err);
         console.warn("[VoiceGuard] check-speech model attempt failed:", {
           model,
-          error: err instanceof Error ? err.message : String(err),
+          error: errMsg,
         });
+        if (isFlashLite && /thinking|budget/i.test(errMsg)) {
+          try {
+            const retryRes = await ai.models.generateContent({
+              model,
+              contents: { parts },
+              config: {
+                systemInstruction: flashLiteSystemInstruction,
+                responseMimeType: "application/json",
+                responseSchema: CHECK_SPEECH_SCHEMA,
+                temperature: 0,
+                maxOutputTokens: 90,
+              },
+            });
+            rawJsonText = (retryRes.text ?? "").trim();
+            if (rawJsonText) break;
+          } catch (retryErr) {
+            lastErr = retryErr;
+            console.warn("[VoiceGuard] check-speech no-thinking retry failed:", {
+              model,
+              error:
+                retryErr instanceof Error ? retryErr.message : String(retryErr),
+            });
+          }
+        }
       }
     }
 

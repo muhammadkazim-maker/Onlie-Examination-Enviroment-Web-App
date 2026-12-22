@@ -1,0 +1,165 @@
+"use client";
+
+import * as React from "react";
+import { ScrollText, Search } from "lucide-react";
+import { AdminShell } from "@/components/admin/admin-shell";
+import { useAuth } from "@/components/providers/auth-provider";
+import { Badge } from "@/components/ui/badge";
+import { Card, CardContent } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { formatDateTime } from "@/lib/utils";
+import type { AuditLogEntry } from "@/types/teacher-portal";
+
+export default function AdminAuditLogsPage() {
+  const { getIdToken } = useAuth();
+
+  const [logs, setLogs] = React.useState<AuditLogEntry[]>([]);
+  const [loading, setLoading] = React.useState(true);
+  const [error, setError] = React.useState<string | null>(null);
+  const [search, setSearch] = React.useState("");
+  const [roleFilter, setRoleFilter] = React.useState<string>("all");
+
+  React.useEffect(() => {
+    let active = true;
+    async function load() {
+      setLoading(true);
+      setError(null);
+      try {
+        const token = await getIdToken();
+        if (!token) return;
+        const res = await fetch("/api/admin/audit-logs?limit=250", {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: "no-store",
+        });
+        const body = (await res.json().catch(() => ({}))) as {
+          logs?: AuditLogEntry[];
+          error?: string;
+        };
+        if (!res.ok) {
+          throw new Error(body.error || "Failed to load audit logs.");
+        }
+        if (active) setLogs(body.logs ?? []);
+      } catch (err) {
+        if (active) {
+          setError(
+            err instanceof Error ? err.message : "Failed to load audit logs."
+          );
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+    void load();
+    return () => {
+      active = false;
+    };
+  }, [getIdToken]);
+
+  const filtered = React.useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return logs.filter((l) => {
+      if (roleFilter !== "all" && l.actorRole !== roleFilter) return false;
+      if (q) {
+        const hay = `${l.action} ${l.actorName ?? ""} ${l.actorUid} ${l.targetType} ${l.targetId ?? ""} ${l.summary}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [logs, search, roleFilter]);
+
+  return (
+    <AdminShell
+      title="Governance Audit Trail"
+      subtitle="Chronological server-logged actions across user approvals, class transfers, class CRUD, and delegated exam publishing."
+      breadcrumbs={[
+        { label: "Overview", href: "/admin" },
+        { label: "Audit Logs" },
+      ]}
+    >
+      {error && (
+        <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:border-rose-500/30 dark:bg-rose-950/30 dark:text-rose-200">
+          {error}
+        </div>
+      )}
+
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="relative flex-1 max-w-md">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <Input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search action, actor name, target ID, or summary..."
+              className="pl-9"
+            />
+          </div>
+          <select
+            value={roleFilter}
+            onChange={(e) => setRoleFilter(e.target.value)}
+            className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 dark:border-white/[0.12] dark:bg-[#101018] dark:text-white"
+          >
+            <option value="all">All Actor Roles</option>
+            <option value="admin">Admin Actions</option>
+            <option value="teacher">Teacher Actions</option>
+            <option value="student">Student Actions</option>
+          </select>
+        </div>
+      </div>
+
+      {loading ? (
+        <div className="space-y-2.5">
+          {[1, 2, 3, 4, 5].map((n) => (
+            <div
+              key={n}
+              className="h-16 animate-pulse rounded-2xl bg-slate-200/70 dark:bg-slate-800/60"
+            />
+          ))}
+        </div>
+      ) : filtered.length === 0 ? (
+        <Card>
+          <CardContent className="py-12 text-center space-y-2">
+            <ScrollText className="mx-auto h-8 w-8 text-slate-400" />
+            <p className="text-sm font-semibold text-slate-800 dark:text-white">
+              No audit log entries match
+            </p>
+          </CardContent>
+        </Card>
+      ) : (
+        <Card className="border-slate-200 dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+          <CardContent className="divide-y divide-slate-100 p-0 dark:divide-white/[0.06]">
+            {filtered.map((entry) => (
+              <div
+                key={entry.id}
+                className="flex flex-col gap-2 px-5 py-4 sm:flex-row sm:items-center sm:justify-between"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge variant="outline" className="font-mono text-[11px]">
+                      {entry.action}
+                    </Badge>
+                    <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                      {entry.actorName || entry.actorUid}
+                    </span>
+                    <span className="text-[11px] uppercase tracking-wider text-slate-400">
+                      {entry.actorRole}
+                    </span>
+                  </div>
+                  <p className="text-sm text-slate-700 dark:text-slate-200">
+                    {entry.summary}
+                  </p>
+                  <p className="font-mono text-[11px] text-slate-400">
+                    {entry.targetType}
+                    {entry.targetId ? `:${entry.targetId}` : ""}
+                  </p>
+                </div>
+                <span className="shrink-0 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                  {formatDateTime(entry.createdAt)}
+                </span>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
+    </AdminShell>
+  );
+}

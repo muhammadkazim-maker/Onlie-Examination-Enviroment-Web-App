@@ -28,7 +28,6 @@ import { HelpSupportButton } from "@/components/shared/help-support-button";
 import { SetupBanner } from "@/components/shared/setup-banner";
 import { Button } from "@/components/ui/button";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
-import { getStoredUserRole } from "@/lib/firebase-db";
 import {
   markAllNotificationsRead,
   markNotificationRead,
@@ -79,7 +78,6 @@ export function TeacherShell({
     path: string;
   }>({ kind: "none", path: pathname });
   const [notifications, setNotifications] = React.useState<PortalNotification[]>([]);
-  const [demoLoaded, setDemoLoaded] = React.useState(false);
 
   const portalReady = React.useSyncExternalStore(
     emptySubscribe,
@@ -147,7 +145,6 @@ export function TeacherShell({
     const sync = () => {
       const store = readLocalDevStore();
       setNotifications(store.notifications);
-      setDemoLoaded(store.demoLoaded);
     };
     sync();
     return subscribeLocalDevStore(sync);
@@ -257,20 +254,32 @@ export function TeacherShell({
     [isSigningOut, router, setMobileMenuOpen, setProfileOpen, signOut]
   );
 
-  const effectiveRole =
-    (profile ? getStoredUserRole(profile.uid) : null) ?? profile?.role;
+  const isApprovedTeacher =
+    profile?.role === "teacher" &&
+    (profile.approvalStatus ?? "approved") === "approved" &&
+    !profile.mustChangePassword;
 
   React.useEffect(() => {
     if (!loading && isConfigured) {
       if (!profile) {
         router.replace("/");
-      } else if (effectiveRole !== "teacher") {
+      } else if (profile.role === "admin") {
+        router.replace("/admin");
+      } else if (profile.role !== "teacher") {
         router.replace("/student");
+      } else if (
+        profile.approvalStatus === "pending_approval" ||
+        profile.approvalStatus === "rejected" ||
+        profile.approvalStatus === "suspended"
+      ) {
+        router.replace("/pending-approval");
+      } else if (profile.mustChangePassword) {
+        router.replace("/force-password-change");
       }
     }
-  }, [loading, isConfigured, profile, effectiveRole, router]);
+  }, [loading, isConfigured, profile, router]);
 
-  if (isConfigured && (loading || !profile || effectiveRole !== "teacher")) {
+  if (isConfigured && (loading || !profile || !isApprovedTeacher)) {
     return (
       <div className="min-h-[100dvh] flex items-center justify-center bg-slate-50 dark:bg-black">
         <Loader2 className="h-8 w-8 animate-spin text-indigo-600 dark:text-indigo-400" />
@@ -372,11 +381,6 @@ export function TeacherShell({
         </nav>
 
         <div className="border-t border-slate-800/80 dark:border-white/[0.08] p-3 space-y-2.5">
-          {!collapsed && demoLoaded && (
-            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
-              Local Dev Mode demo data active
-            </div>
-          )}
           {!collapsed && profile && (
             <div className="rounded-xl bg-slate-900/90 border border-slate-800 dark:bg-[#0E0E14] dark:border-white/[0.08] px-3 py-2.5">
               <p className="truncate text-xs font-semibold text-white">
@@ -491,11 +495,6 @@ export function TeacherShell({
               </nav>
 
               <div className="shrink-0 border-t border-slate-800 dark:border-white/[0.08] p-4 pb-[max(1rem,env(safe-area-inset-bottom))] space-y-3">
-                {demoLoaded && (
-                  <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-                    Local Dev Mode demo data active
-                  </div>
-                )}
                 <div className="flex items-center gap-3 rounded-xl border border-slate-800 bg-slate-900/90 dark:border-white/[0.08] dark:bg-[#0E0E14] px-3 py-2.5">
                   <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-500/20 text-indigo-300">
                     <User className="h-4 w-4" />
@@ -691,7 +690,6 @@ export function TeacherShell({
                           <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-400 tabular-nums">
                             <span className="truncate">
                               {formatDateTime(n.createdAt)}
-                              {n.isDemo ? " · Demo" : ""}
                             </span>
                             {n.href && (
                               <Link

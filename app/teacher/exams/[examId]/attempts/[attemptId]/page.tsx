@@ -30,6 +30,7 @@ import {
   enforceTwoPhaseOnSavedOrder,
   resolveDisplayedOptionIndices,
 } from "@/lib/mcq-randomizer";
+import { isExamOwnedByTeacher } from "@/lib/exam-scheduling";
 import {
   finalizeAttemptResultLocal,
   loadPortalAttemptViolations,
@@ -77,6 +78,11 @@ export default function StudentAttemptDetailsPage() {
           setLoading(false);
           return;
         }
+        if (profile?.uid && !isExamOwnedByTeacher(fetchedExam, profile.uid)) {
+          setError("You do not have permission to review another teacher's exam attempt.");
+          setLoading(false);
+          return;
+        }
         setExam(fetchedExam);
       } catch (err) {
         if (active) {
@@ -88,7 +94,7 @@ export default function StudentAttemptDetailsPage() {
     return () => {
       active = false;
     };
-  }, [examId]);
+  }, [examId, profile?.uid]);
 
   React.useEffect(() => {
     if (!exam) return;
@@ -112,10 +118,7 @@ export default function StudentAttemptDetailsPage() {
     if (!attempt) return;
     let active = true;
     (async () => {
-      const list = await loadPortalAttemptViolations(
-        attempt.id,
-        Boolean(attempt.isDemo)
-      );
+      const list = await loadPortalAttemptViolations(attempt.id);
       if (active) {
         setEvents(list.length > 0 ? list : attempt.securityEvents);
       }
@@ -123,7 +126,7 @@ export default function StudentAttemptDetailsPage() {
     return () => {
       active = false;
     };
-  }, [attempt?.id, attempt?.isDemo]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [attempt?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (loading) {
     return (
@@ -311,7 +314,6 @@ export default function StudentAttemptDetailsPage() {
           <Badge variant={summary.resultReleaseStatus === "released" ? "success" : "secondary"}>
             {summary.resultReleaseStatus === "released" ? "Released" : "Release Pending"}
           </Badge>
-          {attempt.isDemo && <Badge variant="warning">Local Demo</Badge>}
         </div>
         <span className="text-slate-500 flex items-center gap-1.5">
           <Clock className="h-3.5 w-3.5" />

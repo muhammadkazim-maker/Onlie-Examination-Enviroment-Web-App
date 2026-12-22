@@ -33,7 +33,7 @@ export default function StudentExamDetailsPage() {
   const router = useRouter();
   const examId = params.examId;
   const { profile, isConfigured } = useAuth();
-  const dataset = useStudentPortalData(profile?.uid, isConfigured);
+  const dataset = useStudentPortalData(profile?.uid, isConfigured, profile?.classId);
   const [readyChecked, setReadyChecked] = React.useState(false);
 
   const exam = React.useMemo(
@@ -95,7 +95,6 @@ export default function StudentExamDetailsPage() {
         { label: exam?.title || "Details" },
       ]}
       notifications={dataset.notifications}
-      hasLocalDemoData={dataset.hasLocalDemoData}
     >
       {dataset.loading ? (
         <div className="flex items-center justify-center py-24">
@@ -309,6 +308,14 @@ export default function StudentExamDetailsPage() {
                 {view.state === "upcoming" && view.scheduledStartMs && (
                   <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
                     This examination opens at {formatDateTime(view.scheduledStartMs)}. You cannot start early.
+                  </div>
+                )}
+
+                {view.eligibility.state === "closed" && (
+                  <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-medium text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200">
+                    {view.scheduledEndMs
+                      ? `This examination closed at ${formatDateTime(view.scheduledEndMs)} and is no longer accepting submissions.`
+                      : "This examination window has closed and is no longer accepting submissions."}
                   </div>
                 )}
 

@@ -7,78 +7,47 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUpDown,
-  Database,
-  Plus,
+  Loader2,
   Search,
-  UserPlus,
   Users,
-  X,
 } from "lucide-react";
-import { useAuth } from "@/components/providers/auth-provider";
 import { CohortAnalyticsPanel } from "@/components/teacher/teacher-analytics-panels";
 import { TeacherShell } from "@/components/teacher/teacher-shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  addStudentToClass,
-  readLocalDevStore,
-  subscribeAllPortalExams,
-  subscribeLocalDevStore,
-  subscribePortalAttemptsForExams,
-} from "@/lib/teacher-portal-repo";
+import { useTeacherGrandRecords } from "@/lib/teacher-grand-records";
 import { isAttemptTerminated } from "@/types/exam";
-import type {
-  PortalAttempt,
-  PortalExam,
-  SchoolClass,
-  StudentRecord,
-} from "@/types/teacher-portal";
 
 type SortKey = "name" | "code" | "attempts" | "average";
 
 export default function ClassRecordPage() {
   const params = useParams<{ classId: string }>();
   const classId = params?.classId ?? "";
-  const { profile, isConfigured } = useAuth();
-
-  const [schoolClass, setSchoolClass] = React.useState<SchoolClass | null>(null);
-  const [students, setStudents] = React.useState<StudentRecord[]>([]);
-  const [exams, setExams] = React.useState<PortalExam[]>([]);
-  const [attempts, setAttempts] = React.useState<PortalAttempt[]>([]);
+  const {
+    classes,
+    students: allStudents,
+    exams,
+    attempts,
+    loading,
+    error,
+  } = useTeacherGrandRecords();
 
   const [searchQuery, setSearchQuery] = React.useState("");
   const [sortBy, setSortBy] = React.useState<SortKey>("name");
   const [sortAsc, setSortAsc] = React.useState(true);
 
-  const [showAddStudent, setShowAddStudent] = React.useState(false);
-  const [stuName, setStuName] = React.useState("");
-  const [stuCode, setStuCode] = React.useState("");
-  const [stuEmail, setStuEmail] = React.useState("");
-  const [stuError, setStuError] = React.useState<string | null>(null);
+  const schoolClass = React.useMemo(
+    () => classes.find((c) => c.id === classId) ?? null,
+    [classes, classId]
+  );
 
-  React.useEffect(() => {
-    const sync = () => {
-      const store = readLocalDevStore();
-      setSchoolClass(store.classes.find((c) => c.id === classId) ?? null);
-      setStudents(store.students.filter((s) => s.classId === classId));
-    };
-    sync();
-    return subscribeLocalDevStore(sync);
-  }, [classId]);
-
-  React.useEffect(() => {
-    return subscribeAllPortalExams(
-      profile?.uid ?? null,
-      isConfigured,
-      (list) => setExams(list)
+  const students = React.useMemo(() => {
+    if (!schoolClass) return [];
+    const memberSet = new Set(schoolClass.studentIds);
+    return allStudents.filter(
+      (s) => s.classId === classId || memberSet.has(s.id)
     );
-  }, [profile?.uid, isConfigured]);
-
-  React.useEffect(() => {
-    return subscribePortalAttemptsForExams(exams, isConfigured, (list) => {
-      setAttempts(list);
-    });
-  }, [exams, isConfigured]);
+  }, [allStudents, schoolClass, classId]);
 
   const studentRows = React.useMemo(() => {
     const rows = students.map((stu) => {
@@ -93,7 +62,8 @@ export default function ClassRecordPage() {
       );
       const avgFinal =
         finalized.length > 0
-          ? finalized.reduce((s, a) => s + (a.finalPercentage ?? 0), 0) / finalized.length
+          ? finalized.reduce((s, a) => s + (a.finalPercentage ?? 0), 0) /
+            finalized.length
           : null;
 
       return {
@@ -153,15 +123,20 @@ export default function ClassRecordPage() {
     [exams, classId, classStudentIds]
   );
 
-  const classFinalized = React.useMemo(
+  const classAttempts = React.useMemo(
     () =>
       attempts.filter(
-        (a) =>
-          (a.classId === classId || classStudentIds.has(a.studentId)) &&
-          a.gradingStatus === "finalized" &&
-          typeof a.finalPercentage === "number"
+        (a) => a.classId === classId || classStudentIds.has(a.studentId)
       ),
     [attempts, classId, classStudentIds]
+  );
+
+  const classFinalized = React.useMemo(
+    () =>
+      classAttempts.filter(
+        (a) => a.gradingStatus === "finalized" && typeof a.finalPercentage === "number"
+      ),
+    [classAttempts]
   );
 
   const classAvgFinal =
@@ -179,24 +154,22 @@ export default function ClassRecordPage() {
     }
   };
 
-  const handleAddStudent = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!stuName.trim() || !stuCode.trim() || !stuEmail.trim()) {
-      setStuError("Please fill in student name, student ID, and email.");
-      return;
-    }
-    setStuError(null);
-    addStudentToClass({
-      name: stuName,
-      studentCode: stuCode,
-      email: stuEmail,
-      classId,
-    });
-    setStuName("");
-    setStuCode("");
-    setStuEmail("");
-    setShowAddStudent(false);
-  };
+  if (loading) {
+    return (
+      <TeacherShell
+        title="Class Record"
+        breadcrumbs={[
+          { label: "Dashboard", href: "/teacher" },
+          { label: "Grand Records", href: "/teacher/records" },
+          { label: "Loading..." },
+        ]}
+      >
+        <div className="flex items-center justify-center py-24">
+          <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
+        </div>
+      </TeacherShell>
+    );
+  }
 
   if (!schoolClass) {
     return (
@@ -210,7 +183,8 @@ export default function ClassRecordPage() {
       >
         <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center dark:border-slate-800 dark:bg-slate-900">
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            This class record could not be found in your current Local Dev Mode roster.
+            {error ||
+              "This class record was not found or is outside your authorized faculty class assignments."}
           </p>
           <Button asChild variant="outline" className="mt-4 gap-1.5">
             <Link href="/teacher/records">
@@ -233,106 +207,19 @@ export default function ClassRecordPage() {
         { label: schoolClass.name },
       ]}
       actions={
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            asChild
-            variant="outline"
-            className="min-h-[44px] lg:h-9 lg:min-h-0 lg:px-3 lg:text-xs gap-1.5"
-          >
-            <Link href="/teacher/records">
-              <ArrowLeft className="h-4 w-4" />
-              All Classes
-            </Link>
-          </Button>
-          <Button
-            onClick={() => setShowAddStudent((v) => !v)}
-            className="min-h-[44px] lg:h-9 lg:min-h-0 lg:px-3.5 lg:text-xs gap-1.5 bg-indigo-600 text-white hover:bg-indigo-700"
-          >
-            {showAddStudent ? <X className="h-4 w-4" /> : <UserPlus className="h-4 w-4" />}
-            {showAddStudent ? "Close" : "Add Student"}
-          </Button>
-        </div>
+        <Button
+          asChild
+          variant="outline"
+          className="min-h-[44px] lg:h-9 lg:min-h-0 lg:px-3 lg:text-xs gap-1.5"
+        >
+          <Link href="/teacher/records">
+            <ArrowLeft className="h-4 w-4" />
+            All Classes
+          </Link>
+        </Button>
       }
     >
       <div className="space-y-6">
-        {schoolClass.isDemo ? (
-          <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-3 text-sm text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
-            <Database className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-            <span>
-              <strong>Local Dev Mode Demo Class:</strong> Sample roster and linked exam
-              records stored in browser localStorage.
-            </span>
-          </div>
-        ) : null}
-
-        {/* Inline Add Student Form */}
-        {showAddStudent ? (
-          <form
-            onSubmit={handleAddStudent}
-            className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900"
-          >
-            <h2 className="mb-3 text-base font-semibold text-slate-900 dark:text-white">
-              Add Student to {schoolClass.name}
-            </h2>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Full Name *
-                </label>
-                <Input
-                  value={stuName}
-                  onChange={(e) => setStuName(e.target.value)}
-                  placeholder="e.g. Nadia Hassan"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Student ID *
-                </label>
-                <Input
-                  value={stuCode}
-                  onChange={(e) => setStuCode(e.target.value)}
-                  placeholder="e.g. SE-1042"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Email Address *
-                </label>
-                <Input
-                  type="email"
-                  value={stuEmail}
-                  onChange={(e) => setStuEmail(e.target.value)}
-                  placeholder="student@school.edu"
-                />
-              </div>
-            </div>
-            {stuError ? (
-              <p className="mt-3 text-xs font-medium text-rose-600 dark:text-rose-400">
-                {stuError}
-              </p>
-            ) : null}
-            <div className="mt-4 flex justify-end gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setShowAddStudent(false)}
-              >
-                Cancel
-              </Button>
-              <Button
-                type="submit"
-                size="sm"
-                className="bg-indigo-600 text-white hover:bg-indigo-700"
-              >
-                <Plus className="mr-1 h-4 w-4" />
-                Save Student
-              </Button>
-            </div>
-          </form>
-        ) : null}
-
         {/* Overview KPIs */}
         <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
           <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
@@ -372,12 +259,10 @@ export default function ClassRecordPage() {
 
         <CohortAnalyticsPanel
           title="Class Performance Analytics"
-          subtitle={`Shared metrics and score distributions for ${schoolClass.name}.`}
+          subtitle={`Cross-subject metrics and score distributions for ${schoolClass.name}.`}
           studentsCount={students.length}
           exams={classExams}
-          attempts={attempts.filter(
-            (a) => a.classId === classId || classStudentIds.has(a.studentId)
-          )}
+          attempts={classAttempts}
         />
 
         {/* Search & Roster Table */}
@@ -426,16 +311,11 @@ export default function ClassRecordPage() {
                 <Users className="h-5 w-5" />
               </div>
               <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
-                No students in this class yet
+                No students assigned to this class yet
               </p>
-              <Button
-                size="sm"
-                className="mt-4 gap-1.5 bg-indigo-600 text-white hover:bg-indigo-700"
-                onClick={() => setShowAddStudent(true)}
-              >
-                <UserPlus className="h-4 w-4" />
-                Add First Student
-              </Button>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                Students appear automatically when they register or are enrolled in this class.
+              </p>
             </div>
           ) : (
             <>
@@ -524,7 +404,9 @@ export default function ClassRecordPage() {
                               Up to date
                             </span>
                           ) : (
-                            <span className="text-xs text-slate-400">No submissions</span>
+                            <span className="text-xs text-slate-400">
+                              No submissions
+                            </span>
                           )}
                         </td>
                         <td className="px-5 py-3.5 font-semibold text-slate-900 tabular-nums dark:text-white">
@@ -560,7 +442,8 @@ export default function ClassRecordPage() {
                         {row.student.name}
                       </p>
                       <p className="truncate text-xs text-slate-500 tabular-nums dark:text-slate-400">
-                        {row.student.studentCode} · {row.attemptCount} attempt{row.attemptCount === 1 ? "" : "s"}
+                        {row.student.studentCode} · {row.attemptCount} attempt
+                        {row.attemptCount === 1 ? "" : "s"}
                       </p>
                       <p className="text-[11px] font-medium">
                         {row.awaitingCount > 0 ? (
@@ -572,7 +455,9 @@ export default function ClassRecordPage() {
                             {row.finalizedCount} finalized
                           </span>
                         ) : (
-                          <span className="text-slate-400">No submissions yet</span>
+                          <span className="text-slate-400">
+                            No submissions yet
+                          </span>
                         )}
                       </p>
                     </div>

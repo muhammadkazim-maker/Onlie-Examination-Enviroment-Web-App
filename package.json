@@ -33,6 +33,7 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "firebase": "^13.4.0",
+    "libphonenumber-js": "^1.13.19",
     "livekit-client": "^2.26.1",
     "livekit-server-sdk": "^2.20.1",
     "lucide-react": "^1.85.0",

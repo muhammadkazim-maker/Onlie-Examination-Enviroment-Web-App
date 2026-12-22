@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import {
   ArrowRight,
+  CalendarClock,
   CheckCircle2,
   Clock,
   Edit3,
@@ -28,12 +29,14 @@ import {
   formatDurationReadable,
   getGradingStatusLabel,
 } from "@/lib/exam-grading";
+import {
+  evaluateExamScheduleWindow,
+  isExamOwnedByTeacher,
+} from "@/lib/exam-scheduling";
 import { partitionQuestionsTwoPhase } from "@/lib/mcq-randomizer";
 import {
   deletePortalExam,
   loadPortalExamById,
-  readLocalDevStore,
-  subscribeLocalDevStore,
   subscribePortalExamAttempts,
 } from "@/lib/teacher-portal-repo";
 import { formatDateTime } from "@/lib/utils";
@@ -48,7 +51,7 @@ export default function ExamDetailsPage() {
   const params = useParams<{ examId: string }>();
   const router = useRouter();
   const examId = params.examId;
-  const { isConfigured } = useAuth();
+  const { profile, isConfigured, getIdToken } = useAuth();
 
   const [exam, setExam] = React.useState<PortalExam | null>(null);
   const [attempts, setAttempts] = React.useState<PortalAttempt[]>([]);
@@ -100,20 +103,47 @@ export default function ExamDetailsPage() {
 
   React.useEffect(() => {
     let active = true;
-    const syncLocal = () => {
-      const store = readLocalDevStore();
-      setClasses(store.classes);
-      setStudents(store.students);
-    };
-    syncLocal();
-    const unsubLocal = subscribeLocalDevStore(syncLocal);
 
     (async () => {
       try {
-        const fetched = await loadPortalExamById(examId);
+        const token = await getIdToken();
+        const [fetched, recordsRes, classesRes] = await Promise.all([
+          loadPortalExamById(examId),
+          token
+            ? fetch("/api/teacher/grand-records", {
+                headers: { Authorization: `Bearer ${token}` },
+                cache: "no-store",
+              })
+            : Promise.resolve(null),
+          token
+            ? fetch("/api/classes", {
+                headers: { Authorization: `Bearer ${token}` },
+                cache: "no-store",
+              })
+            : Promise.resolve(null),
+        ]);
+
         if (!active) return;
+
+        if (classesRes?.ok) {
+          const cJson = (await classesRes.json()) as { classes?: SchoolClass[] };
+          if (Array.isArray(cJson.classes)) setClasses(cJson.classes);
+        }
+        if (recordsRes?.ok) {
+          const rJson = (await recordsRes.json()) as {
+            classes?: SchoolClass[];
+            students?: StudentRecord[];
+          };
+          if (!classesRes?.ok && Array.isArray(rJson.classes)) {
+            setClasses(rJson.classes);
+          }
+          if (Array.isArray(rJson.students)) setStudents(rJson.students);
+        }
+
         if (!fetched) {
           setError("Examination not found.");
+        } else if (profile?.uid && !isExamOwnedByTeacher(fetched, profile.uid)) {
+          setError("You do not have permission to view or manage another teacher's examination.");
         } else {
           setExam(fetched);
         }
@@ -128,9 +158,8 @@ export default function ExamDetailsPage() {
 
     return () => {
       active = false;
-      unsubLocal();
     };
-  }, [examId]);
+  }, [examId, profile?.uid, getIdToken]);
 
   React.useEffect(() => {
     if (!exam) return;
@@ -141,6 +170,27 @@ export default function ExamDetailsPage() {
       (err) => console.warn("Attempt subscription issue:", err.message)
     );
   }, [exam, isConfigured]);
+
+  const studentMap = React.useMemo(() => {
+    const m = new Map<string, StudentRecord>();
+    for (const s of students) m.set(s.id, s);
+    return m;
+  }, [students]);
+
+  const enrichedAttempts = React.useMemo(
+    () =>
+      attempts.map((att) => {
+        const stu = studentMap.get(att.studentId);
+        if (!stu) return att;
+        return {
+          ...att,
+          studentCode: stu.studentCode || att.studentCode,
+          classId: stu.classId || att.classId,
+          className: stu.className || att.className,
+        };
+      }),
+    [attempts, studentMap]
+  );
 
   const classMap = React.useMemo(() => {
     const m = new Map<string, SchoolClass>();
@@ -159,8 +209,8 @@ export default function ExamDetailsPage() {
   }, [exam, students]);
 
   const attemptedStudentIds = React.useMemo(
-    () => new Set(attempts.map((a) => a.studentId)),
-    [attempts]
+    () => new Set(enrichedAttempts.map((a) => a.studentId)),
+    [enrichedAttempts]
   );
 
   const notAttemptedStudents = React.useMemo(
@@ -170,7 +220,7 @@ export default function ExamDetailsPage() {
 
   const filteredAttempts = React.useMemo(() => {
     const q = attemptSearch.trim().toLowerCase();
-    const list = attempts.filter((att) => {
+    const list = enrichedAttempts.filter((att) => {
       if (attemptFilter === "not_attempted") return false;
       if (attemptFilter === "mcq_available" && att.mcqMaxMarks <= 0) return false;
       if (
@@ -198,7 +248,7 @@ export default function ExamDetailsPage() {
       return String(b.submittedAt ?? "").localeCompare(String(a.submittedAt ?? ""));
     });
     return list;
-  }, [attempts, attemptFilter, attemptSearch, attemptSort]);
+  }, [enrichedAttempts, attemptFilter, attemptSearch, attemptSort]);
 
   const filteredNotAttempted = React.useMemo(() => {
     if (attemptFilter !== "all" && attemptFilter !== "not_attempted") return [];
@@ -209,7 +259,7 @@ export default function ExamDetailsPage() {
     });
   }, [notAttemptedStudents, attemptFilter, attemptSearch]);
 
-  const canEditDraft = Boolean(exam && exam.status === "draft" && attempts.length === 0);
+  const canEditDraft = Boolean(exam && exam.status === "draft" && enrichedAttempts.length === 0);
 
   if (loading) {
     return (
@@ -249,7 +299,7 @@ export default function ExamDetailsPage() {
     return (
       <TeacherShell
         title={`Edit Draft: ${exam.title}`}
-        subtitle="Modify draft questions, marks, shuffle flags, and security settings before publishing"
+        subtitle="Modify draft questions, marks, schedule window, shuffle flags, and security settings before publishing"
         breadcrumbs={[
           { label: "Dashboard", href: "/teacher" },
           { label: "Published Exams", href: "/teacher/exams" },
@@ -271,6 +321,7 @@ export default function ExamDetailsPage() {
     );
   }
 
+  const winEval = evaluateExamScheduleWindow(exam);
   const securityItems = [
     { label: "Voice Violation Detection", enabled: exam.securitySettings.enableVoiceDetection },
     { label: "In-Frame Face Detection", enabled: exam.securitySettings.enableInFrameFace },
@@ -330,10 +381,25 @@ export default function ExamDetailsPage() {
       <section className="rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-6 space-y-5 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
-            <Badge variant={exam.status === "draft" ? "warning" : "success"}>
-              {exam.status.replace("_", " ")}
+            <Badge
+              variant={
+                winEval.windowState === "available"
+                  ? "success"
+                  : winEval.windowState === "draft"
+                    ? "warning"
+                    : winEval.windowState === "scheduled"
+                      ? "default"
+                      : "secondary"
+              }
+            >
+              {winEval.label}
             </Badge>
-            {exam.isDemo && <Badge variant="warning">Local Dev Demo</Badge>}
+            {exam.publishedOnBehalfOfTeacher && (
+              <Badge variant="default">
+                <ShieldCheck className="mr-1 h-3 w-3" />
+                Published by Admin on your behalf
+              </Badge>
+            )}
             {!canEditDraft && (
               <span className="inline-flex items-center gap-1 text-xs text-slate-500">
                 <Lock className="h-3 w-3" />
@@ -345,6 +411,23 @@ export default function ExamDetailsPage() {
             Published: {formatDateTime(exam.publishedAt || exam.createdAt)}
           </span>
         </div>
+
+        {(exam.scheduledAt || exam.scheduledEndAt) && (
+          <div className="flex flex-wrap items-center gap-4 rounded-xl border border-indigo-200/70 bg-indigo-50/50 px-4 py-2.5 text-xs text-indigo-950 dark:border-indigo-900/50 dark:bg-indigo-950/20 dark:text-indigo-200 tabular-nums">
+            {exam.scheduledAt && (
+              <span className="inline-flex items-center gap-1.5">
+                <CalendarClock className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                <strong>Starts:</strong> {formatDateTime(exam.scheduledAt)}
+              </span>
+            )}
+            {exam.scheduledEndAt && (
+              <span className="inline-flex items-center gap-1.5">
+                <Clock className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                <strong>Expires:</strong> {formatDateTime(exam.scheduledEndAt)}
+              </span>
+            )}
+          </div>
+        )}
 
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6 border-y border-slate-100 py-4 dark:border-slate-800 tabular-nums">
           <div>
@@ -456,7 +539,7 @@ export default function ExamDetailsPage() {
               Student Attempts
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums leading-relaxed">
-              {attempts.length} attempted · {notAttemptedStudents.length} not attempted · Provisional MCQ scores are strictly separated from finalized results.
+              {enrichedAttempts.length} attempted · {notAttemptedStudents.length} not attempted · Provisional MCQ scores are strictly separated from finalized results.
             </p>
           </div>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 md:flex md:flex-wrap md:items-center">
@@ -526,7 +609,7 @@ export default function ExamDetailsPage() {
                             {att.studentName || "Student"}
                           </p>
                           {((att.attemptNumber ?? 1) > 1 ||
-                            attempts.filter((x) => x.studentId === att.studentId).length > 1) && (
+                            enrichedAttempts.filter((x) => x.studentId === att.studentId).length > 1) && (
                             <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
                               Attempt #{att.attemptNumber ?? 1}
                             </Badge>
@@ -651,7 +734,7 @@ export default function ExamDetailsPage() {
                             <ArrowRight className="h-3 w-3" />
                           </Link>
                           {((att.attemptNumber ?? 1) > 1 ||
-                            attempts.filter((x) => x.studentId === att.studentId).length > 1) && (
+                            enrichedAttempts.filter((x) => x.studentId === att.studentId).length > 1) && (
                             <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
                               Attempt #{att.attemptNumber ?? 1}
                             </Badge>
@@ -752,7 +835,7 @@ export default function ExamDetailsPage() {
         </div>
         <ExamAnalyticsPanel
           exam={exam}
-          attempts={attempts}
+          attempts={enrichedAttempts}
           totalAssignedCount={assignedStudentList.length}
         />
       </section>
@@ -785,6 +868,7 @@ export default function ExamDetailsPage() {
                   <Badge variant={q.type === "written" ? "warning" : "default"}>
                     {q.type === "written" ? "Written Response" : "MCQ"}
                   </Badge>
+                  {q.topic && <Badge variant="secondary">{q.topic}</Badge>}
                   {q.reviewStatus === "needs_review" && (
                     <Badge variant="warning">Needs Review</Badge>
                   )}
@@ -896,7 +980,7 @@ export default function ExamDetailsPage() {
 
       <DeleteExamDialog
         exam={deleteOpen ? exam : null}
-        attemptCount={attempts.length}
+        attemptCount={enrichedAttempts.length}
         deleting={deleting}
         error={deleteError}
         onClose={() => {

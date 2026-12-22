@@ -5,12 +5,14 @@ import Link from "next/link";
 import {
   ArrowRight,
   BookOpenCheck,
+  CalendarClock,
   ChevronDown,
   Clock,
   FilePlus2,
   Plus,
   RefreshCw,
   Search,
+  ShieldCheck,
   SlidersHorizontal,
   Trash2,
 } from "lucide-react";
@@ -20,66 +22,50 @@ import { TeacherShell } from "@/components/teacher/teacher-shell";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatDurationReadable } from "@/lib/exam-grading";
+import { evaluateExamScheduleWindow } from "@/lib/exam-scheduling";
 import {
   deletePortalExam,
   fetchPortalExamAttemptCount,
-  readLocalDevStore,
   subscribeAllPortalExams,
-  subscribeLocalDevStore,
   toEpochTimestamp,
 } from "@/lib/teacher-portal-repo";
 import { cn, formatDateTime } from "@/lib/utils";
+import type { ExamAttempt } from "@/types/exam";
 import type { ExtendedExamStatus, PortalExam, SchoolClass } from "@/types/teacher-portal";
 
 const STATUS_FILTERS: Array<{ value: "all" | ExtendedExamStatus; label: string }> = [
   { value: "all", label: "All Exams" },
   { value: "draft", label: "Draft" },
-  { value: "published", label: "Published" },
+  { value: "published", label: "Available" },
   { value: "scheduled", label: "Scheduled" },
-  { value: "in_progress", label: "In Progress" },
-  { value: "completed", label: "Completed" },
+  { value: "completed", label: "Expired" },
   { value: "archived", label: "Archived" },
 ];
 
-function getStatusBadgeVariant(
-  status: ExtendedExamStatus
-): "success" | "warning" | "secondary" | "default" | "destructive" {
-  switch (status) {
-    case "published":
-    case "completed":
-      return "success";
-    case "in_progress":
+function getScheduleBadge(exam: PortalExam): {
+  label: string;
+  variant: "success" | "warning" | "secondary" | "default" | "destructive";
+} {
+  const win = evaluateExamScheduleWindow(exam);
+  switch (win.windowState) {
+    case "available":
+      return { label: "Available", variant: "success" };
     case "scheduled":
-      return "default";
+      return { label: "Scheduled", variant: "default" };
+    case "expired":
+      return { label: "Expired", variant: "secondary" };
     case "draft":
-      return "warning";
+      return { label: "Draft", variant: "warning" };
     case "archived":
-      return "secondary";
-  }
-}
-
-function getStatusLabel(status: ExtendedExamStatus): string {
-  switch (status) {
-    case "draft":
-      return "Draft";
-    case "published":
-      return "Published";
-    case "scheduled":
-      return "Scheduled";
-    case "in_progress":
-      return "In Progress";
-    case "completed":
-      return "Completed";
-    case "archived":
-      return "Archived";
+      return { label: "Archived", variant: "secondary" };
   }
 }
 
 export default function PublishedExamsListPage() {
-  const { profile, isConfigured } = useAuth();
+  const { profile, isConfigured, getIdToken } = useAuth();
   const [exams, setExams] = React.useState<PortalExam[]>([]);
   const [classes, setClasses] = React.useState<SchoolClass[]>([]);
-  const [demoAttemptStats, setDemoAttemptStats] = React.useState<
+  const [attemptStats, setAttemptStats] = React.useState<
     Record<string, { attempted: number; finalized: number; pending: number }>
   >({});
   const [loading, setLoading] = React.useState(true);
@@ -130,22 +116,58 @@ export default function PublishedExamsListPage() {
   }, [toast]);
 
   React.useEffect(() => {
-    const syncLocal = () => {
-      const store = readLocalDevStore();
-      setClasses(store.classes);
-      const statsMap: Record<string, { attempted: number; finalized: number; pending: number }> = {};
-      for (const att of store.demoAttempts) {
-        const cur = statsMap[att.examId] ?? { attempted: 0, finalized: 0, pending: 0 };
-        cur.attempted += 1;
-        if (att.gradingStatus === "finalized") cur.finalized += 1;
-        else cur.pending += 1;
-        statsMap[att.examId] = cur;
-      }
-      setDemoAttemptStats(statsMap);
-    };
-    syncLocal();
+    let active = true;
 
-    const unsubLocal = subscribeLocalDevStore(syncLocal);
+    const loadContext = async () => {
+      try {
+        const token = await getIdToken();
+        if (!token) return;
+        const [recordsRes, classesRes] = await Promise.all([
+          fetch("/api/teacher/grand-records", {
+            headers: { Authorization: `Bearer ${token}` },
+            cache: "no-store",
+          }),
+          fetch("/api/classes", {
+            headers: { Authorization: `Bearer ${token}` },
+            cache: "no-store",
+          }),
+        ]);
+
+        if (!active) return;
+
+        if (classesRes.ok) {
+          const cJson = (await classesRes.json()) as { classes?: SchoolClass[] };
+          if (Array.isArray(cJson.classes)) {
+            setClasses(cJson.classes);
+          }
+        }
+
+        if (recordsRes.ok) {
+          const rJson = (await recordsRes.json()) as {
+            classes?: SchoolClass[];
+            attempts?: ExamAttempt[];
+          };
+          if (!classesRes.ok && Array.isArray(rJson.classes)) {
+            setClasses(rJson.classes);
+          }
+          const statsMap: Record<string, { attempted: number; finalized: number; pending: number }> =
+            {};
+          for (const att of rJson.attempts ?? []) {
+            const cur = statsMap[att.examId] ?? { attempted: 0, finalized: 0, pending: 0 };
+            cur.attempted += 1;
+            if (att.gradingStatus === "finalized") cur.finalized += 1;
+            else cur.pending += 1;
+            statsMap[att.examId] = cur;
+          }
+          setAttemptStats(statsMap);
+        }
+      } catch {
+        // Non-blocking metrics load
+      }
+    };
+
+    void loadContext();
+
     const unsubExams = subscribeAllPortalExams(
       profile?.uid ?? null,
       isConfigured,
@@ -160,10 +182,10 @@ export default function PublishedExamsListPage() {
     );
 
     return () => {
-      unsubLocal();
+      active = false;
       unsubExams();
     };
-  }, [profile?.uid, isConfigured, retryKey]);
+  }, [profile?.uid, isConfigured, getIdToken, retryKey]);
 
   const subjects = React.useMemo(() => {
     const set = new Set<string>();
@@ -187,7 +209,14 @@ export default function PublishedExamsListPage() {
   const filtered = React.useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = exams.filter((e) => {
-      if (statusFilter !== "all" && e.status !== statusFilter) return false;
+      if (statusFilter !== "all") {
+        const win = evaluateExamScheduleWindow(e).windowState;
+        if (statusFilter === "published" && win !== "available") return false;
+        if (statusFilter === "scheduled" && win !== "scheduled") return false;
+        if (statusFilter === "completed" && win !== "expired") return false;
+        if (statusFilter === "draft" && win !== "draft") return false;
+        if (statusFilter === "archived" && win !== "archived") return false;
+      }
       if (subjectFilter !== "all" && e.subject !== subjectFilter) return false;
       if (classFilter !== "all" && !e.assignedClassIds.includes(classFilter)) return false;
       if (q) {
@@ -200,26 +229,26 @@ export default function PublishedExamsListPage() {
     list.sort((a, b) => {
       if (sortBy === "title") return a.title.localeCompare(b.title);
       if (sortBy === "attempted") {
-        const sa = demoAttemptStats[a.id]?.attempted ?? 0;
-        const sb = demoAttemptStats[b.id]?.attempted ?? 0;
+        const sa = attemptStats[a.id]?.attempted ?? 0;
+        const sb = attemptStats[b.id]?.attempted ?? 0;
         return sb - sa;
       }
       if (sortBy === "pending") {
-        const pa = demoAttemptStats[a.id]?.pending ?? 0;
-        const pb = demoAttemptStats[b.id]?.pending ?? 0;
+        const pa = attemptStats[a.id]?.pending ?? 0;
+        const pb = attemptStats[b.id]?.pending ?? 0;
         return pb - pa;
       }
       return toEpochTimestamp(b.createdAt) - toEpochTimestamp(a.createdAt);
     });
     return list;
-  }, [exams, search, statusFilter, subjectFilter, classFilter, sortBy, demoAttemptStats]);
+  }, [exams, search, statusFilter, subjectFilter, classFilter, sortBy, attemptStats]);
 
   const openDeleteDialog = async (exam: PortalExam) => {
     setPendingDelete(exam);
     setDeleteDialogError(null);
-    const localFallback = demoAttemptStats[exam.id]?.attempted ?? 0;
+    const localFallback = attemptStats[exam.id]?.attempted ?? 0;
     setPendingDeleteAttemptCount(localFallback);
-    if (!exam.isDemo && isConfigured) {
+    if (isConfigured) {
       setLoadingDeleteCount(true);
       try {
         const exactCount = await fetchPortalExamAttemptCount(exam);
@@ -261,7 +290,7 @@ export default function PublishedExamsListPage() {
   return (
     <TeacherShell
       title="Published Exams"
-      subtitle="Review examinations, inspect questions, track participation, and manage grading"
+      subtitle="Only examinations authored by or assigned to you appear in this list"
       breadcrumbs={[
         { label: "Dashboard", href: "/teacher" },
         { label: "Published Exams" },
@@ -317,7 +346,7 @@ export default function PublishedExamsListPage() {
             </button>
           </div>
 
-          {/* Filter & Sort Controls (Collapsible on < md, inline on md+) */}
+          {/* Filter & Sort Controls */}
           <div
             className={cn(
               "grid-cols-1 gap-2 sm:grid-cols-3 md:flex md:flex-wrap md:items-center",
@@ -469,6 +498,7 @@ export default function PublishedExamsListPage() {
       ) : (
         <div className="grid grid-cols-1 gap-4 sm:gap-5 md:grid-cols-2 xl:grid-cols-3">
           {filtered.map((exam) => {
+            const scheduleBadge = getScheduleBadge(exam);
             const assignedClasses = exam.assignedClassIds
               .map((cid) => classMap.get(cid)?.name)
               .filter(Boolean) as string[];
@@ -479,7 +509,7 @@ export default function PublishedExamsListPage() {
                     (acc, cid) => acc + (classMap.get(cid)?.studentIds.length ?? 0),
                     0
                   );
-            const stats = demoAttemptStats[exam.id] ?? {
+            const stats = attemptStats[exam.id] ?? {
               attempted: 0,
               finalized: 0,
               pending: 0,
@@ -501,10 +531,13 @@ export default function PublishedExamsListPage() {
                 <div className="space-y-3">
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                      <Badge variant={getStatusBadgeVariant(exam.status)}>
-                        {getStatusLabel(exam.status)}
-                      </Badge>
-                      {exam.isDemo && <Badge variant="warning">Local Demo</Badge>}
+                      <Badge variant={scheduleBadge.variant}>{scheduleBadge.label}</Badge>
+                      {exam.publishedOnBehalfOfTeacher && (
+                        <Badge variant="default">
+                          <ShieldCheck className="mr-1 h-3 w-3" />
+                          Published by Admin
+                        </Badge>
+                      )}
                     </div>
                     <button
                       type="button"
@@ -540,6 +573,23 @@ export default function PublishedExamsListPage() {
                       )}
                     </p>
                   </div>
+
+                  {(exam.scheduledAt || exam.scheduledEndAt) && (
+                    <div className="rounded-xl bg-slate-50 px-2.5 py-2 text-[11px] text-slate-600 dark:bg-slate-950 dark:text-slate-300 space-y-0.5 tabular-nums">
+                      {exam.scheduledAt && (
+                        <p className="flex items-center gap-1.5">
+                          <CalendarClock className="h-3 w-3 text-indigo-500 shrink-0" />
+                          <span>Opens: {formatDateTime(exam.scheduledAt)}</span>
+                        </p>
+                      )}
+                      {exam.scheduledEndAt && (
+                        <p className="flex items-center gap-1.5">
+                          <Clock className="h-3 w-3 text-amber-500 shrink-0" />
+                          <span>Expires: {formatDateTime(exam.scheduledEndAt)}</span>
+                        </p>
+                      )}
+                    </div>
+                  )}
 
                   {exam.syllabus && (
                     <p className="line-clamp-2 text-xs text-slate-600 dark:text-slate-400 leading-relaxed break-words">

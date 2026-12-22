@@ -127,9 +127,11 @@ export interface SchoolClass {
   subjectIds?: string[];
   studentIds: string[];
   teacherId?: string;
+  teacherIds?: string[];
+  isActive?: boolean;
   colorTone?: "indigo" | "teal" | "violet" | "blue" | "emerald" | "amber";
   createdAt: string;
-  isDemo?: boolean;
+  updatedAt?: string;
 }
 
 export interface StudentRecord {
@@ -137,10 +139,46 @@ export interface StudentRecord {
   studentCode: string;
   name: string;
   email: string;
+  phone?: string | null;
+  phoneVerified?: boolean;
+  fatherName?: string | null;
+  fatherPhone?: string | null;
+  fatherPhoneVerified?: boolean;
+  dob?: string | null;
   classId: string;
   className: string;
+  photoUrl?: string | null;
   createdAt: string;
-  isDemo?: boolean;
+}
+
+export interface ClassChangeRequest {
+  id: string;
+  studentUid: string;
+  studentName: string;
+  fromClassId?: string | null;
+  fromClassName?: string | null;
+  toClassId: string;
+  toClassName?: string | null;
+  reason?: string | null;
+  status: "pending" | "approved" | "rejected";
+  reviewedBy?: string | null;
+  reviewedByName?: string | null;
+  reviewedAt?: string | null;
+  reviewNotes?: string | null;
+  createdAt: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  actorUid: string;
+  actorRole: string;
+  actorName?: string | null;
+  action: string;
+  targetType: string;
+  targetId?: string | null;
+  summary: string;
+  metadata?: Record<string, unknown>;
+  createdAt: string;
 }
 
 export interface PortalNotification {
@@ -151,7 +189,6 @@ export interface PortalNotification {
   href?: string;
   createdAt: string;
   read: boolean;
-  isDemo?: boolean;
 }
 
 export interface SecurityEventView {
@@ -193,9 +230,13 @@ export interface PortalExam extends Omit<ExamDoc, "status" | "questions"> {
   completedAt?: string | null;
   scheduledAt?: string | null;
   scheduledEndAt?: string | null;
+  ownerTeacherId?: string | null;
+  ownerTeacherName?: string | null;
+  createdByAdminId?: string | null;
+  publishedByAdminId?: string | null;
+  publishedOnBehalfOfTeacher?: boolean;
   sourcePdfMeta?: SourcePdfMeta | null;
   questions: PortalQuestion[];
-  isDemo?: boolean;
 }
 
 export interface PortalAttempt extends ExamAttempt {
@@ -219,15 +260,11 @@ export interface PortalAttempt extends ExamAttempt {
   finalizedByName?: string | null;
   finalizedAt?: string | null;
   securityEvents: SecurityEventView[];
-  isDemo?: boolean;
 }
 
 export interface LocalDevStoreData {
   classes: SchoolClass[];
   students: StudentRecord[];
-  demoExams: PortalExam[];
-  demoAttempts: PortalAttempt[];
-  demoViolations: ViolationDoc[];
   writtenGradesByAttempt: Record<string, Record<string, WrittenResponseGrade>>;
   attemptFinalizations: Record<
     string,
@@ -248,7 +285,6 @@ export interface LocalDevStoreData {
     }
   >;
   notifications: PortalNotification[];
-  demoLoaded: boolean;
   updatedAt: string;
 }
 

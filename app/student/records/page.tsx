@@ -23,6 +23,7 @@ import {
   ScoreDistributionHistogram,
   ScoreRingChart,
   SubjectWiseBarChart,
+  SubjectWiseScoreRings,
   TopicPerformanceBarChart,
 } from "@/components/analytics/academic-charts";
 import { useAuth } from "@/components/providers/auth-provider";
@@ -57,7 +58,7 @@ const STATUS_BADGE_VARIANT: Record<
 
 export default function StudentGrandRecordsPage() {
   const { profile, isConfigured } = useAuth();
-  const dataset = useStudentPortalData(profile?.uid, isConfigured);
+  const dataset = useStudentPortalData(profile?.uid, isConfigured, profile?.classId);
 
   const [subjectFilter, setSubjectFilter] = React.useState("all");
   const [dateRange, setDateRange] = React.useState<DateRangeKey>("all");
@@ -213,7 +214,6 @@ export default function StudentGrandRecordsPage() {
         </Button>
       }
       notifications={dataset.notifications}
-      hasLocalDemoData={dataset.hasLocalDemoData}
     >
       {/* Top Filter Bar */}
       <section className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900 sm:flex-row sm:items-center sm:justify-between">
@@ -406,6 +406,21 @@ export default function StudentGrandRecordsPage() {
               </CardHeader>
               <CardContent>
                 <AcademicTrendLineChart data={analytics.trendPoints} />
+              </CardContent>
+            </Card>
+          </section>
+
+          {/* Animated Subject-Wise Score Rings */}
+          <section>
+            <Card className="min-w-0">
+              <CardHeader className="pb-2">
+                <CardTitle className="text-base">Subject-Wise Score Rings</CardTitle>
+                <CardDescription className="text-xs">
+                  Animated average finalized percentage for each subject
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <SubjectWiseScoreRings data={analytics.subjectBars} />
               </CardContent>
             </Card>
           </section>

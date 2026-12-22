@@ -1,0 +1,731 @@
+import { randomBytes, scryptSync, timingSafeEqual } from "crypto";
+import { parseFaceDescriptorVector } from "@/lib/face-vector";
+import {
+  normalizeSubjectList,
+  validateDateOfBirth,
+} from "@/lib/validation";
+import type { ApprovalStatus, UserProfile, UserRole } from "@/types/exam";
+import type {
+  AuditLogEntry,
+  ClassChangeRequest,
+  SchoolClass,
+} from "@/types/teacher-portal";
+
+const SAFE_ID_RE = /^[a-zA-Z0-9_.:@-]{1,128}$/;
+
+export function cleanEnv(raw?: string): string {
+  const val = (raw ?? "").trim().replace(/^['"]|['"]$/g, "").trim();
+  if (!val || val === "undefined" || val === "null" || val.toLowerCase().startsWith("your_")) {
+    return "";
+  }
+  return val;
+}
+
+export function getSupabaseServerCredentials(): {
+  url: string;
+  key: string;
+  isServiceRole: boolean;
+} | null {
+  const url = cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_URL).replace(/\/+$/, "");
+  const serviceKey = cleanEnv(process.env.SUPABASE_SERVICE_ROLE_KEY);
+  const anonKey = cleanEnv(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
+  const key = serviceKey || anonKey;
+  if (!url || !key) return null;
+  return {
+    url,
+    key,
+    isServiceRole: Boolean(serviceKey),
+  };
+}
+
+export async function serverSupabaseRest(
+  pathAndQuery: string,
+  init?: RequestInit
+): Promise<Response> {
+  const cfg = getSupabaseServerCredentials();
+  if (!cfg) {
+    throw new Error("Supabase server configuration is missing.");
+  }
+  const headers = new Headers(init?.headers);
+  headers.set("apikey", cfg.key);
+  headers.set("Authorization", `Bearer ${cfg.key}`);
+  if (init?.body && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  return fetch(`${cfg.url}/rest/v1/${pathAndQuery}`, {
+    ...init,
+    headers,
+    cache: "no-store",
+  });
+}
+
+/* -------------------------------------------------------------------------- */
+/* Rate Limiting (In-Memory Window Guard)                                     */
+/* -------------------------------------------------------------------------- */
+
+const rateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
+
+export function checkServerRateLimit(
+  bucketKey: string,
+  maxAttempts = 10,
+  windowMs = 15 * 60 * 1000
+): { allowed: boolean; retryAfterSec: number } {
+  const now = Date.now();
+  const existing = rateLimitBuckets.get(bucketKey);
+  if (!existing || now >= existing.resetAt) {
+    rateLimitBuckets.set(bucketKey, { count: 1, resetAt: now + windowMs });
+    return { allowed: true, retryAfterSec: 0 };
+  }
+  if (existing.count >= maxAttempts) {
+    return {
+      allowed: false,
+      retryAfterSec: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)),
+    };
+  }
+  existing.count += 1;
+  return { allowed: true, retryAfterSec: 0 };
+}
+
+export function getClientIp(req: Request): string {
+  const fwd = req.headers.get("x-forwarded-for");
+  if (fwd) {
+    return fwd.split(",")[0]?.trim() || "unknown";
+  }
+  return req.headers.get("x-real-ip")?.trim() || "unknown";
+}
+
+/* -------------------------------------------------------------------------- */
+/* Scrypt Hashing & Constant-Time Verification                                */
+/* -------------------------------------------------------------------------- */
+
+export function hashSecretScrypt(secret: string): string {
+  const salt = randomBytes(16).toString("hex");
+  const derived = scryptSync(secret, salt, 64).toString("hex");
+  return `${salt}:${derived}`;
+}
+
+export function verifySecretScrypt(secret: string, storedHash: string): boolean {
+  const parts = storedHash.split(":");
+  if (parts.length !== 2) return false;
+  const [salt, hexDigest] = parts;
+  if (!salt || !hexDigest) return false;
+  try {
+    const expected = Buffer.from(hexDigest, "hex");
+    const actual = scryptSync(secret, salt, 64);
+    if (expected.length !== actual.length) return false;
+    return timingSafeEqual(expected, actual);
+  } catch {
+    return false;
+  }
+}
+
+export function safeCompareSecrets(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+/* -------------------------------------------------------------------------- */
+/* Firebase ID Token Verification & User Creation via Identity Toolkit        */
+/* -------------------------------------------------------------------------- */
+
+export interface VerifiedFirebaseIdentity {
+  uid: string;
+  email: string;
+  displayName?: string;
+}
+
+export async function verifyFirebaseIdToken(
+  idToken: string
+): Promise<VerifiedFirebaseIdentity> {
+  const apiKey = cleanEnv(process.env.NEXT_PUBLIC_FIREBASE_API_KEY);
+  if (!apiKey) {
+    throw new Error("Firebase API key is not configured on the server.");
+  }
+  const trimmed = idToken.trim();
+  if (!trimmed) {
+    throw Object.assign(new Error("Missing authentication token."), { status: 401 });
+  }
+
+  const res = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ idToken: trimmed }),
+      cache: "no-store",
+    }
+  );
+
+  const json = (await res.json().catch(() => ({}))) as {
+    users?: Array<{ localId?: string; email?: string; displayName?: string }>;
+    error?: { message?: string };
+  };
+
+  if (!res.ok || !Array.isArray(json.users) || json.users.length === 0) {
+    throw Object.assign(
+      new Error(json.error?.message || "Invalid or expired authentication session."),
+      { status: 401 }
+    );
+  }
+
+  const user = json.users[0];
+  if (!user.localId || !SAFE_ID_RE.test(user.localId)) {
+    throw Object.assign(new Error("Invalid Firebase user identifier."), { status: 401 });
+  }
+
+  return {
+    uid: user.localId,
+    email: (user.email ?? "").trim().toLowerCase(),
+    displayName: user.displayName?.trim(),
+  };
+}
+
+export async function verifyBearerRequest(
+  req: Request
+): Promise<VerifiedFirebaseIdentity> {
+  const authHeader = req.headers.get("authorization") || "";
+  const match = /^Bearer\s+(.+)$/i.exec(authHeader);
+  if (!match?.[1]) {
+    throw Object.assign(new Error("Authorization header with Bearer token is required."), {
+      status: 401,
+    });
+  }
+  return verifyFirebaseIdToken(match[1]);
+}
+
+export async function createFirebaseAuthUserServer(params: {
+  email: string;
+  password: string;
+  displayName?: string;
+}): Promise<{ uid: string; email: string }> {
+  const apiKey = cleanEnv(process.env.NEXT_PUBLIC_FIREBASE_API_KEY);
+  if (!apiKey) {
+    throw new Error("Firebase API key is not configured on the server.");
+  }
+
+  const res = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${encodeURIComponent(apiKey)}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email: params.email.trim().toLowerCase(),
+        password: params.password,
+        displayName: params.displayName?.trim() || undefined,
+        returnSecureToken: true,
+      }),
+      cache: "no-store",
+    }
+  );
+
+  const json = (await res.json().catch(() => ({}))) as {
+    localId?: string;
+    email?: string;
+    error?: { message?: string };
+  };
+
+  if (!res.ok || !json.localId) {
+    const code = json.error?.message || "FIREBASE_SIGNUP_FAILED";
+    if (code.includes("EMAIL_EXISTS")) {
+      throw Object.assign(new Error("An account with this email already exists."), {
+        status: 409,
+      });
+    }
+    if (code.includes("WEAK_PASSWORD")) {
+      throw Object.assign(new Error("Password must be at least 6 characters."), {
+        status: 400,
+      });
+    }
+    throw Object.assign(new Error(`Unable to provision Firebase user: ${code}`), {
+      status: 400,
+    });
+  }
+
+  return {
+    uid: json.localId,
+    email: (json.email ?? params.email).trim().toLowerCase(),
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Authoritative Profile Store & Schema-Resilient Mapper                      */
+/* -------------------------------------------------------------------------- */
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === "object" && !Array.isArray(v);
+}
+
+export interface ServerProfileRow {
+  uid: string;
+  email: string | null;
+  display_name: string | null;
+  face_descriptor: unknown;
+  updated_at: string | null;
+  role?: string | null;
+  approval_status?: string | null;
+  must_change_password?: boolean | null;
+  phone?: string | null;
+  phone_verified?: boolean | null;
+  father_name?: string | null;
+  father_phone?: string | null;
+  father_phone_verified?: boolean | null;
+  dob?: string | null;
+  class_id?: string | null;
+  class_name?: string | null;
+  student_code?: string | null;
+  subjects?: unknown;
+  authorized_class_ids?: unknown;
+  institute_id?: string | null;
+  photo_url?: string | null;
+  created_at?: string | null;
+  last_login_at?: string | null;
+}
+
+export function mapServerProfileRow(row: ServerProfileRow): UserProfile {
+  const faceDescriptor = parseFaceDescriptorVector(row.face_descriptor);
+  const env = isPlainObject(row.face_descriptor) ? row.face_descriptor : {};
+
+  const rawRole =
+    row.role ?? (typeof env.role === "string" ? env.role : null) ?? "student";
+  const role: UserRole =
+    rawRole === "admin" || rawRole === "teacher" || rawRole === "student"
+      ? rawRole
+      : "student";
+
+  const rawApproval =
+    row.approval_status ??
+    (typeof env.approvalStatus === "string" ? env.approvalStatus : null) ??
+    "approved";
+  const approvalStatus: ApprovalStatus =
+    rawApproval === "approved" ||
+    rawApproval === "pending_approval" ||
+    rawApproval === "rejected" ||
+    rawApproval === "suspended"
+      ? rawApproval
+      : "approved";
+
+  const rawSubjects = Array.isArray(row.subjects)
+    ? row.subjects
+    : Array.isArray(env.subjects)
+      ? env.subjects
+      : [];
+  const subjects = normalizeSubjectList(rawSubjects.map(String));
+
+  const rawAuthorized = Array.isArray(row.authorized_class_ids)
+    ? row.authorized_class_ids
+    : Array.isArray(env.authorizedClassIds)
+      ? env.authorizedClassIds
+      : [];
+  const authorizedClassIds = Array.from(
+    new Set(rawAuthorized.map((x) => String(x ?? "").trim()).filter(Boolean))
+  );
+
+  const dobRaw =
+    typeof row.dob === "string"
+      ? row.dob
+      : typeof env.dob === "string"
+        ? env.dob
+        : null;
+  const dobNormalized =
+    dobRaw && validateDateOfBirth(dobRaw.slice(0, 10)).valid
+      ? dobRaw.slice(0, 10)
+      : dobRaw
+        ? dobRaw.slice(0, 10)
+        : null;
+
+  return {
+    uid: row.uid,
+    name: row.display_name?.trim() || row.email?.split("@")[0] || "User",
+    email: (row.email || "").trim().toLowerCase(),
+    role,
+    approvalStatus,
+    mustChangePassword: Boolean(
+      row.must_change_password ?? env.mustChangePassword ?? false
+    ),
+    phone:
+      (typeof row.phone === "string" && row.phone.trim()) ||
+      (typeof env.phone === "string" && env.phone.trim()) ||
+      null,
+    phoneVerified: Boolean(row.phone_verified ?? env.phoneVerified ?? false),
+    fatherName:
+      (typeof row.father_name === "string" && row.father_name.trim()) ||
+      (typeof env.fatherName === "string" && env.fatherName.trim()) ||
+      null,
+    fatherPhone:
+      (typeof row.father_phone === "string" && row.father_phone.trim()) ||
+      (typeof env.fatherPhone === "string" && env.fatherPhone.trim()) ||
+      null,
+    fatherPhoneVerified: Boolean(
+      row.father_phone_verified ?? env.fatherPhoneVerified ?? false
+    ),
+    dob: dobNormalized,
+    classId:
+      (typeof row.class_id === "string" && row.class_id.trim()) ||
+      (typeof env.classId === "string" && env.classId.trim()) ||
+      null,
+    className:
+      (typeof row.class_name === "string" && row.class_name.trim()) ||
+      (typeof env.className === "string" && env.className.trim()) ||
+      null,
+    studentCode:
+      (typeof row.student_code === "string" && row.student_code.trim()) ||
+      (typeof env.studentCode === "string" && env.studentCode.trim()) ||
+      null,
+    subjects,
+    authorizedClassIds,
+    photoUrl:
+      (typeof row.photo_url === "string" && row.photo_url.trim()) ||
+      (typeof env.photoUrl === "string" && env.photoUrl.trim()) ||
+      null,
+    faceDescriptor,
+    instituteId:
+      (typeof row.institute_id === "string" && row.institute_id.trim()) ||
+      (typeof env.instituteId === "string" && env.instituteId.trim()) ||
+      null,
+    createdAt: row.created_at ?? env.createdAt ?? row.updated_at ?? null,
+    updatedAt: row.updated_at ?? null,
+    lastLoginAt: row.last_login_at ?? env.lastLoginAt ?? null,
+  };
+}
+
+export async function fetchServerProfile(uid: string): Promise<UserProfile | null> {
+  if (!SAFE_ID_RE.test(uid)) return null;
+  const res = await serverSupabaseRest(
+    `student_profiles?uid=eq.${encodeURIComponent(uid)}&select=*&limit=1`
+  );
+  if (!res.ok) {
+    throw new Error(`Failed to fetch user profile (status ${res.status}).`);
+  }
+  const rows = (await res.json()) as ServerProfileRow[];
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  return mapServerProfileRow(rows[0]);
+}
+
+export async function fetchAllServerProfiles(roleFilter?: UserRole): Promise<UserProfile[]> {
+  const query = roleFilter
+    ? `student_profiles?select=*&order=updated_at.desc`
+    : `student_profiles?select=*&order=updated_at.desc`;
+  const res = await serverSupabaseRest(query);
+  if (!res.ok) {
+    throw new Error(`Failed to list profiles (status ${res.status}).`);
+  }
+  const rows = (await res.json()) as ServerProfileRow[];
+  const mapped = (Array.isArray(rows) ? rows : []).map(mapServerProfileRow);
+  return roleFilter ? mapped.filter((p) => p.role === roleFilter) : mapped;
+}
+
+export async function upsertServerProfile(
+  profile: Omit<UserProfile, "updatedAt">
+): Promise<UserProfile> {
+  const nowIso = new Date().toISOString();
+  const clampedPhoto =
+    typeof profile.photoUrl === "string" && profile.photoUrl.trim().length <= 180_000
+      ? profile.photoUrl.trim()
+      : null;
+
+  const packedEnvelope = {
+    __packedProfile: true,
+    descriptor: profile.faceDescriptor ?? null,
+    role: profile.role,
+    approvalStatus: profile.approvalStatus ?? "approved",
+    mustChangePassword: Boolean(profile.mustChangePassword),
+    phone: profile.phone ?? null,
+    phoneVerified: Boolean(profile.phoneVerified),
+    fatherName: profile.fatherName ?? null,
+    fatherPhone: profile.fatherPhone ?? null,
+    fatherPhoneVerified: Boolean(profile.fatherPhoneVerified),
+    dob: profile.dob ?? null,
+    classId: profile.classId ?? null,
+    className: profile.className ?? null,
+    studentCode: profile.studentCode ?? null,
+    subjects: normalizeSubjectList(profile.subjects ?? []),
+    authorizedClassIds: Array.from(new Set(profile.authorizedClassIds ?? [])),
+    photoUrl: clampedPhoto,
+    instituteId: profile.instituteId ?? null,
+    createdAt:
+      typeof profile.createdAt === "string" || typeof profile.createdAt === "number"
+        ? profile.createdAt
+        : nowIso,
+    lastLoginAt: profile.lastLoginAt ?? nowIso,
+  };
+
+  const fullRow: Record<string, unknown> = {
+    uid: profile.uid,
+    email: profile.email.trim().toLowerCase(),
+    display_name: profile.name.trim(),
+    role: profile.role,
+    approval_status: profile.approvalStatus ?? "approved",
+    must_change_password: Boolean(profile.mustChangePassword),
+    phone: profile.phone ?? null,
+    phone_verified: Boolean(profile.phoneVerified),
+    father_name: profile.fatherName ?? null,
+    father_phone: profile.fatherPhone ?? null,
+    father_phone_verified: Boolean(profile.fatherPhoneVerified),
+    dob: profile.dob ?? null,
+    class_id: profile.classId ?? null,
+    class_name: profile.className ?? null,
+    student_code: profile.studentCode ?? null,
+    subjects: normalizeSubjectList(profile.subjects ?? []),
+    authorized_class_ids: Array.from(new Set(profile.authorizedClassIds ?? [])),
+    institute_id: profile.instituteId ?? null,
+    photo_url: clampedPhoto,
+    face_descriptor: packedEnvelope,
+    updated_at: nowIso,
+    last_login_at: nowIso,
+  };
+
+  let res = await serverSupabaseRest("student_profiles?on_conflict=uid", {
+    method: "POST",
+    headers: { Prefer: "resolution=merge-duplicates,return=representation" },
+    body: JSON.stringify(fullRow),
+  });
+
+  // Fallback for databases where 20261221_001_hes_upgrade.sql hasn't been executed yet
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    if (res.status === 400 || text.includes("column") || text.includes("PGRST204")) {
+      const legacyRow = {
+        uid: profile.uid,
+        email: profile.email.trim().toLowerCase(),
+        display_name: profile.name.trim(),
+        face_descriptor: packedEnvelope,
+        updated_at: nowIso,
+      };
+      res = await serverSupabaseRest("student_profiles?on_conflict=uid", {
+        method: "POST",
+        headers: { Prefer: "resolution=merge-duplicates,return=representation" },
+        body: JSON.stringify(legacyRow),
+      });
+    } else {
+      throw new Error(`Unable to save user profile (status ${res.status}): ${text}`);
+    }
+  }
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new Error(`Unable to save user profile (status ${res.status}): ${errText}`);
+  }
+
+  const rows = (await res.json()) as ServerProfileRow[];
+  if (Array.isArray(rows) && rows.length > 0) {
+    return mapServerProfileRow(rows[0]);
+  }
+  return { ...profile, updatedAt: nowIso };
+}
+
+export async function requireAuthorizedProfile(
+  req: Request,
+  options?: {
+    allowedRoles?: UserRole[];
+    allowPendingTeacher?: boolean;
+  }
+): Promise<{ identity: VerifiedFirebaseIdentity; profile: UserProfile }> {
+  const identity = await verifyBearerRequest(req);
+  const profile = await fetchServerProfile(identity.uid);
+  if (!profile) {
+    throw Object.assign(new Error("User profile record not found."), { status: 403 });
+  }
+  if (profile.approvalStatus === "suspended" || profile.approvalStatus === "rejected") {
+    throw Object.assign(
+      new Error("Your account access has been suspended or rejected by an administrator."),
+      { status: 403 }
+    );
+  }
+  if (
+    profile.role === "teacher" &&
+    profile.approvalStatus === "pending_approval" &&
+    !options?.allowPendingTeacher
+  ) {
+    throw Object.assign(
+      new Error("Teacher account is awaiting administrator approval."),
+      { status: 403 }
+    );
+  }
+  if (options?.allowedRoles && !options.allowedRoles.includes(profile.role)) {
+    throw Object.assign(
+      new Error(`Access denied. Required role: ${options.allowedRoles.join(" or ")}.`),
+      { status: 403 }
+    );
+  }
+  return { identity, profile };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Server Classes, Class Requests & Audit Log Helpers                         */
+/* -------------------------------------------------------------------------- */
+
+export async function fetchServerClasses(): Promise<{
+  classes: SchoolClass[];
+  schemaMissing: boolean;
+}> {
+  const res = await serverSupabaseRest("school_classes?is_active=eq.true&order=name.asc");
+  if (!res.ok) {
+    if (res.status === 404 || res.status === 400) {
+      return { classes: [], schemaMissing: true };
+    }
+    throw new Error(`Unable to fetch school classes (status ${res.status}).`);
+  }
+  const rows = (await res.json()) as Array<{
+    id: string;
+    name: string;
+    section?: string | null;
+    academic_year?: string | null;
+    color_tone?: SchoolClass["colorTone"];
+    teacher_ids?: unknown;
+    subject_ids?: unknown;
+    student_ids?: unknown;
+    is_active?: boolean;
+    created_by?: string | null;
+    created_at?: string | null;
+    updated_at?: string | null;
+  }>;
+
+  const classes: SchoolClass[] = (Array.isArray(rows) ? rows : []).map((r) => {
+    const teacherIds = Array.isArray(r.teacher_ids) ? r.teacher_ids.map(String) : [];
+    return {
+      id: r.id,
+      name: r.name,
+      section: r.section ?? undefined,
+      academicYear: r.academic_year ?? undefined,
+      colorTone: r.color_tone ?? "indigo",
+      teacherId: teacherIds[0] ?? r.created_by ?? undefined,
+      teacherIds,
+      subjectIds: Array.isArray(r.subject_ids) ? r.subject_ids.map(String) : [],
+      studentIds: Array.isArray(r.student_ids) ? r.student_ids.map(String) : [],
+      isActive: r.is_active !== false,
+      createdAt: r.created_at ?? new Date().toISOString(),
+      updatedAt: r.updated_at ?? undefined,
+    };
+  });
+
+  return { classes, schemaMissing: false };
+}
+
+export async function recordAuditLogServer(params: {
+  actorUid: string;
+  actorRole: string;
+  actorName?: string | null;
+  action: string;
+  targetType: string;
+  targetId?: string | null;
+  summary: string;
+  metadata?: Record<string, unknown>;
+}): Promise<void> {
+  // Never persist secrets, tokens, or passwords in audit logs
+  const scrubbedMeta: Record<string, unknown> = {};
+  if (params.metadata) {
+    for (const [k, v] of Object.entries(params.metadata)) {
+      const lower = k.toLowerCase();
+      if (
+        lower.includes("password") ||
+        lower.includes("secret") ||
+        lower.includes("token") ||
+        lower.includes("key")
+      ) {
+        continue;
+      }
+      scrubbedMeta[k] = v;
+    }
+  }
+
+  const row: Record<string, unknown> = {
+    id: `aud_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+    actor_uid: params.actorUid,
+    actor_role: params.actorRole,
+    actor_name: params.actorName ?? null,
+    action: params.action,
+    target_type: params.targetType,
+    target_id: params.targetId ?? null,
+    summary: params.summary,
+    metadata: scrubbedMeta,
+    created_at: new Date().toISOString(),
+  };
+
+  try {
+    await serverSupabaseRest("audit_logs", {
+      method: "POST",
+      body: JSON.stringify(row),
+    });
+  } catch {
+    // Non-fatal if audit_logs table is pending SQL migration
+  }
+}
+
+export async function fetchAuditLogsServer(limit = 100): Promise<AuditLogEntry[]> {
+  const res = await serverSupabaseRest(
+    `audit_logs?select=*&order=created_at.desc&limit=${Math.min(500, Math.max(1, limit))}`
+  );
+  if (!res.ok) return [];
+  const rows = (await res.json()) as Array<{
+    id: string;
+    actor_uid: string;
+    actor_role: string;
+    actor_name?: string | null;
+    action: string;
+    target_type: string;
+    target_id?: string | null;
+    summary: string;
+    metadata?: Record<string, unknown>;
+    created_at: string;
+  }>;
+  if (!Array.isArray(rows)) return [];
+  return rows.map((r) => ({
+    id: r.id,
+    actorUid: r.actor_uid,
+    actorRole: r.actor_role,
+    actorName: r.actor_name ?? null,
+    action: r.action,
+    targetType: r.target_type,
+    targetId: r.target_id ?? null,
+    summary: r.summary,
+    metadata: r.metadata ?? {},
+    createdAt: r.created_at,
+  }));
+}
+
+export async function fetchClassChangeRequestsServer(
+  studentUid?: string
+): Promise<ClassChangeRequest[]> {
+  const filter = studentUid
+    ? `student_uid=eq.${encodeURIComponent(studentUid)}&`
+    : "";
+  const res = await serverSupabaseRest(
+    `class_change_requests?${filter}select=*&order=created_at.desc&limit=200`
+  );
+  if (!res.ok) return [];
+  const rows = (await res.json()) as Array<{
+    id: string;
+    student_uid: string;
+    student_name?: string | null;
+    from_class_id?: string | null;
+    from_class_name?: string | null;
+    to_class_id: string;
+    to_class_name?: string | null;
+    reason?: string | null;
+    status: "pending" | "approved" | "rejected";
+    reviewed_by?: string | null;
+    reviewed_by_name?: string | null;
+    reviewed_at?: string | null;
+    review_notes?: string | null;
+    created_at: string;
+  }>;
+  if (!Array.isArray(rows)) return [];
+  return rows.map((r) => ({
+    id: r.id,
+    studentUid: r.student_uid,
+    studentName: r.student_name ?? "Student",
+    fromClassId: r.from_class_id ?? null,
+    fromClassName: r.from_class_name ?? null,
+    toClassId: r.to_class_id,
+    toClassName: r.to_class_name ?? null,
+    reason: r.reason ?? null,
+    status: r.status,
+    reviewedBy: r.reviewed_by ?? null,
+    reviewedByName: r.reviewed_by_name ?? null,
+    reviewedAt: r.reviewed_at ?? null,
+    reviewNotes: r.review_notes ?? null,
+    createdAt: r.created_at,
+  }));
+}

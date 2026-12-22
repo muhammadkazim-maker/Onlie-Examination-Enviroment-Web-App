@@ -248,7 +248,7 @@ function run() {
   check("whisper speech-band gate uses max(0.0025, floor * 1.35) and ultra-fast timing", () => {
     assert.equal(VOCAL_GATE_MIN_RMS, 0.0025);
     assert.equal(VOCAL_GATE_FLOOR_MULTIPLIER, 1.35);
-    assert.equal(MOBILE_VOCAL_GATE_SUSTAINED_MS, 90);
+    assert.equal(MOBILE_VOCAL_GATE_SUSTAINED_MS, 80);
     assert.equal(AUDIO_CALIBRATION_DURATION_MS, 1500);
     assert.equal(MOBILE_WHISPER_CLIP_DURATION_MS, 2000);
 

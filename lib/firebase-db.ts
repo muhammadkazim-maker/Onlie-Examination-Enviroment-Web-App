@@ -18,8 +18,15 @@ import {
   buildAntiPatternSessionLayout,
   enforceTwoPhaseOnSavedOrder,
 } from "@/lib/mcq-randomizer";
+import { parseFaceDescriptorVector } from "@/lib/face-vector";
+import {
+  evaluateExamScheduleWindow,
+  isExamOwnedByTeacher,
+} from "@/lib/exam-scheduling";
+import { normalizeSubjectList } from "@/lib/validation";
 import {
   isAttemptTerminated,
+  type ApprovalStatus,
   type AttemptStatus,
   type BaselineLocation,
   type ExamAttempt,
@@ -38,6 +45,7 @@ import {
 import type { AttemptGradingSummary } from "@/types/teacher-portal";
 
 export type Unsubscribe = () => void;
+export { parseFaceDescriptorVector };
 
 const MAX_INLINE_IMAGE_CHARS = 180_000;
 
@@ -47,15 +55,47 @@ interface StudentProfileRow {
   display_name: string | null;
   face_descriptor: unknown;
   updated_at: string | null;
+  role?: string | null;
+  approval_status?: string | null;
+  must_change_password?: boolean | null;
+  phone?: string | null;
+  phone_verified?: boolean | null;
+  father_name?: string | null;
+  father_phone?: string | null;
+  father_phone_verified?: boolean | null;
+  dob?: string | null;
+  class_id?: string | null;
+  class_name?: string | null;
+  student_code?: string | null;
+  subjects?: unknown;
+  authorized_class_ids?: unknown;
+  institute_id?: string | null;
+  photo_url?: string | null;
+  created_at?: string | null;
+  last_login_at?: string | null;
 }
 
 interface PackedFaceDescriptorEnvelope {
   __packedProfile?: boolean;
   descriptor?: number[] | null;
   role?: UserRole;
+  approvalStatus?: ApprovalStatus;
+  mustChangePassword?: boolean;
+  phone?: string | null;
+  phoneVerified?: boolean;
+  fatherName?: string | null;
+  fatherPhone?: string | null;
+  fatherPhoneVerified?: boolean;
+  dob?: string | null;
+  classId?: string | null;
+  className?: string | null;
+  studentCode?: string | null;
+  subjects?: string[];
+  authorizedClassIds?: string[];
   photoUrl?: string | null;
   instituteId?: string | null;
   createdAt?: string | number | null;
+  lastLoginAt?: string | number | null;
 }
 
 interface ExamRow {
@@ -77,6 +117,11 @@ interface ExamMetaPayload {
   shuffleQuestions?: boolean;
   shuffleOptions?: boolean;
   createdByName?: string | null;
+  ownerTeacherId?: string | null;
+  ownerTeacherName?: string | null;
+  createdByAdminId?: string | null;
+  publishedByAdminId?: string | null;
+  publishedOnBehalfOfTeacher?: boolean;
   subject?: string;
   syllabus?: string;
   assignedClassIds?: string[];
@@ -268,181 +313,139 @@ export const formatFirestoreError = formatSupabaseError;
 /* Row <-> Domain Mappers                                                     */
 /* -------------------------------------------------------------------------- */
 
-const ROLE_STORAGE_PREFIX = "sentelexam_role_";
-const ACTIVE_ROLE_STORAGE_KEY = "sentelexam_active_role";
-
-export function getStoredUserRole(uid?: string | null): UserRole | null {
-  if (typeof window === "undefined") return null;
-  try {
-    if (uid) {
-      const byUid = window.localStorage.getItem(`${ROLE_STORAGE_PREFIX}${uid}`);
-      if (byUid === "teacher" || byUid === "student") {
-        return byUid;
-      }
-    }
-    const active = window.localStorage.getItem(ACTIVE_ROLE_STORAGE_KEY);
-    if (active === "teacher" || active === "student") {
-      return active;
-    }
-  } catch {
-    // Ignore storage restrictions
-  }
-  return null;
-}
-
-export function setStoredUserRole(uid: string, role: UserRole): void {
-  if (typeof window === "undefined") return;
-  try {
-    if (uid) {
-      window.localStorage.setItem(`${ROLE_STORAGE_PREFIX}${uid}`, role);
-    }
-    window.localStorage.setItem(ACTIVE_ROLE_STORAGE_KEY, role);
-  } catch {
-    // Ignore storage restrictions
-  }
-}
-
-export function clearStoredUserRole(uid?: string | null): void {
-  if (typeof window === "undefined") return;
-  try {
-    if (uid) {
-      window.localStorage.removeItem(`${ROLE_STORAGE_PREFIX}${uid}`);
-    }
-    window.localStorage.removeItem(ACTIVE_ROLE_STORAGE_KEY);
-  } catch {
-    // Ignore storage restrictions
-  }
-}
-
-export function parseFaceDescriptorVector(raw: unknown): number[] | null {
-  if (!raw) return null;
-
-  if (typeof raw === "string") {
-    const trimmed = raw.trim();
-    if (!trimmed) return null;
-    try {
-      const parsed = JSON.parse(trimmed) as unknown;
-      return parseFaceDescriptorVector(parsed);
-    } catch {
-      return null;
-    }
-  }
-
-  if (
-    Array.isArray(raw) ||
-    raw instanceof Float32Array ||
-    raw instanceof Float64Array
-  ) {
-    const arr = Array.from(raw);
-    if (arr.length === 0) return null;
-    const nums = arr.map((n) => Number(n)).filter((n) => Number.isFinite(n));
-    return nums.length === arr.length && nums.length >= 16 ? nums : null;
-  }
-
-  if (isPlainObject(raw)) {
-    const candidates = [
-      raw.descriptor,
-      raw.faceDescriptor,
-      raw.face_descriptor,
-      raw.embedding,
-      raw.vector,
-      raw.values,
-      raw.data,
-    ];
-    for (const candidate of candidates) {
-      if (candidate !== undefined && candidate !== null) {
-        const extracted = parseFaceDescriptorVector(candidate);
-        if (extracted) return extracted;
-      }
-    }
-
-    // Handle serialized Float32Array object keys {"0": 0.12, "1": -0.04, ...}
-    const numericKeys = Object.keys(raw)
-      .filter((k) => /^\d+$/.test(k))
-      .map((k) => Number(k))
-      .sort((a, b) => a - b);
-    if (numericKeys.length >= 16) {
-      const nums: number[] = [];
-      for (const idx of numericKeys) {
-        const v = Number(raw[String(idx)]);
-        if (!Number.isFinite(v)) return null;
-        nums.push(v);
-      }
-      return nums;
-    }
-  }
-
-  return null;
-}
-
 function mapStudentProfileRowToUserProfile(row: StudentProfileRow): UserProfile {
   const faceDescriptor = parseFaceDescriptorVector(row.face_descriptor);
-  const storedRole = getStoredUserRole(row.uid);
-  const pathDefaultRole: UserRole =
-    typeof window !== "undefined" &&
-    window.location.pathname.startsWith("/teacher")
-      ? "teacher"
+  const env: PackedFaceDescriptorEnvelope = isPlainObject(row.face_descriptor)
+    ? (row.face_descriptor as PackedFaceDescriptorEnvelope)
+    : {};
+
+  // Authoritative role resolution strictly from DB row / packed envelope — never from URL or localStorage
+  const rawRole = row.role ?? env.role ?? "student";
+  const role: UserRole =
+    rawRole === "admin" || rawRole === "teacher" || rawRole === "student"
+      ? rawRole
       : "student";
-  let role: UserRole = storedRole ?? pathDefaultRole;
-  let hasExplicitDbRole = false;
-  let photoUrl: string | null = null;
-  let instituteId: string | null = null;
-  let createdAt: unknown = row.updated_at;
 
-  const rawFd = row.face_descriptor;
-  if (isPlainObject(rawFd)) {
-    const env = rawFd as PackedFaceDescriptorEnvelope;
-    if (env.role === "teacher" || env.role === "student") {
-      role = env.role;
-      hasExplicitDbRole = true;
-    }
-    if (typeof env.photoUrl === "string" && env.photoUrl.trim()) {
-      photoUrl = env.photoUrl;
-    }
-    if (typeof env.instituteId === "string" && env.instituteId.trim()) {
-      instituteId = env.instituteId;
-    }
-    if (env.createdAt) {
-      createdAt = env.createdAt;
-    }
-  }
+  const rawApproval = row.approval_status ?? env.approvalStatus ?? "approved";
+  const approvalStatus: ApprovalStatus =
+    rawApproval === "approved" ||
+    rawApproval === "pending_approval" ||
+    rawApproval === "rejected" ||
+    rawApproval === "suspended"
+      ? rawApproval
+      : "approved";
 
-  // If the user explicitly selected a role on login in this browser, keep localStorage in sync
-  if (hasExplicitDbRole && !storedRole) {
-    setStoredUserRole(row.uid, role);
-  } else if (storedRole && !hasExplicitDbRole) {
-    role = storedRole;
-  }
+  const rawSubjects = Array.isArray(row.subjects)
+    ? row.subjects
+    : Array.isArray(env.subjects)
+      ? env.subjects
+      : [];
+  const subjects = normalizeSubjectList(rawSubjects.map(String));
+
+  const rawAuthorized = Array.isArray(row.authorized_class_ids)
+    ? row.authorized_class_ids
+    : Array.isArray(env.authorizedClassIds)
+      ? env.authorizedClassIds
+      : [];
+  const authorizedClassIds = Array.from(
+    new Set(rawAuthorized.map((x) => String(x ?? "").trim()).filter(Boolean))
+  );
+
+  const photoUrl =
+    (typeof row.photo_url === "string" && row.photo_url.trim()) ||
+    (typeof env.photoUrl === "string" && env.photoUrl.trim()) ||
+    null;
+
+  const instituteId =
+    (typeof row.institute_id === "string" && row.institute_id.trim()) ||
+    (typeof env.instituteId === "string" && env.instituteId.trim()) ||
+    null;
+
+  const createdAt = row.created_at ?? env.createdAt ?? row.updated_at;
 
   return {
     uid: row.uid,
     name: row.display_name?.trim() || row.email?.split("@")[0] || "User",
     email: (row.email || "").trim().toLowerCase(),
     role,
+    approvalStatus,
+    mustChangePassword: Boolean(
+      row.must_change_password ?? env.mustChangePassword ?? false
+    ),
+    phone:
+      (typeof row.phone === "string" && row.phone.trim()) ||
+      (typeof env.phone === "string" && env.phone.trim()) ||
+      null,
+    phoneVerified: Boolean(row.phone_verified ?? env.phoneVerified ?? false),
+    fatherName:
+      (typeof row.father_name === "string" && row.father_name.trim()) ||
+      (typeof env.fatherName === "string" && env.fatherName.trim()) ||
+      null,
+    fatherPhone:
+      (typeof row.father_phone === "string" && row.father_phone.trim()) ||
+      (typeof env.fatherPhone === "string" && env.fatherPhone.trim()) ||
+      null,
+    fatherPhoneVerified: Boolean(
+      row.father_phone_verified ?? env.fatherPhoneVerified ?? false
+    ),
+    dob:
+      typeof row.dob === "string" && row.dob.trim()
+        ? row.dob.slice(0, 10)
+        : typeof env.dob === "string" && env.dob.trim()
+          ? env.dob.slice(0, 10)
+          : null,
+    classId:
+      (typeof row.class_id === "string" && row.class_id.trim()) ||
+      (typeof env.classId === "string" && env.classId.trim()) ||
+      null,
+    className:
+      (typeof row.class_name === "string" && row.class_name.trim()) ||
+      (typeof env.className === "string" && env.className.trim()) ||
+      null,
+    studentCode:
+      (typeof row.student_code === "string" && row.student_code.trim()) ||
+      (typeof env.studentCode === "string" && env.studentCode.trim()) ||
+      null,
+    subjects,
+    authorizedClassIds,
     photoUrl,
     faceDescriptor,
     instituteId,
     createdAt,
     updatedAt: row.updated_at,
+    lastLoginAt: row.last_login_at ?? env.lastLoginAt ?? null,
   };
 }
 
-function packProfileFaceDescriptor(profile: {
-  faceDescriptor?: number[] | null;
-  role: UserRole;
-  photoUrl?: string | null;
-  instituteId?: string | null;
-  createdAt?: unknown;
-}): PackedFaceDescriptorEnvelope {
+function packProfileFaceDescriptor(
+  profile: Partial<UserProfile> & { role: UserRole }
+): PackedFaceDescriptorEnvelope {
   return {
     __packedProfile: true,
     descriptor: profile.faceDescriptor ?? null,
     role: profile.role,
+    approvalStatus: profile.approvalStatus ?? "approved",
+    mustChangePassword: Boolean(profile.mustChangePassword),
+    phone: profile.phone ?? null,
+    phoneVerified: Boolean(profile.phoneVerified),
+    fatherName: profile.fatherName ?? null,
+    fatherPhone: profile.fatherPhone ?? null,
+    fatherPhoneVerified: Boolean(profile.fatherPhoneVerified),
+    dob: profile.dob ?? null,
+    classId: profile.classId ?? null,
+    className: profile.className ?? null,
+    studentCode: profile.studentCode ?? null,
+    subjects: normalizeSubjectList(profile.subjects ?? []),
+    authorizedClassIds: Array.from(new Set(profile.authorizedClassIds ?? [])),
     photoUrl: clampInlineImageDataUrl(profile.photoUrl),
     instituteId: profile.instituteId?.trim() || null,
     createdAt:
       typeof profile.createdAt === "string" || typeof profile.createdAt === "number"
         ? profile.createdAt
+        : new Date().toISOString(),
+    lastLoginAt:
+      typeof profile.lastLoginAt === "string" || typeof profile.lastLoginAt === "number"
+        ? profile.lastLoginAt
         : new Date().toISOString(),
   };
 }
@@ -487,6 +490,7 @@ function normalizeQuestionItem(raw: unknown, idx: number): ExamQuestion {
     correctOptionId:
       typeof obj.correctOptionId === "string" ? obj.correctOptionId : null,
     section: typeof obj.section === "string" ? obj.section : undefined,
+    topic: typeof obj.topic === "string" ? obj.topic : undefined,
     markingRubric:
       typeof obj.markingRubric === "string" ? obj.markingRubric : undefined,
     expectedAnswer:
@@ -542,6 +546,16 @@ function mapExamRowToExamDoc(row: ExamRow): ExamDoc {
       ? meta.status
       : "published";
 
+  const createdBy = row.created_by ?? "";
+  const ownerTeacherId =
+    typeof meta.ownerTeacherId === "string" && meta.ownerTeacherId.trim()
+      ? meta.ownerTeacherId.trim()
+      : createdBy;
+  const ownerTeacherName =
+    typeof meta.ownerTeacherName === "string" && meta.ownerTeacherName.trim()
+      ? meta.ownerTeacherName.trim()
+      : meta.createdByName ?? null;
+
   return {
     id: row.id,
     title: row.title || "Untitled Exam",
@@ -588,9 +602,14 @@ function mapExamRowToExamDoc(row: ExamRow): ExamDoc {
     completedAt: meta.completedAt ?? null,
     scheduledAt: meta.scheduledAt ?? null,
     scheduledEndAt: meta.scheduledEndAt ?? null,
+    ownerTeacherId,
+    ownerTeacherName,
+    createdByAdminId: meta.createdByAdminId ?? null,
+    publishedByAdminId: meta.publishedByAdminId ?? null,
+    publishedOnBehalfOfTeacher: Boolean(meta.publishedOnBehalfOfTeacher),
     sourcePdfMeta: meta.sourcePdfMeta ?? null,
-    createdBy: row.created_by ?? "",
-    createdByName: meta.createdByName ?? null,
+    createdBy,
+    createdByName: meta.createdByName ?? ownerTeacherName,
     durationMinutes:
       typeof row.duration_minutes === "number" && row.duration_minutes > 0
         ? row.duration_minutes
@@ -614,6 +633,10 @@ function mapExamRowToExamDoc(row: ExamRow): ExamDoc {
 function packExamQuestionsJsonb(
   exam: Omit<ExamDoc, "createdAt" | "updatedAt">
 ): unknown {
+  const ownerTeacherId = exam.ownerTeacherId?.trim() || exam.createdBy;
+  const ownerTeacherName =
+    exam.ownerTeacherName?.trim() || exam.createdByName?.trim() || null;
+
   const meta: ExamMetaPayload = {
     status: exam.status ?? "published",
     passingScorePercent: exam.passingScorePercent ?? 50,
@@ -621,7 +644,12 @@ function packExamQuestionsJsonb(
     gracePeriodSec: exam.gracePeriodSec ?? 12,
     shuffleQuestions: exam.shuffleQuestions ?? false,
     shuffleOptions: exam.shuffleOptions ?? false,
-    createdByName: exam.createdByName?.trim() || null,
+    createdByName: exam.createdByName?.trim() || ownerTeacherName,
+    ownerTeacherId,
+    ownerTeacherName,
+    createdByAdminId: exam.createdByAdminId?.trim() || null,
+    publishedByAdminId: exam.publishedByAdminId?.trim() || null,
+    publishedOnBehalfOfTeacher: Boolean(exam.publishedOnBehalfOfTeacher),
     subject: exam.subject?.trim() ?? "",
     syllabus: exam.syllabus?.trim() ?? "",
     assignedClassIds: exam.assignedClassIds ?? [],
@@ -678,6 +706,7 @@ function packExamQuestionsJsonb(
     ...(q.optionObjects ? { optionObjects: q.optionObjects } : {}),
     ...(q.correctOptionId !== undefined ? { correctOptionId: q.correctOptionId } : {}),
     ...(q.section ? { section: q.section } : {}),
+    ...(q.topic ? { topic: q.topic } : {}),
     ...(q.markingRubric ? { markingRubric: q.markingRubric } : {}),
     ...(q.expectedAnswer ? { expectedAnswer: q.expectedAnswer } : {}),
     ...(q.reviewStatus ? { reviewStatus: q.reviewStatus } : {}),
@@ -966,7 +995,7 @@ export async function getUserProfile(
   try {
     const { data, error } = await supabase
       .from("student_profiles")
-      .select("uid, email, display_name, face_descriptor, updated_at")
+      .select("*")
       .eq("uid", uid)
       .maybeSingle();
 
@@ -983,18 +1012,15 @@ export async function getUserProfile(
 export async function saveUserProfile(
   profile: Omit<UserProfile, "createdAt" | "updatedAt">
 ): Promise<void> {
-  setStoredUserRole(profile.uid, profile.role);
   const nowIso = new Date().toISOString();
   const payload = {
     uid: profile.uid,
     email: profile.email.trim().toLowerCase(),
     display_name: profile.name.trim(),
     face_descriptor: packProfileFaceDescriptor({
-      faceDescriptor: profile.faceDescriptor ?? null,
-      role: profile.role,
-      photoUrl: profile.photoUrl,
-      instituteId: profile.instituteId,
+      ...profile,
       createdAt: nowIso,
+      lastLoginAt: nowIso,
     }),
     updated_at: nowIso,
   };
@@ -1027,11 +1053,12 @@ export async function updateUserFaceProfile(
       email: existing?.email ?? "",
       display_name: existing?.name ?? "Student",
       face_descriptor: packProfileFaceDescriptor({
+        ...(existing ?? {}),
         faceDescriptor,
         role: existing?.role ?? "student",
         photoUrl: inlinePhotoUrl || existing?.photoUrl || null,
-        instituteId: existing?.instituteId ?? null,
         createdAt: existing?.createdAt ?? nowIso,
+        lastLoginAt: nowIso,
       }),
       updated_at: nowIso,
     };
@@ -1198,7 +1225,6 @@ export function subscribeTeacherExams(
       .select(
         "id, title, description, duration_minutes, questions, created_by, created_at, updated_at"
       )
-      .eq("created_by", teacherUid)
       .order("created_at", { ascending: false });
 
     if (!active) return;
@@ -1206,8 +1232,10 @@ export function subscribeTeacherExams(
       onError?.(formatSupabaseError(error, "loading teacher exams"));
       return;
     }
+    // Strictly show ONLY exams owned by this teacher (`ownerTeacherId` or legacy `createdBy`)
     const mapped = ((data ?? []) as ExamRow[])
       .map(mapExamRowToExamDoc)
+      .filter((exam) => isExamOwnedByTeacher(exam, teacherUid))
       .sort((a, b) => toEpochMs(b.createdAt) - toEpochMs(a.createdAt));
     onData(mapped);
   };
@@ -1222,7 +1250,6 @@ export function subscribeTeacherExams(
         event: "*",
         schema: "public",
         table: "exams",
-        filter: `created_by=eq.${teacherUid}`,
       },
       () => {
         void fetchExams();
@@ -1259,7 +1286,13 @@ export function subscribePublishedExams(
 
     const mapped = ((data ?? []) as ExamRow[])
       .map(mapExamRowToExamDoc)
-      .filter((exam) => exam.status === "published")
+      .filter(
+        (exam) =>
+          exam.status === "published" ||
+          exam.status === "scheduled" ||
+          exam.status === "in_progress" ||
+          exam.status === "completed"
+      )
       .sort((a, b) => toEpochMs(b.createdAt) - toEpochMs(a.createdAt));
 
     onData(mapped);
@@ -1425,6 +1458,14 @@ export async function startOrResumeAttempt(params: {
       );
     }
 
+    const scheduleEval = evaluateExamScheduleWindow(exam, Date.now());
+    if (!scheduleEval.isOpen) {
+      if (scheduleEval.isScheduledFuture) {
+        throw new Error("This examination is scheduled for a future time and is not open yet.");
+      }
+      throw new Error("This examination window has expired and is closed.");
+    }
+
     const attemptNumber = usedAttempts + 1;
     void forceNew; // Completed attempts are never overwritten; active attempts resume above.
 
@@ -1569,7 +1610,7 @@ export async function finalizeAttempt(params: {
   writtenAnswers?: Record<string, string>;
   status: Extract<
     AttemptStatus,
-    "submitted" | "terminated" | "terminated_violation"
+    "submitted" | "terminated" | "terminated_violation" | "auto_submitted" | "forced_submit"
   >;
   terminatedReason?: string;
   strikes?: number;

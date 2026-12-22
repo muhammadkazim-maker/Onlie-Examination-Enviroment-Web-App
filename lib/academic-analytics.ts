@@ -4,6 +4,7 @@ import {
   normalizeQuestionToPortal,
   resolveSelectedOptionId,
 } from "@/lib/exam-grading";
+import { evaluateExamScheduleWindow } from "@/lib/exam-scheduling";
 import { isAttemptTerminated, type ExamAttempt, type ExamDoc } from "@/types/exam";
 import type {
   PortalAttempt,
@@ -476,18 +477,13 @@ export function getStudentExamAttemptEligibility(
   nowMs: number = Date.now()
 ): StudentExamAttemptEligibility {
   const policy = normalizeExamRetakePolicy(exam);
-  const scheduledStartMs = toEpochMs(exam.scheduledAt);
-  const scheduledEndMs = toEpochMs(exam.scheduledEndAt);
-
-  const isUpcoming =
-    (scheduledStartMs !== null && scheduledStartMs > nowMs) ||
-    exam.status === "scheduled";
+  const scheduleWin = evaluateExamScheduleWindow(exam, nowMs);
+  const isUpcoming = scheduleWin.isScheduledFuture;
   const isClosed =
-    exam.status === "completed" ||
-    exam.status === "archived" ||
-    exam.status === "draft" ||
-    (scheduledEndMs !== null && scheduledEndMs < nowMs);
-  const examIsOpen = !isUpcoming && !isClosed;
+    scheduleWin.windowState === "draft" ||
+    scheduleWin.windowState === "archived" ||
+    scheduleWin.isExpired;
+  const examIsOpen = scheduleWin.isOpen;
 
   const filtered = deduplicateAttempts(studentAttempts)
     .filter((a) => {
@@ -628,7 +624,9 @@ export function getStudentExamAttemptEligibility(
       canRetake: false,
       attemptsExhausted: false,
       examIsOpen: false,
-      attemptBadgeText: "Closed • Not Attempted",
+      attemptBadgeText: scheduleWin.isExpired
+        ? "Expired • Not Attempted"
+        : "Closed • Not Attempted",
       inProgressAttempt: null,
       latestAttempt: null,
       latestCompletedAttempt: null,
@@ -869,7 +867,7 @@ export function getExamAvailabilityView(
   if (eligibility.state === "upcoming") {
     return {
       state: "upcoming",
-      label: "Upcoming",
+      label: scheduledStartMs !== null ? "Scheduled" : "Upcoming",
       attemptLabel: eligibility.attemptBadgeText,
       primaryActionLabel: "View Details",
       primaryActionHref: `/student/exams/${exam.id}`,
@@ -884,9 +882,10 @@ export function getExamAvailabilityView(
   }
 
   if (eligibility.state === "closed") {
+    const expiredByWindow = evaluateExamScheduleWindow(exam, nowMs).isExpired;
     return {
       state: "completed",
-      label: "Closed",
+      label: expiredByWindow ? "Expired" : "Closed",
       attemptLabel: "Not Attempted",
       primaryActionLabel: "View Details",
       primaryActionHref: `/student/exams/${exam.id}`,

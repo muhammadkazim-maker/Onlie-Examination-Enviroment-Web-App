@@ -5,43 +5,51 @@ import Link from "next/link";
 import {
   ArrowRight,
   BookOpenCheck,
-  Database,
   FolderKanban,
   Plus,
   Radio,
-  Trash2,
   Users,
 } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
 import { TeacherShell } from "@/components/teacher/teacher-shell";
 import { Button } from "@/components/ui/button";
-import {
-  clearLocalDevDemoData,
-  loadLocalDevDemoData,
-  readLocalDevStore,
-  subscribeAllPortalExams,
-  subscribeLocalDevStore,
-} from "@/lib/teacher-portal-repo";
-import type { PortalExam } from "@/types/teacher-portal";
+import { evaluateExamScheduleWindow } from "@/lib/exam-scheduling";
+import { subscribeAllPortalExams } from "@/lib/teacher-portal-repo";
+import type { PortalExam, SchoolClass, StudentRecord } from "@/types/teacher-portal";
 
 export default function TeacherDashboardPage() {
-  const { profile, isConfigured } = useAuth();
+  const { profile, isConfigured, getIdToken } = useAuth();
 
   const [exams, setExams] = React.useState<PortalExam[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [classCount, setClassCount] = React.useState(0);
   const [studentCount, setStudentCount] = React.useState(0);
-  const [demoLoaded, setDemoLoaded] = React.useState(false);
 
   React.useEffect(() => {
-    const syncLocal = () => {
-      const store = readLocalDevStore();
-      setClassCount(store.classes.length);
-      setStudentCount(store.students.length);
-      setDemoLoaded(store.demoLoaded);
+    let active = true;
+    const loadCounts = async () => {
+      try {
+        const token = await getIdToken();
+        if (!token) return;
+        const res = await fetch("/api/teacher/grand-records", {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: "no-store",
+        });
+        if (!res.ok || !active) return;
+        const json = (await res.json()) as {
+          classes?: SchoolClass[];
+          students?: StudentRecord[];
+        };
+        if (!active) return;
+        setClassCount(Array.isArray(json.classes) ? json.classes.length : 0);
+        setStudentCount(Array.isArray(json.students) ? json.students.length : 0);
+      } catch {
+        // Ignore transient network failures on summary counters
+      }
     };
-    syncLocal();
-    const unsubLocal = subscribeLocalDevStore(syncLocal);
+
+    void loadCounts();
+
     const unsubExams = subscribeAllPortalExams(
       profile?.uid ?? null,
       isConfigured,
@@ -52,10 +60,10 @@ export default function TeacherDashboardPage() {
       () => setLoading(false)
     );
     return () => {
-      unsubLocal();
+      active = false;
       unsubExams();
     };
-  }, [profile?.uid, isConfigured]);
+  }, [profile?.uid, isConfigured, getIdToken]);
 
   const publishedCount = exams.filter(
     (e) =>
@@ -64,21 +72,16 @@ export default function TeacherDashboardPage() {
       e.status === "scheduled" ||
       e.status === "completed"
   ).length;
-  const ongoingCount = exams.filter((e) => e.status === "in_progress").length;
-  const upcomingCount = exams.filter((e) => e.status === "scheduled").length;
-  const completedCount = exams.filter((e) => e.status === "completed").length;
+  const ongoingCount = exams.filter(
+    (e) => evaluateExamScheduleWindow(e).windowState === "available"
+  ).length;
+  const upcomingCount = exams.filter(
+    (e) => evaluateExamScheduleWindow(e).windowState === "scheduled"
+  ).length;
+  const completedCount = exams.filter(
+    (e) => evaluateExamScheduleWindow(e).windowState === "expired"
+  ).length;
   const draftCount = exams.filter((e) => e.status === "draft").length;
-
-  const handleLoadDemo = () => {
-    loadLocalDevDemoData(
-      profile?.uid ?? "local_teacher",
-      profile?.name ?? "Faculty Member"
-    );
-  };
-
-  const handleClearDemo = () => {
-    clearLocalDevDemoData();
-  };
 
   return (
     <TeacherShell title="Dashboard" subtitle="Online Examination System • Teacher Portal">
@@ -86,35 +89,14 @@ export default function TeacherDashboardPage() {
       <section className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between border-b border-slate-200/80 pb-5 sm:pb-6 dark:border-slate-800">
         <div className="space-y-1.5 min-w-0">
           <h2 className="portal-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
-            Welcome Back, Teacher
+            Welcome Back, {profile?.name?.split(" ")[0] || "Teacher"}
           </h2>
           <p className="text-sm sm:text-[15px] text-slate-600 dark:text-slate-400 max-w-2xl">
-            Manage examinations, review student performance, and track academic progress.
+            Manage your authored examinations, review student performance, and track assigned class progress.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {demoLoaded ? (
-            <Button
-              type="button"
-              variant="outline"
-              onClick={handleClearDemo}
-              className="min-h-[44px] sm:h-9 sm:min-h-0 sm:px-3 sm:text-xs border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
-            >
-              <Trash2 className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-              Clear Demo Data
-            </Button>
-          ) : (
-            <Button
-              type="button"
-              variant="outline"
-              onClick={handleLoadDemo}
-              className="min-h-[44px] sm:h-9 sm:min-h-0 sm:px-3 sm:text-xs text-slate-700 dark:text-slate-200"
-            >
-              <Database className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-              Load Demo Data
-            </Button>
-          )}
           <Button
             asChild
             variant="outline"
@@ -127,12 +109,6 @@ export default function TeacherDashboardPage() {
           </Button>
         </div>
       </section>
-
-      {demoLoaded && (
-        <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs leading-relaxed text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
-          <span className="font-semibold">Local Dev Mode:</span> Sample classes, students, and demo exam attempts are loaded locally in your browser and kept strictly separate from live school records.
-        </div>
-      )}
 
       {/* Two Primary Balanced Cards */}
       <section className="grid grid-cols-1 gap-5 sm:gap-6 lg:grid-cols-2 items-stretch">
@@ -168,7 +144,7 @@ export default function TeacherDashboardPage() {
                 </Link>
               </h3>
               <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-400">
-                View examinations, review questions, and analyze student results.
+                View your examinations, review questions, and analyze student results.
               </p>
             </div>
 
@@ -182,11 +158,11 @@ export default function TeacherDashboardPage() {
                 </span>
               </div>
               <div className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600 dark:text-slate-400 tabular-nums">
-                <span>Ongoing: {ongoingCount}</span>
+                <span>Live: {ongoingCount}</span>
                 <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
-                <span>Upcoming: {upcomingCount}</span>
+                <span>Scheduled: {upcomingCount}</span>
                 <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
-                <span>Completed: {completedCount}</span>
+                <span>Expired: {completedCount}</span>
                 <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
                 <span>Drafts: {draftCount}</span>
               </div>
@@ -232,7 +208,7 @@ export default function TeacherDashboardPage() {
                 Grand Records
               </h3>
               <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-400">
-                Explore every student&apos;s complete examination history and academic performance.
+                Explore every assigned student&apos;s complete examination history and academic performance.
               </p>
             </div>
 
@@ -256,7 +232,7 @@ export default function TeacherDashboardPage() {
                   {classCount}
                 </p>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Class{classCount === 1 ? "" : "es"}
+                  Authorized Class{classCount === 1 ? "" : "es"}
                 </p>
               </div>
               <div className="h-8 w-px bg-slate-200 dark:bg-slate-800" aria-hidden="true" />

@@ -44,12 +44,11 @@ import {
   extractMcqsFromPdfClientChunked,
   type PdfExtractionProgress,
 } from "@/lib/pdf-client-chunker";
-import {
-  readLocalDevStore,
-  savePortalExam,
-  subscribeLocalDevStore,
-} from "@/lib/teacher-portal-repo";
-import { generateId } from "@/lib/utils";
+import { CalendarClock, UserCheck } from "lucide-react";
+import { validateExamScheduleRange } from "@/lib/exam-scheduling";
+import { savePortalExam } from "@/lib/teacher-portal-repo";
+import { formatDateTime, generateId } from "@/lib/utils";
+import type { UserProfile } from "@/types/exam";
 import type {
   ExamSecuritySettings,
   PortalExam,
@@ -60,6 +59,24 @@ import type {
   StudentRecord,
 } from "@/types/teacher-portal";
 import { DEFAULT_SECURITY_SETTINGS } from "@/types/teacher-portal";
+
+function toLocalDatetimeInputValue(iso?: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(
+    d.getHours()
+  )}:${pad(d.getMinutes())}`;
+}
+
+function fromLocalDatetimeInputValue(val: string): string | null {
+  const trimmed = val.trim();
+  if (!trimmed) return null;
+  const d = new Date(trimmed);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toISOString();
+}
 
 const STEPS = [
   { id: 1, title: "Upload Exam PDF", short: "PDF" },
@@ -160,11 +177,15 @@ function createEmptyWritten(): PortalQuestion {
 
 export function ExamPublisher({
   initialExam,
+  adminDelegationMode = false,
+  redirectBasePath = "/teacher/exams",
 }: {
   initialExam?: PortalExam | null;
+  adminDelegationMode?: boolean;
+  redirectBasePath?: string;
 }) {
   const router = useRouter();
-  const { profile, isConfigured } = useAuth();
+  const { profile, getIdToken } = useAuth();
 
   const [step, setStep] = React.useState<1 | 2 | 3 | 4>(1);
   const [title, setTitle] = React.useState(initialExam?.title ?? "");
@@ -179,6 +200,19 @@ export function ExamPublisher({
   const [passingScorePercent, setPassingScorePercent] = React.useState(
     initialExam?.passingScorePercent ?? 50
   );
+  const [scheduledAtInput, setScheduledAtInput] = React.useState(() =>
+    toLocalDatetimeInputValue(initialExam?.scheduledAt)
+  );
+  const [scheduledEndAtInput, setScheduledEndAtInput] = React.useState(() =>
+    toLocalDatetimeInputValue(initialExam?.scheduledEndAt)
+  );
+  const [ownerTeacherId, setOwnerTeacherId] = React.useState(
+    initialExam?.ownerTeacherId ||
+      initialExam?.createdBy ||
+      (adminDelegationMode ? "" : profile?.uid ?? "")
+  );
+  const [approvedTeachers, setApprovedTeachers] = React.useState<UserProfile[]>([]);
+
   const [shuffleQuestions, setShuffleQuestions] = React.useState(
     initialExam?.shuffleQuestions ?? false
   );
@@ -208,7 +242,7 @@ export function ExamPublisher({
     initialExam?.sourcePdfMeta ?? null
   );
 
-  // Class/student rosters from Local Dev store
+  // Class/student rosters from live backend
   const [classes, setClasses] = React.useState<SchoolClass[]>([]);
   const [students, setStudents] = React.useState<StudentRecord[]>([]);
 
@@ -230,14 +264,73 @@ export function ExamPublisher({
   const [keyboardOpen, setKeyboardOpen] = React.useState(false);
 
   React.useEffect(() => {
-    const sync = () => {
-      const store = readLocalDevStore();
-      setClasses(store.classes);
-      setStudents(store.students);
+    if (!adminDelegationMode && profile?.uid && !ownerTeacherId) {
+      setOwnerTeacherId(profile.uid);
+    }
+  }, [adminDelegationMode, ownerTeacherId, profile?.uid]);
+
+  React.useEffect(() => {
+    let active = true;
+    async function loadRosters() {
+      try {
+        const token = await getIdToken();
+        const headers: HeadersInit = token
+          ? { Authorization: `Bearer ${token}` }
+          : {};
+
+        const [clsRes, grRes, tRes] = await Promise.all([
+          fetch("/api/classes", { headers, cache: "no-store" }),
+          token
+            ? fetch("/api/teacher/grand-records", { headers, cache: "no-store" })
+            : Promise.resolve(null),
+          adminDelegationMode && token
+            ? fetch("/api/admin/users?role=teacher&status=approved", {
+                headers,
+                cache: "no-store",
+              })
+            : Promise.resolve(null),
+        ]);
+
+        if (!active) return;
+
+        if (clsRes.ok) {
+          const clsJson = (await clsRes.json()) as { classes?: SchoolClass[] };
+          const allCls = (clsJson.classes ?? []).filter(
+            (c) => c.isActive !== false
+          );
+          if (!adminDelegationMode && profile?.role === "teacher") {
+            const allowed = new Set(profile.authorizedClassIds ?? []);
+            setClasses(
+              allCls.filter(
+                (c) =>
+                  allowed.has(c.id) ||
+                  c.teacherId === profile.uid ||
+                  c.teacherIds?.includes(profile.uid)
+              )
+            );
+          } else {
+            setClasses(allCls);
+          }
+        }
+
+        if (grRes && grRes.ok) {
+          const grJson = (await grRes.json()) as { students?: StudentRecord[] };
+          setStudents(grJson.students ?? []);
+        }
+
+        if (tRes && tRes.ok) {
+          const tJson = (await tRes.json()) as { users?: UserProfile[] };
+          setApprovedTeachers(tJson.users ?? []);
+        }
+      } catch {
+        // Keep form interactive even if roster fetch fails temporarily
+      }
+    }
+    void loadRosters();
+    return () => {
+      active = false;
     };
-    sync();
-    return subscribeLocalDevStore(sync);
-  }, []);
+  }, [adminDelegationMode, getIdToken, profile]);
 
   React.useEffect(() => {
     if (typeof window === "undefined" || !window.visualViewport) return;
@@ -429,10 +522,39 @@ export function ExamPublisher({
     });
   };
 
+  const scheduleRangeValidation = React.useMemo(
+    () =>
+      validateExamScheduleRange({
+        scheduledAt: fromLocalDatetimeInputValue(scheduledAtInput),
+        scheduledEndAt: fromLocalDatetimeInputValue(scheduledEndAtInput),
+      }),
+    [scheduledAtInput, scheduledEndAtInput]
+  );
+
+  const selectedOwnerTeacher = React.useMemo(
+    () => approvedTeachers.find((t) => t.uid === ownerTeacherId) ?? null,
+    [approvedTeachers, ownerTeacherId]
+  );
+
   const handleSave = async (targetStatus: "draft" | "published") => {
     if (submitLockRef.current) return;
     setSubmitError(null);
     setToastMsg(null);
+
+    if (adminDelegationMode && !ownerTeacherId.trim()) {
+      setSubmitError(
+        "Select the responsible approved teacher in Step 2 (Exam Details) before saving."
+      );
+      return;
+    }
+
+    if (!scheduleRangeValidation.valid) {
+      setSubmitError(
+        scheduleRangeValidation.error ||
+          "Expiry date & time must be after the scheduled start date & time."
+      );
+      return;
+    }
 
     if (targetStatus === "published" && !validation.valid) {
       setSubmitError(
@@ -446,9 +568,27 @@ export function ExamPublisher({
       return;
     }
 
+    const scheduledAtIso = scheduleRangeValidation.scheduledAtIso;
+    const scheduledEndAtIso = scheduleRangeValidation.scheduledEndAtIso;
+    const resolvedStatus: PortalExam["status"] =
+      targetStatus === "published" &&
+      scheduledAtIso &&
+      Date.parse(scheduledAtIso) > Date.now()
+        ? "scheduled"
+        : targetStatus;
+
     submitLockRef.current = true;
     setSaving(true);
     try {
+      const resolvedOwnerId = adminDelegationMode
+        ? ownerTeacherId
+        : initialExam?.ownerTeacherId || profile?.uid || "";
+      const resolvedOwnerName = adminDelegationMode
+        ? selectedOwnerTeacher?.name ||
+          initialExam?.ownerTeacherName ||
+          "Faculty Member"
+        : initialExam?.ownerTeacherName || profile?.name || "Faculty Member";
+
       const payload: Omit<PortalExam, "createdAt" | "updatedAt"> = {
         id: initialExam?.id || generateId("exam"),
         title: title.trim(),
@@ -461,7 +601,7 @@ export function ExamPublisher({
         passingScorePercent: Math.min(100, Math.max(0, Number(passingScorePercent) || 0)),
         maxStrikes: 3,
         gracePeriodSec: 12,
-        status: targetStatus,
+        status: resolvedStatus,
         shuffleQuestions,
         shuffleOptions,
         allowRetake: retakePolicy.allowRetakes,
@@ -475,24 +615,63 @@ export function ExamPublisher({
         writtenCount: totals.writtenCount,
         needsReviewCount: totals.needsReviewCount,
         publishedAt: targetStatus === "published" ? new Date().toISOString() : null,
+        scheduledAt: scheduledAtIso,
+        scheduledEndAt: scheduledEndAtIso,
+        ownerTeacherId: resolvedOwnerId,
+        ownerTeacherName: resolvedOwnerName,
+        createdByAdminId: adminDelegationMode
+          ? profile?.uid ?? null
+          : initialExam?.createdByAdminId ?? null,
+        publishedByAdminId:
+          adminDelegationMode && targetStatus === "published"
+            ? profile?.uid ?? null
+            : initialExam?.publishedByAdminId ?? null,
+        publishedOnBehalfOfTeacher:
+          adminDelegationMode || Boolean(initialExam?.publishedOnBehalfOfTeacher),
         sourcePdfMeta,
-        createdBy: initialExam?.createdBy || profile?.uid || "local_teacher",
-        createdByName: initialExam?.createdByName || profile?.name || "Faculty Member",
+        createdBy: resolvedOwnerId,
+        createdByName: resolvedOwnerName,
         questions: questions.map((q, idx) => ({ ...q, order: idx + 1 })),
-        isDemo: initialExam?.isDemo ?? (!isConfigured || !profile),
       };
 
-      const saved = await savePortalExam(payload, !initialExam, {
-        preferLocalDemo: !isConfigured || !profile || Boolean(initialExam?.isDemo),
-      });
+      if (adminDelegationMode) {
+        const token = await getIdToken();
+        if (!token) throw new Error("Administrator session expired. Please sign in again.");
+        const res = await fetch("/api/admin/exams", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ exam: payload }),
+        });
+        const body = (await res.json().catch(() => ({}))) as {
+          id?: string;
+          error?: string;
+        };
+        if (!res.ok || !body.id) {
+          throw new Error(body.error || "Failed to publish delegated exam.");
+        }
+        setToastMsg(
+          targetStatus === "published"
+            ? `Exam published on behalf of ${resolvedOwnerName}.`
+            : `Draft saved for ${resolvedOwnerName}.`
+        );
+        router.push(`${redirectBasePath}/${body.id}`);
+        return;
+      }
+
+      const saved = await savePortalExam(payload, !initialExam);
 
       setToastMsg(
         targetStatus === "published"
-          ? `Exam published successfully${saved.storedIn === "local_dev" ? " (Local Dev Mode)" : ""}.`
-          : `Draft saved${saved.storedIn === "local_dev" ? " (Local Dev Mode)" : ""}.`
+          ? resolvedStatus === "scheduled"
+            ? "Exam scheduled successfully."
+            : "Exam published successfully."
+          : "Draft saved."
       );
 
-      router.push(`/teacher/exams/${saved.id}`);
+      router.push(`${redirectBasePath}/${saved.id}`);
     } catch (err) {
       setSubmitError(
         err instanceof Error
@@ -1017,6 +1196,18 @@ export function ExamPublisher({
                             </p>
                           )}
 
+                          <Input
+                            value={q.topic ?? ""}
+                            onChange={(e) =>
+                              updateQuestion(q.id, (cur) => ({
+                                ...cur,
+                                topic: e.target.value,
+                              }))
+                            }
+                            placeholder="Optional Topic / Chapter tag (e.g., Thermodynamics, Algebra)"
+                            className="h-9 text-xs"
+                          />
+
                           <Textarea
                             value={q.text}
                             onChange={(e) =>
@@ -1234,6 +1425,35 @@ export function ExamPublisher({
               </h2>
 
               <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+                {adminDelegationMode && (
+                  <div className="space-y-1.5 rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 md:col-span-2 dark:border-indigo-500/30 dark:bg-indigo-950/20">
+                    <Label htmlFor="exam-owner-teacher" className="flex items-center gap-1.5 font-semibold">
+                      <UserCheck className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                      Responsible Approved Teacher *
+                    </Label>
+                    <select
+                      id="exam-owner-teacher"
+                      required
+                      value={ownerTeacherId}
+                      onChange={(e) => setOwnerTeacherId(e.target.value)}
+                      className="h-11 sm:h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 dark:border-white/[0.12] dark:bg-[#101018] dark:text-white"
+                    >
+                      <option value="">Select responsible teacher...</option>
+                      {approvedTeachers.map((t) => (
+                        <option key={t.uid} value={t.uid}>
+                          {t.name} ({t.email})
+                          {t.subjects && t.subjects.length > 0
+                            ? ` — ${t.subjects.join(", ")}`
+                            : ""}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      This exam will appear exclusively in the selected teacher&apos;s Published Exams portal with a &ldquo;Published by Admin&rdquo; attribution badge.
+                    </p>
+                  </div>
+                )}
+
                 <div className="space-y-1.5 md:col-span-2">
                   <Label htmlFor="exam-title">Exam Title *</Label>
                   <Input
@@ -1338,6 +1558,49 @@ export function ExamPublisher({
                     <span>Needs Review: <strong className="text-amber-600 dark:text-amber-400">{totals.needsReviewCount}</strong></span>
                   </div>
                 </div>
+
+                {/* Scheduled Start & Expiry Window */}
+                <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/60 p-4 md:col-span-2 dark:border-slate-800 dark:bg-slate-950/40">
+                  <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+                    <CalendarClock className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                    Schedule Window &amp; Automatic Expiry (Optional)
+                  </div>
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <Label htmlFor="exam-scheduled-at" className="text-xs font-semibold">
+                        Scheduled Start Date &amp; Time
+                      </Label>
+                      <Input
+                        id="exam-scheduled-at"
+                        type="datetime-local"
+                        value={scheduledAtInput}
+                        onChange={(e) => setScheduledAtInput(e.target.value)}
+                      />
+                      <p className="text-[11px] text-slate-500">
+                        Leave blank to open immediately upon publishing.
+                      </p>
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="exam-scheduled-end-at" className="text-xs font-semibold">
+                        Expiry Date &amp; Time
+                      </Label>
+                      <Input
+                        id="exam-scheduled-end-at"
+                        type="datetime-local"
+                        value={scheduledEndAtInput}
+                        onChange={(e) => setScheduledEndAtInput(e.target.value)}
+                      />
+                      <p className="text-[11px] text-slate-500">
+                        Active student attempts auto-submit immediately when expiry hits.
+                      </p>
+                    </div>
+                  </div>
+                  {!scheduleRangeValidation.valid && (
+                    <p className="text-xs font-medium text-rose-600 dark:text-rose-400">
+                      {scheduleRangeValidation.error}
+                    </p>
+                  )}
+                </div>
               </div>
 
               {/* Class & Student Assignment */}
@@ -1352,7 +1615,7 @@ export function ExamPublisher({
                 </div>
                 {classes.length === 0 ? (
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    No classes created yet. You can still publish this exam now and assign classes in Grand Records later, or load demo data from the Dashboard.
+                    No active classes found yet. An administrator can create and assign classes in Admin → Classes.
                   </p>
                 ) : (
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -1385,7 +1648,6 @@ export function ExamPublisher({
                             </p>
                             <p className="text-slate-500 tabular-nums">
                               {cls.studentIds.length} student{cls.studentIds.length === 1 ? "" : "s"}
-                              {cls.isDemo ? " · Demo" : ""}
                             </p>
                           </div>
                         </label>
@@ -1555,6 +1817,21 @@ export function ExamPublisher({
                   <p className="font-bold text-slate-900 dark:text-white break-words">{title || "(Missing Title)"}</p>
                   <p className="text-xs text-slate-600 dark:text-slate-300 break-words">
                     Subject: {subject || "General"} · Duration: {formatDurationReadable(totalDurationMinutes)} · Pass: {passingScorePercent}%
+                  </p>
+                  {adminDelegationMode && (
+                    <p className="text-xs font-medium text-indigo-700 dark:text-indigo-300">
+                      Responsible Teacher: {selectedOwnerTeacher?.name || "Not selected"}
+                    </p>
+                  )}
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Window:{" "}
+                    {scheduleRangeValidation.scheduledAtIso
+                      ? `Opens ${formatDateTime(scheduleRangeValidation.scheduledAtIso)}`
+                      : "Opens immediately"}
+                    {" · "}
+                    {scheduleRangeValidation.scheduledEndAtIso
+                      ? `Expires ${formatDateTime(scheduleRangeValidation.scheduledEndAtIso)}`
+                      : "No expiry date"}
                   </p>
                   {syllabus && (
                     <p className="text-xs text-slate-500 dark:text-slate-400 break-words">{syllabus}</p>

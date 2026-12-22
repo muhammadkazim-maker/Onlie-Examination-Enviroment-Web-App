@@ -17,6 +17,7 @@ import {
   YAxis,
 } from "recharts";
 import {
+  Award,
   BarChart3,
   CheckCircle2,
   GitCompare,
@@ -24,6 +25,7 @@ import {
   PieChart as PieChartIcon,
   TrendingUp,
 } from "lucide-react";
+import { ScoreRingChart } from "@/components/teacher/score-ring";
 import type {
   DistributionBucket,
   McqAnalysisSummary,
@@ -34,7 +36,7 @@ import type {
   TopicPerformanceDatum,
 } from "@/lib/academic-analytics";
 
-export { ScoreRingChart } from "@/components/teacher/score-ring";
+export { ScoreRingChart };
 
 function useIsDarkMode(): boolean {
   const [isDark, setIsDark] = React.useState(false);
@@ -691,3 +693,58 @@ export function McqVsWrittenComparisonChart({
     </div>
   );
 }
+
+/**
+ * Subject-Wise Animated Clockwise Score Rings (finalized scores only)
+ */
+export function SubjectWiseScoreRings({
+  data,
+}: {
+  data: SubjectPerformanceDatum[];
+}) {
+  if (data.length === 0) {
+    return (
+      <ChartEmptyPanel
+        icon={Award}
+        title="No subject results finalized yet"
+        description="Clockwise animated subject rings appear here once examinations with finalized results are recorded."
+      />
+    );
+  }
+
+  return (
+    <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+      {data.map((item) => {
+        const tone: "emerald" | "indigo" | "amber" =
+          item.averagePercent >= 75
+            ? "emerald"
+            : item.averagePercent >= 50
+              ? "indigo"
+              : "amber";
+
+        return (
+          <div
+            key={item.subject}
+            className="flex flex-col items-center justify-center rounded-xl border border-slate-100 bg-slate-50/60 p-3 dark:border-white/[0.08] dark:bg-[#101018]"
+          >
+            <ScoreRingChart
+              percentage={item.averagePercent}
+              label={
+                item.subject.length > 16
+                  ? `${item.subject.slice(0, 15)}…`
+                  : item.subject
+              }
+              sublabel={`${item.finalizedCount} finalized${
+                item.pendingCount > 0 ? ` · ${item.pendingCount} pending` : ""
+              }`}
+              tone={tone}
+              size={132}
+              strokeWidth={11}
+            />
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+

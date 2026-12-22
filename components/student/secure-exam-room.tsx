@@ -49,6 +49,8 @@ import {
   subscribeAttempt,
   syncAttemptProgress,
 } from "@/lib/firebase-db";
+import { getFirebaseAuth } from "@/lib/firebase";
+import { parseIsoTimestampMs } from "@/lib/exam-scheduling";
 import {
   evaluateAttempt,
   getSecuritySettingsFromExam,
@@ -364,10 +366,15 @@ const IdentityMatchPercentText = React.memo(function IdentityMatchPercentText({
 function computeRemainingSecFromStart(
   startedAtMs: number,
   durationMinutes: number,
-  backupRemainingSec: number | null
+  backupRemainingSec: number | null,
+  scheduledEndMs: number | null = null
 ): number {
-  const endMs = startedAtMs + durationMinutes * 60_000;
-  const serverLeft = Math.max(0, Math.floor((endMs - Date.now()) / 1000));
+  const durationEndMs = startedAtMs + durationMinutes * 60_000;
+  const effectiveEndMs =
+    scheduledEndMs !== null && Number.isFinite(scheduledEndMs)
+      ? Math.min(durationEndMs, scheduledEndMs)
+      : durationEndMs;
+  const serverLeft = Math.max(0, Math.floor((effectiveEndMs - Date.now()) / 1000));
   if (
     typeof backupRemainingSec === "number" &&
     backupRemainingSec > 0 &&
@@ -381,6 +388,7 @@ function computeRemainingSecFromStart(
 interface ExamTimerProps {
   startedAtMs: number;
   durationMinutes: number;
+  scheduledEndMs?: number | null;
   initialBackupRemainingSec: number | null;
   paused: boolean;
   variant: "mobile" | "desktop";
@@ -398,6 +406,7 @@ interface ExamTimerProps {
 const ExamTimer = React.memo(function ExamTimer({
   startedAtMs,
   durationMinutes,
+  scheduledEndMs = null,
   initialBackupRemainingSec,
   paused,
   variant,
@@ -410,7 +419,8 @@ const ExamTimer = React.memo(function ExamTimer({
     computeRemainingSecFromStart(
       startedAtMs,
       durationMinutes,
-      initialBackupRemainingSec
+      initialBackupRemainingSec,
+      scheduledEndMs
     )
   );
 
@@ -433,13 +443,18 @@ const ExamTimer = React.memo(function ExamTimer({
     const initialLeft = computeRemainingSecFromStart(
       startedAtMs,
       durationMinutes,
-      initialBackupRemainingSec
+      initialBackupRemainingSec,
+      scheduledEndMs
     );
     const targetEndMs = Date.now() + initialLeft * 1000;
     let tickCount = 0;
 
     if (isPrimary) {
       onTickRef.current?.(initialLeft);
+      if (initialLeft === 0) {
+        onExpireRef.current?.();
+        return;
+      }
     }
 
     const interval = window.setInterval(() => {
@@ -467,6 +482,7 @@ const ExamTimer = React.memo(function ExamTimer({
     initialBackupRemainingSec,
     isPrimary,
     paused,
+    scheduledEndMs,
     startedAtMs,
   ]);
 
@@ -780,19 +796,24 @@ const ViolationOverlayCard = React.memo(function ViolationOverlayCard({
     (_, i) => i + 1
   );
   const isVoiceGuard = card.category === "voice_context";
+  const isFaceOutOfFrame = card.category === "face_out_of_frame";
   const strikeStatusText = isMasterExit
     ? isTerminated
       ? `Strike ${card.maxStrikes} of ${card.maxStrikes} — Exam Terminated`
       : `Strike ${card.strikeNumber} of ${card.maxStrikes} — Final Warning`
-    : isVoiceGuard
+    : isFaceOutOfFrame
       ? isTerminated
-        ? `Strike ${card.maxStrikes} of ${card.maxStrikes} — Voice Guard (Exam Terminated)`
-        : `Strike ${card.strikeNumber} of ${card.maxStrikes} — Voice Guard`
-      : card.strikeNumber <= 1
-        ? `Strike 1 of ${card.maxStrikes} — 2 chances remaining for this violation`
-        : card.strikeNumber === 2
-          ? `Strike 2 of ${card.maxStrikes} — Final warning (1 chance remaining)`
-          : `Strike ${card.maxStrikes} of ${card.maxStrikes} — Exam Terminated`;
+        ? `Strike ${card.maxStrikes} of ${card.maxStrikes} — Face Out of Frame (Exam Terminated)`
+        : `Strike ${card.strikeNumber} of ${card.maxStrikes} — Face Out of Frame`
+      : isVoiceGuard
+        ? isTerminated
+          ? `Strike ${card.maxStrikes} of ${card.maxStrikes} — Voice Guard (Exam Terminated)`
+          : `Strike ${card.strikeNumber} of ${card.maxStrikes} — Voice Guard`
+        : card.strikeNumber <= 1
+          ? `Strike 1 of ${card.maxStrikes} — 2 chances remaining for this violation`
+          : card.strikeNumber === 2
+            ? `Strike 2 of ${card.maxStrikes} — Final warning (1 chance remaining)`
+            : `Strike ${card.maxStrikes} of ${card.maxStrikes} — Exam Terminated`;
 
   return (
     <div
@@ -922,6 +943,7 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
   subscribeIdentityMatch,
   startedAtMs,
   durationMinutes,
+  scheduledEndMs = null,
   initialBackupRemainingSec,
   timerPaused,
   onTickRemainingSec,
@@ -944,6 +966,7 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
   subscribeIdentityMatch: (cb: (pct: number) => void) => () => void;
   startedAtMs: number;
   durationMinutes: number;
+  scheduledEndMs?: number | null;
   initialBackupRemainingSec: number | null;
   timerPaused: boolean;
   onTickRemainingSec: (left: number) => void;
@@ -962,6 +985,7 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
   }, [subscribeGazeTelemetry]);
 
   const headStrikes = categoryStrikes.head_pose ?? 0;
+  const faceOutOfFrameStrikes = categoryStrikes.face_out_of_frame ?? 0;
   const multiPeopleStrikes = categoryStrikes.multiple_people ?? 0;
   const unauthPersonStrikes = categoryStrikes.unauthorized_person ?? 0;
   const voiceStrikes = categoryStrikes.voice_context ?? 0;
@@ -1003,6 +1027,17 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
           </span>
         )}
       </Badge>
+
+      {faceOutOfFrameStrikes > 0 && (
+        <Badge
+          variant={faceOutOfFrameStrikes >= 2 ? "destructive" : "warning"}
+          className="shrink-0 gap-1 whitespace-nowrap"
+        >
+          <span>
+            Out of Frame: {faceOutOfFrameStrikes}/{CATEGORY_STRIKE_LIMIT}
+          </span>
+        </Badge>
+      )}
 
       <Badge
         variant={
@@ -1126,6 +1161,7 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
       <ExamTimer
         startedAtMs={startedAtMs}
         durationMinutes={durationMinutes}
+        scheduledEndMs={scheduledEndMs}
         initialBackupRemainingSec={initialBackupRemainingSec}
         paused={timerPaused}
         variant="desktop"
@@ -2313,7 +2349,7 @@ export function SecureExamRoom({
     async (
       status: Extract<
         AttemptStatus,
-        "submitted" | "terminated" | "terminated_violation"
+        "submitted" | "terminated" | "terminated_violation" | "auto_submitted"
       >,
       reason?: string,
       extra?: {
@@ -2326,6 +2362,7 @@ export function SecureExamRoom({
         categoryStrikes?: CategoryStrikeMap;
         terminatedCategory?: ProctoringCategoryKey | null;
         terminatedCategoryTitle?: string | null;
+        terminationReason?: string | null;
         violationLog?: ViolationLogEntry[];
       }
     ) => {
@@ -2343,11 +2380,18 @@ export function SecureExamRoom({
         // Authoritative server-side MCQ grading (zero answer keys ever reach browser)
         let res: Awaited<ReturnType<typeof finalizeAttempt>> | null = null;
         try {
+          const authToken = await getFirebaseAuth()
+            .currentUser?.getIdToken()
+            .catch(() => null);
+          const headers: HeadersInit = { "Content-Type": "application/json" };
+          if (authToken) {
+            headers.Authorization = `Bearer ${authToken}`;
+          }
           const apiRes = await fetch(
             `/api/student/attempts/${encodeURIComponent(attempt.id)}/submit`,
             {
               method: "POST",
-              headers: { "Content-Type": "application/json" },
+              headers,
               body: JSON.stringify({
                 examId: exam.id,
                 studentUid: student.uid,
@@ -2356,6 +2400,9 @@ export function SecureExamRoom({
                 writtenAnswers: writtenAnswersRef.current,
                 status,
                 terminatedReason: reason,
+                ...(extra?.terminationReason
+                  ? { terminationReason: extra.terminationReason }
+                  : {}),
                 strikes: extra?.strikes ?? strikesRef.current.strikes,
                 faceStrikes: extra?.faceStrikes ?? strikesRef.current.faceStrikes,
                 audioStrikes: extra?.audioStrikes ?? strikesRef.current.audioStrikes,
@@ -2615,12 +2662,41 @@ export function SecureExamRoom({
     [scheduleLocalSnapshot]
   );
 
+  const scheduledEndMs = React.useMemo(
+    () => parseIsoTimestampMs(exam.scheduledEndAt),
+    [exam.scheduledEndAt]
+  );
+
   const handleTimerExpire = React.useCallback(() => {
+    const expiredBySchedule =
+      scheduledEndMs !== null && Date.now() >= scheduledEndMs - 1500;
     void handleFinishExam(
-      "submitted",
-      "Exam duration expired (auto-submitted)."
+      expiredBySchedule ? "auto_submitted" : "submitted",
+      expiredBySchedule
+        ? "Scheduled examination expiry reached — saved answers were automatically submitted."
+        : "Exam duration expired (auto-submitted)."
     );
-  }, [handleFinishExam]);
+  }, [handleFinishExam, scheduledEndMs]);
+
+  // Dedicated scheduled-expiry guard so active attempts submit immediately when scheduledEndAt arrives
+  React.useEffect(() => {
+    if (scheduledEndMs === null || finalResult || pendingSync) return;
+    const msLeft = scheduledEndMs - Date.now();
+    if (msLeft <= 0) {
+      void handleFinishExam(
+        "auto_submitted",
+        "Scheduled examination expiry reached — saved answers were automatically submitted."
+      );
+      return;
+    }
+    const timeoutId = window.setTimeout(() => {
+      void handleFinishExam(
+        "auto_submitted",
+        "Scheduled examination expiry reached — saved answers were automatically submitted."
+      );
+    }, Math.min(msLeft, 2_147_483_647));
+    return () => window.clearTimeout(timeoutId);
+  }, [scheduledEndMs, finalResult, pendingSync, handleFinishExam]);
 
   // Debounced / Batched Progress Sync (every 12s after edits)
   const flushProgressToDb = React.useCallback(async () => {
@@ -2735,6 +2811,7 @@ export function SecureExamRoom({
       reason,
       terminatedCategory,
       terminatedCategoryTitle,
+      terminationReason,
       categoryStrikes,
       strikes,
       faceStrikes,
@@ -2754,6 +2831,11 @@ export function SecureExamRoom({
         categoryStrikes,
         terminatedCategory,
         terminatedCategoryTitle,
+        terminationReason:
+          terminationReason ??
+          (terminatedCategory === "face_out_of_frame"
+            ? "face_out_of_frame_limit"
+            : undefined),
         violationLog,
       });
     },
@@ -2772,6 +2854,7 @@ export function SecureExamRoom({
     const highestInSingleCategory = Math.max(
       0,
       proctoring.categoryStrikes.head_pose ?? 0,
+      proctoring.categoryStrikes.face_out_of_frame ?? 0,
       proctoring.categoryStrikes.multiple_people ?? 0,
       proctoring.categoryStrikes.unauthorized_person ?? 0,
       proctoring.categoryStrikes.voice_context ?? 0,
@@ -3260,15 +3343,22 @@ export function SecureExamRoom({
                 ? isMasterExitTermination
                   ? "Terminated (Exit Violation 2/2)"
                   : `Auto-Terminated (${terminatedCatTitle || "3/3 Category Violation"})`
-                : isWrittenOnly
-                  ? "All Written Answers Submitted — Awaiting Teacher Marking"
-                  : isMixedPending
-                    ? "Final Result: Pending Teacher Grading"
-                    : finalResult.passed
-                      ? "Exam Passed"
-                      : "Exam Submitted"}
+                : finalResult.status === "auto_submitted"
+                  ? "Auto-Submitted (Scheduled Expiry)"
+                  : isWrittenOnly
+                    ? "All Written Answers Submitted — Awaiting Teacher Marking"
+                    : isMixedPending
+                      ? "Final Result: Pending Teacher Grading"
+                      : finalResult.passed
+                        ? "Exam Passed"
+                        : "Exam Submitted"}
             </Badge>
             <CardTitle className="text-2xl">{exam.title}</CardTitle>
+            {finalResult.status === "auto_submitted" && finalResult.reason && (
+              <p className="text-xs font-medium text-amber-700 dark:text-amber-300">
+                {finalResult.reason}
+              </p>
+            )}
             {finalResult.isProvisionalMixed && !wasTerminated && (
               <div className="rounded-xl border border-amber-200 bg-amber-50/90 p-3.5 text-left text-xs text-amber-900 dark:border-amber-400/30 dark:bg-amber-500/12 dark:text-amber-200 space-y-1.5">
                 {isWrittenOnly ? (
@@ -3352,6 +3442,12 @@ export function SecureExamRoom({
                 <p className="text-xs text-slate-500">Head Posture</p>
                 <p className="mt-1 text-xl font-bold text-slate-900 dark:text-white">
                   {finalCategories.head_pose}/3
+                </p>
+              </div>
+              <div>
+                <p className="text-xs text-slate-500">Face Out of Frame</p>
+                <p className="mt-1 text-xl font-bold text-slate-900 dark:text-white">
+                  {finalCategories.face_out_of_frame ?? 0}/3
                 </p>
               </div>
               <div>
@@ -3711,6 +3807,7 @@ export function SecureExamRoom({
               <ExamTimer
                 startedAtMs={startedAtMs}
                 durationMinutes={exam.durationMinutes}
+                scheduledEndMs={scheduledEndMs}
                 initialBackupRemainingSec={initialBackupRemainingSec}
                 paused={Boolean(finalResult || pendingSync)}
                 variant="mobile"
@@ -3745,6 +3842,7 @@ export function SecureExamRoom({
             subscribeIdentityMatch={proctoring.subscribeIdentityMatch}
             startedAtMs={startedAtMs}
             durationMinutes={exam.durationMinutes}
+            scheduledEndMs={scheduledEndMs}
             initialBackupRemainingSec={initialBackupRemainingSec}
             timerPaused={Boolean(finalResult || pendingSync)}
             onTickRemainingSec={handleTimerTickRemainingSec}

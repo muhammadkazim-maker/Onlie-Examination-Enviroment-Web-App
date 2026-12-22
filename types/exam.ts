@@ -1,15 +1,35 @@
-export type UserRole = "teacher" | "student";
+export type UserRole = "admin" | "teacher" | "student";
+
+export type ApprovalStatus =
+  | "approved"
+  | "pending_approval"
+  | "rejected"
+  | "suspended";
 
 export interface UserProfile {
   uid: string;
   name: string;
   email: string;
   role: UserRole;
+  approvalStatus?: ApprovalStatus;
+  mustChangePassword?: boolean;
+  phone?: string | null;
+  phoneVerified?: boolean;
+  fatherName?: string | null;
+  fatherPhone?: string | null;
+  fatherPhoneVerified?: boolean;
+  dob?: string | null;
+  classId?: string | null;
+  className?: string | null;
+  studentCode?: string | null;
+  subjects?: string[];
+  authorizedClassIds?: string[];
   photoUrl: string | null;
   faceDescriptor: number[] | null;
   instituteId?: string | null;
   createdAt?: unknown;
   updatedAt?: unknown;
+  lastLoginAt?: unknown;
 }
 
 export interface ExamOptionItemLegacy {
@@ -77,6 +97,11 @@ export interface ExamDoc {
   completedAt?: string | null;
   scheduledAt?: string | null;
   scheduledEndAt?: string | null;
+  ownerTeacherId?: string | null;
+  ownerTeacherName?: string | null;
+  createdByAdminId?: string | null;
+  publishedByAdminId?: string | null;
+  publishedOnBehalfOfTeacher?: boolean;
   sourcePdfMeta?: {
     fileName: string;
     sizeBytes: number;

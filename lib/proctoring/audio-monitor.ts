@@ -2,18 +2,23 @@ import { isMobileBrowser } from "@/lib/proctoring/media";
 
 export type MicStreamStatus = "active" | "muted" | "ended" | "missing";
 
-export const AUDIO_SAMPLE_INTERVAL_MS = 100; // 100ms visual mic-level & local vocal gate sampling
+export const AUDIO_SAMPLE_INTERVAL_MS = 40; // 40ms RMS polling for sub-0.5s speech-triggered burst capture
 export const AUDIO_CALIBRATION_DURATION_MS = 1500; // 1.5s ambient vocal-band noise floor calibration
 export const AUDIO_AMBIENT_FLOOR_MAX = 0.015; // Clamp ambient calibration low so whispers are never masked
 export const VOCAL_GATE_MIN_RMS = 0.0025; // Ultra-sensitive speech-band RMS for whisper VAD wake
-export const BOOSTED_CLIP_MIN_RMS = 0.006; // Boosted AnalyserNode peak RMS gate for sending 2.0s clips
+export const BOOSTED_CLIP_MIN_RMS = 0.006; // Boosted AnalyserNode RMS gate for triggering/sending clips
 export const VOCAL_GATE_FLOOR_MULTIPLIER = 1.35; // Must exceed 1.35x calibrated ambient noise floor
-export const MOBILE_VOCAL_GATE_SUSTAINED_MS = 90; // >= 90ms sustained vocal energy above threshold triggers speech gate
-export const MOBILE_WHISPER_CLIP_DURATION_MS = 2000; // 2.0-second standalone audio clip for /api/proctoring/check-speech
+export const MOBILE_VOCAL_GATE_SUSTAINED_MS = 80; // >= 80ms sustained vocal energy above threshold triggers speech gate
+export const MOBILE_WHISPER_CLIP_DURATION_MS = 2000; // Legacy compatibility constant for 2.0-second clip helper
+export const BURST_MIN_SPEECH_MS = 650; // Stop & dispatch burst clip 650ms after speechDetectedAt
+export const BURST_SILENCE_STOP_MS = 220; // Or stop early after 220ms of silence following a short word
+export const BURST_MAX_CLIP_MS = 1100; // Hard cap for speech-triggered burst clip
+export const BURST_AUDIO_BITS_PER_SECOND = 16_000; // Compact 16 kbps opus/mp4 for fastest upload
+export const BURST_SUSPENDED_CLIP_MS = 1200; // 1.2s fallback clip when AudioContext is suspended
 export const MOBILE_AUDIO_CLIP_COOLDOWN_MS = 5000; // 5.0-second post-violation cooldown between voice strikes
-export const AUDIO_CLIP_NON_VIOLATION_GAP_MS = 350; // Brief non-overlapping gap after silent/non-violation clips
-export const AUDIO_SUSPENDED_FALLBACK_INTERVAL_MS = 2200; // Fallback capture interval when AudioContext is suspended/unavailable
-export const AUDIO_SUSPENDED_MIN_BLOB_BYTES = 1600; // Minimum blob size to send when AudioContext cannot measure RMS
+export const AUDIO_CLIP_NON_VIOLATION_GAP_MS = 200; // Brief non-overlapping gap after silent/non-violation clips
+export const AUDIO_SUSPENDED_FALLBACK_INTERVAL_MS = 1200; // 1.2s fallback capture interval when AudioContext is suspended/unavailable
+export const AUDIO_SUSPENDED_MIN_BLOB_BYTES = 1200; // Minimum blob size to send when AudioContext cannot measure RMS
 export const WHISPER_HIGHPASS_HZ = 100;
 export const WHISPER_LOWPASS_HZ = 4500;
 export const WHISPER_COMPRESSOR_THRESHOLD = -42;
@@ -24,8 +29,8 @@ export const WHISPER_COMPRESSOR_RELEASE = 0.15;
 export const WHISPER_GAIN_FACTOR = 3.2;
 
 /**
- * Pure helper: determines whether a 2.0s clip should be sent to `/api/proctoring/check-speech`
- * based on boosted peak RMS (`>= 0.006`) or suspended/unavailable blob size (`> 1600`).
+ * Pure helper: determines whether a clip should be sent to `/api/proctoring/check-speech`
+ * based on boosted peak RMS (`>= 0.006`) or suspended/unavailable blob size (`> 1200`).
  */
 export function shouldSendWhisperClip(
   peakBoostedRms: number,
@@ -52,7 +57,7 @@ export interface AudioSampleMetrics {
 
 /**
  * Pure helper: computes the speech-band activation threshold and whether current
- * vocal-band RMS exceeds `Math.max(0.003, ambientSpeechFloor * 1.40)`.
+ * vocal-band RMS exceeds `Math.max(0.0025, ambientSpeechFloor * 1.35)`.
  */
 export function evaluateSpeechBandGate(
   speechBandRms: number,
@@ -215,9 +220,6 @@ export async function captureMobileThreeSecondWhisperClip(
     return null;
   }
 
-  // Clone raw mic audio tracks when supported so stopping/erroring MediaRecorder never
-  // disrupts the shared exam stream. For Web Audio destination streams, pass cloneTracks=false
-  // so iOS Safari never produces silent cloned destination tracks.
   const clonedTracks: MediaStreamTrack[] = [];
   const recorderTracks = cloneTracks
     ? liveAudioTracks.map((t) => {
@@ -266,7 +268,7 @@ export async function captureMobileThreeSecondWhisperClip(
       recorder = preferredMime
         ? new MediaRecorder(audioOnlyStream, {
             mimeType: preferredMime,
-            audioBitsPerSecond: 32_000,
+            audioBitsPerSecond: BURST_AUDIO_BITS_PER_SECOND,
           })
         : new MediaRecorder(audioOnlyStream);
     } catch {
@@ -340,6 +342,257 @@ export async function captureMobileThreeSecondWhisperClip(
           finish(null);
         }
       }, durationMs);
+    } catch {
+      signal?.removeEventListener("abort", onAbort);
+      finish(null);
+    }
+  });
+}
+
+export interface SpeechBurstClipResult {
+  audioBase64: string;
+  mimeType: string;
+  blobSizeBytes: number;
+  peakBoostedRms: number;
+  durationMs: number;
+  stopReason: "speech_650ms" | "silence_220ms" | "max_cap" | "suspended_1200ms";
+}
+
+/**
+ * Speech-triggered burst clip capture (`audioBitsPerSecond: 16_000`) for sub-0.5s detection:
+ * - Monitors boosted RMS every `40ms` (`AUDIO_SAMPLE_INTERVAL_MS`).
+ * - When boosted RMS >= `0.006` (`BOOSTED_CLIP_MIN_RMS`), marks `speechDetectedAt = performance.now()`.
+ * - Stops and returns standalone clip as soon as `650ms` elapses since `speechDetectedAt`,
+ *   OR after `220ms` of silence following a short spoken word,
+ *   OR at the `1100ms` hard cap (`1200ms` when AudioContext is suspended/unavailable).
+ */
+export async function captureSpeechTriggeredBurstClip(
+  sharedStream: MediaStream,
+  options?: {
+    signal?: AbortSignal;
+    cloneTracks?: boolean;
+    initialBoostedRms?: number;
+    getBoostedRms?: () => number;
+    isSuspendedOrUnavailable?: boolean;
+    minSpeechMs?: number;
+    silenceStopMs?: number;
+    maxClipMs?: number;
+    suspendedClipMs?: number;
+    pollIntervalMs?: number;
+  }
+): Promise<SpeechBurstClipResult | null> {
+  const signal = options?.signal;
+  if (
+    typeof window === "undefined" ||
+    typeof MediaRecorder === "undefined" ||
+    signal?.aborted
+  ) {
+    return null;
+  }
+
+  const liveAudioTracks = sharedStream
+    .getAudioTracks()
+    .filter((t) => t.readyState === "live" && t.enabled);
+  if (liveAudioTracks.length === 0) {
+    return null;
+  }
+
+  const cloneTracks = options?.cloneTracks ?? true;
+  const clonedTracks: MediaStreamTrack[] = [];
+  const recorderTracks = cloneTracks
+    ? liveAudioTracks.map((t) => {
+        try {
+          const cloned = t.clone();
+          clonedTracks.push(cloned);
+          return cloned;
+        } catch {
+          return t;
+        }
+      })
+    : liveAudioTracks;
+  const audioOnlyStream = new MediaStream(recorderTracks);
+  const preferredMime = pickSupportedMobileAudioMimeType();
+
+  const isSuspended = Boolean(options?.isSuspendedOrUnavailable);
+  const minSpeechMs = options?.minSpeechMs ?? BURST_MIN_SPEECH_MS;
+  const silenceStopMs = options?.silenceStopMs ?? BURST_SILENCE_STOP_MS;
+  const maxClipMs = isSuspended
+    ? options?.suspendedClipMs ?? BURST_SUSPENDED_CLIP_MS
+    : options?.maxClipMs ?? BURST_MAX_CLIP_MS;
+  const pollIntervalMs = options?.pollIntervalMs ?? AUDIO_SAMPLE_INTERVAL_MS;
+
+  const nowPerf = () =>
+    typeof performance !== "undefined" && typeof performance.now === "function"
+      ? performance.now()
+      : Date.now();
+
+  const startedAtPerf = nowPerf();
+  let peakBoostedRms = Math.max(0, options?.initialBoostedRms ?? 0);
+  let speechDetectedAtPerf: number | null =
+    peakBoostedRms >= BOOSTED_CLIP_MIN_RMS ? startedAtPerf : null;
+  let lastSpeechActiveAtPerf: number | null = speechDetectedAtPerf;
+  let stopReason: SpeechBurstClipResult["stopReason"] = isSuspended
+    ? "suspended_1200ms"
+    : "max_cap";
+
+  return new Promise((resolve) => {
+    let recorder: MediaRecorder | null = null;
+    let pollTimer: number | null = null;
+    let capTimer: number | null = null;
+    let settled = false;
+    let stopRequested = false;
+    const chunks: BlobPart[] = [];
+
+    const clearTimers = () => {
+      if (pollTimer !== null) {
+        window.clearInterval(pollTimer);
+        pollTimer = null;
+      }
+      if (capTimer !== null) {
+        window.clearTimeout(capTimer);
+        capTimer = null;
+      }
+    };
+
+    const finish = (res: SpeechBurstClipResult | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimers();
+      for (const ct of clonedTracks) {
+        try {
+          ct.stop();
+        } catch {
+          // Ignore track stop errors
+        }
+      }
+      resolve(res);
+    };
+
+    const requestStop = (reason: SpeechBurstClipResult["stopReason"]) => {
+      if (stopRequested) return;
+      stopRequested = true;
+      stopReason = reason;
+      clearTimers();
+      try {
+        if (recorder && recorder.state !== "inactive") {
+          recorder.stop();
+        } else {
+          finish(null);
+        }
+      } catch {
+        finish(null);
+      }
+    };
+
+    try {
+      recorder = preferredMime
+        ? new MediaRecorder(audioOnlyStream, {
+            mimeType: preferredMime,
+            audioBitsPerSecond: BURST_AUDIO_BITS_PER_SECOND,
+          })
+        : new MediaRecorder(audioOnlyStream);
+    } catch {
+      try {
+        recorder = new MediaRecorder(audioOnlyStream);
+      } catch {
+        finish(null);
+        return;
+      }
+    }
+
+    const onAbort = () => {
+      try {
+        if (recorder && recorder.state !== "inactive") {
+          recorder.stop();
+        }
+      } catch {
+        // Ignore abort stop error
+      }
+      finish(null);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    recorder.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0) {
+        chunks.push(e.data);
+      }
+    };
+
+    recorder.onerror = () => {
+      signal?.removeEventListener("abort", onAbort);
+      finish(null);
+    };
+
+    recorder.onstop = () => {
+      signal?.removeEventListener("abort", onAbort);
+      if (signal?.aborted || chunks.length === 0) {
+        finish(null);
+        return;
+      }
+      const rawMime = recorder?.mimeType || preferredMime || "audio/webm";
+      const cleanMime = rawMime.split(";")[0].trim().toLowerCase() || "audio/webm";
+      const blob = new Blob(chunks, { type: rawMime });
+      const blobSizeBytes = blob.size;
+      if (blobSizeBytes < 256) {
+        finish(null);
+        return;
+      }
+      const durationMs = Math.max(0, Math.round(nowPerf() - startedAtPerf));
+      void blobToBase64(blob)
+        .then((dataUrl) => {
+          finish({
+            audioBase64: dataUrl,
+            mimeType: cleanMime,
+            blobSizeBytes,
+            peakBoostedRms,
+            durationMs,
+            stopReason,
+          });
+        })
+        .catch(() => {
+          finish(null);
+        });
+    };
+
+    try {
+      recorder.start();
+
+      if (!isSuspended && typeof options?.getBoostedRms === "function") {
+        pollTimer = window.setInterval(() => {
+          if (stopRequested || signal?.aborted) return;
+          const rms = options.getBoostedRms?.() ?? 0;
+          const t = nowPerf();
+          if (Number.isFinite(rms) && rms > peakBoostedRms) {
+            peakBoostedRms = rms;
+          }
+          if (Number.isFinite(rms) && rms >= BOOSTED_CLIP_MIN_RMS) {
+            if (speechDetectedAtPerf === null) {
+              speechDetectedAtPerf = t;
+            }
+            lastSpeechActiveAtPerf = t;
+          }
+          if (speechDetectedAtPerf !== null) {
+            const elapsedSinceSpeech = t - speechDetectedAtPerf;
+            const silenceMs =
+              lastSpeechActiveAtPerf !== null ? t - lastSpeechActiveAtPerf : 0;
+            if (elapsedSinceSpeech >= minSpeechMs) {
+              requestStop("speech_650ms");
+              return;
+            }
+            if (elapsedSinceSpeech >= 180 && silenceMs >= silenceStopMs) {
+              requestStop("silence_220ms");
+              return;
+            }
+          }
+          if (t - startedAtPerf >= maxClipMs) {
+            requestStop("max_cap");
+          }
+        }, pollIntervalMs);
+      }
+
+      capTimer = window.setTimeout(() => {
+        requestStop(isSuspended ? "suspended_1200ms" : "max_cap");
+      }, maxClipMs);
     } catch {
       signal?.removeEventListener("abort", onAbort);
       finish(null);
@@ -721,8 +974,8 @@ export function startVoiceActivityMonitor(params: {
       }
 
       // If AudioContext stays suspended (common on mobile Safari/Chrome before gesture unlock),
-      // analyser buffers read all zeros. Still emit fallback vocal triggers so standalone 3.0s
-      // clips record and send whenever blob.size > 2500 bytes.
+      // analyser buffers read all zeros. Still emit fallback vocal triggers so standalone burst
+      // clips record and send whenever blob.size > 1200 bytes.
       if (audioCtx.state === "suspended") {
         if (isCalibrating && nowMs - calibrationStartedAtMs >= AUDIO_CALIBRATION_DURATION_MS) {
           isCalibrating = false;

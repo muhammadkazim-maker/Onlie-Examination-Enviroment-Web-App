@@ -4,35 +4,52 @@ import * as React from "react";
 import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signOut as firebaseSignOut,
+  updateEmail,
+  updatePassword,
   updateProfile,
   type User,
 } from "firebase/auth";
 import {
-  getConfiguredDatabaseId,
   getFirebaseAuth,
   isFirebaseConfigured,
   resetFirebaseDbInstance,
 } from "@/lib/firebase";
-import {
-  clearStoredUserRole,
-  formatAuthError,
-  getStoredUserRole,
-  getUserProfile,
-  saveUserProfile,
-  setStoredUserRole,
-} from "@/lib/firebase-db";
+import { formatAuthError, getUserProfile } from "@/lib/firebase-db";
 import type { UserProfile, UserRole } from "@/types/exam";
 
-interface RegisterInput {
+export interface RegisterInput {
   name: string;
   email: string;
   password: string;
-  role: UserRole;
+  role: "teacher" | "student";
+  phone: string;
+  phoneCountry?: string;
+  subjects?: string[];
+  fatherName?: string;
+  fatherPhone?: string;
+  fatherPhoneCountry?: string;
+  dob?: string;
+  classId?: string;
+  className?: string;
   instituteId?: string;
   photoDataUrl?: string;
   faceDescriptor?: number[];
+}
+
+export interface ProfileUpdateInput {
+  name?: string;
+  email?: string;
+  phone?: string;
+  phoneCountry?: string;
+  fatherName?: string;
+  fatherPhone?: string;
+  fatherPhoneCountry?: string;
+  dob?: string;
+  photoUrl?: string | null;
+  faceDescriptor?: number[] | null;
 }
 
 interface AuthContextValue {
@@ -44,9 +61,12 @@ interface AuthContextValue {
   signIn: (
     email: string,
     password: string,
-    selectedRole?: UserRole
+    expectedRole?: UserRole
   ) => Promise<UserProfile>;
   register: (input: RegisterInput) => Promise<UserProfile>;
+  resetPassword: (email: string) => Promise<void>;
+  completeForcedPasswordChange: (newPassword: string) => Promise<UserProfile>;
+  updateMyProfile: (input: ProfileUpdateInput) => Promise<UserProfile>;
   signOut: () => Promise<void>;
   clearLocalSession: () => Promise<void>;
   refreshProfile: () => Promise<UserProfile | null>;
@@ -54,6 +74,49 @@ interface AuthContextValue {
 }
 
 const AuthContext = React.createContext<AuthContextValue | undefined>(undefined);
+
+async function fetchAuthoritativeProfile(user: User): Promise<UserProfile | null> {
+  try {
+    const token = await user.getIdToken();
+    const res = await fetch("/api/profile", {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      cache: "no-store",
+    });
+    if (res.ok) {
+      const json = (await res.json()) as { profile?: UserProfile };
+      if (json.profile) return json.profile;
+    }
+    if (res.status === 404) {
+      return null;
+    }
+  } catch {
+    // Fall back to direct Supabase proxy lookup if /api/profile is unreachable
+  }
+  return getUserProfile(user.uid);
+}
+
+export function getPostAuthDestination(profile: UserProfile): string {
+  if (
+    profile.approvalStatus === "pending_approval" ||
+    profile.approvalStatus === "rejected" ||
+    profile.approvalStatus === "suspended"
+  ) {
+    return "/pending-approval";
+  }
+  if (profile.mustChangePassword) {
+    return "/force-password-change";
+  }
+  if (profile.role === "admin") {
+    return "/admin";
+  }
+  if (profile.role === "teacher") {
+    return "/teacher";
+  }
+  return "/student";
+}
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [firebaseUser, setFirebaseUser] = React.useState<User | null>(null);
@@ -72,80 +135,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return null;
     }
 
-    const storedRole = getStoredUserRole(user.uid);
-    const isOnTeacherRoute =
-      typeof window !== "undefined" &&
-      window.location.pathname.startsWith("/teacher");
-    const preferredRole: UserRole =
-      storedRole ?? (isOnTeacherRoute ? "teacher" : "student");
-
     try {
-      const existing = await getUserProfile(user.uid);
+      const authoritative = await fetchAuthoritativeProfile(user);
       if (reqGen !== authGenRef.current) return null;
 
-      if (existing) {
-        // If user explicitly signed in with storedRole in this session, honor it and sync to Supabase
-        const effectiveRole: UserRole =
-          storedRole ?? (isOnTeacherRoute ? "teacher" : existing.role);
-        const resolvedProfile: UserProfile =
-          existing.role !== effectiveRole
-            ? { ...existing, role: effectiveRole }
-            : existing;
-
-        if (existing.role !== effectiveRole) {
-          void saveUserProfile(resolvedProfile).catch(() => {});
-        } else {
-          setStoredUserRole(user.uid, resolvedProfile.role);
-        }
-
-        setProfile(resolvedProfile);
-        setProfileError(null);
-        return resolvedProfile;
+      if (!authoritative) {
+        setProfile(null);
+        setProfileError("Account profile is missing or still being provisioned.");
+        return null;
       }
 
-      // Auto-recover missing Supabase profile for existing Firebase Auth users
-      const recoveredProfile: UserProfile = {
-        uid: user.uid,
-        name:
-          user.displayName?.trim() ||
-          user.email?.trim().split("@")[0] ||
-          "User",
-        email: (user.email || "").trim().toLowerCase(),
-        role: preferredRole,
-        instituteId: null,
-        photoUrl: null,
-        faceDescriptor: null,
-      };
-      setStoredUserRole(user.uid, preferredRole);
-      void saveUserProfile(recoveredProfile).catch(() => {});
-      if (reqGen !== authGenRef.current) return null;
-      setProfile(recoveredProfile);
+      setProfile(authoritative);
       setProfileError(null);
-      return recoveredProfile;
+      return authoritative;
     } catch (err) {
       if (reqGen !== authGenRef.current) return null;
       const message =
         err instanceof Error ? err.message : "Failed to load user profile.";
-      console.warn(
-        `[Auth] Failed to load profile on database "${getConfiguredDatabaseId()}":`,
-        message
-      );
-      // Fallback to in-memory profile with preferredRole so existing Firebase Auth sessions remain usable
-      const fallbackProfile: UserProfile = {
-        uid: user.uid,
-        name:
-          user.displayName?.trim() ||
-          user.email?.trim().split("@")[0] ||
-          "User",
-        email: (user.email || "").trim().toLowerCase(),
-        role: preferredRole,
-        instituteId: null,
-        photoUrl: null,
-        faceDescriptor: null,
-      };
-      setProfile(fallbackProfile);
+      console.warn("[Auth] Failed to resolve authoritative profile:", message);
+      setProfile(null);
       setProfileError(message);
-      return fallbackProfile;
+      return null;
     }
   }, []);
 
@@ -169,11 +179,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [loadProfile]);
 
   const signIn = React.useCallback(
-    async (
-      email: string,
-      password: string,
-      selectedRole: UserRole = "student"
-    ) => {
+    async (email: string, password: string, expectedRole?: UserRole) => {
       const auth = getFirebaseAuth();
       authOpInFlightRef.current = true;
       authGenRef.current += 1;
@@ -183,65 +189,44 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           cred = await signInWithEmailAndPassword(auth, email.trim(), password);
         } catch (authErr) {
           const message = formatAuthError(authErr);
-          console.warn("[Auth] Sign in rejected:", message);
           throw new Error(message);
         }
 
-        setFirebaseUser(cred.user);
-        setStoredUserRole(cred.user.uid, selectedRole);
-
-        let existing: UserProfile | null = null;
-        try {
-          existing = await getUserProfile(cred.user.uid);
-        } catch (readErr) {
-          console.warn(
-            "[Auth] Could not read Supabase profile on signIn, recovering with selected role:",
-            readErr instanceof Error ? readErr.message : readErr
+        const resolved = await fetchAuthoritativeProfile(cred.user);
+        if (!resolved) {
+          await firebaseSignOut(auth).catch(() => {});
+          setFirebaseUser(null);
+          setProfile(null);
+          throw new Error(
+            "No registered profile was found for this account. Please create an account or contact your administrator."
           );
         }
 
-        if (existing) {
-          const updatedProfile: UserProfile = {
-            ...existing,
-            role: selectedRole,
-          };
-          if (existing.role !== selectedRole) {
-            await saveUserProfile(updatedProfile).catch((writeErr) => {
-              console.warn(
-                "[Auth] Could not update role in Supabase, continuing with local role:",
-                writeErr instanceof Error ? writeErr.message : writeErr
-              );
-            });
-          }
-          authGenRef.current += 1;
-          setProfile(updatedProfile);
-          setProfileError(null);
-          return updatedProfile;
+        if (expectedRole && resolved.role !== expectedRole) {
+          await firebaseSignOut(auth).catch(() => {});
+          setFirebaseUser(null);
+          setProfile(null);
+          const roleLabel =
+            resolved.role.charAt(0).toUpperCase() + resolved.role.slice(1);
+          throw new Error(
+            `This account is registered as ${roleLabel} and cannot sign in from that portal.`
+          );
         }
 
-        // Auto-create Supabase profile for existing Firebase Auth user with the selected portal role
-        const recoveredProfile: UserProfile = {
-          uid: cred.user.uid,
-          name:
-            cred.user.displayName?.trim() ||
-            email.trim().split("@")[0] ||
-            (selectedRole === "teacher" ? "Instructor" : "Student"),
-          email: (cred.user.email || email).trim().toLowerCase(),
-          role: selectedRole,
-          instituteId: null,
-          photoUrl: null,
-          faceDescriptor: null,
-        };
-        await saveUserProfile(recoveredProfile).catch((writeErr) => {
-          console.warn(
-            "[Auth] Could not save recovered profile to Supabase, continuing with local session:",
-            writeErr instanceof Error ? writeErr.message : writeErr
+        if (resolved.approvalStatus === "suspended") {
+          await firebaseSignOut(auth).catch(() => {});
+          setFirebaseUser(null);
+          setProfile(null);
+          throw new Error(
+            "Your account has been suspended by an administrator."
           );
-        });
+        }
+
         authGenRef.current += 1;
-        setProfile(recoveredProfile);
+        setFirebaseUser(cred.user);
+        setProfile(resolved);
         setProfileError(null);
-        return recoveredProfile;
+        return resolved;
       } finally {
         authOpInFlightRef.current = false;
       }
@@ -263,64 +248,172 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         );
       } catch (authErr) {
         const message = formatAuthError(authErr);
-        console.warn("[Auth] Registration rejected:", message);
         throw new Error(message);
       }
 
-      setStoredUserRole(cred.user.uid, input.role);
-
       try {
         await updateProfile(cred.user, { displayName: input.name.trim() });
+        const idToken = await cred.user.getIdToken();
 
-        const trimmedInstituteId = input.instituteId?.trim();
-        const newProfile: UserProfile = {
-          uid: cred.user.uid,
-          name: input.name.trim(),
-          email: input.email.trim().toLowerCase(),
-          role: input.role,
-          instituteId: trimmedInstituteId ? trimmedInstituteId : null,
-          photoUrl: input.photoDataUrl ?? null,
-          faceDescriptor: input.faceDescriptor ?? null,
+        const res = await fetch("/api/auth/register-profile", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            role: input.role,
+            name: input.name.trim(),
+            phone: input.phone,
+            phoneCountry: input.phoneCountry ?? "PK",
+            subjects: input.subjects ?? [],
+            fatherName: input.fatherName,
+            fatherPhone: input.fatherPhone,
+            fatherPhoneCountry: input.fatherPhoneCountry ?? input.phoneCountry ?? "PK",
+            dob: input.dob,
+            classId: input.classId,
+            className: input.className,
+            photoUrl: input.photoDataUrl ?? null,
+            faceDescriptor: input.faceDescriptor ?? null,
+          }),
+        });
+
+        const payload = (await res.json().catch(() => ({}))) as {
+          profile?: UserProfile;
+          error?: string;
         };
 
-        try {
-          await saveUserProfile(newProfile);
-        } catch (firstErr) {
-          console.warn(
-            "[Auth] Initial Supabase profile write failed, retrying once...",
-            firstErr instanceof Error ? firstErr.message : firstErr
-          );
-          await new Promise((resolve) => setTimeout(resolve, 600));
-          await saveUserProfile(newProfile);
+        if (!res.ok || !payload.profile) {
+          throw new Error(payload.error || "Unable to save your registration profile.");
         }
 
         authGenRef.current += 1;
         setFirebaseUser(cred.user);
-        setProfile(newProfile);
+        setProfile(payload.profile);
         setProfileError(null);
-        return newProfile;
+        return payload.profile;
       } catch (err) {
-        // Prevent orphaned Auth accounts when profile write fails
         await cred.user.delete().catch((delErr) => {
           console.warn("[Auth] Could not delete orphaned Auth user:", delErr);
         });
+        await firebaseSignOut(auth).catch(() => {});
         authGenRef.current += 1;
         setFirebaseUser(null);
         setProfile(null);
         const reason =
           err instanceof Error ? err.message : "Unable to save user profile.";
-        console.warn("[Auth] Registration rolled back:", reason);
-        throw new Error(
-          `Registration was rolled back because saving your profile failed: ${reason}`
-        );
+        throw new Error(reason);
       }
     } finally {
       authOpInFlightRef.current = false;
     }
   }, []);
 
+  const resetPassword = React.useCallback(async (email: string) => {
+    const trimmed = email.trim();
+    if (!trimmed) {
+      throw new Error("Please enter your email address first.");
+    }
+    const auth = getFirebaseAuth();
+    try {
+      await sendPasswordResetEmail(auth, trimmed);
+    } catch (err) {
+      throw new Error(formatAuthError(err));
+    }
+  }, []);
+
+  const completeForcedPasswordChange = React.useCallback(
+    async (newPassword: string) => {
+      const auth = getFirebaseAuth();
+      const current = auth.currentUser;
+      if (!current) {
+        throw new Error("No active session found. Please sign in again.");
+      }
+      if (!newPassword || newPassword.length < 8) {
+        throw new Error("Your new personal password must be at least 8 characters.");
+      }
+      try {
+        await updatePassword(current, newPassword);
+      } catch (err) {
+        throw new Error(formatAuthError(err));
+      }
+
+      const token = await current.getIdToken(true);
+      const res = await fetch("/api/profile", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ clearMustChangePassword: true }),
+      });
+
+      const payload = (await res.json().catch(() => ({}))) as {
+        profile?: UserProfile;
+        error?: string;
+      };
+      if (!res.ok || !payload.profile) {
+        throw new Error(payload.error || "Unable to complete password activation.");
+      }
+      setProfile(payload.profile);
+      return payload.profile;
+    },
+    []
+  );
+
+  const updateMyProfile = React.useCallback(
+    async (input: ProfileUpdateInput) => {
+      const auth = getFirebaseAuth();
+      const current = auth.currentUser;
+      if (!current) {
+        throw new Error("Please sign in again to update your profile.");
+      }
+
+      if (typeof input.name === "string" && input.name.trim()) {
+        await updateProfile(current, { displayName: input.name.trim() }).catch(
+          () => {}
+        );
+      }
+
+      if (
+        typeof input.email === "string" &&
+        input.email.trim().toLowerCase() !== (current.email ?? "").trim().toLowerCase()
+      ) {
+        try {
+          await updateEmail(current, input.email.trim().toLowerCase());
+        } catch (err) {
+          throw new Error(
+            formatAuthError(err) ||
+              "Re-authenticate recently to change your account email address."
+          );
+        }
+      }
+
+      const token = await current.getIdToken();
+      const res = await fetch("/api/profile", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(input),
+      });
+
+      const payload = (await res.json().catch(() => ({}))) as {
+        profile?: UserProfile;
+        error?: string;
+      };
+      if (!res.ok || !payload.profile) {
+        throw new Error(payload.error || "Failed to update profile.");
+      }
+
+      setProfile(payload.profile);
+      return payload.profile;
+    },
+    []
+  );
+
   const signOut = React.useCallback(async () => {
-    const activeUid = firebaseUser?.uid ?? profile?.uid ?? null;
     authGenRef.current += 1;
     try {
       if (isFirebaseConfigured) {
@@ -335,12 +428,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         err instanceof Error ? err.message : err
       );
     } finally {
-      clearStoredUserRole(activeUid);
       setFirebaseUser(null);
       setProfile(null);
       setProfileError(null);
     }
-  }, [firebaseUser, profile]);
+  }, []);
 
   const clearLocalSession = React.useCallback(async () => {
     if (isFirebaseConfigured) {
@@ -350,12 +442,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           new Promise<void>((resolve) => setTimeout(resolve, 800)),
         ]);
       } catch {
-        // Continue clearing browser storage even if network/auth signOut fails
+        // Continue clearing browser storage
       }
       await resetFirebaseDbInstance();
     }
     setFirebaseUser(null);
     setProfile(null);
+    setProfileError(null);
 
     if (typeof window !== "undefined") {
       try {
@@ -364,49 +457,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       } catch {
         // Ignore storage errors
       }
-
-      const knownDbs = new Set<string>([
-        "firebaseLocalStorageDb",
-        "firebase-heartbeat-database",
-        "firebase-installations-database",
-      ]);
-
-      try {
-        if (typeof window.indexedDB?.databases === "function") {
-          const dbs = await Promise.race([
-            window.indexedDB.databases(),
-            new Promise<{ name?: string }[]>((resolve) =>
-              setTimeout(() => resolve([]), 350)
-            ),
-          ]);
-          for (const db of dbs) {
-            if (db.name) knownDbs.add(db.name);
-          }
-        }
-      } catch {
-        // Ignore browsers without indexedDB.databases()
-      }
-
-      await Promise.all(
-        Array.from(knownDbs).map(
-          (dbName) =>
-            new Promise<void>((resolve) => {
-              const timer = setTimeout(resolve, 450);
-              const done = () => {
-                clearTimeout(timer);
-                resolve();
-              };
-              try {
-                const req = window.indexedDB.deleteDatabase(dbName);
-                req.onsuccess = done;
-                req.onerror = done;
-                req.onblocked = done;
-              } catch {
-                done();
-              }
-            })
-        )
-      );
     }
   }, []);
 
@@ -416,8 +466,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [firebaseUser, loadProfile]);
 
   const getIdToken = React.useCallback(async () => {
-    if (!firebaseUser) return null;
-    return firebaseUser.getIdToken();
+    const user = getFirebaseAuth().currentUser ?? firebaseUser;
+    if (!user) return null;
+    return user.getIdToken();
   }, [firebaseUser]);
 
   return (
@@ -430,6 +481,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         isConfigured: isFirebaseConfigured,
         signIn,
         register,
+        resetPassword,
+        completeForcedPasswordChange,
+        updateMyProfile,
         signOut,
         clearLocalSession,
         refreshProfile,

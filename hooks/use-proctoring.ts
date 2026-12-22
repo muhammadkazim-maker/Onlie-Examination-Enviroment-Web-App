@@ -15,14 +15,25 @@ import {
 } from "@/types/teacher-portal";
 import {
   AUDIO_CLIP_NON_VIOLATION_GAP_MS,
-  captureMobileThreeSecondWhisperClip,
+  captureSpeechTriggeredBurstClip,
   MOBILE_AUDIO_CLIP_COOLDOWN_MS,
-  MOBILE_WHISPER_CLIP_DURATION_MS,
   shouldSendWhisperClip,
   startVoiceActivityMonitor,
   type AudioMonitorController,
   type MicStreamStatus,
 } from "@/lib/proctoring/audio-monitor";
+import {
+  computeFullFrameMeanLuma,
+  createFaceAbsenceTracker,
+  evaluateFaceAbsenceTick,
+  FACE_ABSENCE_RESUME_GRACE_MS,
+  FACE_ABSENCE_STARTUP_GRACE_MS,
+  FACE_FRAME_BLACK_LUMA_THRESHOLD,
+  FACE_OUT_OF_FRAME_COOLDOWN_MS,
+  FACE_OUT_OF_FRAME_MESSAGE,
+  FACE_OUT_OF_FRAME_TITLE,
+  type FaceAbsenceTrackerState,
+} from "@/lib/proctoring/face-absence-guard";
 import {
   applyIsolatedCategoryStrike,
   buildReferenceFaceStorageKey,
@@ -288,6 +299,7 @@ export type VisionEngineStatus = "loading" | "active" | "error";
 
 export type ProctoringCategoryKey =
   | "head_pose"
+  | "face_out_of_frame"
   | "multiple_people"
   | "unauthorized_person"
   | "voice_context"
@@ -300,6 +312,7 @@ export const CATEGORY_STRIKE_LIMIT = 3;
 
 export const DEFAULT_CATEGORY_STRIKES: CategoryStrikeMap = {
   head_pose: 0,
+  face_out_of_frame: 0,
   multiple_people: 0,
   unauthorized_person: 0,
   voice_context: 0,
@@ -309,6 +322,7 @@ export const DEFAULT_CATEGORY_STRIKES: CategoryStrikeMap = {
 
 export const PROCTORING_CATEGORY_TITLES: Record<ProctoringCategoryKey, string> = {
   head_pose: "Head Posture Violation",
+  face_out_of_frame: FACE_OUT_OF_FRAME_TITLE,
   multiple_people: "Multiple People Detected",
   unauthorized_person: "Unauthorized Person Detected",
   voice_context: "Voice Violation Detected",
@@ -331,6 +345,7 @@ export interface ActiveViolationCardState {
 
 export interface MaxStrikesTerminationPayload {
   reason: string;
+  terminationReason?: string;
   terminatedCategory: ProctoringCategoryKey;
   terminatedCategoryTitle: string;
   strikes: number;
@@ -389,8 +404,6 @@ export interface PreWarningAlertState {
 }
 
 const GAZE_STRIKE_COOLDOWN_MS = 6_000; // 6-second cooldown for gaze_away strikes
-const NO_FACE_WARNING_MS = 2000; // Stage-1 yellow warning at 2.0s of missing face
-const NO_FACE_CONTINUOUS_MS = 4500; // Stage-2 strike after 4.5s continuous missing face
 const MULTI_PERSON_CONSECUTIVE_TICKS = 2; // 2 consecutive valid ticks + >= 140ms -> instant multiple_faces strike
 const MULTI_PERSON_HOLD_MIN_MS = 140;
 const MULTI_PERSON_STRIKE_COOLDOWN_MS = 8_000; // 8-second cooldown for multiple_faces strikes
@@ -588,37 +601,58 @@ export function useProctoring(options: UseProctoringOptions) {
   const screenShieldAlertTimerRef = React.useRef<number | null>(null);
   const [isFullscreenExited, setIsFullscreenExited] = React.useState(false);
 
-  // Strictly isolated 6-category per-category strike counters (each capped at 3/3)
+  // Strictly isolated 7-category per-category strike counters (each capped at 3/3)
+  const faceOutOfFrameStorageKey = `exam_face_out_of_frame_strikes:${examId}:${attemptId}`;
   const resolvedInitialCategoryStrikes = React.useMemo<CategoryStrikeMap>(
-    () => ({
-      head_pose: Math.max(
-        0,
-        initialCategoryStrikes?.head_pose ?? initialFaceStrikes ?? 0
-      ),
-      multiple_people: Math.max(
-        0,
-        initialCategoryStrikes?.multiple_people ?? 0
-      ),
-      unauthorized_person: Math.max(
-        0,
-        initialCategoryStrikes?.unauthorized_person ??
-          initialIdentityStrikes ??
-          0
-      ),
-      voice_context: Math.max(
-        0,
-        initialCategoryStrikes?.voice_context ?? initialAudioStrikes ?? 0
-      ),
-      screen_security: Math.max(
-        0,
-        initialCategoryStrikes?.screen_security ?? 0
-      ),
-      electronic_device: Math.max(
-        0,
-        initialCategoryStrikes?.electronic_device ?? initialDeviceStrikes ?? 0
-      ),
-    }),
+    () => {
+      let persistedOutOfFrame = 0;
+      if (typeof window !== "undefined") {
+        try {
+          const raw = window.localStorage.getItem(faceOutOfFrameStorageKey);
+          const parsed = raw ? Number.parseInt(raw, 10) : 0;
+          if (Number.isFinite(parsed) && parsed > 0) {
+            persistedOutOfFrame = Math.min(CATEGORY_STRIKE_LIMIT, parsed);
+          }
+        } catch {
+          // Ignore storage read errors
+        }
+      }
+      return {
+        head_pose: Math.max(
+          0,
+          initialCategoryStrikes?.head_pose ?? initialFaceStrikes ?? 0
+        ),
+        face_out_of_frame: Math.max(
+          0,
+          initialCategoryStrikes?.face_out_of_frame ?? 0,
+          persistedOutOfFrame
+        ),
+        multiple_people: Math.max(
+          0,
+          initialCategoryStrikes?.multiple_people ?? 0
+        ),
+        unauthorized_person: Math.max(
+          0,
+          initialCategoryStrikes?.unauthorized_person ??
+            initialIdentityStrikes ??
+            0
+        ),
+        voice_context: Math.max(
+          0,
+          initialCategoryStrikes?.voice_context ?? initialAudioStrikes ?? 0
+        ),
+        screen_security: Math.max(
+          0,
+          initialCategoryStrikes?.screen_security ?? 0
+        ),
+        electronic_device: Math.max(
+          0,
+          initialCategoryStrikes?.electronic_device ?? initialDeviceStrikes ?? 0
+        ),
+      };
+    },
     [
+      faceOutOfFrameStorageKey,
       initialAudioStrikes,
       initialCategoryStrikes,
       initialDeviceStrikes,
@@ -717,6 +751,12 @@ export function useProctoring(options: UseProctoringOptions) {
   const identityRecheckTimerRef = React.useRef<number | null>(null);
   const suppressLocalIdentityAnomalyUntilRef = React.useRef<number>(0);
   const faceAbsenceStartedPerfRef = React.useRef<number | null>(null);
+  const faceAbsenceTrackerRef = React.useRef<FaceAbsenceTrackerState>(
+    createFaceAbsenceTracker()
+  );
+  const faceAbsenceResumeGraceUntilRef = React.useRef<number>(0);
+  const faceAbsenceCooldownUntilRef = React.useRef<number>(0);
+  const frameLumaCanvasRef = React.useRef<HTMLCanvasElement | null>(null);
   const pendingReEntryVerifyRef = React.useRef<boolean>(false);
   const pendingPostMultiPersonVerifyRef = React.useRef<boolean>(false);
   const pendingFaceJumpVerifyRef = React.useRef<boolean>(false);
@@ -857,6 +897,10 @@ export function useProctoring(options: UseProctoringOptions) {
       head_pose: Math.max(
         categoryStrikesRef.current.head_pose,
         resolvedInitialCategoryStrikes.head_pose
+      ),
+      face_out_of_frame: Math.max(
+        categoryStrikesRef.current.face_out_of_frame,
+        resolvedInitialCategoryStrikes.face_out_of_frame
       ),
       multiple_people: Math.max(
         categoryStrikesRef.current.multiple_people,
@@ -1479,6 +1523,7 @@ export function useProctoring(options: UseProctoringOptions) {
     (map: CategoryStrikeMap = categoryStrikesRef.current) => {
       return Math.max(
         map.head_pose,
+        map.face_out_of_frame,
         map.multiple_people,
         map.unauthorized_person,
         map.voice_context,
@@ -1589,6 +1634,15 @@ export function useProctoring(options: UseProctoringOptions) {
       categoryStrikesRef.current = nextMap;
       setCategoryStrikes(nextMap);
 
+      // Sync isolated face_out_of_frame counter directly to localStorage (never touches head_pose/faceStrikes!)
+      if (params.category === "face_out_of_frame" && typeof window !== "undefined") {
+        try {
+          window.localStorage.setItem(faceOutOfFrameStorageKey, String(nextCatCount));
+        } catch {
+          // Ignore storage write errors
+        }
+      }
+
       // Sync legacy 5 attempt fields for Supabase backward compatibility
       if (params.category === "head_pose") {
         faceStrikeCountRef.current = nextCatCount;
@@ -1649,8 +1703,8 @@ export function useProctoring(options: UseProctoringOptions) {
 
       const highestSingleCategoryStrike = computeHighestCategoryStrike(nextMap);
 
-      // CRITICAL: Open the Centered Square Violation Card (<ViolationOverlayCard />) SYNCHRONOUSLY (< 16ms)
-      // BEFORE encoding the 320px JPEG snapshot or dispatching network upload to Supabase!
+      // CRITICAL ZERO-AWAIT PATH (< 16ms):
+      // Open <ViolationOverlayCard /> SYNCHRONOUSLY before ANY snapshot, shutdown, DB write, or War Room broadcast!
       openViolationCard({
         id: generateId("vcard"),
         category: params.category,
@@ -1664,6 +1718,11 @@ export function useProctoring(options: UseProctoringOptions) {
         requiresFullscreenRestore: params.requiresFullscreenRestore,
       });
 
+      if (isTerminated) {
+        // Lock further triggers synchronously while keeping the card open until dismissed
+        maxStrikeTriggeredRef.current = true;
+      }
+
       setRecentAlert(`${categoryTitle} — ${chanceSummary}`);
       if (recentAlertTimerRef.current !== null) {
         window.clearTimeout(recentAlertTimerRef.current);
@@ -1674,54 +1733,63 @@ export function useProctoring(options: UseProctoringOptions) {
       }, 6000);
 
       if (isTerminated) {
-        // On 3/3 termination, capture async toBlob snapshot before stopping camera tracks
-        const snapshotDataUrl =
-          (await captureSnapshotAsync()) ?? captureSnapshot();
         const finalLog = [...violationLogRef.current];
-        // Shut down camera/mic/AI loops but keep the centered square ViolationOverlayCard open in its Terminated state!
-        shutdownAllResources(true);
-        onMaxStrikesReachedRef.current?.({
-          reason: `Terminated: ${categoryTitle} (3/3) — ${params.detail}`,
-          terminatedCategory: params.category,
-          terminatedCategoryTitle: categoryTitle,
-          strikes: CATEGORY_STRIKE_LIMIT,
-          faceStrikes: faceStrikeCountRef.current,
-          audioStrikes: audioStrikeCountRef.current,
-          deviceStrikes: deviceStrikeCountRef.current,
-          locationStrikes: 0,
-          identityStrikes: identityStrikeCountRef.current,
-          categoryStrikes: nextMap,
-          violationLog: finalLog,
-        });
-
-        void persistViolationResilient({
-          attemptId,
-          examId,
-          studentId,
-          studentName,
-          type: params.violationType,
-          severity: "critical",
-          description: fullDescription,
-          snapshotDataUrl: snapshotDataUrl || undefined,
-          incrementStrike: true,
-          extraAttemptFields: {
-            faceStrikes: faceStrikeCountRef.current,
-            audioStrikes: audioStrikeCountRef.current,
-            deviceStrikes: deviceStrikeCountRef.current,
-            locationStrikes: 0,
-            identityStrikes: identityStrikeCountRef.current,
-            strikes: highestSingleCategoryStrike,
-            categoryStrikes: nextMap,
-            terminated: true,
-            terminatedCategory: params.category,
-            terminatedCategoryTitle: categoryTitle,
-          },
-        });
+        const terminationReason =
+          params.category === "face_out_of_frame"
+            ? "face_out_of_frame_limit"
+            : undefined;
+        // Defer snapshot encoding, hardware teardown, termination callback, and DB upload
+        // to the next macrotask so <ViolationOverlayCard /> paints immediately (< 16ms)!
+        window.setTimeout(() => {
+          void (async () => {
+            const snapshotDataUrl =
+              (await captureSnapshotAsync()) ?? captureSnapshot();
+            shutdownAllResources(true);
+            onMaxStrikesReachedRef.current?.({
+              reason: `Terminated: ${categoryTitle} (3/3) — ${params.detail}`,
+              terminationReason,
+              terminatedCategory: params.category,
+              terminatedCategoryTitle: categoryTitle,
+              strikes: CATEGORY_STRIKE_LIMIT,
+              faceStrikes: faceStrikeCountRef.current,
+              audioStrikes: audioStrikeCountRef.current,
+              deviceStrikes: deviceStrikeCountRef.current,
+              locationStrikes: 0,
+              identityStrikes: identityStrikeCountRef.current,
+              categoryStrikes: nextMap,
+              violationLog: finalLog,
+            });
+            await persistViolationResilient({
+              attemptId,
+              examId,
+              studentId,
+              studentName,
+              type: params.violationType,
+              severity: "critical",
+              description: fullDescription,
+              snapshotDataUrl: snapshotDataUrl || undefined,
+              incrementStrike: true,
+              extraAttemptFields: {
+                faceStrikes: faceStrikeCountRef.current,
+                audioStrikes: audioStrikeCountRef.current,
+                deviceStrikes: deviceStrikeCountRef.current,
+                locationStrikes: 0,
+                identityStrikes: identityStrikeCountRef.current,
+                strikes: highestSingleCategoryStrike,
+                categoryStrikes: nextMap,
+                terminated: true,
+                terminatedCategory: params.category,
+                terminatedCategoryTitle: categoryTitle,
+                ...(terminationReason ? { terminationReason } : {}),
+              },
+            });
+          })();
+        }, 0);
         return;
       }
 
-      // Defer non-terminal 320px JPEG compression inside setTimeout(..., 40) using async canvas.toBlob
-      // so the ViolationOverlayCard renders on the very next paint frame with zero main-thread stall
+      // Defer non-terminal 320px JPEG compression & network sync inside setTimeout(..., 0)
+      // so the ViolationOverlayCard renders on the very next paint frame with zero delay
       window.setTimeout(() => {
         void (async () => {
           const snapshotDataUrl = await captureSnapshotAsync();
@@ -1746,7 +1814,7 @@ export function useProctoring(options: UseProctoringOptions) {
             },
           });
         })();
-      }, 40);
+      }, 0);
     },
     [
       attemptId,
@@ -1755,6 +1823,7 @@ export function useProctoring(options: UseProctoringOptions) {
       computeHighestCategoryStrike,
       enabled,
       examId,
+      faceOutOfFrameStorageKey,
       formatChanceMessage,
       openViolationCard,
       persistViolationResilient,
@@ -1819,6 +1888,52 @@ export function useProctoring(options: UseProctoringOptions) {
   React.useEffect(() => {
     recordFaceViolationStrikeRef.current = recordFaceViolationStrike;
   }, [recordFaceViolationStrike]);
+
+  // Isolated Category: Face Out of Frame (face_out_of_frame: 0/3 -> 1/3 -> 2/3 -> 3/3)
+  const recordFaceOutOfFrameStrike = React.useCallback(
+    (absentTicks: number, absentMs: number) => {
+      if (
+        !enabled ||
+        !securitySettingsRef.current.enableInFrameFace ||
+        maxStrikeTriggeredRef.current ||
+        hasAnyOverlayOpen()
+      ) {
+        return;
+      }
+      const now = Date.now();
+      if (now < faceAbsenceCooldownUntilRef.current) {
+        return;
+      }
+      if (now < faceAbsenceResumeGraceUntilRef.current) {
+        return;
+      }
+      const nextCount = Math.min(
+        CATEGORY_STRIKE_LIMIT,
+        (categoryStrikesRef.current.face_out_of_frame ?? 0) + 1
+      );
+      console.debug("[FaceAbsenceGuard]", {
+        absentTicks,
+        absentMs: Math.round(absentMs),
+        strikeCount: nextCount,
+      });
+      setPreWarningCategory("no_face", null);
+      setPreWarningCategory("gaze_away", null);
+
+      void commitCategoryStrike({
+        category: "face_out_of_frame",
+        violationType: "no_face",
+        detail: FACE_OUT_OF_FRAME_MESSAGE,
+        logTypeLabel: "FACE_OUT_OF_FRAME",
+        step1Code: "FACE_MISSING",
+      });
+    },
+    [commitCategoryStrike, enabled, hasAnyOverlayOpen, setPreWarningCategory]
+  );
+
+  const recordFaceOutOfFrameStrikeRef = React.useRef(recordFaceOutOfFrameStrike);
+  React.useEffect(() => {
+    recordFaceOutOfFrameStrikeRef.current = recordFaceOutOfFrameStrike;
+  }, [recordFaceOutOfFrameStrike]);
 
   // Category 5: Voice Context Violation (voice_context: 0/3 -> 1/3 -> 2/3 -> 3/3)
   const recordAudioViolationStrike = React.useCallback(
@@ -2448,16 +2563,6 @@ export function useProctoring(options: UseProctoringOptions) {
       };
       const recordAbort = new AbortController();
       try {
-        const clip = await captureMobileThreeSecondWhisperClip(
-          streamPick.stream,
-          MOBILE_WHISPER_CLIP_DURATION_MS,
-          recordAbort.signal,
-          !streamPick.isBoosted
-        );
-        if (!clip || cancelled || hasAnyOverlayOpen() || maxStrikeTriggeredRef.current) {
-          return;
-        }
-
         const ctxState =
           audioControllerRef.current?.getAudioContextState() ??
           (audioContext ? audioContext.state : "unavailable");
@@ -2466,10 +2571,27 @@ export function useProctoring(options: UseProctoringOptions) {
           ctxState === "suspended" ||
           ctxState === "unavailable";
 
+        const clip = await captureSpeechTriggeredBurstClip(streamPick.stream, {
+          signal: recordAbort.signal,
+          cloneTracks: !streamPick.isBoosted,
+          initialBoostedRms: initialTimeRms,
+          getBoostedRms: () =>
+            audioControllerRef.current?.getRawTimeRms() ?? 0,
+          isSuspendedOrUnavailable,
+        });
+        if (!clip || cancelled || hasAnyOverlayOpen() || maxStrikeTriggeredRef.current) {
+          return;
+        }
+        if (clip.peakBoostedRms > activeClipPeakRms) {
+          activeClipPeakRms = clip.peakBoostedRms;
+        }
+
         if (!shouldSendWhisperClip(activeClipPeakRms, isSuspendedOrUnavailable, clip.blobSizeBytes)) {
-          console.info("[VoiceGuard] Clip skipped (below whisper gate)", {
+          console.info("[VoiceGuard] Burst clip skipped (below whisper gate)", {
             peakRms: Number(activeClipPeakRms.toFixed(5)),
             blobSizeBytes: clip.blobSizeBytes,
+            durationMs: clip.durationMs,
+            stopReason: clip.stopReason,
             boostedStream: streamPick.isBoosted,
             audioCtxState: ctxState,
           });
@@ -2488,9 +2610,10 @@ export function useProctoring(options: UseProctoringOptions) {
         if (isAudioCheckInFlightRef.current) {
           // Keep strictly the latest queued clip while previous API call finishes
           pendingAudioBlobRef.current = payload;
-          console.info("[VoiceGuard] Queued latest whisper clip", {
+          console.info("[VoiceGuard] Queued latest whisper burst clip", {
             peakRms: Number(activeClipPeakRms.toFixed(5)),
             blobSizeBytes: clip.blobSizeBytes,
+            durationMs: clip.durationMs,
           });
           return;
         }
@@ -2531,18 +2654,9 @@ export function useProctoring(options: UseProctoringOptions) {
           void triggerAiAudioSpeechCheck(false, isCtxSuspended, metrics.timeRms);
           return;
         }
-        // Parallel soft-voice fallback on desktop: if sustained vocal energy happens
-        // and no local violation strike fires within 650ms, send a boosted 2.0s clip
-        // to /api/proctoring/check-speech (never cancelled merely by filler transcripts!).
-        const voiceDetectedAt = Date.now();
-        if (softVoiceFallbackTimerRef.current !== null) return;
-        softVoiceFallbackTimerRef.current = window.setTimeout(() => {
-          softVoiceFallbackTimerRef.current = null;
-          if (cancelled) return;
-          if (lastSpokenStrikeAtRef.current < voiceDetectedAt) {
-            void triggerAiAudioSpeechCheck(true, isCtxSuspended, metrics.timeRms);
-          }
-        }, 650);
+        // Start speech-triggered burst capture immediately in parallel with interim
+        // SpeechRecognition (removed legacy 650ms desktop startup delay!).
+        void triggerAiAudioSpeechCheck(true, isCtxSuspended, metrics.timeRms);
       },
     });
     audioControllerRef.current = controller;
@@ -3704,6 +3818,7 @@ export function useProctoring(options: UseProctoringOptions) {
           localMultiAngleMismatchStreakRef.current = 0;
           localMultiAngleMismatchStartPerfRef.current = null;
           localIdentityAnomalyStartPerfRef.current = null;
+          faceAbsenceTrackerRef.current = createFaceAbsenceTracker();
           deviceTrackerRef.current = createDeviceConsecutiveTracker();
           return;
         }
@@ -3876,8 +3991,22 @@ export function useProctoring(options: UseProctoringOptions) {
                 ? computeFaceBoxFromLandmarks(telemetry.primaryLandmarks)
                 : null;
 
+            // Fast 16x16 luma check to detect covered/black cameras
+            const meanFrameLuma =
+              telemetry.faceCount === 0
+                ? 0
+                : computeFullFrameMeanLuma(video, frameLumaCanvasRef.current);
+            const isFrameBlackOrCovered =
+              typeof meanFrameLuma === "number" &&
+              Number.isFinite(meanFrameLuma) &&
+              meanFrameLuma < FACE_FRAME_BLACK_LUMA_THRESHOLD;
+
             // Track Face Absence Duration for Trigger 2 (Re-Entry After >= 200ms Absence)
-            if (telemetry.faceCount === 0 || telemetry.status === "no_face") {
+            if (
+              telemetry.faceCount === 0 ||
+              telemetry.status === "no_face" ||
+              isFrameBlackOrCovered
+            ) {
               faceBoxHistoryRef.current = [];
               if (faceAbsenceStartedPerfRef.current === null) {
                 faceAbsenceStartedPerfRef.current = nowPerf;
@@ -4049,9 +4178,78 @@ export function useProctoring(options: UseProctoringOptions) {
             }
 
             // ------------------------------------------------------------------------
-            // CHECK 1: Instant Multiple People Detection (2 consecutive ticks + >= 140ms)
+            // CHECK 0: Sudden Sub-0.5s Face Out of Frame Guard (Strictly Isolated 3/3)
+            //   - Triggers on validFaces === 0 OR black/covered frame (meanLuma < 10)
+            //   - Requires >= 3 consecutive ticks AND >= 240ms (~250ms–350ms total)
+            //   - Immediately clears head_pose / yaw / pitch / multi-person streaks so
+            //     ONLY `face_out_of_frame` ever fires (zero cross-category double firing)
             // ------------------------------------------------------------------------
-            if (telemetry.faceCount >= 2) {
+            const absenceStartupGracePassed =
+              elapsedSinceStart >= FACE_ABSENCE_STARTUP_GRACE_MS;
+            const absenceResumeGracePassed =
+              nowMs >= faceAbsenceResumeGraceUntilRef.current;
+            const absenceCooldownPassed =
+              nowMs >= faceAbsenceCooldownUntilRef.current;
+
+            const absenceEval = evaluateFaceAbsenceTick(
+              faceAbsenceTrackerRef.current,
+              {
+                faceCount: telemetry.faceCount,
+                meanFrameLuma,
+                nowPerfMs: nowPerf,
+              }
+            );
+
+            if (absenceEval.isAbsent) {
+              // Immediately wipe all other visual streaks so no cross-category double fire occurs
+              yawViolationStreakRef.current = 0;
+              yawViolationStartRef.current = null;
+              yawDirectionRef.current = null;
+              headPoseHoldStartPerfRef.current = null;
+              headPoseConsecutiveTicksRef.current = 0;
+              consecutiveOkFramesRef.current = 0;
+              multiPersonConsecutiveTicksRef.current = 0;
+              multiPersonStartPerfRef.current = null;
+              identityMismatchConsecutiveTicksRef.current = 0;
+              localMultiAngleMismatchStreakRef.current = 0;
+              localMultiAngleMismatchStartPerfRef.current = null;
+              localIdentityAnomalyStartPerfRef.current = null;
+              violationStartTimeRef.current = null;
+              activeFaceViolationModeRef.current = null;
+              setPreWarningCategory("gaze_away", null);
+              setPreWarningCategory("multiple_faces", null);
+
+              if (
+                securitySettingsRef.current.enableInFrameFace &&
+                absenceStartupGracePassed &&
+                absenceResumeGracePassed &&
+                absenceCooldownPassed &&
+                !hasAnyOverlayOpen()
+              ) {
+                faceAbsenceTrackerRef.current = absenceEval.nextState;
+                if (absenceEval.shouldTrigger) {
+                  faceAbsenceTrackerRef.current = createFaceAbsenceTracker();
+                  recordFaceOutOfFrameStrikeRef.current(
+                    absenceEval.absentTicks,
+                    absenceEval.absentMs
+                  );
+                }
+              } else {
+                faceAbsenceTrackerRef.current = createFaceAbsenceTracker();
+              }
+            } else {
+              // Face reappeared and frame is lit -> reset absence tracker immediately
+              faceAbsenceTrackerRef.current = createFaceAbsenceTracker();
+              setPreWarningCategory("no_face", null);
+            }
+
+            // ------------------------------------------------------------------------
+            // CHECK 1: Instant Multiple People Detection (2 consecutive ticks + >= 140ms)
+            // (Skipped cleanly whenever frame is absent/black so only face_out_of_frame fires)
+            // ------------------------------------------------------------------------
+            if (absenceEval.isAbsent) {
+              // Skip Check 1 (multiple_people), Check 2 (unauthorized_person), and Check 3 (head_pose)
+            } else if (telemetry.faceCount >= 2) {
               // Arm Trigger 3 (Post-Multi-Person Return) for when frame returns to 1 face
               pendingPostMultiPersonVerifyRef.current = true;
               identityMismatchConsecutiveTicksRef.current = 0;
@@ -4444,38 +4642,16 @@ export function useProctoring(options: UseProctoringOptions) {
                     }
                   }
                 } else if (telemetry.status === "no_face") {
-                  // Missing face resets yaw & pitch counters immediately to 0
+                  // Handled exclusively by Check 0 (isolated face_out_of_frame 3/3 guard)
                   yawViolationStreakRef.current = 0;
                   yawViolationStartRef.current = null;
                   yawDirectionRef.current = null;
                   headPoseHoldStartPerfRef.current = null;
                   headPoseConsecutiveTicksRef.current = 0;
                   consecutiveOkFramesRef.current = 0;
+                  violationStartTimeRef.current = null;
+                  activeFaceViolationModeRef.current = null;
                   setPreWarningCategory("gaze_away", null);
-
-                  if (
-                    violationStartTimeRef.current === null ||
-                    activeFaceViolationModeRef.current !== "no_face"
-                  ) {
-                    violationStartTimeRef.current = nowMs;
-                    activeFaceViolationModeRef.current = "no_face";
-                    setPreWarningCategory("no_face", null);
-                  }
-
-                  const elapsedMs = nowMs - violationStartTimeRef.current;
-                  if (securitySettingsRef.current.enableInFrameFace) {
-                    if (elapsedMs >= NO_FACE_CONTINUOUS_MS) {
-                      violationStartTimeRef.current = null;
-                      activeFaceViolationModeRef.current = null;
-                      setPreWarningCategory("no_face", null);
-                      void recordFaceViolationStrikeRef.current(telemetry);
-                    } else if (elapsedMs >= NO_FACE_WARNING_MS) {
-                      setPreWarningCategory(
-                        "no_face",
-                        "Face not visible — please stay in frame and center your face in the camera"
-                      );
-                    }
-                  }
                 } else {
                   // Hysteresis Anti-Jitter Guard:
                   // - Same direction in buffer (9.5° <= |yaw| < 12.0°): HOLD existing streak without incrementing or wiping
@@ -5208,6 +5384,8 @@ export function useProctoring(options: UseProctoringOptions) {
     headPoseConsecutiveTicksRef.current = 0;
     headPoseHoldStartPerfRef.current = null;
     localIdentityAnomalyStartPerfRef.current = null;
+    faceAbsenceTrackerRef.current = createFaceAbsenceTracker();
+    faceAbsenceResumeGraceUntilRef.current = now + FACE_ABSENCE_RESUME_GRACE_MS;
     deviceTrackerRef.current = createDeviceConsecutiveTracker();
     multiPersonConsecutiveTicksRef.current = 0;
     multiPersonStartPerfRef.current = null;
@@ -5246,6 +5424,11 @@ export function useProctoring(options: UseProctoringOptions) {
     activeViolationCardRef.current = null;
     setActiveViolationCard(null);
     if (!currentCard?.isTerminated) {
+      if (currentCard?.category === "face_out_of_frame") {
+        // Independent 4.0-second cooldown starting AFTER dismissing the Face Out of Frame card
+        faceAbsenceCooldownUntilRef.current =
+          Date.now() + FACE_OUT_OF_FRAME_COOLDOWN_MS;
+      }
       applySharedContinueReset();
     }
   }, [

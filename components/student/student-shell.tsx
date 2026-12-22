@@ -27,7 +27,6 @@ import { HelpSupportButton } from "@/components/shared/help-support-button";
 import { SetupBanner } from "@/components/shared/setup-banner";
 import { Button } from "@/components/ui/button";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
-import { getStoredUserRole } from "@/lib/firebase-db";
 import { cn, formatDateTime } from "@/lib/utils";
 import type { PortalNotification } from "@/types/teacher-portal";
 
@@ -42,6 +41,7 @@ const STUDENT_NAV_ITEMS = [
   { href: "/student", label: "Dashboard", shortLabel: "Home", icon: LayoutDashboard },
   { href: "/student/exams", label: "New Exam Available", shortLabel: "Exams", icon: BookOpenCheck },
   { href: "/student/records", label: "Grand Previous Record", shortLabel: "Records", icon: BarChart3 },
+  { href: "/student/profile", label: "My Profile", shortLabel: "Profile", icon: User },
 ];
 
 export function StudentShell({
@@ -50,7 +50,6 @@ export function StudentShell({
   breadcrumbs,
   actions,
   notifications = [],
-  hasLocalDemoData = false,
   hideBottomNav = false,
   children,
 }: {
@@ -59,7 +58,6 @@ export function StudentShell({
   breadcrumbs?: StudentBreadcrumbItem[];
   actions?: React.ReactNode;
   notifications?: PortalNotification[];
-  hasLocalDemoData?: boolean;
   hideBottomNav?: boolean;
   children: React.ReactNode;
 }) {
@@ -136,18 +134,25 @@ export function StudentShell({
   const menuButtonRef = React.useRef<HTMLButtonElement | null>(null);
   const closeDrawerButtonRef = React.useRef<HTMLButtonElement | null>(null);
 
-  const effectiveRole =
-    (profile ? getStoredUserRole(profile.uid) : null) ?? profile?.role;
-
   React.useEffect(() => {
     if (!loading && isConfigured) {
       if (!profile) {
         router.replace("/");
-      } else if (effectiveRole === "teacher" || profile.role !== "student") {
-        router.replace("/teacher");
+      } else if (profile.role === "admin") {
+        router.replace("/admin");
+      } else if (profile.role === "teacher") {
+        if (profile.approvalStatus && profile.approvalStatus !== "approved") {
+          router.replace("/pending-approval");
+        } else if (profile.mustChangePassword) {
+          router.replace("/force-password-change");
+        } else {
+          router.replace("/teacher");
+        }
+      } else if (profile.role !== "student") {
+        router.replace("/");
       }
     }
-  }, [loading, isConfigured, profile, effectiveRole, router]);
+  }, [loading, isConfigured, profile, router]);
 
   // Only watch outside pointerdown when the profile menu itself is open so taps inside
   // the portaled mobile drawer, Notifications, or Help never unmount active overlays.
@@ -252,10 +257,7 @@ export function StudentShell({
     [isSigningOut, router, setMobileMenuOpen, setProfileOpen, signOut]
   );
 
-  if (
-    isConfigured &&
-    (loading || !profile || effectiveRole === "teacher" || profile.role !== "student")
-  ) {
+  if (isConfigured && (loading || !profile || profile.role !== "student")) {
     return (
       <div className="min-h-[100dvh] flex items-center justify-center bg-slate-50 dark:bg-black">
         <Loader2 className="h-8 w-8 animate-spin text-indigo-600 dark:text-indigo-400" />
@@ -358,11 +360,6 @@ export function StudentShell({
         </nav>
 
         <div className="border-t border-slate-800/80 dark:border-white/[0.08] p-3 space-y-2.5">
-          {!collapsed && hasLocalDemoData && (
-            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
-              Local Dev Mode data active
-            </div>
-          )}
           {!collapsed && profile && (
             <div className="flex items-center gap-2.5 rounded-xl bg-slate-900/90 border border-slate-800 dark:bg-[#0E0E14] dark:border-white/[0.08] px-3 py-2.5">
               {profile.photoUrl ? (
@@ -493,11 +490,6 @@ export function StudentShell({
               </nav>
 
               <div className="shrink-0 border-t border-slate-800 dark:border-white/[0.08] p-4 pb-[max(1rem,env(safe-area-inset-bottom))] space-y-3">
-                {hasLocalDemoData && (
-                  <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-                    Local Dev Mode data active
-                  </div>
-                )}
                 <div className="flex items-center gap-3 rounded-xl border border-slate-800 bg-slate-900/90 dark:border-white/[0.08] dark:bg-[#0E0E14] px-3 py-2.5">
                   <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-500/20 text-indigo-300">
                     <User className="h-4 w-4" />
@@ -754,6 +746,14 @@ export function StudentShell({
                     </div>
                     <div className="mt-1 space-y-1">
                       <Link
+                        href="/student/profile"
+                        onClick={() => setProfileOpen(false)}
+                        className="flex min-h-[44px] sm:min-h-0 w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-zinc-200 dark:hover:bg-[#1C1C26] touch-manipulation"
+                      >
+                        <User className="h-4 w-4 text-indigo-600" />
+                        My Profile & Class
+                      </Link>
+                      <Link
                         href="/student/records"
                         onClick={() => setProfileOpen(false)}
                         className="flex min-h-[44px] sm:min-h-0 w-full items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-zinc-200 dark:hover:bg-[#1C1C26] touch-manipulation"
@@ -784,11 +784,6 @@ export function StudentShell({
 
         <main className="mx-auto w-full max-w-7xl flex-1 space-y-6 px-4 py-5 sm:px-6 sm:py-6 lg:px-8">
           {!isConfigured && <SetupBanner />}
-          {hasLocalDemoData && (
-            <div className="print-hide rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
-              <strong>Local Development Mode:</strong> Some classes, exams, or grading records are loaded from local browser storage because school-wide tables are not yet provisioned remotely.
-            </div>
-          )}
           {children}
         </main>
       </div>
@@ -799,7 +794,7 @@ export function StudentShell({
           aria-label="Primary student mobile navigation"
           className="print-hide fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200/85 bg-white/90 glass-chrome portal-safe-bottom dark:border-white/[0.10] dark:bg-[#0A0A0E]/95 lg:hidden"
         >
-          <div className="grid h-16 grid-cols-3">
+          <div className="grid h-16 grid-cols-4">
             {STUDENT_NAV_ITEMS.map((item) => {
               const active = isNavActive(item.href);
               return (

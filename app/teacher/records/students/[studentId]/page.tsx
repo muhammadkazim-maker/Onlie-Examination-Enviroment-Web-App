@@ -1,80 +1,65 @@
 "use client";
 
 import * as React from "react";
+import Image from "next/image";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import {
   ArrowLeft,
   ArrowRight,
   Award,
+  Calendar,
   CheckCircle2,
   Clock,
-  Database,
+  Loader2,
   Mail,
+  Phone,
+  ShieldAlert,
   TrendingDown,
   TrendingUp,
+  UserCheck,
 } from "lucide-react";
 import {
   AcademicTrendLineChart,
   McqAccuracyDonutChart,
+  McqVsWrittenComparisonChart,
   ParticipationBreakdownChart,
   ScoreDistributionHistogram,
   ScoreRingChart,
   SubjectWiseBarChart,
+  SubjectWiseScoreRings,
+  TopicPerformanceBarChart,
 } from "@/components/analytics/academic-charts";
 import { useAuth } from "@/components/providers/auth-provider";
 import { TeacherShell } from "@/components/teacher/teacher-shell";
 import { Button } from "@/components/ui/button";
 import { computeStudentAnalytics } from "@/lib/academic-analytics";
 import { getGradingStatusLabel } from "@/lib/exam-grading";
-import {
-  readLocalDevStore,
-  subscribeAllPortalExams,
-  subscribeLocalDevStore,
-  subscribePortalAttemptsForExams,
-  toEpochTimestamp,
-} from "@/lib/teacher-portal-repo";
+import { isExamOwnedByTeacher } from "@/lib/exam-scheduling";
+import { useTeacherGrandRecords } from "@/lib/teacher-grand-records";
+import { toEpochTimestamp } from "@/lib/teacher-portal-repo";
 import { isAttemptTerminated } from "@/types/exam";
-import type {
-  PortalAttempt,
-  PortalExam,
-  StudentRecord,
-} from "@/types/teacher-portal";
+import type { PortalExam } from "@/types/teacher-portal";
 
 export default function StudentRecordPage() {
   const params = useParams<{ studentId: string }>();
   const studentId = params?.studentId ?? "";
-  const { profile, isConfigured } = useAuth();
-
-  const [student, setStudent] = React.useState<StudentRecord | null>(null);
-  const [exams, setExams] = React.useState<PortalExam[]>([]);
-  const [attempts, setAttempts] = React.useState<PortalAttempt[]>([]);
+  const { profile } = useAuth();
+  const {
+    students,
+    exams,
+    attempts,
+    loading,
+    error,
+  } = useTeacherGrandRecords();
 
   const [filterSubject, setFilterSubject] = React.useState("all");
   const [filterStatus, setFilterStatus] = React.useState("all");
 
-  React.useEffect(() => {
-    const sync = () => {
-      const store = readLocalDevStore();
-      setStudent(store.students.find((s) => s.id === studentId) ?? null);
-    };
-    sync();
-    return subscribeLocalDevStore(sync);
-  }, [studentId]);
-
-  React.useEffect(() => {
-    return subscribeAllPortalExams(
-      profile?.uid ?? null,
-      isConfigured,
-      (list) => setExams(list)
-    );
-  }, [profile?.uid, isConfigured]);
-
-  React.useEffect(() => {
-    return subscribePortalAttemptsForExams(exams, isConfigured, (list) => {
-      setAttempts(list);
-    });
-  }, [exams, isConfigured]);
+  const student = React.useMemo(
+    () => students.find((s) => s.id === studentId) ?? null,
+    [students, studentId]
+  );
 
   const examMap = React.useMemo(() => {
     const map = new Map<string, PortalExam>();
@@ -96,14 +81,15 @@ export default function StudentRecordPage() {
 
   const assignedExams = React.useMemo(() => {
     if (!student) return [];
+    const attemptExamIds = new Set(studentAttempts.map((a) => a.examId));
     return exams.filter(
       (e) =>
+        attemptExamIds.has(e.id) ||
         e.assignedStudentIds.includes(student.id) ||
         e.assignedClassIds.includes(student.classId)
     );
-  }, [exams, student]);
+  }, [exams, student, studentAttempts]);
 
-  // Strictly finalized attempts for all final academic KPIs & trend charts
   const finalizedAttempts = React.useMemo(
     () =>
       studentAttempts.filter(
@@ -122,21 +108,17 @@ export default function StudentRecordPage() {
     [studentAttempts]
   );
 
-  const attemptedExamIds = React.useMemo(
-    () => new Set(studentAttempts.map((a) => a.examId)),
-    [studentAttempts]
-  );
-
   const sharedAnalytics = React.useMemo(
     () =>
       computeStudentAnalytics({
         assignedExams,
         attempts: studentAttempts,
+        filters: {
+          subject: filterSubject,
+        },
       }),
-    [assignedExams, studentAttempts]
+    [assignedExams, studentAttempts, filterSubject]
   );
-
-  void attemptedExamIds;
 
   const finalAvg =
     finalizedAttempts.length > 0
@@ -181,6 +163,23 @@ export default function StudentRecordPage() {
     });
   }, [studentAttempts, examMap, filterSubject, filterStatus]);
 
+  if (loading) {
+    return (
+      <TeacherShell
+        title="Student Academic Report"
+        breadcrumbs={[
+          { label: "Dashboard", href: "/teacher" },
+          { label: "Grand Records", href: "/teacher/records" },
+          { label: "Loading..." },
+        ]}
+      >
+        <div className="flex items-center justify-center py-24">
+          <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
+        </div>
+      </TeacherShell>
+    );
+  }
+
   if (!student) {
     return (
       <TeacherShell
@@ -193,7 +192,8 @@ export default function StudentRecordPage() {
       >
         <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center dark:border-slate-800 dark:bg-slate-900">
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            This student profile could not be found in your current Local Dev Mode roster.
+            {error ||
+              "This student profile was not found or falls outside your authorized class roster."}
           </p>
           <Button asChild variant="outline" className="mt-4 gap-1.5">
             <Link href="/teacher/records">
@@ -206,6 +206,12 @@ export default function StudentRecordPage() {
     );
   }
 
+  const canReviewAttempt = (exam: PortalExam | undefined) => {
+    if (profile?.role === "admin") return true;
+    if (!exam) return false;
+    return isExamOwnedByTeacher(exam, profile?.uid);
+  };
+
   return (
     <TeacherShell
       title={student.name}
@@ -213,7 +219,14 @@ export default function StudentRecordPage() {
       breadcrumbs={[
         { label: "Dashboard", href: "/teacher" },
         { label: "Grand Records", href: "/teacher/records" },
-        { label: student.className, href: `/teacher/records/classes/${student.classId}` },
+        ...(student.classId
+          ? [
+              {
+                label: student.className,
+                href: `/teacher/records/classes/${student.classId}`,
+              },
+            ]
+          : []),
         { label: student.name },
       ]}
       actions={
@@ -222,51 +235,91 @@ export default function StudentRecordPage() {
           variant="outline"
           className="min-h-[44px] lg:h-9 lg:min-h-0 lg:px-3 lg:text-xs gap-1.5"
         >
-          <Link href={`/teacher/records/classes/${student.classId}`}>
+          <Link
+            href={
+              student.classId
+                ? `/teacher/records/classes/${student.classId}`
+                : "/teacher/records"
+            }
+          >
             <ArrowLeft className="h-4 w-4" />
-            Back to {student.className}
+            {student.classId ? `Back to ${student.className}` : "Back to Grand Records"}
           </Link>
         </Button>
       }
     >
       <div className="space-y-6">
-        {student.isDemo ? (
-          <div className="flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-3 text-sm text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
-            <Database className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-            <span>
-              <strong>Local Dev Mode Demo Profile:</strong> Analytics strictly compute from
-              finalized demo attempts; pending written reviews are excluded from averages.
-            </span>
-          </div>
-        ) : null}
-
         {/* Student Profile Header */}
         <div className="flex flex-col gap-5 rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 shadow-xs lg:flex-row lg:items-center lg:justify-between dark:border-slate-800 dark:bg-slate-900">
-          <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
-            <div className="flex h-12 w-12 sm:h-14 sm:w-14 shrink-0 items-center justify-center rounded-2xl bg-indigo-600 text-base sm:text-lg font-bold text-white">
-              {student.name
-                .split(" ")
-                .map((n) => n[0])
-                .join("")
-                .slice(0, 2)
-                .toUpperCase()}
-            </div>
-            <div className="min-w-0 flex-1">
-              <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white break-words">
-                {student.name}
-              </h2>
-              <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
-                <span className="font-mono tabular-nums">{student.studentCode}</span>
-                <span>{student.className}</span>
+          <div className="flex items-start gap-3.5 sm:gap-4 min-w-0">
+            {student.photoUrl ? (
+              <Image
+                src={student.photoUrl}
+                alt={student.name}
+                width={56}
+                height={56}
+                unoptimized
+                className="h-14 w-14 shrink-0 rounded-2xl object-cover ring-2 ring-indigo-500/20"
+              />
+            ) : (
+              <div className="flex h-12 w-12 sm:h-14 sm:w-14 shrink-0 items-center justify-center rounded-2xl bg-indigo-600 text-base sm:text-lg font-bold text-white">
+                {student.name
+                  .split(" ")
+                  .map((n) => n[0])
+                  .join("")
+                  .slice(0, 2)
+                  .toUpperCase()}
+              </div>
+            )}
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-white break-words">
+                  {student.name}
+                </h2>
+                <span className="rounded-md bg-indigo-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+                  {student.studentCode}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+                <span>Class: {student.className}</span>
                 <span className="inline-flex items-center gap-1 min-w-0 break-all">
                   <Mail className="h-3.5 w-3.5 shrink-0" />
                   {student.email}
                 </span>
+                {student.dob && (
+                  <span className="inline-flex items-center gap-1">
+                    <Calendar className="h-3.5 w-3.5 shrink-0" />
+                    DOB: {student.dob}
+                  </span>
+                )}
               </div>
+              {(student.phone || student.fatherName || student.fatherPhone) && (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+                  {student.phone && (
+                    <span className="inline-flex items-center gap-1">
+                      <Phone className="h-3.5 w-3.5 shrink-0" />
+                      {student.phone}
+                      {student.phoneVerified ? (
+                        <UserCheck className="h-3 w-3 text-emerald-600" />
+                      ) : (
+                        <ShieldAlert className="h-3 w-3 text-amber-500" />
+                      )}
+                    </span>
+                  )}
+                  {student.fatherName && (
+                    <span>Guardian: {student.fatherName}</span>
+                  )}
+                  {student.fatherPhone && (
+                    <span className="inline-flex items-center gap-1">
+                      Guardian Phone: {student.fatherPhone}
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 shrink-0">
             <div className="rounded-xl border border-slate-100 bg-slate-50/70 px-3.5 py-2.5 text-center dark:border-slate-800 dark:bg-slate-950/40">
               <p className="text-[11px] text-slate-500 dark:text-slate-400">Assigned</p>
               <p className="text-lg font-bold text-slate-900 tabular-nums dark:text-white">
@@ -294,7 +347,7 @@ export default function StudentRecordPage() {
           </div>
         </div>
 
-        {/* Summary KPI Cards (Finalized Scores Only) */}
+        {/* Summary KPI Cards */}
         <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
           <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
@@ -313,7 +366,7 @@ export default function StudentRecordPage() {
             <p className="mt-2 text-3xl font-bold text-indigo-600 tabular-nums dark:text-indigo-400">
               {finalAvg !== null ? `${finalAvg.toFixed(1)}%` : "—"}
             </p>
-            <p className="mt-1 text-[11px] text-slate-400">Excludes pending reviews</p>
+            <p className="mt-1 text-[11px] text-slate-400">Cross-subject finalized avg</p>
           </div>
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">
@@ -335,7 +388,18 @@ export default function StudentRecordPage() {
           </div>
         </div>
 
-        {/* Shared Academic Analytics Suite (parity with Student Portal) */}
+        {/* Animated Subject-Wise Score Rings */}
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+          <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+            Subject-Wise Score Rings
+          </h3>
+          <p className="mb-4 text-xs text-slate-500 dark:text-slate-400">
+            Animated average finalized percentage across all subjects evaluated for this student
+          </p>
+          <SubjectWiseScoreRings data={sharedAnalytics.subjectBars} />
+        </div>
+
+        {/* Complete Academic Analytics Suite */}
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900 lg:col-span-4 flex flex-col items-center justify-center">
             <h3 className="text-base font-semibold text-slate-900 dark:text-white self-start">
@@ -417,6 +481,29 @@ export default function StudentRecordPage() {
             </p>
             <ParticipationBreakdownChart data={sharedAnalytics.participation} />
           </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900 lg:col-span-6 min-w-0">
+            <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+              Performance by Topic or Chapter
+            </h3>
+            <p className="mb-4 text-xs text-slate-500 dark:text-slate-400">
+              Derived strictly from explicit question topic/chapter metadata
+            </p>
+            <TopicPerformanceBarChart
+              available={sharedAnalytics.topicPerformance.available}
+              items={sharedAnalytics.topicPerformance.items}
+            />
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900 lg:col-span-6 min-w-0">
+            <h3 className="text-base font-semibold text-slate-900 dark:text-white">
+              MCQ vs. Written-Response Performance
+            </h3>
+            <p className="mb-4 text-xs text-slate-500 dark:text-slate-400">
+              Normalized section percentage comparison on finalized mixed examinations
+            </p>
+            <McqVsWrittenComparisonChart data={sharedAnalytics.mcqVsWritten} />
+          </div>
         </div>
 
         {/* Filterable Exam History */}
@@ -424,10 +511,10 @@ export default function StudentRecordPage() {
           <div className="flex flex-col gap-3 border-b border-slate-100 p-4 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800">
             <div>
               <h3 className="text-base font-semibold text-slate-900 dark:text-white">
-                Examination History
+                Complete Cross-Subject Examination History
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Click any attempt to inspect responses, grading status, or finalize marks.
+                Includes scores across all subjects. Full response review opens for your own assigned exams.
               </p>
             </div>
             <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
@@ -463,18 +550,15 @@ export default function StudentRecordPage() {
             </div>
           ) : (
             <>
-              {/* Mobile Responsive Exam History Cards (< md) */}
+              {/* Mobile Cards (< md) */}
               <div className="divide-y divide-slate-100 md:hidden dark:divide-slate-800">
                 {filteredHistory.map((att) => {
                   const exam = examMap.get(att.examId);
                   const isFinal = att.gradingStatus === "finalized";
                   const ts = toEpochTimestamp(att.submittedAt ?? att.startedAt);
-                  return (
-                    <Link
-                      key={att.id}
-                      href={`/teacher/exams/${att.examId}/attempts/${att.id}`}
-                      className="block p-4 space-y-2.5 transition-colors active:bg-slate-50 hover:bg-slate-50 dark:hover:bg-slate-800/40"
-                    >
+                  const reviewable = canReviewAttempt(exam);
+                  const body = (
+                    <div className="p-4 space-y-2.5">
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -532,12 +616,30 @@ export default function StudentRecordPage() {
                             )}
                           </span>
                         </div>
-                        <span className="inline-flex items-center gap-1 font-semibold text-indigo-600 dark:text-indigo-400">
-                          Open
-                          <ArrowRight className="h-3.5 w-3.5" />
-                        </span>
+                        {reviewable ? (
+                          <span className="inline-flex items-center gap-1 font-semibold text-indigo-600 dark:text-indigo-400">
+                            Open
+                            <ArrowRight className="h-3.5 w-3.5" />
+                          </span>
+                        ) : (
+                          <span className="text-[11px] text-slate-400">
+                            Cross-subject record
+                          </span>
+                        )}
                       </div>
+                    </div>
+                  );
+
+                  return reviewable ? (
+                    <Link
+                      key={att.id}
+                      href={`/teacher/exams/${att.examId}/attempts/${att.id}`}
+                      className="block transition-colors active:bg-slate-50 hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                    >
+                      {body}
                     </Link>
+                  ) : (
+                    <div key={att.id}>{body}</div>
                   );
                 })}
               </div>
@@ -561,6 +663,7 @@ export default function StudentRecordPage() {
                       const exam = examMap.get(att.examId);
                       const isFinal = att.gradingStatus === "finalized";
                       const ts = toEpochTimestamp(att.submittedAt ?? att.startedAt);
+                      const reviewable = canReviewAttempt(exam);
                       return (
                         <tr
                           key={att.id}
@@ -619,13 +722,19 @@ export default function StudentRecordPage() {
                             </span>
                           </td>
                           <td className="px-5 py-3.5 text-right">
-                            <Link
-                              href={`/teacher/exams/${att.examId}/attempts/${att.id}`}
-                              className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-700 dark:text-indigo-400"
-                            >
-                              Open
-                              <ArrowRight className="h-3.5 w-3.5" />
-                            </Link>
+                            {reviewable ? (
+                              <Link
+                                href={`/teacher/exams/${att.examId}/attempts/${att.id}`}
+                                className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-700 dark:text-indigo-400"
+                              >
+                                Open
+                                <ArrowRight className="h-3.5 w-3.5" />
+                              </Link>
+                            ) : (
+                              <span className="text-xs text-slate-400">
+                                Summary only
+                              </span>
+                            )}
                           </td>
                         </tr>
                       );

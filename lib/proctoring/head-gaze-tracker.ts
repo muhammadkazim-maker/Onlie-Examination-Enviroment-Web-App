@@ -20,8 +20,8 @@ export type Step1ViolationCode = "FACE_MISSING" | "HEAD_TURNED";
 export type HeadPoseDirection = "left" | "right" | "up" | "down" | null;
 
 // Fast Adaptive Cadence & Ultra-Fast Confirmation Constants
-export const FACE_DESKTOP_INTERVAL_MS = 90; // 85ms-100ms desktop cadence (~11.1 FPS)
-export const FACE_MOBILE_INTERVAL_MS = 120; // 120ms mobile cadence (~8.3 FPS)
+export const FACE_DESKTOP_INTERVAL_MS = 75; // ~13.3 FPS ultra-fast desktop cadence (< 0.5s detection)
+export const FACE_MOBILE_INTERVAL_MS = 85; // ~11.8 FPS ultra-fast mobile cadence (< 0.5s detection)
 export const FACE_MOBILE_SLOW_INTERVAL_MS = 160; // Step up only if inference > 35ms on slow CPU device
 export const FACE_INFERENCE_SLOW_THRESHOLD_MS = 35;
 export const FACE_VIOLATION_CONSECUTIVE_TICKS = 3; // 3 consecutive ticks for Slight Yaw, Up/Down Pitch & Multiple People

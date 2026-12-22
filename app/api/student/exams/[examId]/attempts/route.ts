@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { verifyBearerRequest } from "@/lib/server-auth";
 import {
   isSupabaseServerConfigured,
   isValidRecordId,
@@ -31,6 +32,23 @@ export async function POST(
   const studentUid = typeof body.studentUid === "string" ? body.studentUid.trim() : "";
   if (!isValidRecordId(studentUid)) {
     return NextResponse.json({ error: "Authenticated student ID is required." }, { status: 400 });
+  }
+
+  if (req.headers.get("authorization")) {
+    try {
+      const identity = await verifyBearerRequest(req);
+      if (identity.uid !== studentUid) {
+        return NextResponse.json(
+          { error: "Authenticated user does not match studentUid." },
+          { status: 403 }
+        );
+      }
+    } catch (authErr) {
+      return NextResponse.json(
+        { error: authErr instanceof Error ? authErr.message : "Unauthorized." },
+        { status: 401 }
+      );
+    }
   }
 
   try {

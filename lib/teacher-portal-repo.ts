@@ -17,6 +17,11 @@ import {
   getSecuritySettingsFromExam,
   normalizeQuestionToPortal,
 } from "@/lib/exam-grading";
+import {
+  isExamOwnedByTeacher,
+  resolveExamOwnerTeacherId,
+  resolveExamOwnerTeacherName,
+} from "@/lib/exam-scheduling";
 import { generateId } from "@/lib/utils";
 import {
   VIOLATION_LABELS,
@@ -30,9 +35,7 @@ import type {
   PortalAttempt,
   PortalExam,
   PortalQuestion,
-  SchoolClass,
   SecurityEventView,
-  StudentRecord,
   WrittenResponseGrade,
 } from "@/types/teacher-portal";
 
@@ -43,13 +46,9 @@ function createEmptyStore(): LocalDevStoreData {
   return {
     classes: [],
     students: [],
-    demoExams: [],
-    demoAttempts: [],
-    demoViolations: [],
     writtenGradesByAttempt: {},
     attemptFinalizations: {},
     notifications: [],
-    demoLoaded: false,
     updatedAt: new Date().toISOString(),
   };
 }
@@ -63,9 +62,6 @@ export function readLocalDevStore(): LocalDevStoreData {
     return {
       classes: Array.isArray(parsed.classes) ? parsed.classes : [],
       students: Array.isArray(parsed.students) ? parsed.students : [],
-      demoExams: Array.isArray(parsed.demoExams) ? parsed.demoExams : [],
-      demoAttempts: Array.isArray(parsed.demoAttempts) ? parsed.demoAttempts : [],
-      demoViolations: Array.isArray(parsed.demoViolations) ? parsed.demoViolations : [],
       writtenGradesByAttempt:
         parsed.writtenGradesByAttempt && typeof parsed.writtenGradesByAttempt === "object"
           ? parsed.writtenGradesByAttempt
@@ -75,7 +71,6 @@ export function readLocalDevStore(): LocalDevStoreData {
           ? parsed.attemptFinalizations
           : {},
       notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
-      demoLoaded: Boolean(parsed.demoLoaded),
       updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : new Date().toISOString(),
     };
   } catch {
@@ -132,6 +127,8 @@ export function mapExamDocToPortalExam(doc: ExamDoc): PortalExam {
     normalizeQuestionToPortal(q, idx)
   );
   const totals = calculateExamTotals(questions);
+  const ownerTeacherId = resolveExamOwnerTeacherId(doc) || null;
+  const ownerTeacherName = resolveExamOwnerTeacherName(doc);
 
   return {
     ...doc,
@@ -172,13 +169,19 @@ export function mapExamDocToPortalExam(doc: ExamDoc): PortalExam {
     passingScoreVisible:
       typeof doc.passingScoreVisible === "boolean" ? doc.passingScoreVisible : true,
     instructions: doc.instructions,
-    publishedAt: doc.publishedAt ?? (doc.status === "published" ? new Date(toEpochTimestamp(doc.createdAt)).toISOString() : null),
+    publishedAt:
+      doc.publishedAt ??
+      (doc.status === "published" ? new Date(toEpochTimestamp(doc.createdAt)).toISOString() : null),
     completedAt: doc.completedAt ?? null,
     scheduledAt: doc.scheduledAt ?? null,
     scheduledEndAt: doc.scheduledEndAt ?? null,
+    ownerTeacherId,
+    ownerTeacherName,
+    createdByAdminId: doc.createdByAdminId ?? null,
+    publishedByAdminId: doc.publishedByAdminId ?? null,
+    publishedOnBehalfOfTeacher: Boolean(doc.publishedOnBehalfOfTeacher),
     sourcePdfMeta: doc.sourcePdfMeta ?? null,
     questions,
-    isDemo: false,
   };
 }
 
@@ -255,7 +258,8 @@ export function hydratePortalAttempt(
             entry.type.replace(/_/g, " "),
           timestamp: entry.timestamp,
           description: entry.reason,
-          severity: entry.strikeNumber >= 3 ? "critical" : entry.strikeNumber === 2 ? "high" : "medium",
+          severity:
+            entry.strikeNumber >= 3 ? "critical" : entry.strikeNumber === 2 ? "high" : "medium",
           snapshotUrl: null,
           reviewStatus: entry.strikeNumber >= 2 ? "confirmed" : "needs_review",
         }));
@@ -285,19 +289,17 @@ export function hydratePortalAttempt(
     finalizedByName: savedFin?.finalizedByName ?? attempt.finalizedByName ?? null,
     finalizedAt: savedFin?.finalizedAt ?? attempt.finalizedAt ?? null,
     securityEvents: events,
-    isDemo: (attempt as PortalAttempt).isDemo ?? false,
   };
 }
 
 /* -------------------------------------------------------------------------- */
-/* Exam CRUD (Live Backend + Local Dev Demo Mode)                             */
+/* Exam CRUD (Live Backend)                                                   */
 /* -------------------------------------------------------------------------- */
 
 export async function savePortalExam(
   exam: Omit<PortalExam, "createdAt" | "updatedAt">,
-  isNew: boolean,
-  options?: { preferLocalDemo?: boolean }
-): Promise<{ id: string; storedIn: "backend" | "local_dev" }> {
+  isNew: boolean
+): Promise<{ id: string; storedIn: "backend" }> {
   const id = exam.id || generateId("exam");
   const normalizedQuestions = exam.questions.map((q, idx) =>
     normalizeQuestionToPortal(q, idx)
@@ -317,28 +319,9 @@ export async function savePortalExam(
       exam.status === "published" && !exam.publishedAt ? nowIso : exam.publishedAt,
   };
 
-  if (options?.preferLocalDemo || exam.isDemo) {
-    const store = readLocalDevStore();
-    const record: PortalExam = {
-      ...payload,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-      isDemo: true,
-    };
-    const existingIdx = store.demoExams.findIndex((e) => e.id === id);
-    if (existingIdx >= 0) {
-      store.demoExams[existingIdx] = {
-        ...record,
-        createdAt: store.demoExams[existingIdx].createdAt,
-      };
-    } else {
-      store.demoExams.unshift(record);
-    }
-    writeLocalDevStore(store);
-    return { id, storedIn: "local_dev" };
-  }
+  const ownerTeacherId = resolveExamOwnerTeacherId(payload) || payload.createdBy;
+  const ownerTeacherName = resolveExamOwnerTeacherName(payload);
 
-  // Persist to live Supabase proxy backend via existing lib/firebase-db.ts
   const examDocPayload: Omit<ExamDoc, "createdAt" | "updatedAt"> = {
     id: payload.id,
     title: payload.title,
@@ -377,6 +360,11 @@ export async function savePortalExam(
     completedAt: payload.completedAt,
     scheduledAt: payload.scheduledAt,
     scheduledEndAt: payload.scheduledEndAt,
+    ownerTeacherId,
+    ownerTeacherName,
+    createdByAdminId: payload.createdByAdminId ?? null,
+    publishedByAdminId: payload.publishedByAdminId ?? null,
+    publishedOnBehalfOfTeacher: Boolean(payload.publishedOnBehalfOfTeacher),
     sourcePdfMeta: payload.sourcePdfMeta,
     createdBy: payload.createdBy,
     createdByName: payload.createdByName,
@@ -397,10 +385,6 @@ export async function savePortalExam(
 export async function loadPortalExamById(
   examId: string
 ): Promise<PortalExam | null> {
-  const store = readLocalDevStore();
-  const demoMatch = store.demoExams.find((e) => e.id === examId);
-  if (demoMatch) return demoMatch;
-
   try {
     const doc = await getExamById(examId, { skipCache: true });
     if (!doc) return null;
@@ -415,16 +399,9 @@ export function purgeExamFromLocalStore(
   examId: string,
   extraAttemptIds: string[] = []
 ): LocalDevStoreData {
-  const removedAttemptIds = new Set<string>(extraAttemptIds);
-  for (const att of store.demoAttempts) {
-    if (att.examId === examId) {
-      removedAttemptIds.add(att.id);
-    }
-  }
-
   const nextWrittenGrades = { ...store.writtenGradesByAttempt };
   const nextFinalizations = { ...store.attemptFinalizations };
-  for (const attId of removedAttemptIds) {
+  for (const attId of extraAttemptIds) {
     delete nextWrittenGrades[attId];
     delete nextFinalizations[attId];
   }
@@ -434,9 +411,6 @@ export function purgeExamFromLocalStore(
 
   return {
     ...store,
-    demoExams: store.demoExams.filter((e) => e.id !== examId),
-    demoAttempts: store.demoAttempts.filter((a) => a.examId !== examId),
-    demoViolations: store.demoViolations.filter((v) => v.examId !== examId),
     writtenGradesByAttempt: nextWrittenGrades,
     attemptFinalizations: nextFinalizations,
     notifications: store.notifications.filter((n) => {
@@ -452,28 +426,18 @@ export function purgeExamFromLocalStore(
 export async function fetchPortalExamAttemptCount(
   exam: PortalExam
 ): Promise<number> {
-  const store = readLocalDevStore();
-  const localCount = store.demoAttempts.filter((a) => a.examId === exam.id).length;
-  if (exam.isDemo) return localCount;
-  const remoteCount = await getExamAttemptCount(exam.id);
-  return remoteCount;
+  return getExamAttemptCount(exam.id);
 }
 
 export async function deletePortalExam(
   exam: PortalExam,
   knownAttemptIds: string[] = []
 ): Promise<void> {
-  let attemptIdsToPurge = [...knownAttemptIds];
-
-  if (!exam.isDemo) {
-    // Capture remote attempt IDs first so cached local grades/finalizations are purged cleanly
-    const remoteAttemptIds = await getExamAttemptIds(exam.id);
-    attemptIdsToPurge = Array.from(
-      new Set([...attemptIdsToPurge, ...remoteAttemptIds])
-    );
-    // Remote child-first deletion MUST succeed before local state is removed (no false optimistic delete)
-    await deleteRemoteExam(exam.id);
-  }
+  const remoteAttemptIds = await getExamAttemptIds(exam.id);
+  const attemptIdsToPurge = Array.from(
+    new Set([...knownAttemptIds, ...remoteAttemptIds])
+  );
+  await deleteRemoteExam(exam.id);
 
   const currentStore = readLocalDevStore();
   const nextStore = purgeExamFromLocalStore(
@@ -490,40 +454,24 @@ export function subscribeAllPortalExams(
   onData: (exams: PortalExam[]) => void,
   onError?: (err: Error) => void
 ): () => void {
-  let remoteExams: PortalExam[] = [];
-
-  const emitCombined = () => {
-    const store = readLocalDevStore();
-    const combined = [...remoteExams, ...store.demoExams];
-    combined.sort(
-      (a, b) => toEpochTimestamp(b.createdAt) - toEpochTimestamp(a.createdAt)
-    );
-    onData(combined);
-  };
-
-  const unsubLocal = subscribeLocalDevStore(emitCombined);
-  let unsubRemote = () => {};
-
-  if (teacherUid && isBackendConfigured) {
-    unsubRemote = subscribeTeacherExams(
-      teacherUid,
-      (docs) => {
-        remoteExams = docs.map(mapExamDocToPortalExam);
-        emitCombined();
-      },
-      (err) => {
-        onError?.(err);
-        emitCombined();
-      }
-    );
-  } else {
-    emitCombined();
+  if (!teacherUid || !isBackendConfigured) {
+    onData([]);
+    return () => {};
   }
 
-  return () => {
-    unsubLocal();
-    unsubRemote();
-  };
+  return subscribeTeacherExams(
+    teacherUid,
+    (docs) => {
+      const owned = docs
+        .map(mapExamDocToPortalExam)
+        .filter((ex) => isExamOwnedByTeacher(ex, teacherUid))
+        .sort((a, b) => toEpochTimestamp(b.createdAt) - toEpochTimestamp(a.createdAt));
+      onData(owned);
+    },
+    (err) => {
+      onError?.(err);
+    }
+  );
 }
 
 export function subscribePortalExamAttempts(
@@ -536,11 +484,8 @@ export function subscribePortalExamAttempts(
 
   const emit = () => {
     const store = readLocalDevStore();
-    const base = exam.isDemo
-      ? store.demoAttempts.filter((a) => a.examId === exam.id)
-      : rawAttempts;
-    const hydrated = base.map((att) =>
-      hydratePortalAttempt(att, exam, store.demoViolations, store)
+    const hydrated = rawAttempts.map((att) =>
+      hydratePortalAttempt(att, exam, [], store)
     );
     onData(hydrated);
   };
@@ -548,7 +493,7 @@ export function subscribePortalExamAttempts(
   const unsubLocal = subscribeLocalDevStore(emit);
   let unsubRemote = () => {};
 
-  if (!exam.isDemo && isBackendConfigured) {
+  if (isBackendConfigured) {
     unsubRemote = subscribeExamAttempts(
       exam.id,
       (list) => {
@@ -576,17 +521,14 @@ export function subscribePortalAttemptsForExams(
   onData: (attempts: PortalAttempt[]) => void
 ): () => void {
   const remoteByExam: Record<string, ExamAttempt[]> = {};
-  const remoteExams = exams.filter((e) => !e.isDemo);
 
   const emit = () => {
     const store = readLocalDevStore();
     const out: PortalAttempt[] = [];
     for (const exam of exams) {
-      const base = exam.isDemo
-        ? store.demoAttempts.filter((a) => a.examId === exam.id)
-        : remoteByExam[exam.id] ?? [];
+      const base = remoteByExam[exam.id] ?? [];
       for (const att of base) {
-        out.push(hydratePortalAttempt(att, exam, store.demoViolations, store));
+        out.push(hydratePortalAttempt(att, exam, [], store));
       }
     }
     onData(out);
@@ -596,7 +538,7 @@ export function subscribePortalAttemptsForExams(
   const unsubRemotes: Array<() => void> = [];
 
   if (isBackendConfigured) {
-    for (const exam of remoteExams) {
+    for (const exam of exams) {
       unsubRemotes.push(
         subscribeExamAttempts(
           exam.id,
@@ -621,16 +563,8 @@ export function subscribePortalAttemptsForExams(
 }
 
 export async function loadPortalAttemptViolations(
-  attemptId: string,
-  isDemo: boolean
+  attemptId: string
 ): Promise<SecurityEventView[]> {
-  if (isDemo) {
-    const store = readLocalDevStore();
-    return store.demoViolations
-      .filter((v) => v.attemptId === attemptId)
-      .map(mapViolationToEventView)
-      .sort((a, b) => a.timestamp - b.timestamp);
-  }
   try {
     const list = await getAttemptViolations(attemptId);
     return list
@@ -676,8 +610,6 @@ export function saveWrittenResponseGradeLocal(params: {
     [params.question.id]: grade,
   };
 
-  // Update demo attempt record in-place if demo
-  const demoIdx = store.demoAttempts.findIndex((a) => a.id === attemptId);
   const nextSummary = evaluateAttempt({
     questions: params.exam.questions,
     answersByOptionId: params.attempt.answersByOptionId,
@@ -689,43 +621,27 @@ export function saveWrittenResponseGradeLocal(params: {
     releasePolicy: params.exam.resultReleasePolicy,
   });
 
-  if (demoIdx >= 0) {
-    store.demoAttempts[demoIdx] = {
-      ...store.demoAttempts[demoIdx],
-      writtenGrades: store.writtenGradesByAttempt[attemptId],
-      gradingStatus: nextSummary.gradingStatus,
-      resultReleaseStatus: nextSummary.resultReleaseStatus,
-      writtenMarksAwarded: nextSummary.writtenMarksAwarded,
-      finalScore: nextSummary.finalScore,
-      finalPercentage: nextSummary.finalPercentage,
-      finalPassed: nextSummary.passed,
-    };
-  }
-
-  // If teacher edited a grade on a previously finalized attempt, revert to ready_for_finalization
   if (store.attemptFinalizations[attemptId]) {
     delete store.attemptFinalizations[attemptId];
   }
 
   writeLocalDevStore(store);
 
-  if (!params.attempt.isDemo) {
-    void persistAttemptGradingUpdate(attemptId, {
-      writtenGrades: store.writtenGradesByAttempt[attemptId],
-      mcqScore: nextSummary.mcqScore,
-      mcqMaxMarks: nextSummary.mcqMaxMarks,
-      mcqPercentage: nextSummary.mcqPercentage,
-      writtenMarksAwarded: nextSummary.writtenMarksAwarded,
-      writtenMaxMarks: nextSummary.writtenMaxMarks,
-      gradingStatus: nextSummary.gradingStatus,
-      resultReleaseStatus: nextSummary.resultReleaseStatus,
-      finalScore: nextSummary.finalScore,
-      finalPercentage: nextSummary.finalPercentage,
-      finalPassed: nextSummary.passed,
-    }).catch((err) => {
-      console.warn("Could not sync written grade to backend:", err);
-    });
-  }
+  void persistAttemptGradingUpdate(attemptId, {
+    writtenGrades: store.writtenGradesByAttempt[attemptId],
+    mcqScore: nextSummary.mcqScore,
+    mcqMaxMarks: nextSummary.mcqMaxMarks,
+    mcqPercentage: nextSummary.mcqPercentage,
+    writtenMarksAwarded: nextSummary.writtenMarksAwarded,
+    writtenMaxMarks: nextSummary.writtenMaxMarks,
+    gradingStatus: nextSummary.gradingStatus,
+    resultReleaseStatus: nextSummary.resultReleaseStatus,
+    finalScore: nextSummary.finalScore,
+    finalPercentage: nextSummary.finalPercentage,
+    finalPassed: nextSummary.passed,
+  }).catch((err) => {
+    console.warn("Could not sync written grade to backend:", err);
+  });
 
   return hydratePortalAttempt(params.attempt, params.exam, [], store);
 }
@@ -785,21 +701,6 @@ export function finalizeAttemptResultLocal(params: {
     writtenMaxMarks: finalized.writtenMaxMarks,
   };
 
-  const demoIdx = store.demoAttempts.findIndex((a) => a.id === params.attempt.id);
-  if (demoIdx >= 0) {
-    store.demoAttempts[demoIdx] = {
-      ...store.demoAttempts[demoIdx],
-      gradingStatus: "finalized",
-      resultReleaseStatus: "released",
-      finalScore: finalized.finalScore,
-      finalPercentage: finalized.finalPercentage,
-      finalPassed: finalized.passed,
-      finalizedBy: params.teacherUid,
-      finalizedByName: params.teacherName,
-      finalizedAt: nowIso,
-    };
-  }
-
   store.notifications.unshift({
     id: generateId("notif"),
     title: "Final Result Released",
@@ -808,90 +709,33 @@ export function finalizeAttemptResultLocal(params: {
     href: `/teacher/exams/${params.exam.id}/attempts/${params.attempt.id}`,
     createdAt: nowIso,
     read: false,
-    isDemo: params.attempt.isDemo,
   });
 
   writeLocalDevStore(store);
 
-  if (!params.attempt.isDemo) {
-    void persistAttemptGradingUpdate(params.attempt.id, {
-      writtenGrades: savedGrades,
-      mcqScore: finalized.mcqScore,
-      mcqMaxMarks: finalized.mcqMaxMarks,
-      mcqPercentage: finalized.mcqPercentage,
-      writtenMarksAwarded: finalized.writtenMarksAwarded,
-      writtenMaxMarks: finalized.writtenMaxMarks,
-      gradingStatus: "finalized",
-      resultReleaseStatus: "released",
-      finalScore: finalized.finalScore,
-      finalPercentage: finalized.finalPercentage,
-      finalPassed: finalized.passed,
-      finalizedBy: params.teacherUid,
-      finalizedByName: params.teacherName,
-      finalizedAt: nowIso,
-    }).catch((err) => {
-      console.warn("Could not sync finalized result to backend:", err);
-    });
-  }
+  void persistAttemptGradingUpdate(params.attempt.id, {
+    writtenGrades: savedGrades,
+    mcqScore: finalized.mcqScore,
+    mcqMaxMarks: finalized.mcqMaxMarks,
+    mcqPercentage: finalized.mcqPercentage,
+    writtenMarksAwarded: finalized.writtenMarksAwarded,
+    writtenMaxMarks: finalized.writtenMaxMarks,
+    gradingStatus: "finalized",
+    resultReleaseStatus: "released",
+    finalScore: finalized.finalScore,
+    finalPercentage: finalized.finalPercentage,
+    finalPassed: finalized.passed,
+    finalizedBy: params.teacherUid,
+    finalizedByName: params.teacherName,
+    finalizedAt: nowIso,
+  }).catch((err) => {
+    console.warn("Could not sync finalized result to backend:", err);
+  });
 
   return {
     ok: true,
     updatedAttempt: hydratePortalAttempt(params.attempt, params.exam, [], store),
   };
-}
-
-/* -------------------------------------------------------------------------- */
-/* Classes, Students & Notifications (Local Dev Store CRUD)                   */
-/* -------------------------------------------------------------------------- */
-
-export function createSchoolClass(params: {
-  name: string;
-  section?: string;
-  academicYear?: string;
-  colorTone?: SchoolClass["colorTone"];
-  teacherId?: string;
-}): SchoolClass {
-  const store = readLocalDevStore();
-  const created: SchoolClass = {
-    id: generateId("cls"),
-    name: params.name.trim(),
-    section: params.section?.trim() || undefined,
-    academicYear: params.academicYear?.trim() || "2026–2027",
-    studentIds: [],
-    teacherId: params.teacherId,
-    colorTone: params.colorTone ?? "indigo",
-    createdAt: new Date().toISOString(),
-    isDemo: false,
-  };
-  store.classes.unshift(created);
-  writeLocalDevStore(store);
-  return created;
-}
-
-export function addStudentToClass(params: {
-  name: string;
-  studentCode: string;
-  email: string;
-  classId: string;
-}): StudentRecord | null {
-  const store = readLocalDevStore();
-  const cls = store.classes.find((c) => c.id === params.classId);
-  if (!cls) return null;
-
-  const student: StudentRecord = {
-    id: generateId("stu"),
-    name: params.name.trim(),
-    studentCode: params.studentCode.trim(),
-    email: params.email.trim().toLowerCase(),
-    classId: cls.id,
-    className: cls.name,
-    createdAt: new Date().toISOString(),
-    isDemo: false,
-  };
-  store.students.unshift(student);
-  cls.studentIds = Array.from(new Set([...cls.studentIds, student.id]));
-  writeLocalDevStore(store);
-  return student;
 }
 
 export function markNotificationRead(id: string): void {
@@ -905,441 +749,5 @@ export function markNotificationRead(id: string): void {
 export function markAllNotificationsRead(): void {
   const store = readLocalDevStore();
   store.notifications = store.notifications.map((n) => ({ ...n, read: true }));
-  writeLocalDevStore(store);
-}
-
-/* -------------------------------------------------------------------------- */
-/* Explicitly Badged Local Dev Mode Demo Dataset (User-Triggered Only)        */
-/* -------------------------------------------------------------------------- */
-
-export function loadLocalDevDemoData(teacherUid: string, teacherName: string): void {
-  const store = readLocalDevStore();
-  if (store.demoLoaded) return;
-
-  const now = Date.now();
-  const day = 86_400_000;
-
-  const cls1: SchoolClass = {
-    id: "demo_cls_10a",
-    name: "Grade 10 — Section A",
-    section: "Sciences",
-    academicYear: "2026–2027",
-    studentIds: ["demo_stu_1", "demo_stu_2", "demo_stu_3"],
-    teacherId: teacherUid,
-    colorTone: "indigo",
-    createdAt: new Date(now - 30 * day).toISOString(),
-    isDemo: true,
-  };
-  const cls2: SchoolClass = {
-    id: "demo_cls_11b",
-    name: "Grade 11 — Section B",
-    section: "Computing & Math",
-    academicYear: "2026–2027",
-    studentIds: ["demo_stu_4", "demo_stu_5"],
-    teacherId: teacherUid,
-    colorTone: "teal",
-    createdAt: new Date(now - 28 * day).toISOString(),
-    isDemo: true,
-  };
-
-  const students: StudentRecord[] = [
-    { id: "demo_stu_1", studentCode: "SE-1001", name: "Amina Al-Mansoor", email: "amina.m@school.demo", classId: cls1.id, className: cls1.name, createdAt: new Date(now - 30 * day).toISOString(), isDemo: true },
-    { id: "demo_stu_2", studentCode: "SE-1002", name: "Daniel Okafor", email: "daniel.o@school.demo", classId: cls1.id, className: cls1.name, createdAt: new Date(now - 30 * day).toISOString(), isDemo: true },
-    { id: "demo_stu_3", studentCode: "SE-1003", name: "Priya Nair", email: "priya.n@school.demo", classId: cls1.id, className: cls1.name, createdAt: new Date(now - 30 * day).toISOString(), isDemo: true },
-    { id: "demo_stu_4", studentCode: "SE-1101", name: "Lucas Lindqvist", email: "lucas.l@school.demo", classId: cls2.id, className: cls2.name, createdAt: new Date(now - 28 * day).toISOString(), isDemo: true },
-    { id: "demo_stu_5", studentCode: "SE-1102", name: "Mei-Ling Chen", email: "meiling.c@school.demo", classId: cls2.id, className: cls2.name, createdAt: new Date(now - 28 * day).toISOString(), isDemo: true },
-  ];
-
-  const exam1Questions: PortalQuestion[] = [
-    normalizeQuestionToPortal({
-      id: "demo_e1_q1",
-      type: "mcq",
-      order: 1,
-      marks: 2,
-      text: "Which SI unit measures electric potential difference between two points?",
-      options: ["Volt (V)", "Ampere (A)", "Ohm (Ω)", "Watt (W)"],
-      optionObjects: [
-        { id: "demo_e1_q1_opt_0", text: "Volt (V)" },
-        { id: "demo_e1_q1_opt_1", text: "Ampere (A)" },
-        { id: "demo_e1_q1_opt_2", text: "Ohm (Ω)" },
-        { id: "demo_e1_q1_opt_3", text: "Watt (W)" },
-      ],
-      correctOptionId: "demo_e1_q1_opt_0",
-      correctOptionIndex: 0,
-      reviewStatus: "verified",
-    }, 0),
-    normalizeQuestionToPortal({
-      id: "demo_e1_q2",
-      type: "mcq",
-      order: 2,
-      marks: 2,
-      text: "According to Newton's Second Law, net force equals mass multiplied by:",
-      options: ["Velocity", "Acceleration", "Momentum", "Impulse"],
-      optionObjects: [
-        { id: "demo_e1_q2_opt_0", text: "Velocity" },
-        { id: "demo_e1_q2_opt_1", text: "Acceleration" },
-        { id: "demo_e1_q2_opt_2", text: "Momentum" },
-        { id: "demo_e1_q2_opt_3", text: "Impulse" },
-      ],
-      correctOptionId: "demo_e1_q2_opt_1",
-      correctOptionIndex: 1,
-      reviewStatus: "verified",
-    }, 1),
-    normalizeQuestionToPortal({
-      id: "demo_e1_q3",
-      type: "written",
-      order: 3,
-      marks: 6,
-      text: "Explain why resistors wired in parallel produce a lower equivalent resistance than the smallest individual resistor. Include an equation or numerical example.",
-      options: [],
-      correctOptionIndex: -1,
-      markingRubric: "2 pts for stating multiple current paths; 2 pts for inverse-sum formula; 2 pts for valid numerical example.",
-      expectedAnswer: "Adding parallel branches creates additional pathways for current, increasing total conductance. 1/R_eq = 1/R1 + 1/R2.",
-      reviewStatus: "verified",
-    }, 2),
-  ];
-
-  const exam2Questions: PortalQuestion[] = [
-    normalizeQuestionToPortal({
-      id: "demo_e2_q1",
-      type: "mcq",
-      order: 1,
-      marks: 5,
-      text: "What is the time complexity of binary search on a sorted array of n elements?",
-      options: ["O(n)", "O(log n)", "O(n log n)", "O(1)"],
-      optionObjects: [
-        { id: "demo_e2_q1_opt_0", text: "O(n)" },
-        { id: "demo_e2_q1_opt_1", text: "O(log n)" },
-        { id: "demo_e2_q1_opt_2", text: "O(n log n)" },
-        { id: "demo_e2_q1_opt_3", text: "O(1)" },
-      ],
-      correctOptionId: "demo_e2_q1_opt_1",
-      correctOptionIndex: 1,
-      reviewStatus: "verified",
-    }, 0),
-    normalizeQuestionToPortal({
-      id: "demo_e2_q2",
-      type: "mcq",
-      order: 2,
-      marks: 5,
-      text: "Which data structure operates on a Last-In, First-Out (LIFO) principle?",
-      options: ["Queue", "Hash Table", "Stack", "Min Heap"],
-      optionObjects: [
-        { id: "demo_e2_q2_opt_0", text: "Queue" },
-        { id: "demo_e2_q2_opt_1", text: "Hash Table" },
-        { id: "demo_e2_q2_opt_2", text: "Stack" },
-        { id: "demo_e2_q2_opt_3", text: "Min Heap" },
-      ],
-      correctOptionId: "demo_e2_q2_opt_2",
-      correctOptionIndex: 2,
-      reviewStatus: "verified",
-    }, 1),
-  ];
-
-  const exam1: PortalExam = {
-    id: "demo_exam_physics_mid",
-    title: "Physics Midterm Assessment",
-    subject: "Physics",
-    syllabus: "Unit 1: Kinematics & Newton's Laws · Unit 2: Electric Circuits & Ohm's Law",
-    description: "Demo mixed MCQ and written-response physics assessment.",
-    createdBy: teacherUid,
-    createdByName: teacherName,
-    assignedClassIds: [cls1.id],
-    assignedStudentIds: cls1.studentIds,
-    durationMinutes: 60,
-    passingScorePercent: 60,
-    maxStrikes: 3,
-    gracePeriodSec: 12,
-    status: "published",
-    shuffleQuestions: true,
-    shuffleOptions: true,
-    securitySettings: {
-      enableVoiceDetection: true,
-      enableInFrameFace: true,
-      enableFaceTurn: true,
-      enableMultiplePeople: true,
-      enableUnauthorizedAccess: true,
-    },
-    resultReleasePolicy: "mcq_immediate_final_manual",
-    totalMarks: 10,
-    mcqCount: 2,
-    writtenCount: 1,
-    needsReviewCount: 0,
-    publishedAt: new Date(now - 6 * day).toISOString(),
-    createdAt: new Date(now - 7 * day).toISOString(),
-    questions: exam1Questions,
-    isDemo: true,
-  };
-
-  const exam2: PortalExam = {
-    id: "demo_exam_cs_quiz",
-    title: "Algorithms & Data Structures Quiz",
-    subject: "Computer Science",
-    syllabus: "Complexity Notation · Linear Data Structures · Binary Search",
-    description: "Demo MCQ-only assessment with instant scoring.",
-    createdBy: teacherUid,
-    createdByName: teacherName,
-    assignedClassIds: [cls1.id, cls2.id],
-    assignedStudentIds: [...cls1.studentIds, ...cls2.studentIds],
-    durationMinutes: 30,
-    passingScorePercent: 50,
-    maxStrikes: 3,
-    gracePeriodSec: 12,
-    status: "completed",
-    shuffleQuestions: false,
-    shuffleOptions: true,
-    securitySettings: {
-      enableVoiceDetection: false,
-      enableInFrameFace: true,
-      enableFaceTurn: true,
-      enableMultiplePeople: true,
-      enableUnauthorizedAccess: true,
-    },
-    resultReleasePolicy: "mcq_immediate_final_manual",
-    totalMarks: 10,
-    mcqCount: 2,
-    writtenCount: 0,
-    needsReviewCount: 0,
-    publishedAt: new Date(now - 14 * day).toISOString(),
-    completedAt: new Date(now - 10 * day).toISOString(),
-    createdAt: new Date(now - 15 * day).toISOString(),
-    questions: exam2Questions,
-    isDemo: true,
-  };
-
-  const att1Grades: Record<string, WrittenResponseGrade> = {
-    demo_e1_q3: {
-      attemptId: "demo_att_1",
-      questionId: "demo_e1_q3",
-      submittedResponse:
-        "Parallel branches offer multiple paths for electric current so total conductance adds up. Using 1/R_eq = 1/R1 + 1/R2, two 10 Ω resistors in parallel yield 5 Ω.",
-      maxMarks: 6,
-      marksAwarded: 5.5,
-      feedback: "Clear formula and accurate numerical example. Mention voltage remaining constant across branches for full marks.",
-      gradedBy: teacherUid,
-      gradedByName: teacherName,
-      gradedAt: new Date(now - 2 * day).toISOString(),
-      status: "graded",
-    },
-  };
-
-  const att1: PortalAttempt = {
-    id: "demo_att_1",
-    examId: exam1.id,
-    examTitle: exam1.title,
-    studentId: "demo_stu_1",
-    studentCode: "SE-1001",
-    studentName: "Amina Al-Mansoor",
-    studentEmail: "amina.m@school.demo",
-    classId: cls1.id,
-    className: cls1.name,
-    status: "submitted",
-    answers: { demo_e1_q1: 0, demo_e1_q2: 1 },
-    answersByOptionId: { demo_e1_q1: "demo_e1_q1_opt_0", demo_e1_q2: "demo_e1_q2_opt_1" },
-    writtenAnswers: {
-      demo_e1_q3: att1Grades.demo_e1_q3.submittedResponse,
-    },
-    writtenGrades: att1Grades,
-    score: 95,
-    mcqScore: 4,
-    mcqMaxMarks: 4,
-    mcqPercentage: 100,
-    writtenMarksAwarded: 5.5,
-    writtenMaxMarks: 6,
-    gradingStatus: "finalized",
-    resultReleaseStatus: "released",
-    finalScore: 9.5,
-    finalPercentage: 95,
-    finalPassed: true,
-    finalizedBy: teacherUid,
-    finalizedByName: teacherName,
-    finalizedAt: new Date(now - 2 * day).toISOString(),
-    strikeCount: 0,
-    startedAt: new Date(now - 4 * day).toISOString(),
-    submittedAt: new Date(now - 4 * day + 42 * 60_000).toISOString(),
-    securityEvents: [],
-    isDemo: true,
-  };
-
-  const att2: PortalAttempt = {
-    id: "demo_att_2",
-    examId: exam1.id,
-    examTitle: exam1.title,
-    studentId: "demo_stu_2",
-    studentCode: "SE-1002",
-    studentName: "Daniel Okafor",
-    studentEmail: "daniel.o@school.demo",
-    classId: cls1.id,
-    className: cls1.name,
-    status: "submitted",
-    answers: { demo_e1_q1: 0, demo_e1_q2: 2 },
-    answersByOptionId: { demo_e1_q1: "demo_e1_q1_opt_0", demo_e1_q2: "demo_e1_q2_opt_2" },
-    writtenAnswers: {
-      demo_e1_q3:
-        "Because current splits across branches, total current grows while voltage stays equal, so effective resistance drops. For example, two 6 ohm resistors in parallel become 3 ohm.",
-    },
-    writtenGrades: {},
-    score: 50,
-    mcqScore: 2,
-    mcqMaxMarks: 4,
-    mcqPercentage: 50,
-    writtenMarksAwarded: 0,
-    writtenMaxMarks: 6,
-    gradingStatus: "awaiting_manual_grading",
-    resultReleaseStatus: "pending",
-    finalScore: null,
-    finalPercentage: null,
-    finalPassed: null,
-    strikeCount: 1,
-    startedAt: new Date(now - 3 * day).toISOString(),
-    submittedAt: new Date(now - 3 * day + 51 * 60_000).toISOString(),
-    securityEvents: [],
-    isDemo: true,
-  };
-
-  const att3: PortalAttempt = {
-    id: "demo_att_3",
-    examId: exam2.id,
-    examTitle: exam2.title,
-    studentId: "demo_stu_1",
-    studentCode: "SE-1001",
-    studentName: "Amina Al-Mansoor",
-    studentEmail: "amina.m@school.demo",
-    classId: cls1.id,
-    className: cls1.name,
-    status: "submitted",
-    answers: { demo_e2_q1: 1, demo_e2_q2: 2 },
-    answersByOptionId: { demo_e2_q1: "demo_e2_q1_opt_1", demo_e2_q2: "demo_e2_q2_opt_2" },
-    writtenAnswers: {},
-    writtenGrades: {},
-    score: 100,
-    mcqScore: 10,
-    mcqMaxMarks: 10,
-    mcqPercentage: 100,
-    writtenMarksAwarded: 0,
-    writtenMaxMarks: 0,
-    gradingStatus: "finalized",
-    resultReleaseStatus: "released",
-    finalScore: 10,
-    finalPercentage: 100,
-    finalPassed: true,
-    strikeCount: 0,
-    startedAt: new Date(now - 12 * day).toISOString(),
-    submittedAt: new Date(now - 12 * day + 18 * 60_000).toISOString(),
-    securityEvents: [],
-    isDemo: true,
-  };
-
-  const att4: PortalAttempt = {
-    id: "demo_att_4",
-    examId: exam2.id,
-    examTitle: exam2.title,
-    studentId: "demo_stu_4",
-    studentCode: "SE-1101",
-    studentName: "Lucas Lindqvist",
-    studentEmail: "lucas.l@school.demo",
-    classId: cls2.id,
-    className: cls2.name,
-    status: "submitted",
-    answers: { demo_e2_q1: 0, demo_e2_q2: 2 },
-    answersByOptionId: { demo_e2_q1: "demo_e2_q1_opt_0", demo_e2_q2: "demo_e2_q2_opt_2" },
-    writtenAnswers: {},
-    writtenGrades: {},
-    score: 50,
-    mcqScore: 5,
-    mcqMaxMarks: 10,
-    mcqPercentage: 50,
-    writtenMarksAwarded: 0,
-    writtenMaxMarks: 0,
-    gradingStatus: "finalized",
-    resultReleaseStatus: "released",
-    finalScore: 5,
-    finalPercentage: 50,
-    finalPassed: true,
-    strikeCount: 0,
-    startedAt: new Date(now - 11 * day).toISOString(),
-    submittedAt: new Date(now - 11 * day + 22 * 60_000).toISOString(),
-    securityEvents: [],
-    isDemo: true,
-  };
-
-  const demoViolations: ViolationDoc[] = [
-    {
-      id: "demo_vio_1",
-      attemptId: att2.id,
-      examId: exam1.id,
-      studentId: att2.studentId,
-      studentName: att2.studentName,
-      type: "gaze_away",
-      severity: "medium",
-      description: "Head turned away from screen for 4.2 seconds during question 3.",
-      snapshotUrl: null,
-      timestamp: new Date(now - 3 * day + 29 * 60_000).toISOString(),
-    },
-  ];
-
-  store.classes = [...store.classes.filter((c) => !c.isDemo), cls1, cls2];
-  store.students = [...store.students.filter((s) => !s.isDemo), ...students];
-  store.demoExams = [exam1, exam2];
-  store.demoAttempts = [att1, att2, att3, att4];
-  store.demoViolations = demoViolations;
-  store.writtenGradesByAttempt = {
-    ...store.writtenGradesByAttempt,
-    [att1.id]: att1Grades,
-  };
-  store.attemptFinalizations = {
-    ...store.attemptFinalizations,
-    [att1.id]: {
-      gradingStatus: "finalized",
-      resultReleaseStatus: "released",
-      finalScore: 9.5,
-      finalPercentage: 95,
-      finalPassed: true,
-      finalizedBy: teacherUid,
-      finalizedByName: teacherName,
-      finalizedAt: new Date(now - 2 * day).toISOString(),
-      mcqScore: 4,
-      mcqMaxMarks: 4,
-      mcqPercentage: 100,
-      writtenMarksAwarded: 5.5,
-      writtenMaxMarks: 6,
-    },
-  };
-  store.notifications = [
-    {
-      id: "demo_notif_1",
-      title: "Written Response Awaiting Grading",
-      message: "Daniel Okafor submitted Physics Midterm Assessment (1 written question pending).",
-      type: "pending_grading",
-      href: `/teacher/exams/${exam1.id}/attempts/${att2.id}`,
-      createdAt: new Date(now - 3 * day + 51 * 60_000).toISOString(),
-      read: false,
-      isDemo: true,
-    },
-    ...store.notifications.filter((n) => !n.isDemo),
-  ];
-  store.demoLoaded = true;
-  writeLocalDevStore(store);
-}
-
-export function clearLocalDevDemoData(): void {
-  const store = readLocalDevStore();
-  store.classes = store.classes.filter((c) => !c.isDemo);
-  store.students = store.students.filter((s) => !s.isDemo);
-  store.demoExams = [];
-  store.demoAttempts = [];
-  store.demoViolations = [];
-  store.notifications = store.notifications.filter((n) => !n.isDemo);
-  for (const key of Object.keys(store.writtenGradesByAttempt)) {
-    if (key.startsWith("demo_")) {
-      delete store.writtenGradesByAttempt[key];
-    }
-  }
-  for (const key of Object.keys(store.attemptFinalizations)) {
-    if (key.startsWith("demo_")) {
-      delete store.attemptFinalizations[key];
-    }
-  }
-  store.demoLoaded = false;
   writeLocalDevStore(store);
 }

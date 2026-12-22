@@ -45,7 +45,7 @@ import { formatDateTime } from "@/lib/utils";
 
 export default function StudentDashboardPage() {
   const { profile, loading: authLoading, isConfigured, refreshProfile } = useAuth();
-  const dataset = useStudentPortalData(profile?.uid, isConfigured);
+  const dataset = useStudentPortalData(profile?.uid, isConfigured, profile?.classId);
 
   const [pendingFace, setPendingFace] =
     React.useState<FaceCaptureResult | null>(null);
@@ -173,7 +173,6 @@ export default function StudentDashboardPage() {
       title="Student Dashboard"
       subtitle="Online Examination System · Student Portal"
       notifications={dataset.notifications}
-      hasLocalDemoData={dataset.hasLocalDemoData}
     >
       {authLoading || dataset.loading ? (
         <div className="space-y-6">

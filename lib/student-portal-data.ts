@@ -31,26 +31,19 @@ export interface StudentPortalDataset {
   attempts: PortalAttempt[];
   notifications: PortalNotification[];
   loading: boolean;
-  demoLoaded: boolean;
   studentClassIds: string[];
-  hasLocalDemoData: boolean;
   nowMs: number;
   error: string | null;
 }
 
 /**
- * Unified student data hook merging live backend records (Firebase/Supabase)
- * with Local Development Mode overrides so teacher grading & finalizations
- * immediately appear in the authenticated student's portal.
- *
- * Strictly enforces:
- * - Only exams eligible for the signed-in student (no drafts, no other classes)
- * - Only attempts owned by the signed-in student (attempt.studentId === uid)
- * - Zero fabricated exams, attempts, scores, or notifications
+ * Unified student data hook reading strictly live backend records
+ * assigned to or submitted by the signed-in student.
  */
 export function useStudentPortalData(
   studentUid: string | null | undefined,
-  isConfigured: boolean
+  isConfigured: boolean,
+  profileClassId?: string | null
 ): StudentPortalDataset {
   const [remoteExams, setRemoteExams] = React.useState<ExamDoc[]>([]);
   const [remoteAttempts, setRemoteAttempts] = React.useState<ExamAttempt[]>([]);
@@ -119,33 +112,29 @@ export function useStudentPortalData(
         attempts: [],
         notifications: [],
         loading: false,
-        demoLoaded: localStore.demoLoaded,
         studentClassIds: [],
-        hasLocalDemoData: false,
         nowMs,
         error,
       };
     }
 
-    // Identify student's enrolled classes from Local Dev Store if provisioned
-    const studentClassIds = localStore.classes
-      .filter((c) => c.studentIds.includes(studentUid))
-      .map((c) => c.id);
-    const matchingRecord = localStore.students.find((s) => s.id === studentUid);
-    if (matchingRecord?.classId && !studentClassIds.includes(matchingRecord.classId)) {
-      studentClassIds.push(matchingRecord.classId);
+    const classSet = new Set<string>();
+    if (profileClassId && profileClassId.trim()) {
+      classSet.add(profileClassId.trim());
     }
+    for (const c of localStore.classes) {
+      if (c.studentIds.includes(studentUid)) classSet.add(c.id);
+    }
+    const matchingRecord = localStore.students.find((s) => s.id === studentUid);
+    if (matchingRecord?.classId) {
+      classSet.add(matchingRecord.classId);
+    }
+    const studentClassIds = Array.from(classSet);
 
-    // Merge remote published exams + local demo exams (deduplicated by id)
     const examMap = new Map<string, PortalExam>();
     for (const doc of remoteExams) {
       const mapped = mapExamDocToPortalExam(doc);
       examMap.set(mapped.id, mapped);
-    }
-    for (const demoExam of localStore.demoExams) {
-      if (!examMap.has(demoExam.id)) {
-        examMap.set(demoExam.id, demoExam);
-      }
     }
 
     const eligibleExams = Array.from(examMap.values()).filter((exam) =>
@@ -154,13 +143,12 @@ export function useStudentPortalData(
     const eligibleExamMap = new Map<string, PortalExam>();
     for (const e of eligibleExams) eligibleExamMap.set(e.id, e);
 
-    // Hydrate strictly this student's own attempts (never another student's!)
+    // Hydrate strictly this student's own attempts (never another student's)
     const hydrated: PortalAttempt[] = [];
     for (const att of remoteAttempts) {
       if (att.studentId !== studentUid) continue;
       const exam = examMap.get(att.examId);
       if (!exam) {
-        // Keep attempt even if exam was later unlisted, with safe defaults
         hydrated.push({
           ...att,
           answersByOptionId: att.answersByOptionId ?? {},
@@ -186,21 +174,12 @@ export function useStudentPortalData(
       hydrated.push(hydratePortalAttempt(att, exam, [], localStore));
     }
 
-    // Include any Local Dev Store demo attempts owned strictly by this studentUid
-    for (const demoAtt of localStore.demoAttempts) {
-      if (demoAtt.studentId !== studentUid) continue;
-      const exam = examMap.get(demoAtt.examId);
-      if (!exam) continue;
-      hydrated.push(hydratePortalAttempt(demoAtt, exam, [], localStore));
-    }
-
     const attempts = deduplicateAttempts(hydrated).sort((a, b) => {
       const ta = toEpochMs(a.submittedAt ?? a.startedAt) ?? 0;
       const tb = toEpochMs(b.submittedAt ?? b.startedAt) ?? 0;
       return tb - ta;
     });
 
-    // Derive honest real-time notifications from actual exams & attempts (never fake!)
     const notifications: PortalNotification[] = [];
     for (const exam of eligibleExams) {
       const view = getExamAvailabilityView(exam, attempts, nowMs);
@@ -211,9 +190,9 @@ export function useStudentPortalData(
           message: `${exam.title} (${exam.subject || "General"}) is open for you.`,
           type: "system",
           href: `/student/exams/${exam.id}`,
-          createdAt: exam.publishedAt || new Date(toEpochMs(exam.createdAt) ?? nowMs).toISOString(),
+          createdAt:
+            exam.publishedAt || new Date(toEpochMs(exam.createdAt) ?? nowMs).toISOString(),
           read: false,
-          isDemo: exam.isDemo,
         });
       } else if (view.state === "in_progress") {
         notifications.push({
@@ -222,9 +201,10 @@ export function useStudentPortalData(
           message: `Resume your active attempt for ${exam.title}.`,
           type: "system",
           href: `/student/exam/${exam.id}`,
-          createdAt: new Date(toEpochMs(view.inProgressAttempt?.startedAt) ?? nowMs).toISOString(),
+          createdAt: new Date(
+            toEpochMs(view.inProgressAttempt?.startedAt) ?? nowMs
+          ).toISOString(),
           read: false,
-          isDemo: exam.isDemo,
         });
       }
     }
@@ -239,10 +219,8 @@ export function useStudentPortalData(
           type: "result_released",
           href: `/student/records/attempts/${att.id}`,
           createdAt:
-            att.finalizedAt ||
-            new Date(toEpochMs(att.submittedAt) ?? nowMs).toISOString(),
+            att.finalizedAt || new Date(toEpochMs(att.submittedAt) ?? nowMs).toISOString(),
           read: true,
-          isDemo: att.isDemo,
         });
       }
     }
@@ -250,9 +228,6 @@ export function useStudentPortalData(
     notifications.sort(
       (a, b) => (toEpochMs(b.createdAt) ?? 0) - (toEpochMs(a.createdAt) ?? 0)
     );
-
-    const hasLocalDemoData =
-      eligibleExams.some((e) => e.isDemo) || attempts.some((a) => a.isDemo);
 
     const sanitizedEligibleExams = eligibleExams.map((e) =>
       sanitizePortalExamForStudent(e)
@@ -263,11 +238,18 @@ export function useStudentPortalData(
       attempts,
       notifications: notifications.slice(0, 10),
       loading,
-      demoLoaded: localStore.demoLoaded,
       studentClassIds,
-      hasLocalDemoData,
       nowMs,
       error,
     };
-  }, [studentUid, remoteExams, remoteAttempts, localStore, loading, nowMs, error]);
+  }, [
+    studentUid,
+    profileClassId,
+    remoteExams,
+    remoteAttempts,
+    localStore,
+    loading,
+    nowMs,
+    error,
+  ]);
 }

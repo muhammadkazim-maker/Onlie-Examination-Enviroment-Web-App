@@ -38,7 +38,7 @@ function run() {
     assert.equal(MOBILE_AUDIO_CLIP_COOLDOWN_MS, 5000);
     assert.equal(VOCAL_GATE_MIN_RMS, 0.0025);
     assert.equal(BOOSTED_CLIP_MIN_RMS, 0.006);
-    assert.equal(AUDIO_SUSPENDED_MIN_BLOB_BYTES, 1600);
+    assert.equal(AUDIO_SUSPENDED_MIN_BLOB_BYTES, 1200);
     assert.equal(WHISPER_HIGHPASS_HZ, 100);
     assert.equal(WHISPER_LOWPASS_HZ, 4500);
     assert.equal(WHISPER_COMPRESSOR_THRESHOLD, -42);
@@ -50,8 +50,8 @@ function run() {
 
     assert.equal(shouldSendWhisperClip(0.0059, false, 5000), false);
     assert.equal(shouldSendWhisperClip(0.006, false, 500), true);
-    assert.equal(shouldSendWhisperClip(0.001, true, 1600), false);
-    assert.equal(shouldSendWhisperClip(0.001, true, 1601), true);
+    assert.equal(shouldSendWhisperClip(0.001, true, 1200), false);
+    assert.equal(shouldSendWhisperClip(0.001, true, 1201), true);
   });
 
   check("extractProctoringQuestionContext strips HTML and excludes answer keys", () => {
