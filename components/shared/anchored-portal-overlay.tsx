@@ -124,7 +124,7 @@ export function AnchoredPortalOverlay({
         onClick={onClose}
         {...dataAttrs}
         className={cn(
-          "fixed inset-0 z-[60] bg-slate-950/55 sm:bg-transparent dark:bg-black/75 dark:sm:bg-transparent",
+          "backdrop-fade fixed inset-0 z-[60] bg-slate-950/55 sm:bg-transparent dark:bg-black/75 dark:sm:bg-transparent",
           backdropClassName
         )}
       />
@@ -137,9 +137,9 @@ export function AnchoredPortalOverlay({
         style={isDesktop ? anchorStyle : undefined}
         {...dataAttrs}
         className={cn(
-          "popover-enter fixed z-[70] flex flex-col overflow-hidden rounded-2xl border border-slate-200/90 bg-white text-slate-900 shadow-[0_24px_60px_-16px_rgba(15,23,42,0.34)] dark:border-white/[0.12] dark:bg-[#0E0E14] dark:text-zinc-50 dark:shadow-[0_28px_72px_-16px_rgba(0,0,0,0.94)]",
+          "popover-enter fixed z-[70] flex flex-col overflow-hidden rounded-2xl border border-slate-200/90 bg-white/95 floating-nav-glass text-slate-900 shadow-[0_24px_60px_-16px_rgba(15,23,42,0.34)] dark:border-zinc-800 dark:bg-zinc-950/95 dark:text-zinc-50 dark:shadow-[0_28px_72px_-16px_rgba(0,0,0,0.94)]",
           !isDesktop &&
-            "inset-x-3 top-[calc(env(safe-area-inset-top,0px)+4rem)] max-h-[75dvh] overflow-y-auto overscroll-y-contain",
+            "inset-x-3 top-[calc(env(safe-area-inset-top,0px)+5.25rem)] max-h-[75dvh] overflow-y-auto overscroll-y-contain",
           className
         )}
       >

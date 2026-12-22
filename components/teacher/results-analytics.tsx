@@ -313,7 +313,7 @@ export function ResultsAnalyticsContent() {
           ) : (
             <>
               {/* Desktop Table */}
-              <div className="hidden overflow-x-auto md:block">
+              <div className="hidden overflow-x-auto py-2 md:block">
                 <table className="w-full text-left text-sm">
                   <thead>
                     <tr className="border-b border-slate-200 text-xs uppercase text-slate-500 dark:border-slate-800 dark:text-slate-400">

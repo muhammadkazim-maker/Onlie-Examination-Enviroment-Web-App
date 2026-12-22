@@ -177,19 +177,19 @@ export default function AdminOverviewPage() {
       subtitle="Institutional governance, user approvals, scheduling oversight, and school-wide records."
       actions={
         <div className="flex flex-wrap items-center gap-2">
-          <Button asChild variant="outline" size="sm" className="min-h-[40px]">
+          <Button asChild variant="outline" size="sm" className="min-h-[36px] rounded-full px-3.5 text-xs">
             <Link href="/admin/teachers">
-              <UserCheck className="h-4 w-4" />
+              <UserCheck className="h-3.5 w-3.5" />
               Manage Teachers
             </Link>
           </Button>
           <Button
             asChild
             size="sm"
-            className="min-h-[40px] bg-indigo-600 text-white hover:bg-indigo-700"
+            className="min-h-[36px] rounded-full bg-indigo-600 px-3.5 text-xs text-white hover:bg-indigo-700"
           >
             <Link href="/admin/publish">
-              <BookOpenCheck className="h-4 w-4" />
+              <BookOpenCheck className="h-3.5 w-3.5" />
               Publish Exam on Behalf
             </Link>
           </Button>
@@ -204,7 +204,7 @@ export default function AdminOverviewPage() {
 
       {/* Action Queues Banner when pending approvals exist */}
       {(pendingTeachers.length > 0 || pendingClassRequests.length > 0) && (
-        <section className="grid grid-cols-1 gap-4 md:grid-cols-2">
+        <section className="stagger-grid grid grid-cols-1 gap-4 md:grid-cols-2">
           {pendingTeachers.length > 0 && (
             <Link
               href="/admin/teachers"

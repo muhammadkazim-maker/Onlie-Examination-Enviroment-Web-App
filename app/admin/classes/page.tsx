@@ -447,7 +447,7 @@ export default function AdminClassesPage() {
           <Button
             type="button"
             onClick={openCreateModal}
-            className="min-h-[40px] bg-indigo-600 text-white hover:bg-indigo-700"
+            className="min-h-[38px] rounded-full bg-indigo-600 px-4 text-xs sm:text-sm text-white hover:bg-indigo-700"
           >
             <Plus className="h-4 w-4" />
             Create Class
@@ -468,7 +468,7 @@ export default function AdminClassesPage() {
       )}
 
       {loading ? (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+        <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
           {[1, 2, 3].map((n) => (
             <div
               key={n}
@@ -499,7 +499,7 @@ export default function AdminClassesPage() {
           </CardContent>
         </Card>
       ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <div className="stagger-grid grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
           {visibleClasses.map((cls) => {
             const isArchived = cls.isActive === false;
             const assignedTeachers = (cls.teacherIds ?? [])
@@ -520,11 +520,11 @@ export default function AdminClassesPage() {
             return (
               <Card
                 key={cls.id}
-                className={`border-slate-200 dark:border-white/[0.10] dark:bg-[#0A0A0E] ${
+                className={`card-hover-lift min-w-0 border-slate-200/90 dark:border-zinc-800 dark:bg-[#0A0A0E] ${
                   isArchived ? "opacity-75" : ""
                 }`}
               >
-                <CardContent className="flex h-full flex-col justify-between gap-4 p-5">
+                <CardContent className="flex h-full min-w-0 flex-col justify-between gap-4 p-5">
                   <div className="space-y-3">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0 flex-1 space-y-1">
@@ -574,17 +574,17 @@ export default function AdminClassesPage() {
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3 dark:border-white/[0.08]">
+                  <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-3.5 sm:flex-nowrap dark:border-zinc-800/80">
                     <Button
                       type="button"
                       variant="outline"
                       size="sm"
                       disabled={isBusy}
                       onClick={() => setInspectClass(cls)}
-                      className="flex-1 min-h-[36px]"
+                      className="min-h-[38px] min-w-0 flex-1 rounded-xl px-2.5 text-xs sm:min-h-[34px]"
                     >
-                      <Eye className="h-3.5 w-3.5" />
-                      Roster &amp; Activity
+                      <Eye className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">Roster &amp; Activity</span>
                     </Button>
                     <Button
                       type="button"
@@ -592,10 +592,10 @@ export default function AdminClassesPage() {
                       size="sm"
                       disabled={isBusy}
                       onClick={() => openEditModal(cls)}
-                      className="min-h-[36px]"
+                      className="min-h-[38px] shrink-0 rounded-xl px-2.5 text-xs sm:min-h-[34px]"
                     >
-                      <Edit3 className="h-3.5 w-3.5" />
-                      Edit
+                      <Edit3 className="h-3.5 w-3.5 shrink-0" />
+                      <span>Edit</span>
                     </Button>
                     <Button
                       type="button"
@@ -603,28 +603,29 @@ export default function AdminClassesPage() {
                       size="sm"
                       disabled={isBusy}
                       onClick={() => void toggleArchive(cls)}
-                      className="min-h-[36px]"
+                      className="min-h-[38px] shrink-0 rounded-xl px-2.5 text-xs sm:min-h-[34px]"
                     >
                       {isArchived ? (
                         <>
-                          <RotateCcw className="h-3.5 w-3.5" />
-                          Restore
+                          <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+                          <span>Restore</span>
                         </>
                       ) : (
                         <>
-                          <Archive className="h-3.5 w-3.5" />
-                          Archive
+                          <Archive className="h-3.5 w-3.5 shrink-0" />
+                          <span>Archive</span>
                         </>
                       )}
                     </Button>
                     <Button
                       type="button"
                       variant="ghost"
-                      size="sm"
+                      size="icon"
                       disabled={isBusy}
                       onClick={() => setConfirmDeleteClass(cls)}
-                      className="min-h-[36px] text-rose-600 hover:bg-rose-50 hover:text-rose-700 dark:text-rose-400 dark:hover:bg-rose-950/30"
+                      className="h-9 w-9 min-h-[36px] min-w-[36px] shrink-0 rounded-xl text-rose-600 hover:bg-rose-50 hover:text-rose-700 sm:h-[34px] sm:w-[34px] sm:min-h-[34px] sm:min-w-[34px] dark:text-rose-400 dark:hover:bg-rose-950/30"
                       aria-label={`Delete ${cls.name}`}
+                      title={`Delete ${cls.name}`}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>

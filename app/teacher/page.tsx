@@ -107,7 +107,7 @@ export default function TeacherDashboardPage() {
       </section>
 
       {/* Two Primary Balanced Cards */}
-      <section className="grid grid-cols-1 gap-5 sm:gap-6 lg:grid-cols-2 items-stretch">
+      <section className="stagger-grid grid grid-cols-1 gap-5 sm:gap-6 lg:grid-cols-2 items-stretch">
         {/* CARD 1: Published Exams — valid non-nested sibling links */}
         <article className="group relative flex min-w-0 flex-col justify-between rounded-2xl border border-indigo-200/85 bg-white/95 p-5 sm:p-7 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_2px_6px_rgba(15,23,42,0.04),0_12px_32px_-16px_rgba(79,70,229,0.16)] transition-[transform,box-shadow,border-color] duration-200 ease-out [@media(hover:hover)]:hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-[0_18px_40px_-18px_rgba(79,70,229,0.24)] dark:border-indigo-900/60 dark:bg-slate-900/92 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.04),0_12px_34px_-16px_rgba(0,0,0,0.65)] dark:hover:border-indigo-700">
           {/* Subtle Top Accent Gradient Wash */}

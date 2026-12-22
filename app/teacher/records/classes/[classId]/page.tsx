@@ -379,7 +379,7 @@ export default function ClassRecordPage() {
           ) : (
             <>
               {/* Desktop Table */}
-              <div className="hidden overflow-x-auto md:block print:block">
+              <div className="hidden overflow-x-auto py-2 md:block print:block">
                 <table className="w-full text-left text-sm">
                   <thead className="border-b border-slate-100 bg-slate-50/70 text-xs font-semibold text-slate-500 dark:border-white/[0.08] dark:bg-[#101018] dark:text-slate-400">
                     <tr>

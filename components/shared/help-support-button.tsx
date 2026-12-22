@@ -6,7 +6,6 @@ import { HelpCircle, PhoneCall, X } from "lucide-react";
 import { AnchoredPortalOverlay } from "@/components/shared/anchored-portal-overlay";
 import { cn } from "@/lib/utils";
 
-const SUPPORT_DISPLAY_NUMBER = "0320-9761440";
 const SUPPORT_TEL_HREF = "tel:+923209761440";
 const SUPPORT_WHATSAPP_HREF = "https://wa.me/923209761440";
 
@@ -60,8 +59,8 @@ export function HelpSupportButton({
         onClick={() => setOpen(!open)}
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label="Help and Support"
-        className="inline-flex h-11 w-11 sm:h-10 sm:w-auto sm:px-3 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-slate-200/95 bg-gradient-to-b from-white to-slate-50 text-xs font-semibold text-slate-800 shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_1px_2px_rgba(15,23,42,0.06)] transition-[transform,box-shadow,border-color,background-color] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] [@media(hover:hover)]:hover:-translate-y-px hover:border-indigo-300/80 hover:text-indigo-700 active:translate-y-0 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-white/15 dark:from-[#1C1C26] dark:to-[#12121A] dark:text-zinc-100 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_2px_8px_rgba(0,0,0,0.6)] dark:hover:border-indigo-500/45 dark:hover:text-white cursor-pointer select-none touch-manipulation"
+        aria-label="Help"
+        className="inline-flex h-10 w-10 min-h-[40px] min-w-[40px] sm:h-9 sm:w-auto sm:min-h-[36px] sm:min-w-0 sm:px-3.5 items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-slate-200/90 bg-white/90 text-xs font-semibold text-slate-800 shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_1px_3px_rgba(15,23,42,0.06)] transition-[transform,box-shadow,border-color,background-color,color] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] [@media(hover:hover)]:hover:-translate-y-px hover:border-indigo-300/80 hover:bg-indigo-50/60 hover:text-indigo-700 active:translate-y-0 active:scale-[0.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-zinc-700/80 dark:bg-zinc-900/90 dark:text-zinc-100 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_2px_8px_rgba(0,0,0,0.55)] dark:hover:border-indigo-500/50 dark:hover:bg-zinc-800/90 dark:hover:text-white cursor-pointer select-none touch-manipulation"
       >
         <HelpCircle
           className="h-[18px] w-[18px] sm:h-4 sm:w-4 shrink-0 text-indigo-600 dark:text-indigo-400"
@@ -75,68 +74,52 @@ export function HelpSupportButton({
         onClose={() => setOpen(false)}
         triggerRef={triggerRef}
         align={align}
-        ariaLabel="Contact Support"
-        desktopWidthPx={304}
+        ariaLabel="Helpline"
+        desktopWidthPx={232}
         dataHelpSupport
-        className="p-4"
+        className="rounded-3xl p-5"
       >
         <div
           data-help-support="true"
-          className="flex items-start justify-between gap-3"
+          className="relative flex flex-col items-center gap-4 text-center"
         >
-          <div data-help-support="true" className="min-w-0">
-            <p className="text-sm font-bold tracking-tight text-slate-900 dark:text-zinc-50">
-              Need Help? Contact Support
-            </p>
-            <p className="mt-0.5 text-xs text-slate-500 dark:text-zinc-400">
-              Direct exam &amp; technical assistance
-            </p>
-          </div>
           <button
             type="button"
             data-help-support="true"
             onClick={() => setOpen(false)}
-            aria-label="Close support popover"
-            className="flex h-11 w-11 sm:h-9 sm:w-9 -mr-2 -mt-2 sm:-mr-1 sm:-mt-1 shrink-0 items-center justify-center rounded-xl text-slate-400 transition-[transform,colors] duration-150 hover:bg-slate-100 hover:text-slate-700 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:hover:bg-white/10 dark:hover:text-zinc-100 cursor-pointer touch-manipulation"
+            aria-label="Close Helpline"
+            className="absolute -right-2 -top-2 flex h-9 w-9 items-center justify-center rounded-full text-slate-400 transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-slate-100 hover:text-slate-700 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:text-zinc-500 dark:hover:bg-zinc-800 dark:hover:text-zinc-100 cursor-pointer touch-manipulation"
           >
-            <X className="h-5 w-5 sm:h-4 sm:w-4" />
+            <X className="h-4 w-4" aria-hidden="true" />
           </button>
-        </div>
 
-        <div
-          data-help-support="true"
-          className="mt-3 rounded-xl border border-slate-200/85 bg-slate-50 px-3.5 py-3 text-center dark:border-white/10 dark:bg-[#12121A]"
-        >
-          <p className="text-[11px] font-medium uppercase tracking-wider text-slate-500 dark:text-zinc-400">
-            Support Hotline
-          </p>
-          <p className="mt-0.5 text-xl sm:text-lg font-extrabold tracking-tight text-slate-900 tabular-nums dark:text-zinc-50">
-            {SUPPORT_DISPLAY_NUMBER}
-          </p>
-        </div>
+          <h2 className="portal-display pt-1 text-base font-bold tracking-tight text-slate-900 dark:text-zinc-50">
+            Helpline
+          </h2>
 
-        <div
-          data-help-support="true"
-          className="mt-3 grid grid-cols-2 gap-2.5"
-        >
-          <a
-            href={SUPPORT_TEL_HREF}
+          <div
             data-help-support="true"
-            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-indigo-700/20 bg-gradient-to-b from-indigo-500 via-indigo-600 to-violet-600 px-3 text-xs font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_6px_18px_-4px_rgba(99,102,241,0.45)] transition-[transform,filter] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] [@media(hover:hover)]:hover:-translate-y-px [@media(hover:hover)]:hover:brightness-105 active:translate-y-0 active:scale-[0.97] touch-manipulation"
+            className="flex items-center justify-center gap-4 pb-1"
           >
-            <PhoneCall className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>Call</span>
-          </a>
-          <a
-            href={SUPPORT_WHATSAPP_HREF}
-            target="_blank"
-            rel="noopener noreferrer"
-            data-help-support="true"
-            className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-emerald-700/25 bg-gradient-to-b from-[#25D366] to-[#16A34A] px-3 text-xs font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.28),0_6px_18px_-4px_rgba(22,163,74,0.42)] transition-[transform,filter] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] [@media(hover:hover)]:hover:-translate-y-px [@media(hover:hover)]:hover:brightness-105 active:translate-y-0 active:scale-[0.97] touch-manipulation"
-          >
-            <WhatsAppIcon className="h-4 w-4 shrink-0" />
-            <span>WhatsApp</span>
-          </a>
+            <a
+              href={SUPPORT_TEL_HREF}
+              data-help-support="true"
+              aria-label="Call Helpline"
+              className="flex h-14 w-14 items-center justify-center rounded-full border border-indigo-700/20 bg-gradient-to-b from-indigo-500 via-indigo-600 to-violet-600 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.3),0_8px_20px_-6px_rgba(79,70,229,0.55)] transition-[transform,box-shadow,filter] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] [@media(hover:hover)]:hover:-translate-y-0.5 [@media(hover:hover)]:hover:brightness-105 [@media(hover:hover)]:hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.36),0_12px_24px_-6px_rgba(79,70,229,0.62)] active:translate-y-0 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-[#0E0E14] touch-manipulation"
+            >
+              <PhoneCall className="h-6 w-6 shrink-0" aria-hidden="true" />
+            </a>
+            <a
+              href={SUPPORT_WHATSAPP_HREF}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-help-support="true"
+              aria-label="WhatsApp Helpline"
+              className="flex h-14 w-14 items-center justify-center rounded-full border border-emerald-700/25 bg-gradient-to-b from-[#25D366] to-[#16A34A] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.3),0_8px_20px_-6px_rgba(22,163,74,0.52)] transition-[transform,box-shadow,filter] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] [@media(hover:hover)]:hover:-translate-y-0.5 [@media(hover:hover)]:hover:brightness-105 [@media(hover:hover)]:hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.36),0_12px_24px_-6px_rgba(22,163,74,0.6)] active:translate-y-0 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-2 focus-visible:ring-offset-white dark:focus-visible:ring-offset-[#0E0E14] touch-manipulation"
+            >
+              <WhatsAppIcon className="h-6 w-6 shrink-0" />
+            </a>
+          </div>
         </div>
       </AnchoredPortalOverlay>
     </div>

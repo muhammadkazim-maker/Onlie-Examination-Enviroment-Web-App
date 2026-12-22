@@ -698,7 +698,7 @@ export default function ExamDetailsPage() {
             </div>
 
             {/* Desktop Bounded Table (md+) */}
-            <div className="hidden md:block overflow-x-auto">
+            <div className="hidden md:block overflow-x-auto py-2">
               <table className="w-full min-w-[760px] text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-200 text-slate-500 dark:border-slate-800">

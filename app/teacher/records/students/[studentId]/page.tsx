@@ -766,7 +766,7 @@ export default function StudentRecordPage() {
               </div>
 
               {/* Desktop Table (md+) */}
-              <div className="hidden md:block print:block overflow-x-auto">
+              <div className="hidden md:block print:block overflow-x-auto py-2">
                 <table className="w-full text-left text-sm">
                   <thead className="border-b border-slate-100 bg-slate-50/70 text-xs font-semibold text-slate-500 dark:border-white/[0.08] dark:bg-[#101018] dark:text-slate-400">
                     <tr>

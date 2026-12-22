@@ -419,7 +419,7 @@ export function TeacherShell({
           <>
             <div
               aria-hidden="true"
-              className="print-hide fixed inset-0 z-[90] bg-black/70 lg:hidden"
+              className="backdrop-fade print-hide fixed inset-0 z-[90] bg-black/70 backdrop-blur-[2px] lg:hidden"
               onClick={closeDrawer}
             />
             <aside
@@ -542,15 +542,15 @@ export function TeacherShell({
               : "pb-[calc(6rem+env(safe-area-inset-bottom,0px))]"
         )}
       >
-        {/* Slim Sticky Top Bar (< 1024px) & Full Header (1024px+) */}
-        <header className="print-hide sticky top-0 z-40 border-b border-slate-200/80 bg-white/88 glass-chrome portal-safe-top dark:border-white/[0.10] dark:bg-[#0A0A0E]/92">
-          <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-2 px-3 sm:px-6 lg:h-auto lg:min-h-[64px] lg:gap-4 lg:py-3 lg:px-8">
-            <div className="flex items-center gap-2 min-w-0 flex-1">
+        {/* Floating Curved Frosted-Glass Navbar */}
+        <div className="print-hide pointer-events-none sticky top-0 z-40 px-3 pt-3 sm:px-6 sm:pt-4 portal-safe-top">
+          <header className="pointer-events-auto floating-nav-glass mx-auto flex min-h-[56px] max-w-7xl items-center justify-between gap-2 rounded-2xl border border-slate-200/80 bg-white/85 px-3 py-2 shadow-[0_12px_32px_-14px_rgba(15,23,42,0.16),0_1px_2px_rgba(15,23,42,0.04)] transition-[box-shadow,border-color,background-color] duration-200 sm:min-h-[62px] sm:gap-3 sm:px-5 lg:rounded-full lg:px-6 dark:border-zinc-800 dark:bg-zinc-950/85 dark:shadow-[0_16px_40px_-16px_rgba(0,0,0,0.92),inset_0_1px_0_rgba(255,255,255,0.06)]">
+            <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
               <button
                 ref={menuButtonRef}
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
-                className="flex h-11 w-11 sm:h-10 sm:w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-700 transition-[transform,colors] duration-150 hover:bg-slate-100 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-white/[0.12] dark:bg-[#12121A] dark:text-zinc-200 dark:hover:bg-[#1C1C26] lg:hidden cursor-pointer touch-manipulation"
+                className="flex h-10 w-10 min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-full border border-slate-200/90 bg-white/90 text-slate-700 transition-[transform,colors,border-color] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-slate-300 hover:bg-slate-100 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-zinc-700/80 dark:bg-zinc-900/90 dark:text-zinc-200 dark:hover:bg-zinc-800 lg:hidden cursor-pointer touch-manipulation"
                 aria-label="Open navigation menu"
                 aria-expanded={mobileMenuOpen}
               >
@@ -561,12 +561,12 @@ export function TeacherShell({
                 {breadcrumbs && breadcrumbs.length > 0 && (
                   <nav
                     aria-label="Breadcrumb"
-                    className="mb-0.5 hidden lg:flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400"
+                    className="mb-0.5 hidden lg:flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-zinc-400"
                   >
                     {breadcrumbs.map((crumb, idx) => (
                       <React.Fragment key={`${crumb.label}-${idx}`}>
                         {idx > 0 && (
-                          <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">
+                          <span aria-hidden="true" className="text-slate-300 dark:text-zinc-600">
                             /
                           </span>
                         )}
@@ -578,7 +578,7 @@ export function TeacherShell({
                             {crumb.label}
                           </Link>
                         ) : (
-                          <span className="truncate max-w-[260px] font-medium text-slate-700 dark:text-slate-200">
+                          <span className="truncate max-w-[260px] font-medium text-slate-700 dark:text-zinc-200">
                             {crumb.label}
                           </span>
                         )}
@@ -586,11 +586,11 @@ export function TeacherShell({
                     ))}
                   </nav>
                 )}
-                <h1 className="portal-display truncate text-base font-bold tracking-tight text-slate-900 dark:text-white sm:text-lg lg:text-xl">
+                <h1 className="portal-display truncate text-[15px] font-bold tracking-tight text-slate-900 dark:text-white sm:text-lg lg:text-[19px] leading-tight">
                   {title}
                 </h1>
                 {subtitle && (
-                  <p className="hidden lg:block truncate text-xs text-slate-500 dark:text-slate-400">
+                  <p className="hidden xl:block truncate text-[11px] text-slate-500 dark:text-zinc-400">
                     {subtitle}
                   </p>
                 )}
@@ -614,7 +614,7 @@ export function TeacherShell({
                   aria-label={`Notifications${unreadCount > 0 ? ` (${unreadCount} unread)` : ""}`}
                   aria-expanded={notifOpen}
                   aria-haspopup="dialog"
-                  className="relative flex h-11 w-11 sm:h-10 sm:w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:border-white/[0.12] dark:bg-[#12121A] dark:text-zinc-300 dark:hover:bg-[#1C1C26] transition-[transform,colors] duration-150 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer touch-manipulation"
+                  className="relative flex h-10 w-10 min-h-[40px] min-w-[40px] sm:h-9 sm:w-9 sm:min-h-[36px] sm:min-w-[36px] items-center justify-center rounded-full border border-slate-200/90 bg-white/90 text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:border-zinc-700/80 dark:bg-zinc-900/90 dark:text-zinc-300 dark:hover:bg-zinc-800 transition-[transform,colors,border-color] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer touch-manipulation"
                 >
                   <Bell className="h-[18px] w-[18px] sm:h-4 sm:w-4" />
                   {unreadCount > 0 && (
@@ -717,7 +717,7 @@ export function TeacherShell({
                 onOpenChange={(next) => setHelpOpen(next)}
               />
 
-              <ThemeToggle className="h-11 w-11 sm:h-10 sm:w-10 rounded-xl shrink-0" />
+              <ThemeToggle className="h-10 w-10 min-h-[40px] min-w-[40px] sm:h-9 sm:w-9 sm:min-h-[36px] sm:min-w-[36px] rounded-full shrink-0" />
 
               {/* Desktop / Tablet Profile Menu (Phones access account & sign out via Drawer) */}
               <div className="relative hidden sm:block" ref={profileRef}>
@@ -726,9 +726,9 @@ export function TeacherShell({
                   onClick={() => setProfileOpen(!profileOpen)}
                   aria-label="Teacher profile menu"
                   aria-expanded={profileOpen}
-                  className="flex min-h-[44px] sm:min-h-[40px] items-center gap-2 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-white/[0.12] dark:bg-[#12121A] dark:text-zinc-200 dark:hover:bg-[#1C1C26] transition-[transform,colors] duration-150 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer whitespace-nowrap touch-manipulation"
+                  className="flex min-h-[36px] items-center gap-2 rounded-full border border-slate-200/90 bg-white/90 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-zinc-700/80 dark:bg-zinc-900/90 dark:text-zinc-200 dark:hover:bg-zinc-800 transition-[transform,colors,border-color] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.96] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 cursor-pointer whitespace-nowrap touch-manipulation"
                 >
-                  <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-indigo-100 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
+                  <span className="flex h-6 w-6 items-center justify-center rounded-full bg-indigo-100 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
                     <User className="h-3.5 w-3.5" />
                   </span>
                   <span className="max-w-[120px] truncate">
@@ -764,10 +764,10 @@ export function TeacherShell({
                 )}
               </div>
             </div>
-          </div>
-        </header>
+          </header>
+        </div>
 
-        <main className="mx-auto w-full min-w-0 max-w-7xl flex-1 space-y-5 sm:space-y-6 px-3.5 py-4 sm:px-6 sm:py-6 lg:px-8">
+        <main className="page-enter mx-auto w-full min-w-0 max-w-7xl flex-1 space-y-5 sm:space-y-6 px-3.5 pt-5 pb-6 sm:px-6 sm:pt-6 sm:pb-8 lg:px-8 lg:pt-7">
           {!isConfigured && <SetupBanner />}
 
           {/* Mobile/Tablet compact context row (parent back link + subtitle + page actions) */}

@@ -169,7 +169,7 @@ export default function StudentAvailableExamsPage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 overflow-x-auto portal-no-scrollbar pb-0.5">
+        <div className="flex items-center gap-1.5 overflow-x-auto portal-no-scrollbar py-2">
           {STATUS_FILTERS.map((f) => {
             const active = statusFilter === f.value;
             return (

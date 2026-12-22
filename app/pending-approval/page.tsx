@@ -62,7 +62,7 @@ export default function PendingApprovalPage() {
 
   return (
     <div className="min-h-[100dvh] flex items-center justify-center bg-gradient-to-b from-slate-50 via-white to-indigo-50/40 px-4 py-10 dark:bg-black dark:from-black dark:via-black dark:to-[#090914]">
-      <Card className="w-full max-w-lg border-slate-200/90 shadow-xl dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+      <Card className="modal-enter w-full max-w-lg min-w-0 border-slate-200/90 shadow-xl dark:border-zinc-800 dark:bg-[#0A0A0E]">
         <CardHeader className="space-y-3 text-center">
           <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-indigo-200 bg-indigo-50 text-indigo-600 dark:border-indigo-500/30 dark:bg-indigo-500/15 dark:text-indigo-300">
             {isRejected || isSuspended ? (

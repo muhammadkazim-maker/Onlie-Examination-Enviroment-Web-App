@@ -231,8 +231,8 @@ export default function StudentAttemptReportPage() {
       ) : (
         <div className="report-printable space-y-6">
           {/* Report Header Card */}
-          <Card className="overflow-hidden report-page-break">
-            <div className="bg-gradient-to-r from-[#0f172a] via-[#1e1b4b] to-[#312e81] px-6 py-6 text-white">
+          <Card className="report-page-break min-w-0">
+            <div className="overflow-hidden rounded-t-[calc(1rem-1px)] bg-gradient-to-r from-[#0f172a] via-[#1e1b4b] to-[#312e81] px-6 py-6 text-white">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="space-y-1.5 min-w-0">
                   <p className="text-xs font-medium text-indigo-200">

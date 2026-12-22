@@ -220,7 +220,7 @@ export const ExamAnalyticsPanel = React.memo(function ExamAnalyticsPanel({
               No questions found on this examination.
             </p>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto py-2">
               <table className="w-full text-left text-xs">
                 <thead className="border-y border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-300">
                   <tr>

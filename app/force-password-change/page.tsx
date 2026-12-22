@@ -71,7 +71,7 @@ export default function ForcePasswordChangePage() {
 
   return (
     <div className="min-h-[100dvh] flex items-center justify-center bg-gradient-to-b from-slate-50 via-white to-indigo-50/40 px-4 py-10 dark:bg-black dark:from-black dark:via-black dark:to-[#090914]">
-      <Card className="w-full max-w-md border-slate-200/90 shadow-xl dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+      <Card className="modal-enter w-full max-w-md min-w-0 border-slate-200/90 shadow-xl dark:border-zinc-800 dark:bg-[#0A0A0E]">
         <CardHeader className="space-y-2">
           <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-indigo-200 bg-indigo-50 text-indigo-600 dark:border-indigo-500/30 dark:bg-indigo-500/15 dark:text-indigo-300">
             <KeyRound className="h-6 w-6" />

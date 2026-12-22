@@ -124,8 +124,8 @@ export default function StudentExamDetailsPage() {
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
           {/* Left: Details & Instructions */}
           <div className="space-y-5 lg:col-span-2">
-            <Card className="overflow-hidden">
-              <div className="bg-gradient-to-r from-[#0f172a] via-[#1e1b4b] to-[#312e81] px-6 py-6 text-white">
+            <Card className="min-w-0">
+              <div className="overflow-hidden rounded-t-[calc(1rem-1px)] bg-gradient-to-r from-[#0f172a] via-[#1e1b4b] to-[#312e81] px-6 py-6 text-white">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-medium text-indigo-200">
                     {exam.subject || "General"}

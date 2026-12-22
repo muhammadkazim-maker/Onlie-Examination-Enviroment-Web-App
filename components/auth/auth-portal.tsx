@@ -475,11 +475,11 @@ export function AuthPortal() {
 
   return (
     <div className="portal-shell min-h-[100dvh] flex flex-col bg-gradient-to-br from-slate-50 via-white to-indigo-50/45 portal-safe-bottom dark:bg-black dark:from-black dark:via-[#020307] dark:to-[#070b17]">
-      {/* Shorter Centered Floating Pill Top Bar */}
-      <div className="pointer-events-none sticky top-0 z-30 px-3 pt-3 sm:px-6 sm:pt-4 portal-safe-top">
-        <header className="pointer-events-auto mx-auto flex h-14 max-w-4xl items-center justify-between gap-2 rounded-full border border-slate-200/85 bg-white/88 px-3.5 sm:px-5 glass-chrome shadow-[0_12px_32px_-14px_rgba(15,23,42,0.16)] dark:border-white/[0.12] dark:bg-[#0A0D18]/92 dark:shadow-[0_14px_36px_-14px_rgba(0,0,0,0.92)]">
+      {/* Unified Curved Frosted-Glass Floating Pill Top Bar */}
+      <div className="pointer-events-none sticky top-0 z-40 px-3 pt-3 sm:px-6 sm:pt-4 portal-safe-top">
+        <header className="pointer-events-auto floating-nav-glass mx-auto flex min-h-[56px] max-w-4xl items-center justify-between gap-2 rounded-2xl border border-slate-200/80 bg-white/85 px-3.5 py-2 shadow-[0_12px_32px_-14px_rgba(15,23,42,0.16),0_1px_2px_rgba(15,23,42,0.04)] transition-[box-shadow,border-color,background-color] duration-200 sm:min-h-[60px] sm:rounded-full sm:px-5 dark:border-zinc-800 dark:bg-zinc-950/85 dark:shadow-[0_16px_40px_-16px_rgba(0,0,0,0.92),inset_0_1px_0_rgba(255,255,255,0.06)]">
           <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full border border-slate-200/90 bg-white p-0.5 shadow-xs dark:border-white/[0.15]">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full border border-slate-200/90 bg-white p-0.5 shadow-xs dark:border-zinc-700/80">
               <Image
                 src="/assets/exam-logo.jpg"
                 alt="Online Examination System logo"
@@ -497,12 +497,12 @@ export function AuthPortal() {
 
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <HelpSupportButton />
-            <ThemeToggle className="h-10 w-10 rounded-full" />
+            <ThemeToggle className="h-10 w-10 min-h-[40px] min-w-[40px] sm:h-9 sm:w-9 sm:min-h-[36px] sm:min-w-[36px] rounded-full" />
           </div>
         </header>
       </div>
 
-      <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col justify-start gap-8 px-4 pt-6 pb-10 sm:px-6 sm:pt-8 lg:grid lg:grid-cols-12 lg:items-center lg:gap-12 lg:px-8 lg:py-10">
+      <main className="page-enter mx-auto flex w-full min-w-0 max-w-7xl flex-1 flex-col justify-start gap-8 px-4 pt-6 pb-10 sm:px-6 sm:pt-8 lg:grid lg:grid-cols-12 lg:items-center lg:gap-12 lg:px-8 lg:py-10">
         {/* Left Academic Overview & School Highlights */}
         <section className="min-w-0 space-y-6 lg:col-span-6">
           <p className="inline-flex items-center gap-2 text-xs font-semibold tracking-tight text-indigo-700 dark:text-indigo-300">
@@ -524,7 +524,7 @@ export function AuthPortal() {
             </p>
           </div>
 
-          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+          <div className="stagger-grid grid grid-cols-1 gap-3.5 sm:grid-cols-2">
             {[
               {
                 icon: BookOpenCheck,
@@ -549,7 +549,7 @@ export function AuthPortal() {
             ].map((item) => (
               <div
                 key={item.title}
-                className="flex items-start gap-3 rounded-2xl border border-slate-200/85 bg-white/95 p-4 dark:border-white/[0.10] dark:bg-[#0A0D16]"
+                className="card-hover-lift flex min-w-0 items-start gap-3 rounded-2xl border border-slate-200/85 bg-white/95 p-4 dark:border-zinc-800 dark:bg-[#0A0D16]"
               >
                 <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-indigo-200/70 bg-gradient-to-br from-indigo-50 to-teal-50 text-indigo-600 dark:border-indigo-500/30 dark:from-indigo-500/20 dark:to-teal-500/15 dark:text-indigo-300">
                   <item.icon className="h-4.5 w-4.5" />

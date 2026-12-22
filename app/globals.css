@@ -72,7 +72,7 @@
 
 html {
   scroll-behavior: smooth;
-  scroll-padding-top: 6.5rem;
+  scroll-padding-top: 7rem;
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
 }
@@ -165,8 +165,13 @@ label {
 }
 
 .glass-chrome {
-  -webkit-backdrop-filter: saturate(180%) blur(12px);
-  backdrop-filter: saturate(180%) blur(12px);
+  -webkit-backdrop-filter: saturate(180%) blur(20px);
+  backdrop-filter: saturate(180%) blur(20px);
+}
+
+.floating-nav-glass {
+  -webkit-backdrop-filter: saturate(185%) blur(24px);
+  backdrop-filter: saturate(185%) blur(24px);
 }
 
 .exam-lockdown-surface {
@@ -321,10 +326,32 @@ label {
   display: none;
 }
 
+@keyframes page-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes stagger-item-enter {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 @keyframes tab-enter {
   from {
     opacity: 0;
-    transform: translateY(4px);
+    transform: translateY(5px);
   }
   to {
     opacity: 1;
@@ -335,7 +362,7 @@ label {
 @keyframes modal-enter {
   from {
     opacity: 0;
-    transform: translateY(8px) scale(0.98);
+    transform: translateY(10px) scale(0.96);
   }
   to {
     opacity: 1;
@@ -346,7 +373,7 @@ label {
 @keyframes dialog-enter {
   from {
     opacity: 0;
-    transform: translate(-50%, calc(-50% + 6px)) scale(0.98);
+    transform: translate(-50%, calc(-50% + 8px)) scale(0.96);
   }
   to {
     opacity: 1;
@@ -356,19 +383,28 @@ label {
 
 @keyframes drawer-enter {
   from {
-    opacity: 0.75;
-    transform: translateX(-14px);
+    opacity: 0.85;
+    transform: translateX(-100%);
   }
   to {
     opacity: 1;
-    transform: none;
+    transform: translateX(0);
+  }
+}
+
+@keyframes backdrop-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
   }
 }
 
 @keyframes popover-enter {
   from {
     opacity: 0;
-    transform: translateY(-4px) scale(0.98);
+    transform: translateY(-6px) scale(0.95);
   }
   to {
     opacity: 1;
@@ -376,24 +412,65 @@ label {
   }
 }
 
+.page-enter {
+  animation: page-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.stagger-grid > * {
+  animation: stagger-item-enter 240ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.stagger-grid > *:nth-child(1) { animation-delay: 0ms; }
+.stagger-grid > *:nth-child(2) { animation-delay: 32ms; }
+.stagger-grid > *:nth-child(3) { animation-delay: 64ms; }
+.stagger-grid > *:nth-child(4) { animation-delay: 96ms; }
+.stagger-grid > *:nth-child(5) { animation-delay: 128ms; }
+.stagger-grid > *:nth-child(6) { animation-delay: 160ms; }
+.stagger-grid > *:nth-child(7) { animation-delay: 185ms; }
+.stagger-grid > *:nth-child(8) { animation-delay: 210ms; }
+.stagger-grid > *:nth-child(9) { animation-delay: 230ms; }
+.stagger-grid > *:nth-child(n + 10) { animation-delay: 250ms; }
+
 .tab-enter {
-  animation: tab-enter 160ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation: tab-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 .modal-enter {
-  animation: modal-enter 160ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation: modal-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 .dialog-enter {
-  animation: dialog-enter 160ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation: dialog-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
 .drawer-enter {
-  animation: drawer-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation: drawer-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.backdrop-fade {
+  animation: backdrop-fade 180ms ease-out backwards;
 }
 
 .popover-enter {
-  animation: popover-enter 160ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  transform-origin: top right;
+  animation: popover-enter 170ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+.card-hover-lift {
+  transition:
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 180ms ease;
+}
+
+@media (hover: hover) {
+  .card-hover-lift:hover {
+    transform: translateY(-2px);
+  }
+}
+
+.card-hover-lift:active {
+  transform: scale(0.985);
 }
 
 .tactile-press {
@@ -404,7 +481,7 @@ label {
 }
 
 .tactile-press:active {
-  transform: scale(0.97);
+  transform: scale(0.96);
 }
 
 .tactile-icon-press {
