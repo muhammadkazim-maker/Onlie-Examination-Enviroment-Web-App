@@ -1,14 +1,16 @@
 import { getApp, getApps, initializeApp, type FirebaseApp } from "firebase/app";
 import { getAuth, type Auth } from "firebase/auth";
+import { cleanEnvString } from "@/lib/env-sanitize";
 
 export const firebaseConfig = {
-  apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY?.trim() ?? "",
-  authDomain: process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN?.trim() ?? "",
-  projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID?.trim() ?? "",
-  storageBucket: process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET?.trim() ?? "",
-  messagingSenderId:
-    process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID?.trim() ?? "",
-  appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID?.trim() ?? "",
+  apiKey: cleanEnvString(process.env.NEXT_PUBLIC_FIREBASE_API_KEY),
+  authDomain: cleanEnvString(process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN),
+  projectId: cleanEnvString(process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID),
+  storageBucket: cleanEnvString(process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET),
+  messagingSenderId: cleanEnvString(
+    process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID
+  ),
+  appId: cleanEnvString(process.env.NEXT_PUBLIC_FIREBASE_APP_ID),
 };
 
 export function getConfiguredDatabaseId(): string {
@@ -19,8 +21,7 @@ export const isFirebaseConfigured = Boolean(
   firebaseConfig.apiKey &&
     firebaseConfig.projectId &&
     firebaseConfig.authDomain &&
-    firebaseConfig.appId &&
-    !firebaseConfig.apiKey.startsWith("your_")
+    !firebaseConfig.apiKey.toLowerCase().startsWith("your_")
 );
 
 const globalForFirebase = globalThis as unknown as {
