@@ -73,30 +73,32 @@ function useIsDarkMode(): boolean {
 
 function getChartTheme(isDark: boolean) {
   return {
-    gridStroke: isDark ? "rgba(255, 255, 255, 0.08)" : "rgba(148, 163, 184, 0.22)",
-    axisLineStroke: isDark ? "rgba(255, 255, 255, 0.12)" : "rgba(148, 163, 184, 0.3)",
-    tickFill: isDark ? "#a1a1b5" : "#64748b",
-    dotFill: isDark ? "#0a0a0e" : "#ffffff",
+    gridStroke: isDark ? "rgba(232, 240, 238, 0.08)" : "rgba(19, 38, 43, 0.08)",
+    axisLineStroke: isDark ? "#24363A" : "#DCE4E1",
+    tickFill: isDark ? "#9DB0B2" : "#52646A",
+    dotFill: isDark ? "#111C1F" : "#FFFFFF",
+    primary: isDark ? "#4FC3B5" : "#0F6B63",
+    success: isDark ? "#7BD88F" : "#2F7D32",
+    accent: isDark ? "#F0B458" : "#E8A33D",
+    info: isDark ? "#8CC4F5" : "#25639E",
+    danger: isDark ? "#FF8A80" : "#B93228",
+    mutedBar: isDark ? "#5F7579" : "#9AAEB1",
     legendStyle: {
-      fontSize: "11px",
-      color: isDark ? "#d4d4d8" : "#475569",
+      fontSize: "12px",
+      color: isDark ? "#E8F0EE" : "#13262B",
     },
     tooltipContentStyle: {
-      borderRadius: "12px",
-      border: isDark
-        ? "1px solid rgba(255, 255, 255, 0.15)"
-        : "1px solid rgba(148, 163, 184, 0.35)",
-      backgroundColor: isDark ? "#0e0e14" : "rgba(15, 23, 42, 0.96)",
-      color: isDark ? "#fafafa" : "#f8fafc",
+      borderRadius: "10px",
+      border: isDark ? "1px solid #24363A" : "1px solid #DCE4E1",
+      backgroundColor: isDark ? "#111C1F" : "#0C1F24",
+      color: "#E8F0EE",
       fontSize: "12px",
-      boxShadow: isDark
-        ? "0 16px 36px rgba(0, 0, 0, 0.85)"
-        : "0 12px 28px rgba(2, 6, 23, 0.25)",
+      boxShadow: "var(--shadow-floating)",
       padding: "8px 12px",
     } satisfies React.CSSProperties,
-    tooltipItemStyle: { color: isDark ? "#fafafa" : "#e2e8f0" },
+    tooltipItemStyle: { color: "#E8F0EE"},
     tooltipLabelStyle: {
-      color: isDark ? "#a1a1b5" : "#94a3b8",
+      color: "#9DB0B2",
       marginBottom: 4,
       fontWeight: 600,
     },
@@ -113,14 +115,14 @@ export function ChartEmptyPanel({
   description: string;
 }) {
   return (
-    <div className="flex min-h-[210px] flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-5 py-8 text-center dark:border-white/[0.12] dark:bg-[#0E0E14]">
-      <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-white text-slate-400 shadow-xs ring-1 ring-slate-200/80 dark:bg-[#12121A] dark:text-zinc-400 dark:ring-white/[0.12]">
-        <Icon className="h-5 w-5" />
+    <div className="flex min-h-[210px] flex-col items-center justify-center rounded-[14px] border border-dashed border-border bg-muted/60 px-5 py-8 text-center">
+      <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-full border border-border bg-card text-muted-foreground">
+        <Icon className="h-5 w-5"/>
       </div>
-      <p className="text-sm font-semibold text-slate-800 dark:text-zinc-100">
+      <p className="text-sm font-semibold text-foreground">
         {title}
       </p>
-      <p className="mt-1 max-w-xs text-xs leading-relaxed text-slate-500 dark:text-zinc-400">
+      <p className="mt-1 max-w-xs text-xs leading-relaxed text-muted-foreground">
         {description}
       </p>
     </div>
@@ -143,20 +145,10 @@ export const MiniTrendSparkline = React.memo(function MiniTrendSparkline({
       <ResponsiveContainer width="100%" height="100%">
         <LineChart data={chartData} margin={{ top: 4, right: 6, left: 6, bottom: 4 }}>
           <Line
-            type="monotone"
-            dataKey="pct"
-            stroke="url(#sparkGradient)"
-            strokeWidth={2.5}
-            dot={{ r: 2.5, fill: "#0d9488", strokeWidth: 0 }}
+            type="monotone" dataKey="pct" stroke="var(--primary)" strokeWidth={2.25}
+            dot={{ r: 2.5, fill: "var(--primary)", strokeWidth: 0 }}
             isAnimationActive={false}
           />
-          <defs>
-            <linearGradient id="sparkGradient" x1="0" y1="0" x2="1" y2="0">
-              <stop offset="0%" stopColor="#2563eb" />
-              <stop offset="50%" stopColor="#7c3aed" />
-              <stop offset="100%" stopColor="#0d9488" />
-            </linearGradient>
-          </defs>
         </LineChart>
       </ResponsiveContainer>
     </div>
@@ -197,17 +189,16 @@ export const AcademicTrendLineChart = React.memo(function AcademicTrendLineChart
         >
           <CartesianGrid strokeDasharray="3 3" stroke={theme.gridStroke} vertical={false} />
           <XAxis
-            dataKey="dateLabel"
-            tick={{ fontSize: 11, fill: theme.tickFill }}
+            dataKey="dateLabel" tick={{ fontSize: 12, fill: theme.tickFill }}
             tickLine={false}
             axisLine={{ stroke: theme.axisLineStroke }}
             minTickGap={16}
           />
           <YAxis
-            width={44}
+            width={46}
             domain={[0, 100]}
             ticks={[0, 25, 50, 75, 100]}
-            tick={{ fontSize: 11, fill: theme.tickFill }}
+            tick={{ fontSize: 12, fill: theme.tickFill }}
             tickFormatter={(v) => `${v}%`}
             tickLine={false}
             axisLine={false}
@@ -230,14 +221,11 @@ export const AcademicTrendLineChart = React.memo(function AcademicTrendLineChart
             }}
           />
           <Line
-            type="monotone"
-            dataKey="percentage"
-            name="Finalized %"
-            stroke="#6366f1"
-            strokeWidth={2.75}
+            type="monotone" dataKey="percentage" name="Finalized %" stroke={theme.primary}
+            strokeWidth={2.5}
             isAnimationActive={!reducedMotion}
-            dot={{ r: 4.5, fill: theme.dotFill, stroke: "#6366f1", strokeWidth: 2.5 }}
-            activeDot={{ r: 6.5, fill: "#6366f1", stroke: "#ffffff", strokeWidth: 2 }}
+            dot={{ r: 4.5, fill: theme.dotFill, stroke: theme.primary, strokeWidth: 2.5 }}
+            activeDot={{ r: 6.5, fill: theme.primary, stroke: "#ffffff", strokeWidth: 2 }}
           />
         </LineChart>
       </ResponsiveContainer>
@@ -260,13 +248,11 @@ export const SubjectWiseBarChart = React.memo(function SubjectWiseBarChart({
     return (
       <ChartEmptyPanel
         icon={BarChart3}
-        title="No subject results finalized yet"
-        description="Normalized subject averages appear here once examinations with finalized results are recorded."
-      />
+        title="No subject results finalized yet" description="Normalized subject averages appear here once examinations with finalized results are recorded."/>
     );
   }
 
-  const barColors = ["#6366f1", "#14b8a6", "#3b82f6", "#8b5cf6", "#10b981", "#f59e0b"];
+  const barColors = [theme.primary, theme.info, theme.success, theme.accent, theme.danger];
 
   return (
     <div className="w-full min-w-0 h-[250px] sm:h-[270px]">
@@ -277,8 +263,7 @@ export const SubjectWiseBarChart = React.memo(function SubjectWiseBarChart({
         >
           <CartesianGrid strokeDasharray="3 3" stroke={theme.gridStroke} vertical={false} />
           <XAxis
-            dataKey="subject"
-            tick={{ fontSize: 11, fill: theme.tickFill }}
+            dataKey="subject" tick={{ fontSize: 12, fill: theme.tickFill }}
             tickLine={false}
             axisLine={{ stroke: theme.axisLineStroke }}
             interval={0}
@@ -288,10 +273,10 @@ export const SubjectWiseBarChart = React.memo(function SubjectWiseBarChart({
             tickFormatter={(v: string) => (v.length > 11 ? `${v.slice(0, 10)}…` : v)}
           />
           <YAxis
-            width={44}
+            width={46}
             domain={[0, 100]}
             ticks={[0, 25, 50, 75, 100]}
-            tick={{ fontSize: 11, fill: theme.tickFill }}
+            tick={{ fontSize: 12, fill: theme.tickFill }}
             tickFormatter={(v) => `${v}%`}
             tickLine={false}
             axisLine={false}
@@ -307,9 +292,7 @@ export const SubjectWiseBarChart = React.memo(function SubjectWiseBarChart({
             }}
           />
           <Bar
-            dataKey="averagePercent"
-            name="Average Finalized %"
-            radius={[8, 8, 0, 0]}
+            dataKey="averagePercent" name="Average Finalized %" radius={[8, 8, 0, 0]}
             maxBarSize={48}
             isAnimationActive={!reducedMotion}
           >
@@ -363,15 +346,14 @@ export const ScoreDistributionHistogram = React.memo(function ScoreDistributionH
         >
           <CartesianGrid strokeDasharray="3 3" stroke={theme.gridStroke} vertical={false} />
           <XAxis
-            dataKey="range"
-            tick={{ fontSize: 11, fill: theme.tickFill }}
+            dataKey="range" tick={{ fontSize: 12, fill: theme.tickFill }}
             tickLine={false}
             axisLine={{ stroke: theme.axisLineStroke }}
           />
           <YAxis
             width={36}
             allowDecimals={false}
-            tick={{ fontSize: 11, fill: theme.tickFill }}
+            tick={{ fontSize: 12, fill: theme.tickFill }}
             tickLine={false}
             axisLine={false}
           />
@@ -405,16 +387,14 @@ export const McqAccuracyDonutChart = React.memo(function McqAccuracyDonutChart({
     return (
       <ChartEmptyPanel
         icon={CheckCircle2}
-        title="No MCQ item data yet"
-        description="Correct, incorrect, and unanswered counts will appear here after you attempt an exam containing MCQs."
-      />
+        title="No MCQ item data yet" description="Correct, incorrect, and unanswered counts will appear here after you attempt an exam containing MCQs."/>
     );
   }
 
   const pieData = [
-    { name: "Correct", value: data.correct, color: "#059669" },
-    { name: "Incorrect", value: data.incorrect, color: "#e11d48" },
-    { name: "Unanswered", value: data.unanswered, color: "#94a3b8" },
+    { name: "Correct", value: data.correct, color: theme.success },
+    { name: "Incorrect", value: data.incorrect, color: theme.danger },
+    { name: "Unanswered", value: data.unanswered, color: theme.mutedBar },
   ].filter((d) => d.value > 0);
 
   const accuracyPct =
@@ -429,13 +409,7 @@ export const McqAccuracyDonutChart = React.memo(function McqAccuracyDonutChart({
           <PieChart>
             <Pie
               data={pieData}
-              dataKey="value"
-              nameKey="name"
-              cx="50%"
-              cy="50%"
-              innerRadius="58%"
-              outerRadius="82%"
-              paddingAngle={2}
+              dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius="58%" outerRadius="82%" paddingAngle={2}
               strokeWidth={0}
             >
               {pieData.map((entry) => (
@@ -453,33 +427,33 @@ export const McqAccuracyDonutChart = React.memo(function McqAccuracyDonutChart({
           </PieChart>
         </ResponsiveContainer>
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
-          <span className="portal-display text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
+          <span className="portal-display text-2xl font-bold text-foreground tabular-nums">
             {accuracyPct}%
           </span>
-          <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+          <span className="text-xs font-medium text-muted-foreground">
             MCQ Accuracy
           </span>
         </div>
       </div>
 
       <div className="grid grid-cols-3 gap-2 text-center">
-        <div className="rounded-lg bg-emerald-50 px-2 py-2 dark:bg-emerald-950/30">
-          <p className="text-sm font-bold text-emerald-700 dark:text-emerald-300 tabular-nums">
+        <div className="rounded-[10px] border border-success-border bg-success-soft px-2 py-2">
+          <p className="text-sm font-bold text-success-text tabular-nums">
             {data.correct}
           </p>
-          <p className="text-[11px] text-emerald-700/80 dark:text-emerald-400">Correct</p>
+          <p className="text-xs text-success-text">Correct</p>
         </div>
-        <div className="rounded-lg bg-rose-50 px-2 py-2 dark:bg-rose-950/30">
-          <p className="text-sm font-bold text-rose-700 dark:text-rose-300 tabular-nums">
+        <div className="rounded-[10px] border border-danger-border bg-danger-soft px-2 py-2">
+          <p className="text-sm font-bold text-danger-text tabular-nums">
             {data.incorrect}
           </p>
-          <p className="text-[11px] text-rose-700/80 dark:text-rose-400">Incorrect</p>
+          <p className="text-xs text-danger-text">Incorrect</p>
         </div>
-        <div className="rounded-lg bg-slate-100 px-2 py-2 dark:border dark:border-white/[0.10] dark:bg-[#12121A]">
-          <p className="text-sm font-bold text-slate-700 dark:text-zinc-100 tabular-nums">
+        <div className="rounded-[10px] border border-border bg-muted px-2 py-2">
+          <p className="text-sm font-bold text-foreground tabular-nums">
             {data.unanswered}
           </p>
-          <p className="text-[11px] text-slate-500 dark:text-zinc-400">Unanswered</p>
+          <p className="text-xs text-muted-foreground">Unanswered</p>
         </div>
       </div>
     </div>
@@ -505,17 +479,15 @@ export const ParticipationBreakdownChart = React.memo(function ParticipationBrea
     return (
       <ChartEmptyPanel
         icon={PieChartIcon}
-        title="No examinations assigned yet"
-        description="Participation states will populate automatically as examinations are assigned and submitted."
-      />
+        title="No examinations assigned yet" description="Participation states will populate automatically as examinations are assigned and submitted."/>
     );
   }
 
   const slices = [
-    { name: "Finalized", value: data.finalized, color: "#059669" },
-    { name: "Awaiting Grading", value: data.awaitingGrading, color: "#d97706" },
-    { name: "In Progress", value: data.inProgress, color: "#2563eb" },
-    { name: "Not Attempted", value: data.assignedNotAttempted, color: "#94a3b8" },
+    { name: "Finalized", value: data.finalized, color: theme.success },
+    { name: "Awaiting Grading", value: data.awaitingGrading, color: theme.accent },
+    { name: "In Progress", value: data.inProgress, color: theme.info },
+    { name: "Not Attempted", value: data.assignedNotAttempted, color: theme.mutedBar },
   ];
   const visibleSlices = slices.filter((s) => s.value > 0);
 
@@ -526,13 +498,7 @@ export const ParticipationBreakdownChart = React.memo(function ParticipationBrea
           <PieChart>
             <Pie
               data={visibleSlices}
-              dataKey="value"
-              nameKey="name"
-              cx="50%"
-              cy="50%"
-              innerRadius="58%"
-              outerRadius="82%"
-              paddingAngle={2}
+              dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius="58%" outerRadius="82%" paddingAngle={2}
               strokeWidth={0}
             >
               {visibleSlices.map((entry) => (
@@ -547,10 +513,10 @@ export const ParticipationBreakdownChart = React.memo(function ParticipationBrea
           </PieChart>
         </ResponsiveContainer>
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
-          <span className="portal-display text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
+          <span className="portal-display text-2xl font-bold text-foreground tabular-nums">
             {total}
           </span>
-          <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+          <span className="text-xs font-medium text-muted-foreground">
             Total States
           </span>
         </div>
@@ -560,16 +526,14 @@ export const ParticipationBreakdownChart = React.memo(function ParticipationBrea
         {slices.map((item) => (
           <div
             key={item.name}
-            className="flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1.5 dark:border dark:border-white/[0.10] dark:bg-[#12121A]"
-          >
-            <span className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300 truncate">
+            className="flex items-center justify-between rounded-[10px] border border-border bg-muted px-2.5 py-1.5">
+            <span className="flex items-center gap-1.5 text-muted-foreground truncate">
               <span
-                className="h-2.5 w-2.5 shrink-0 rounded-full"
-                style={{ backgroundColor: item.color }}
+                className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: item.color }}
               />
               <span className="truncate">{item.name}</span>
             </span>
-            <span className="ml-1 font-bold text-slate-900 dark:text-white tabular-nums">
+            <span className="ml-1 font-bold text-foreground tabular-nums">
               {item.value}
             </span>
           </div>
@@ -594,9 +558,7 @@ export const TopicPerformanceBarChart = React.memo(function TopicPerformanceBarC
     return (
       <ChartEmptyPanel
         icon={Layers}
-        title="Topic-level analytics unavailable"
-        description="Topic-level analytics become available automatically when examinations include explicit chapter or topic tags on questions."
-      />
+        title="Topic-level analytics unavailable" description="Topic-level analytics become available automatically when examinations include explicit chapter or topic tags on questions."/>
     );
   }
 
@@ -605,23 +567,19 @@ export const TopicPerformanceBarChart = React.memo(function TopicPerformanceBarC
       <ResponsiveContainer width="100%" height="100%">
         <BarChart
           data={items.slice(0, 8)}
-          layout="vertical"
-          margin={{ top: 8, right: 20, left: 4, bottom: 8 }}
+          layout="vertical" margin={{ top: 8, right: 20, left: 4, bottom: 8 }}
         >
           <CartesianGrid strokeDasharray="3 3" stroke={theme.gridStroke} horizontal={false} />
           <XAxis
-            type="number"
-            domain={[0, 100]}
+            type="number" domain={[0, 100]}
             tickFormatter={(v) => `${v}%`}
-            tick={{ fontSize: 11, fill: theme.tickFill }}
+            tick={{ fontSize: 12, fill: theme.tickFill }}
             tickLine={false}
             axisLine={{ stroke: theme.axisLineStroke }}
           />
           <YAxis
-            type="category"
-            dataKey="topic"
-            width={88}
-            tick={{ fontSize: 11, fill: theme.tickFill }}
+            type="category" dataKey="topic" width={92}
+            tick={{ fontSize: 12, fill: theme.tickFill }}
             tickLine={false}
             axisLine={false}
             tickFormatter={(v: string) => (v.length > 12 ? `${v.slice(0, 11)}…` : v)}
@@ -634,7 +592,7 @@ export const TopicPerformanceBarChart = React.memo(function TopicPerformanceBarC
               const d = item?.payload as TopicPerformanceDatum | undefined;
               return [
                 `${Number(value ?? 0).toFixed(1)}%${d ? ` (${d.obtained}/${d.maxPossible} marks)` : ""}`,
-                "Accuracy",
+              "Accuracy",
               ];
             }}
           />
@@ -658,9 +616,7 @@ export const McqVsWrittenComparisonChart = React.memo(function McqVsWrittenCompa
     return (
       <ChartEmptyPanel
         icon={GitCompare}
-        title="Insufficient finalized mixed exams"
-        description="This normalized comparison unlocks once at least one mixed exam (MCQs + written responses) is fully graded and finalized."
-      />
+        title="Insufficient finalized mixed exams" description="This normalized comparison unlocks once at least one mixed exam (MCQs + written responses) is fully graded and finalized."/>
     );
   }
 
@@ -669,13 +625,13 @@ export const McqVsWrittenComparisonChart = React.memo(function McqVsWrittenCompa
       section: "MCQ Section",
       percentage: data.mcqPercent,
       marks: `${data.mcqObtained} / ${data.mcqMax}`,
-      color: "#6366f1",
+      color: theme.primary,
     },
     {
       section: "Written Section",
       percentage: data.writtenPercent,
       marks: `${data.writtenObtained} / ${data.writtenMax}`,
-      color: "#14b8a6",
+      color: theme.info,
     },
   ];
 
@@ -689,17 +645,16 @@ export const McqVsWrittenComparisonChart = React.memo(function McqVsWrittenCompa
           >
             <CartesianGrid strokeDasharray="3 3" stroke={theme.gridStroke} vertical={false} />
             <XAxis
-              dataKey="section"
-              tick={{ fontSize: 12, fill: theme.tickFill }}
+              dataKey="section" tick={{ fontSize: 12, fill: theme.tickFill }}
               tickLine={false}
               axisLine={{ stroke: theme.axisLineStroke }}
             />
             <YAxis
-              width={44}
+              width={46}
               domain={[0, 100]}
               ticks={[0, 25, 50, 75, 100]}
               tickFormatter={(v) => `${v}%`}
-              tick={{ fontSize: 11, fill: theme.tickFill }}
+              tick={{ fontSize: 12, fill: theme.tickFill }}
               tickLine={false}
               axisLine={false}
             />
@@ -711,15 +666,13 @@ export const McqVsWrittenComparisonChart = React.memo(function McqVsWrittenCompa
                 const d = item?.payload as { marks?: string } | undefined;
                 return [
                   `${Number(value ?? 0).toFixed(1)}%${d?.marks ? ` (${d.marks} marks)` : ""}`,
-                  "Normalized Score",
+                "Normalized Score",
                 ];
               }}
             />
             <Legend wrapperStyle={theme.legendStyle} />
             <Bar
-              dataKey="percentage"
-              name="Normalized % of Section Marks"
-              radius={[10, 10, 0, 0]}
+              dataKey="percentage" name="Normalized % of Section Marks" radius={[10, 10, 0, 0]}
               maxBarSize={72}
             >
               {chartData.map((entry) => (
@@ -778,9 +731,7 @@ export const SubjectWiseScoreRings = React.memo(function SubjectWiseScoreRings({
     return (
       <ChartEmptyPanel
         icon={Award}
-        title="No subject results recorded yet"
-        description="Dynamic subject mastery rings appear here as soon as assessments across subjects are assigned or submitted."
-      />
+        title="No subject results recorded yet" description="Dynamic subject mastery rings appear here as soon as assessments across subjects are assigned or submitted."/>
     );
   }
 
@@ -794,31 +745,25 @@ export const SubjectWiseScoreRings = React.memo(function SubjectWiseScoreRings({
             selectedSubject !== "all" &&
             selectedSubject === item.subject;
           const tooltipOpen = expandedTooltipSubject === item.subject;
-          const tone: "emerald" | "indigo" | "amber" =
+          const tone: "emerald"| "indigo"| "amber"=
             item.averagePercent === null
-              ? "amber"
-              : item.averagePercent >= 75
-                ? "emerald"
-                : item.averagePercent >= 50
-                  ? "indigo"
-                  : "amber";
+              ? "amber" : item.averagePercent >= 75
+                ? "emerald" : item.averagePercent >= 50
+                  ? "indigo" : "amber";
 
           return (
             <div
               key={item.subject}
-              className={`relative flex flex-col items-center justify-between rounded-xl border p-3.5 transition-colors ${
+              className={`relative flex flex-col items-center justify-between rounded-[14px] border p-3.5 transition-colors duration-160 ${
                 isSelected
-                  ? "border-indigo-500 bg-indigo-50/40 ring-2 ring-indigo-500/20 dark:border-indigo-400 dark:bg-indigo-950/30"
-                  : "border-slate-200/80 bg-slate-50/60 hover:border-slate-300 dark:border-white/[0.08] dark:bg-[#101018] dark:hover:border-white/[0.18]"
-              }`}
+                  ? "border-primary bg-primary/5 ring-2 ring-ring/20" : "border-border bg-muted/50 hover:border-primary/40"}`}
             >
               <div className="flex w-full items-center justify-between gap-2 mb-1">
-                <span className="truncate text-xs font-semibold text-slate-900 dark:text-white">
+                <span className="truncate text-xs font-semibold text-foreground">
                   {item.subject}
                 </span>
                 <button
-                  type="button"
-                  onClick={(e) => {
+                  type="button" onClick={(e) => {
                     e.stopPropagation();
                     setExpandedTooltipSubject((cur) =>
                       cur === item.subject ? null : item.subject
@@ -827,29 +772,25 @@ export const SubjectWiseScoreRings = React.memo(function SubjectWiseScoreRings({
                   title={item.formulaText}
                   aria-label={`Calculation formula for ${item.subject}: ${item.formulaText}`}
                   aria-expanded={tooltipOpen}
-                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-[transform,colors] duration-150 hover:bg-slate-200/70 hover:text-slate-700 active:scale-90 dark:hover:bg-white/[0.08] dark:hover:text-white cursor-pointer touch-manipulation"
-                >
-                  <Info className="h-3.5 w-3.5" />
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] text-muted-foreground transition-[transform,colors] duration-160 hover:bg-muted hover:text-foreground active:scale-90 cursor-pointer touch-manipulation">
+                  <Info className="h-3.5 w-3.5"/>
                 </button>
               </div>
 
               {onSelectSubject ? (
                 <button
-                  type="button"
-                  onClick={() =>
+                  type="button" onClick={() =>
                     onSelectSubject(isSelected ? "all" : item.subject)
                   }
                   aria-pressed={isSelected}
-                  className="flex w-full flex-col items-center justify-center rounded-lg py-1 transition-transform duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.97] cursor-pointer touch-manipulation focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-                >
+                  className="flex w-full flex-col items-center justify-center rounded-[8px] py-1 transition-transform duration-160 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.97] cursor-pointer touch-manipulation focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
                   <ScoreRingChart
                     percentage={item.averagePercent}
                     label={isFinalized ? "Finalized Avg" : "Pending"}
                     sublabel={
                       isFinalized
                         ? `${item.finalizedCount} finalized${item.pendingCount > 0 ? ` · ${item.pendingCount} pending` : ""}`
-                        : "No Finalized Results Yet"
-                    }
+                        : "No Finalized Results Yet"}
                     tone={tone}
                     size={124}
                     strokeWidth={11}
@@ -863,8 +804,7 @@ export const SubjectWiseScoreRings = React.memo(function SubjectWiseScoreRings({
                     sublabel={
                       isFinalized
                         ? `${item.finalizedCount} finalized${item.pendingCount > 0 ? ` · ${item.pendingCount} pending` : ""}`
-                        : "No Finalized Results Yet"
-                    }
+                        : "No Finalized Results Yet"}
                     tone={tone}
                     size={124}
                     strokeWidth={11}
@@ -874,13 +814,13 @@ export const SubjectWiseScoreRings = React.memo(function SubjectWiseScoreRings({
 
               <div className="mt-1.5 w-full text-center">
                 {isFinalized ? (
-                  <p className="text-[11px] text-slate-500 tabular-nums dark:text-slate-400 truncate">
+                  <p className="text-xs text-muted-foreground tabular-nums truncate">
                     {item.obtainedTotal > 0 && item.maxTotal > 0
                       ? `${item.obtainedTotal}/${item.maxTotal} marks · ${item.finalizedCount} exam${item.finalizedCount === 1 ? "" : "s"}`
                       : `${item.finalizedCount} finalized exam${item.finalizedCount === 1 ? "" : "s"}`}
                   </p>
                 ) : (
-                  <p className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                  <p className="text-xs font-medium text-warning-text">
                     No Finalized Results Yet
                     {item.pendingCount > 0 ? ` · ${item.pendingCount} pending` : ""}
                   </p>
@@ -888,22 +828,21 @@ export const SubjectWiseScoreRings = React.memo(function SubjectWiseScoreRings({
               </div>
 
               {tooltipOpen && (
-                <div className="mt-2.5 w-full rounded-lg border border-slate-200 bg-white p-2.5 text-left text-[11px] text-slate-600 shadow-xs dark:border-white/[0.12] dark:bg-[#0A0A0E] dark:text-slate-300 space-y-1.5">
-                  <p className="font-semibold text-slate-900 dark:text-white">
+                <div className="mt-2.5 w-full rounded-[10px] border border-border bg-card p-2.5 text-left text-xs text-muted-foreground space-y-1.5">
+                  <p className="font-semibold text-foreground">
                     Calculation Breakdown
                   </p>
-                  <p className="tabular-nums text-[10px] leading-relaxed">
+                  <p className="tabular-nums text-xs leading-relaxed">
                     {item.formulaText}
                   </p>
                   {item.examBreakdown.length > 0 && (
-                    <ul className="space-y-1 border-t border-slate-100 pt-1.5 dark:border-white/[0.08]">
+                    <ul className="space-y-1 border-t border-border pt-1.5">
                       {item.examBreakdown.map((ex) => (
                         <li
                           key={ex.attemptId}
-                          className="flex items-center justify-between gap-2 text-[10px] tabular-nums"
-                        >
+                          className="flex items-center justify-between gap-2 text-xs tabular-nums">
                           <span className="truncate">{ex.title}</span>
-                          <span className="shrink-0 font-semibold text-slate-900 dark:text-white">
+                          <span className="shrink-0 font-semibold text-foreground">
                             {ex.percentage}%
                           </span>
                         </li>
@@ -918,21 +857,18 @@ export const SubjectWiseScoreRings = React.memo(function SubjectWiseScoreRings({
       </div>
 
       {onSelectSubject && (
-        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+        <p className="text-xs text-muted-foreground">
           {selectedSubject && selectedSubject !== "all" ? (
             <>
-              Showing history for <strong className="text-slate-800 dark:text-white">{selectedSubject}</strong>.{" "}
+              Showing history for <strong className="text-foreground">{selectedSubject}</strong>.{" "}
               <button
-                type="button"
-                onClick={() => onSelectSubject("all")}
-                className="font-semibold text-indigo-600 hover:underline dark:text-indigo-400 cursor-pointer"
-              >
+                type="button" onClick={() => onSelectSubject("all")}
+                className="font-semibold text-primary hover:underline cursor-pointer">
                 Show all subjects
               </button>
             </>
           ) : (
-            "Click any subject ring to filter the examination history table, or tap the info icon to inspect the exact percentage breakdown."
-          )}
+          "Click any subject ring to filter the examination history table, or tap the info icon to inspect the exact percentage breakdown.")}
         </p>
       )}
     </div>

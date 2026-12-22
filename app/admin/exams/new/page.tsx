@@ -12,19 +12,16 @@ function AdminNewDelegatedExamInner() {
 
   return (
     <AdminShell
-      title="Publish Exam on Behalf of Teacher"
-      subtitle="Upload an exam PDF or author questions, assign an approved teacher owner, configure Asia/Karachi (PKT) expiry windows, and publish."
-      breadcrumbs={[
-        { label: "Overview", href: "/admin" },
-        { label: "Exams", href: "/admin/exams" },
-        { label: "Publish Delegated Exam" },
+      title="Publish Exam on Behalf of Teacher" subtitle="Upload an exam PDF or author questions, assign an approved teacher owner, configure Asia/Karachi (PKT) expiry windows, and publish." breadcrumbs={[
+        { label: "Overview", href: "/admin"},
+        { label: "Exams", href: "/admin/exams"},
+        { label: "Publish Delegated Exam"},
       ]}
     >
       <ExamPublisher
         adminDelegationMode
         initialOwnerTeacherId={initialTeacherId}
-        redirectBasePath="/admin/exams"
-      />
+        redirectBasePath="/admin/exams"/>
     </AdminShell>
   );
 }
@@ -34,7 +31,7 @@ export default function AdminNewDelegatedExamPage() {
     <React.Suspense
       fallback={
         <div className="flex min-h-[50vh] items-center justify-center">
-          <Loader2 className="h-7 w-7 animate-spin text-indigo-600" />
+          <Loader2 className="h-7 w-7 animate-spin text-primary" />
         </div>
       }
     >

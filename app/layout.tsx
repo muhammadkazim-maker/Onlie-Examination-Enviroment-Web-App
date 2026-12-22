@@ -1,15 +1,10 @@
 import type { Metadata, Viewport } from "next";
-import { DM_Sans, Geist, Geist_Mono, Plus_Jakarta_Sans } from "next/font/google";
+import { DM_Sans, Geist_Mono, Plus_Jakarta_Sans } from "next/font/google";
 import { AuthProvider } from "@/components/providers/auth-provider";
 import { ThemeProvider } from "@/components/providers/theme-provider";
 import { RouteBodyLockReset } from "@/components/shared/route-body-lock-reset";
 import { TactileRippleLayer } from "@/components/shared/tactile-ripple";
 import "./globals.css";
-
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
 
 const geistMono = Geist_Mono({
   variable: "--font-geist-mono",
@@ -35,15 +30,17 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
-  title: "Online Examination System",
+  title: "SentinelExam",
   description:
-    "Proctored online examination platform with automated PDF-to-MCQ generation, facial verification, gaze tracking, object detection, and live teacher monitoring.",
+  "Proctored online examination platform with automated PDF-to-MCQ generation, facial verification, gaze tracking, object detection, and live teacher monitoring.",
   icons: {
-    icon: [{ url: "/assets/exam-logo.jpg", type: "image/jpeg" }],
-    shortcut: [{ url: "/assets/exam-logo.jpg", type: "image/jpeg" }],
-    apple: [{ url: "/assets/exam-logo.jpg", type: "image/jpeg" }],
+    icon: [{ url: "/assets/exam-logo.jpg", type: "image/jpeg"}],
+    shortcut: [{ url: "/assets/exam-logo.jpg", type: "image/jpeg"}],
+    apple: [{ url: "/assets/exam-logo.jpg", type: "image/jpeg"}],
   },
 };
+
+const THEME_INIT_SCRIPT = `(function(){try{var s=localStorage.getItem("proctor-theme");var d=s=== "dark" ||(s!== "light" &&window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches);if(d){document.documentElement.classList.add("dark");}else{document.documentElement.classList.remove("dark");}}catch(e){}})();`;
 
 export default function RootLayout({
   children,
@@ -52,11 +49,13 @@ export default function RootLayout({
 }>) {
   return (
     <html
-      lang="en"
-      suppressHydrationWarning
-      className={`${geistSans.variable} ${geistMono.variable} ${plusJakarta.variable} ${dmSans.variable} h-full antialiased`}
+      lang="en" suppressHydrationWarning
+      className={`${geistMono.variable} ${plusJakarta.variable} ${dmSans.variable} h-full antialiased`}
     >
-      <body className="min-h-[100dvh] flex flex-col overflow-x-clip bg-slate-50 text-slate-900 selection:bg-indigo-500/20 selection:text-indigo-900 dark:bg-black dark:text-zinc-50 dark:selection:bg-indigo-400/25 dark:selection:text-indigo-100">
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+      </head>
+      <body className="min-h-[100dvh] flex flex-col overflow-x-clip bg-background text-foreground selection:bg-primary/20 selection:text-foreground">
         <ThemeProvider>
           <AuthProvider>
             <RouteBodyLockReset />

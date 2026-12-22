@@ -177,17 +177,13 @@ export default function AdminOverviewPage() {
       subtitle="Institutional governance, user approvals, scheduling oversight, and school-wide records."
       actions={
         <div className="flex flex-wrap items-center gap-2">
-          <Button asChild variant="outline" size="sm" className="min-h-[36px] rounded-full px-3.5 text-xs">
+          <Button asChild variant="outline" size="sm" className="min-h-[36px] text-xs">
             <Link href="/admin/teachers">
               <UserCheck className="h-3.5 w-3.5" />
               Manage Teachers
             </Link>
           </Button>
-          <Button
-            asChild
-            size="sm"
-            className="min-h-[36px] rounded-full bg-indigo-600 px-3.5 text-xs text-white hover:bg-indigo-700"
-          >
+          <Button asChild size="sm" className="min-h-[36px] text-xs">
             <Link href="/admin/publish">
               <BookOpenCheck className="h-3.5 w-3.5" />
               Publish Exam on Behalf
@@ -197,7 +193,7 @@ export default function AdminOverviewPage() {
       }
     >
       {error && (
-        <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:border-rose-500/30 dark:bg-rose-950/30 dark:text-rose-200">
+        <div className="rounded-[14px] border border-danger-border bg-danger-soft px-4 py-3 text-sm text-danger-text">
           {error}
         </div>
       )}
@@ -208,46 +204,46 @@ export default function AdminOverviewPage() {
           {pendingTeachers.length > 0 && (
             <Link
               href="/admin/teachers"
-              className="flex min-w-0 items-center justify-between gap-4 rounded-2xl border border-amber-300/80 bg-amber-50/85 px-5 py-4 transition-[transform,border-color] duration-150 hover:border-amber-400 active:scale-[0.985] dark:border-amber-500/35 dark:bg-amber-950/30"
+              className="flex min-w-0 items-center justify-between gap-4 rounded-[14px] border border-warning-border bg-warning-soft px-5 py-4 transition-[transform,border-color] duration-160 hover:border-warning active:scale-[0.985]"
             >
               <div className="flex items-center gap-3 min-w-0">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-500 text-white">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] bg-warning text-white">
                   <Clock className="h-5 w-5" />
                 </div>
                 <div className="min-w-0">
-                  <p className="text-sm font-bold text-amber-950 dark:text-amber-100">
+                  <p className="text-sm font-bold text-warning-text">
                     {pendingTeachers.length} Pending Teacher{" "}
                     {pendingTeachers.length === 1 ? "Approval" : "Approvals"}
                   </p>
-                  <p className="truncate text-xs text-amber-800 dark:text-amber-300">
+                  <p className="truncate text-xs text-warning-text/90">
                     Review self-registered faculty accounts waiting for activation
                   </p>
                 </div>
               </div>
-              <ArrowRight className="h-4 w-4 shrink-0 text-amber-700 dark:text-amber-300" />
+              <ArrowRight className="h-4 w-4 shrink-0 text-warning-text" />
             </Link>
           )}
 
           {pendingClassRequests.length > 0 && (
             <Link
               href="/admin/students?tab=requests"
-              className="flex min-w-0 items-center justify-between gap-4 rounded-2xl border border-indigo-300/80 bg-indigo-50/85 px-5 py-4 transition-[transform,border-color] duration-150 hover:border-indigo-400 active:scale-[0.985] dark:border-indigo-500/35 dark:bg-indigo-950/30"
+              className="flex min-w-0 items-center justify-between gap-4 rounded-[14px] border border-info-border bg-info-soft px-5 py-4 transition-[transform,border-color] duration-160 hover:border-info active:scale-[0.985]"
             >
               <div className="flex items-center gap-3 min-w-0">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] bg-info text-white">
                   <GitPullRequest className="h-5 w-5" />
                 </div>
                 <div className="min-w-0">
-                  <p className="text-sm font-bold text-indigo-950 dark:text-indigo-100">
+                  <p className="text-sm font-bold text-info-text">
                     {pendingClassRequests.length} Class Transfer{" "}
                     {pendingClassRequests.length === 1 ? "Request" : "Requests"}
                   </p>
-                  <p className="truncate text-xs text-indigo-800 dark:text-indigo-300">
+                  <p className="truncate text-xs text-info-text/90">
                     Approve or decline student class reassignment requests
                   </p>
                 </div>
               </div>
-              <ArrowRight className="h-4 w-4 shrink-0 text-indigo-700 dark:text-indigo-300" />
+              <ArrowRight className="h-4 w-4 shrink-0 text-info-text" />
             </Link>
           )}
         </section>
@@ -259,7 +255,7 @@ export default function AdminOverviewPage() {
           {Array.from({ length: 6 }).map((_, i) => (
             <div
               key={i}
-              className="h-24 animate-pulse rounded-2xl bg-slate-200/70 dark:bg-slate-800/60"
+              className="h-24 animate-pulse rounded-[14px] bg-muted"
             />
           ))}
         </div>
@@ -269,42 +265,42 @@ export default function AdminOverviewPage() {
             <AdminStatTile
               href="/admin/teachers"
               icon={Clock}
-              tone="amber"
+              tone="warning"
               label="Pending Teachers"
               value={pendingTeachers.length}
             />
             <AdminStatTile
               href="/admin/teachers"
               icon={UserCheck}
-              tone="indigo"
+              tone="primary"
               label="Active Teachers"
               value={approvedTeachers.length}
             />
             <AdminStatTile
               href="/admin/students"
               icon={Users}
-              tone="blue"
+              tone="info"
               label="Students"
               value={studentsCount}
             />
             <AdminStatTile
               href="/admin/classes"
               icon={GraduationCap}
-              tone="teal"
+              tone="primary"
               label="Classes"
               value={classes.length}
             />
             <AdminStatTile
               href="/admin/exams"
               icon={BookOpenCheck}
-              tone="violet"
+              tone="accent"
               label="Total Exams"
               value={exams.length}
             />
             <AdminStatTile
               href="/admin/records"
               icon={CheckCircle2}
-              tone="emerald"
+              tone="success"
               label="Awaiting Grading"
               value={awaitingGradingCount}
             />
@@ -313,37 +309,37 @@ export default function AdminOverviewPage() {
           <section className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 tabular-nums">
             <Link
               href="/admin/exams"
-              className="flex min-w-0 items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs transition-[transform,border-color] duration-150 hover:border-indigo-300 active:scale-[0.985] dark:border-white/[0.10] dark:bg-[#0A0A0E]"
+              className="flex min-w-0 items-center justify-between gap-2 rounded-[10px] border border-border bg-card px-3.5 py-2.5 text-xs transition-[transform,border-color] duration-160 hover:border-primary/45 active:scale-[0.985]"
             >
-              <span className="truncate text-slate-500 dark:text-slate-400">Available Now</span>
-              <span className="shrink-0 font-bold text-emerald-600 dark:text-emerald-400">
+              <span className="truncate text-muted-foreground">Available Now</span>
+              <span className="shrink-0 font-bold text-success-text">
                 {availableExamsCount}
               </span>
             </Link>
             <Link
               href="/admin/exams"
-              className="flex min-w-0 items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs transition-[transform,border-color] duration-150 hover:border-indigo-300 active:scale-[0.985] dark:border-white/[0.10] dark:bg-[#0A0A0E]"
+              className="flex min-w-0 items-center justify-between gap-2 rounded-[10px] border border-border bg-card px-3.5 py-2.5 text-xs transition-[transform,border-color] duration-160 hover:border-primary/45 active:scale-[0.985]"
             >
-              <span className="truncate text-slate-500 dark:text-slate-400">Scheduled</span>
-              <span className="shrink-0 font-bold text-amber-600 dark:text-amber-400">
+              <span className="truncate text-muted-foreground">Scheduled</span>
+              <span className="shrink-0 font-bold text-warning-text">
                 {scheduledExamsCount}
               </span>
             </Link>
             <Link
               href="/admin/exams"
-              className="flex min-w-0 items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs transition-[transform,border-color] duration-150 hover:border-indigo-300 active:scale-[0.985] dark:border-white/[0.10] dark:bg-[#0A0A0E]"
+              className="flex min-w-0 items-center justify-between gap-2 rounded-[10px] border border-border bg-card px-3.5 py-2.5 text-xs transition-[transform,border-color] duration-160 hover:border-primary/45 active:scale-[0.985]"
             >
-              <span className="truncate text-slate-500 dark:text-slate-400">Completed / Expired</span>
-              <span className="shrink-0 font-bold text-slate-800 dark:text-slate-200">
+              <span className="truncate text-muted-foreground">Completed / Expired</span>
+              <span className="shrink-0 font-bold text-foreground">
                 {completedOrExpiredExamsCount}
               </span>
             </Link>
             <Link
               href="/admin/records"
-              className="flex min-w-0 items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs transition-[transform,border-color] duration-150 hover:border-indigo-300 active:scale-[0.985] dark:border-white/[0.10] dark:bg-[#0A0A0E]"
+              className="flex min-w-0 items-center justify-between gap-2 rounded-[10px] border border-border bg-card px-3.5 py-2.5 text-xs transition-[transform,border-color] duration-160 hover:border-primary/45 active:scale-[0.985]"
             >
-              <span className="text-slate-500 dark:text-slate-400">Finalized Results</span>
-              <span className="font-bold text-indigo-600 dark:text-indigo-400">
+              <span className="text-muted-foreground">Finalized Results</span>
+              <span className="font-bold text-primary">
                 {finalizedAttemptsCount}
               </span>
             </Link>
@@ -399,22 +395,22 @@ export default function AdminOverviewPage() {
               <Link
                 key={item.href}
                 href={item.href}
-                className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-3 transition-[transform,border-color,background-color] duration-150 hover:border-indigo-300 hover:bg-indigo-50/40 active:scale-[0.985] dark:border-white/[0.10] dark:hover:border-indigo-500/40 dark:hover:bg-indigo-950/20"
+                className="flex items-center justify-between gap-3 rounded-[10px] border border-border px-3.5 py-3 transition-[transform,border-color,background-color] duration-160 hover:border-primary/45 hover:bg-primary/5 active:scale-[0.985]"
               >
                 <div className="flex items-center gap-3 min-w-0">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-indigo-600 dark:bg-[#12121A] dark:text-indigo-400">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] bg-primary/10 text-primary">
                     <item.icon className="h-4 w-4" />
                   </div>
                   <div className="min-w-0">
-                    <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                    <p className="text-sm font-semibold text-foreground truncate">
                       {item.label}
                     </p>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                    <p className="text-xs text-muted-foreground truncate">
                       {item.desc}
                     </p>
                   </div>
                 </div>
-                <ArrowRight className="h-4 w-4 shrink-0 text-slate-400" />
+                <ArrowRight className="h-4 w-4 shrink-0 text-muted-foreground" />
               </Link>
             ))}
           </CardContent>
@@ -434,26 +430,26 @@ export default function AdminOverviewPage() {
           </CardHeader>
           <CardContent>
             {logs.length === 0 ? (
-              <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 py-10 text-center dark:border-white/[0.10]">
-                <ShieldAlert className="mb-2 h-6 w-6 text-slate-400" />
-                <p className="text-xs text-slate-500 dark:text-slate-400">
+              <div className="flex flex-col items-center justify-center rounded-[14px] border border-dashed border-border py-10 text-center">
+                <ShieldAlert className="mb-2 h-6 w-6 text-muted-foreground" />
+                <p className="text-xs text-muted-foreground">
                   No audit events logged yet.
                 </p>
               </div>
             ) : (
-              <div className="divide-y divide-slate-100 dark:divide-white/[0.08]">
+              <div className="divide-y divide-border">
                 {logs.map((entry) => (
                   <div key={entry.id} className="py-2.5 flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <p className="text-xs font-semibold text-slate-900 dark:text-white break-words">
+                      <p className="text-xs font-semibold text-foreground break-words">
                         {entry.summary}
                       </p>
-                      <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      <p className="mt-0.5 text-xs text-muted-foreground">
                         {entry.actorName || entry.actorRole} ·{" "}
                         <span className="font-mono">{entry.action}</span>
                       </p>
                     </div>
-                    <span className="shrink-0 text-[11px] text-slate-400 tabular-nums">
+                    <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
                       {formatPktDateTime(entry.createdAt)}
                     </span>
                   </div>
@@ -476,37 +472,35 @@ function AdminStatTile({
 }: {
   href: string;
   icon: React.ComponentType<{ className?: string }>;
-  tone: "amber" | "indigo" | "blue" | "teal" | "violet" | "emerald";
+  tone: "warning" | "primary" | "info" | "accent" | "success";
   label: string;
   value: number;
 }) {
   const toneCls =
-    tone === "amber"
-      ? "bg-amber-50 text-amber-600 dark:bg-amber-950/40 dark:text-amber-400"
-      : tone === "emerald"
-        ? "bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400"
-        : tone === "teal"
-          ? "bg-teal-50 text-teal-600 dark:bg-teal-950/40 dark:text-teal-400"
-          : tone === "blue"
-            ? "bg-blue-50 text-blue-600 dark:bg-blue-950/40 dark:text-blue-400"
-            : tone === "violet"
-              ? "bg-violet-50 text-violet-600 dark:bg-violet-950/40 dark:text-violet-400"
-              : "bg-indigo-50 text-indigo-600 dark:bg-indigo-950/40 dark:text-indigo-400";
+    tone === "warning"
+      ? "bg-warning-soft text-warning-text"
+      : tone === "success"
+        ? "bg-success-soft text-success-text"
+        : tone === "info"
+          ? "bg-info-soft text-info-text"
+          : tone === "accent"
+            ? "bg-accent/15 text-warning-text"
+            : "bg-primary/10 text-primary";
 
   return (
     <Link
       href={href}
-      className="min-w-0 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs transition-[transform,border-color] duration-150 hover:border-indigo-300 active:scale-[0.985] dark:border-white/[0.10] dark:bg-[#0A0A0E] dark:hover:border-indigo-500/40"
+      className="min-w-0 rounded-[14px] border border-border bg-card p-4 shadow-[var(--shadow-resting)] transition-[transform,border-color] duration-160 hover:border-primary/45 active:scale-[0.985]"
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="truncate text-[11px] font-medium text-slate-500 dark:text-slate-400">
+        <span className="truncate text-xs font-medium text-muted-foreground">
           {label}
         </span>
-        <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${toneCls}`}>
+        <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] ${toneCls}`}>
           <Icon className="h-4 w-4" />
         </span>
       </div>
-      <p className="portal-display mt-2 text-2xl font-bold text-slate-900 dark:text-white">
+      <p className="portal-display mt-2 text-2xl font-bold text-foreground">
         {value}
       </p>
     </Link>

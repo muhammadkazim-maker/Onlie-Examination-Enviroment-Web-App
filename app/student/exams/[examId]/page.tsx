@@ -67,12 +67,10 @@ export default function StudentExamDetailsPage() {
           ? `This examination contains ${exam.writtenCount} written-response questions.`
           : `This examination contains ${exam.mcqCount} multiple-choice questions.`,
       exam.writtenCount > 0
-        ? "Objective questions are checked automatically on submission; final examination results are released after teacher review of written responses."
-        : "Your answers are evaluated automatically after final submission per the school's release policy.",
-      "Keep your camera, microphone, and exam window active throughout the session. Answers save automatically.",
+        ? "Objective questions are checked automatically on submission; final examination results are released after teacher review of written responses." : "Your answers are evaluated automatically after final submission per the school's release policy.",
+    "Keep your camera, microphone, and exam window active throughout the session. Answers save automatically.",
       view?.canRetake
-        ? "Retakes are explicitly enabled for this examination."
-        : "Only one attempt is permitted for this examination.",
+        ? "Retakes are explicitly enabled for this examination." : "Only one attempt is permitted for this examination.",
     ];
     return [...custom, ...baseline];
   }, [exam, view?.canRetake]);
@@ -90,20 +88,20 @@ export default function StudentExamDetailsPage() {
       title={exam?.title || "Examination Details"}
       subtitle={exam ? `${exam.subject || "General"} · Pre-Exam Briefing` : "Examination Details"}
       breadcrumbs={[
-        { label: "Dashboard", href: "/student" },
-        { label: "New Exam Available", href: "/student/exams" },
-        { label: exam?.title || "Details" },
+        { label: "Dashboard", href: "/student"},
+        { label: "New Exam Available", href: "/student/exams"},
+        { label: exam?.title || "Details"},
       ]}
       notifications={dataset.notifications}
     >
       {dataset.loading ? (
         <div className="flex items-center justify-center py-24">
-          <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
+          <Loader2 className="h-8 w-8 animate-spin text-primary"/>
         </div>
       ) : !exam || !isEligible || !view ? (
         <Card className="mx-auto max-w-lg text-center">
           <CardContent className="space-y-4 py-12">
-            <AlertCircle className="mx-auto h-10 w-10 text-rose-500" />
+            <AlertCircle className="mx-auto h-10 w-10 text-rose-500"/>
             <div className="space-y-1">
               <p className="text-base font-bold text-slate-900 dark:text-white">
                 Examination unavailable
@@ -114,7 +112,7 @@ export default function StudentExamDetailsPage() {
             </div>
             <Button asChild variant="outline" className="min-h-[44px]">
               <Link href="/student/exams">
-                <ArrowLeft className="h-4 w-4" />
+                <ArrowLeft className="h-4 w-4"/>
                 Back to Available Exams
               </Link>
             </Button>
@@ -125,19 +123,14 @@ export default function StudentExamDetailsPage() {
           {/* Left: Details & Instructions */}
           <div className="space-y-5 lg:col-span-2">
             <Card className="min-w-0">
-              <div className="overflow-hidden rounded-t-[calc(1rem-1px)] bg-gradient-to-r from-[#0f172a] via-[#1e1b4b] to-[#312e81] px-6 py-6 text-white">
+              <div className="overflow-hidden rounded-t-[calc(1rem-1px)] bg-nav px-6 py-6 text-white">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-indigo-200">
+                  <span className="text-xs font-medium text-nav-foreground/90">
                     {exam.subject || "General"}
                   </span>
                   <Badge
                     variant={
-                      view.state === "completed"
-                        ? "success"
-                        : view.state === "upcoming" || view.state === "result_pending"
-                          ? "warning"
-                          : "default"
-                    }
+                      view.state === "completed" ? "success" : view.state === "upcoming" || view.state === "result_pending" ? "warning" : "default"}
                   >
                     {view.label}
                   </Badge>
@@ -146,7 +139,7 @@ export default function StudentExamDetailsPage() {
                   {exam.title}
                 </h2>
                 {exam.syllabus && (
-                  <p className="mt-2 text-sm leading-relaxed text-indigo-100/90">
+                  <p className="mt-2 text-sm leading-relaxed text-nav-foreground">
                     {exam.syllabus}
                   </p>
                 )}
@@ -154,25 +147,25 @@ export default function StudentExamDetailsPage() {
 
               <CardContent className="grid grid-cols-2 gap-4 p-6 sm:grid-cols-4 tabular-nums">
                 <div>
-                  <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
                     Duration
                   </p>
                   <p className="mt-1 flex items-center gap-1.5 text-base font-bold text-slate-900 dark:text-white">
-                    <Clock className="h-4 w-4 text-indigo-500" />
+                    <Clock className="h-4 w-4 text-primary"/>
                     {exam.durationMinutes} min
                   </p>
                 </div>
                 <div>
-                  <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
                     Questions
                   </p>
                   <p className="mt-1 flex items-center gap-1.5 text-base font-bold text-slate-900 dark:text-white">
-                    <FileText className="h-4 w-4 text-blue-500" />
+                    <FileText className="h-4 w-4 text-blue-500"/>
                     {exam.questions.length}
                   </p>
                 </div>
                 <div>
-                  <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
                     Total Marks
                   </p>
                   <p className="mt-1 text-base font-bold text-slate-900 dark:text-white">
@@ -180,13 +173,12 @@ export default function StudentExamDetailsPage() {
                   </p>
                 </div>
                 <div>
-                  <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
                     Passing Score
                   </p>
                   <p className="mt-1 text-base font-bold text-slate-900 dark:text-white">
                     {exam.passingScoreVisible === false
-                      ? "Private"
-                      : `${exam.passingScorePercent}%`}
+                      ? "Private" : `${exam.passingScorePercent}%`}
                   </p>
                 </div>
               </CardContent>
@@ -200,8 +192,8 @@ export default function StudentExamDetailsPage() {
               <CardContent className="space-y-3 text-sm">
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   {exam.mcqCount > 0 && (
-                    <div className="rounded-xl bg-indigo-50/70 p-3.5 dark:bg-indigo-950/30">
-                      <p className="text-xs font-semibold text-indigo-700 dark:text-indigo-300">
+                    <div className="rounded-xl bg-primary/10 p-3.5">
+                      <p className="text-xs font-semibold text-primary">
                         Phase 1 · Multiple Choice
                       </p>
                       <p className="mt-1 text-sm font-bold text-slate-900 dark:text-white tabular-nums">
@@ -231,13 +223,13 @@ export default function StudentExamDetailsPage() {
                   <div className="flex flex-wrap items-center gap-4 pt-2 text-xs text-slate-600 dark:text-slate-300 tabular-nums">
                     {view.scheduledStartMs !== null && (
                       <span className="inline-flex items-center gap-1.5">
-                        <Calendar className="h-3.5 w-3.5 text-slate-400" />
+                        <Calendar className="h-3.5 w-3.5 text-slate-400"/>
                         Opens: {formatDateTime(view.scheduledStartMs)}
                       </span>
                     )}
                     {view.scheduledEndMs !== null && (
                       <span className="inline-flex items-center gap-1.5">
-                        <Calendar className="h-3.5 w-3.5 text-slate-400" />
+                        <Calendar className="h-3.5 w-3.5 text-slate-400"/>
                         Closes: {formatDateTime(view.scheduledEndMs)}
                       </span>
                     )}
@@ -250,7 +242,7 @@ export default function StudentExamDetailsPage() {
             <Card>
               <CardHeader className="pb-3">
                 <CardTitle className="flex items-center gap-2 text-base">
-                  <ShieldCheck className="h-4 w-4 text-emerald-600" />
+                  <ShieldCheck className="h-4 w-4 text-emerald-600"/>
                   Instructions & Security Notice
                 </CardTitle>
               </CardHeader>
@@ -258,7 +250,7 @@ export default function StudentExamDetailsPage() {
                 <ul className="space-y-2.5 text-sm text-slate-600 dark:text-slate-300">
                   {instructionsList.map((line, i) => (
                     <li key={i} className="flex items-start gap-2.5">
-                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-indigo-500" />
+                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-primary"/>
                       <span>{line}</span>
                     </li>
                   ))}
@@ -290,9 +282,7 @@ export default function StudentExamDetailsPage() {
                     <span
                       className={`font-semibold text-right ${
                         view.eligibility.attemptsExhausted
-                          ? "text-rose-600 dark:text-rose-400"
-                          : "text-indigo-700 dark:text-indigo-300"
-                      }`}
+                          ? "text-rose-600 dark:text-rose-400" : "text-primary "}`}
                     >
                       {view.eligibility.attemptBadgeText}
                     </span>
@@ -333,11 +323,8 @@ export default function StudentExamDetailsPage() {
                         href={`/student/records/attempts/${view.eligibility.latestCompletedAttempt.id}`}
                       >
                         {view.canRetake
-                          ? "View Last Report"
-                          : view.state === "completed"
-                            ? "View Final Report"
-                            : "View Submission"}
-                        <ArrowRight className="h-4 w-4" />
+                          ? "View Last Report" : view.state === "completed" ? "View Final Report" : "View Submission"}
+                        <ArrowRight className="h-4 w-4"/>
                       </Link>
                     </Button>
                   )}
@@ -347,11 +334,9 @@ export default function StudentExamDetailsPage() {
                     {view.state !== "in_progress" && (
                       <label className="flex min-h-[44px] items-start gap-2.5 rounded-xl border border-slate-200 p-3 text-xs text-slate-700 cursor-pointer dark:border-slate-700 dark:text-slate-300">
                         <input
-                          type="checkbox"
-                          checked={readyChecked}
+                          type="checkbox" checked={readyChecked}
                           onChange={(e) => setReadyChecked(e.target.checked)}
-                          className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                        />
+                          className="mt-0.5 h-4 w-4 rounded border-slate-300 text-primary focus:ring-ring"/>
                         <span>
                           I have read the instructions and am ready to begin this proctored examination.
                         </span>
@@ -359,10 +344,7 @@ export default function StudentExamDetailsPage() {
                     )}
 
                     <Button
-                      type="button"
-                      size="lg"
-                      className="min-h-[48px] w-full"
-                      disabled={view.state !== "in_progress" && !readyChecked}
+                      type="button" size="lg" className="min-h-[48px] w-full" disabled={view.state !== "in_progress" && !readyChecked}
                       onClick={() => {
                         const isRetake = view.eligibility.canRetake;
                         router.push(
@@ -374,19 +356,18 @@ export default function StudentExamDetailsPage() {
                     >
                       {view.eligibility.canContinue ? (
                         <>
-                          <Play className="h-4 w-4" />
+                          <Play className="h-4 w-4"/>
                           Continue Exam
                         </>
                       ) : view.eligibility.canRetake ? (
                         <>
-                          <RotateCcw className="h-4 w-4" />
+                          <RotateCcw className="h-4 w-4"/>
                           {view.eligibility.maxAttempts === null
-                            ? "Retake Exam (Unlimited Left)"
-                            : `Retake Exam (${view.eligibility.remainingAttempts} ${view.eligibility.remainingAttempts === 1 ? "Retake" : "Retakes"} Left)`}
+                            ? "Retake Exam (Unlimited Left)" : `Retake Exam (${view.eligibility.remainingAttempts} ${view.eligibility.remainingAttempts === 1 ? "Retake" : "Retakes"} Left)`}
                         </>
                       ) : (
                         <>
-                          <Play className="h-4 w-4" />
+                          <Play className="h-4 w-4"/>
                           Start Exam
                         </>
                       )}

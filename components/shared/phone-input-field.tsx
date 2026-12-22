@@ -45,12 +45,12 @@ export function PhoneInputField({
   return (
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <Label htmlFor={id} className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+        <Label htmlFor={id} className="text-xs font-semibold text-foreground">
           {label}
-          {required && <span className="ml-0.5 text-rose-500">*</span>}
+          {required && <span className="ml-0.5 text-danger">*</span>}
         </Label>
         {showVerificationBadge && (
-          <Badge variant={verified ? "success" : "warning"} className="text-[10px]">
+          <Badge variant={verified ? "success" : "warning"}>
             {verified ? "Verified" : "Unverified"}
           </Badge>
         )}
@@ -61,8 +61,7 @@ export function PhoneInputField({
           aria-label={`${label} country code`}
           value={country}
           onChange={(e) => onCountryChange(e.target.value as CountryCode)}
-          className="h-11 w-full max-w-full sm:w-[165px] shrink-0 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-medium text-slate-800 shadow-xs outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 dark:border-white/[0.12] dark:bg-[#12121A] dark:text-zinc-100"
-        >
+          className="h-11 w-full max-w-full sm:w-[165px] shrink-0 rounded-[10px] border border-border bg-card px-2.5 text-xs font-medium text-foreground shadow-xs outline-none transition-colors duration-160 focus:border-primary focus:ring-2 focus:ring-ring/25">
           {options.map((opt) => (
             <option key={opt.code} value={opt.code}>
               {opt.code} ({opt.dialCode}) · {opt.name}
@@ -71,31 +70,25 @@ export function PhoneInputField({
         </select>
 
         <div className="relative min-w-0 flex-1">
-          <Phone className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+          <Phone className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"/>
           <Input
             id={id}
-            type="tel"
-            inputMode="tel"
-            required={required}
+            type="tel" inputMode="tel" required={required}
             placeholder={placeholder}
             value={value}
             onChange={(e) => onValueChange(e.target.value)}
-            className="pl-9 font-mono text-sm"
-          />
+            className="pl-9 font-mono text-sm"/>
         </div>
       </div>
 
       {preview && (
         <p
-          className={`flex items-center gap-1 text-[11px] ${
-            preview.valid
-              ? "text-emerald-600 dark:text-emerald-400"
-              : "text-amber-600 dark:text-amber-400"
-          }`}
+          className={`flex items-center gap-1.5 text-xs ${
+            preview.valid ? "text-success-text" : "text-warning-text"}`}
         >
           {preview.valid ? (
             <>
-              <CheckCircle2 className="h-3 w-3 shrink-0" />
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0"/>
               <span className="font-mono">{preview.e164}</span>
               <span>· Format valid</span>
             </>

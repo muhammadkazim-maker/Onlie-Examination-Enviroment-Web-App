@@ -133,11 +133,9 @@ export default function StudentProfilePage() {
 
   return (
     <StudentShell
-      title="My Profile"
-      subtitle="Personal account information, verification status, profile photo, biometrics, and class requests"
-      breadcrumbs={[
-        { label: "Dashboard", href: "/student" },
-        { label: "My Profile" },
+      title="My Profile" subtitle="Personal account information, verification status, profile photo, biometrics, and class requests" breadcrumbs={[
+        { label: "Dashboard", href: "/student"},
+        { label: "My Profile"},
       ]}
       notifications={dataset.notifications}
     >
@@ -173,8 +171,7 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
   const [fatherPhoneCountry, setFatherPhoneCountry] =
     React.useState<CountryCode>(initialFatherPhone.country);
   const [dob, setDob] = React.useState(
-    profile?.dob ? profile.dob.slice(0, 10) : ""
-  );
+    profile?.dob ? profile.dob.slice(0, 10) : "");
 
   const [savingProfile, setSavingProfile] = React.useState(false);
   const [profileError, setProfileError] = React.useState<string | null>(null);
@@ -204,9 +201,8 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
   // Class change requests
   const uidScope = profile?.uid ?? "";
   const initialClasses = getSwrEntry<{ classes: SchoolClass[] }>(
-    "public",
-    "classes-payload"
-  )?.classes;
+  "public",
+  "classes-payload")?.classes;
   const initialRequests = uidScope
     ? getSwrEntry<ClassChangeRequest[]>(uidScope, "student-class-requests")
     : undefined;
@@ -234,7 +230,7 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
         token && uidScope
           ? fetchSwrDeduped<ClassChangeRequest[]>(
               uidScope,
-              "student-class-requests",
+            "student-class-requests",
               async () => {
                 const reqRes = await fetch("/api/profile/class-change-requests", {
                   headers: { Authorization: `Bearer ${token}` },
@@ -319,8 +315,7 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
       const fatherCheck = normalizePhoneToE164(fatherPhone, fatherPhoneCountry);
       if (!fatherCheck.valid) {
         throw new Error(
-          fatherCheck.error || "Enter a valid Father / Guardian phone number."
-        );
+          fatherCheck.error || "Enter a valid Father / Guardian phone number.");
       }
     }
 
@@ -353,8 +348,7 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
       patch = validateAndBuildProfilePatch();
     } catch (err) {
       setProfileError(
-        err instanceof Error ? err.message : "Please review the highlighted fields."
-      );
+        err instanceof Error ? err.message : "Please review the highlighted fields.");
       return;
     }
 
@@ -372,8 +366,7 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
       setProfileNotice("Your profile details were updated.");
     } catch (err) {
       setProfileError(
-        err instanceof Error ? err.message : "Failed to save profile changes."
-      );
+        err instanceof Error ? err.message : "Failed to save profile changes.");
     } finally {
       setSavingProfile(false);
     }
@@ -393,8 +386,7 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
       patch = validateAndBuildProfilePatch();
     } catch (err) {
       setConfirmModalError(
-        err instanceof Error ? err.message : "Invalid profile input."
-      );
+        err instanceof Error ? err.message : "Invalid profile input.");
       return;
     }
 
@@ -407,14 +399,12 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
       setEmailConfirmOpen(false);
       setConfirmPassword("");
       setProfileNotice(
-        "Email and profile updated. A verification link was sent to your new email address."
-      );
+      "Email and profile updated. A verification link was sent to your new email address.");
     } catch (err) {
       setConfirmModalError(
         err instanceof Error
           ? err.message
-          : "Unable to verify password and update your email."
-      );
+          : "Unable to verify password and update your email.");
     } finally {
       setSavingProfile(false);
     }
@@ -434,12 +424,10 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
       const compressed = await compressAvatarFile(file);
       await updateMyProfile({ photoUrl: compressed });
       setAvatarNotice(
-        "Profile photo updated. Your 5-Pose Face ID baseline remains intact."
-      );
+      "Profile photo updated. Your 5-Pose Face ID baseline remains intact.");
     } catch (err) {
       setAvatarError(
-        err instanceof Error ? err.message : "Failed to upload profile photo."
-      );
+        err instanceof Error ? err.message : "Failed to upload profile photo.");
     } finally {
       setUploadingAvatar(false);
     }
@@ -452,12 +440,10 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
     try {
       await updateMyProfile({ photoUrl: null });
       setAvatarNotice(
-        "Custom profile photo removed. Your 5-Pose Face ID baseline remains intact."
-      );
+      "Custom profile photo removed. Your 5-Pose Face ID baseline remains intact.");
     } catch (err) {
       setAvatarError(
-        err instanceof Error ? err.message : "Failed to remove profile photo."
-      );
+        err instanceof Error ? err.message : "Failed to remove profile photo.");
     } finally {
       setUploadingAvatar(false);
     }
@@ -519,8 +505,7 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
       setFaceMessage("Biometric Face ID profile updated successfully.");
     } catch (err) {
       setFaceError(
-        err instanceof Error ? err.message : "Unable to update biometric Face ID."
-      );
+        err instanceof Error ? err.message : "Unable to update biometric Face ID.");
     } finally {
       setSavingFace(false);
     }
@@ -541,13 +526,12 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
       const token = await getIdToken();
       if (!token) {
         throw new Error(
-          "Please sign in again before submitting a class change request."
-        );
+        "Please sign in again before submitting a class change request.");
       }
       const res = await fetch("/api/profile/class-change-requests", {
         method: "POST",
         headers: {
-          "Content-Type": "application/json",
+        "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
@@ -572,8 +556,7 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
       setRequestError(
         err instanceof Error
           ? err.message
-          : "Failed to submit class change request."
-      );
+          : "Failed to submit class change request.");
     } finally {
       setSubmittingRequest(false);
     }
@@ -607,21 +590,16 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
                 <img
                   src={profile.photoUrl}
                   alt={profile.name}
-                  className="h-20 w-20 rounded-2xl object-cover border border-slate-200 dark:border-zinc-700"
-                />
+                  className="h-20 w-20 rounded-2xl object-cover border border-slate-200 dark:border-zinc-700"/>
               ) : (
-                <div className="flex h-20 w-20 items-center justify-center rounded-2xl bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
-                  <GraduationCap className="h-9 w-9" />
+                <div className="flex h-20 w-20 items-center justify-center rounded-2xl bg-primary/15 text-primary">
+                  <GraduationCap className="h-9 w-9"/>
                 </div>
               )}
               <input
                 ref={avatarInputRef}
-                type="file"
-                accept="image/jpeg,image/png,image/webp"
-                className="sr-only"
-                onChange={(e) => void handleAvatarSelected(e)}
-                aria-label="Upload custom profile photo"
-              />
+                type="file" accept="image/jpeg,image/png,image/webp" className="sr-only" onChange={(e) => void handleAvatarSelected(e)}
+                aria-label="Upload custom profile photo"/>
             </div>
 
             <div className="min-w-0 space-y-1.5">
@@ -641,30 +619,22 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
               </p>
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={uploadingAvatar}
+                  type="button" size="sm" variant="outline" disabled={uploadingAvatar}
                   onClick={() => avatarInputRef.current?.click()}
-                  className="min-h-[36px] text-xs"
-                >
+                  className="min-h-[36px] text-xs">
                   {uploadingAvatar ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin"/>
                   ) : (
-                    <Camera className="h-3.5 w-3.5" />
+                    <Camera className="h-3.5 w-3.5"/>
                   )}
                   {profile?.photoUrl ? "Change Photo" : "Upload Photo"}
                 </Button>
                 {profile?.photoUrl && (
                   <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    disabled={uploadingAvatar}
+                    type="button" size="sm" variant="ghost" disabled={uploadingAvatar}
                     onClick={() => void handleRemoveAvatar()}
-                    className="min-h-[36px] text-xs text-slate-500 hover:text-rose-600 dark:text-zinc-400"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
+                    className="min-h-[36px] text-xs text-slate-500 hover:text-rose-600 dark:text-zinc-400">
+                    <Trash2 className="h-3.5 w-3.5"/>
                     Remove
                   </Button>
                 )}
@@ -676,12 +646,12 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
             <Badge variant={hasFace ? "success" : "warning"}>
               {hasFace ? (
                 <>
-                  <ShieldCheck className="mr-1 h-3 w-3" />
+                  <ShieldCheck className="mr-1 h-3 w-3"/>
                   Face ID Enrolled
                 </>
               ) : (
                 <>
-                  <ShieldAlert className="mr-1 h-3 w-3" />
+                  <ShieldAlert className="mr-1 h-3 w-3"/>
                   Face ID Pending
                 </>
               )}
@@ -699,13 +669,13 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
           <div className="mt-4">
             {avatarError && (
               <div className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
-                <AlertCircle className="h-4 w-4 shrink-0" />
+                <AlertCircle className="h-4 w-4 shrink-0"/>
                 <span>{avatarError}</span>
               </div>
             )}
             {avatarNotice && (
               <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">
-                <CheckCircle2 className="h-4 w-4 shrink-0" />
+                <CheckCircle2 className="h-4 w-4 shrink-0"/>
                 <span>{avatarNotice}</span>
               </div>
             )}
@@ -719,7 +689,7 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-base">
-                <UserCheck className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                <UserCheck className="h-4 w-4 text-primary"/>
                 Personal &amp; Guardian Details
               </CardTitle>
               <CardDescription>
@@ -730,17 +700,16 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
             <CardContent>
               <form
                 onSubmit={(e) => void handleSaveProfile(e)}
-                className="space-y-4"
-              >
+                className="space-y-4">
                 {profileError && (
                   <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
-                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0"/>
                     <span>{profileError}</span>
                   </div>
                 )}
                 {profileNotice && (
                   <div className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">
-                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0"/>
                     <span>{profileNotice}</span>
                   </div>
                 )}
@@ -749,24 +718,19 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
                   <div className="space-y-1.5">
                     <Label htmlFor="stu_name">Full Name</Label>
                     <Input
-                      id="stu_name"
-                      value={name}
+                      id="stu_name" value={name}
                       onChange={(e) => setName(e.target.value)}
                       required
                     />
                   </div>
                   <div className="space-y-1.5">
                     <Label
-                      htmlFor="stu_dob"
-                      className="flex items-center gap-1.5"
-                    >
-                      <Calendar className="h-3.5 w-3.5 text-slate-400" />
+                      htmlFor="stu_dob" className="flex items-center gap-1.5">
+                      <Calendar className="h-3.5 w-3.5 text-slate-400"/>
                       Date of Birth
                     </Label>
                     <Input
-                      id="stu_dob"
-                      type="date"
-                      value={dob}
+                      id="stu_dob" type="date" value={dob}
                       max={todayIso}
                       onChange={(e) => setDob(e.target.value)}
                     />
@@ -776,32 +740,23 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <Label
-                      htmlFor="stu_email"
-                      className="flex items-center gap-1.5"
-                    >
-                      <Mail className="h-3.5 w-3.5 text-slate-400" />
+                      htmlFor="stu_email" className="flex items-center gap-1.5">
+                      <Mail className="h-3.5 w-3.5 text-slate-400"/>
                       Email Address
                     </Label>
                     <Badge
                       variant={
                         emailChangedPending
-                          ? "warning"
-                          : profile?.emailVerified
-                            ? "success"
-                            : "secondary"
-                      }
+                          ? "warning" : profile?.emailVerified
+                            ? "success" : "secondary"}
                     >
                       {emailChangedPending
-                        ? "Password Check Required"
-                        : profile?.emailVerified
-                          ? "Verified"
-                          : "Unverified"}
+                        ? "Password Check Required" : profile?.emailVerified
+                          ? "Verified" : "Unverified"}
                     </Badge>
                   </div>
                   <Input
-                    id="stu_email"
-                    type="email"
-                    value={email}
+                    id="stu_email" type="email" value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     required
                   />
@@ -819,9 +774,7 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
                     </Badge>
                   </div>
                   <PhoneInputField
-                    id="stu_phone"
-                    label=""
-                    value={phone}
+                    id="stu_phone" label="" value={phone}
                     country={phoneCountry}
                     onValueChange={setPhone}
                     onCountryChange={setPhoneCountry}
@@ -834,11 +787,9 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
                       Father / Guardian Name
                     </Label>
                     <Input
-                      id="stu_father_name"
-                      value={fatherName}
+                      id="stu_father_name" value={fatherName}
                       onChange={(e) => setFatherName(e.target.value)}
-                      placeholder="Guardian full name"
-                    />
+                      placeholder="Guardian full name"/>
                   </div>
                   <div className="space-y-1">
                     <div className="flex items-center justify-between gap-2">
@@ -847,18 +798,14 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
                       </span>
                       <Badge
                         variant={
-                          profile?.fatherPhoneVerified ? "success" : "secondary"
-                        }
+                          profile?.fatherPhoneVerified ? "success" : "secondary"}
                       >
                         {profile?.fatherPhoneVerified
-                          ? "Verified"
-                          : "Unverified"}
+                          ? "Verified" : "Unverified"}
                       </Badge>
                     </div>
                     <PhoneInputField
-                      id="stu_father_phone"
-                      label=""
-                      value={fatherPhone}
+                      id="stu_father_phone" label="" value={fatherPhone}
                       country={fatherPhoneCountry}
                       onValueChange={setFatherPhone}
                       onCountryChange={setFatherPhoneCountry}
@@ -868,20 +815,16 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
 
                 <div className="flex justify-end pt-2">
                   <Button
-                    type="submit"
-                    disabled={savingProfile}
-                    className="min-h-[44px] w-full sm:w-auto"
-                  >
+                    type="submit" disabled={savingProfile}
+                    className="min-h-[44px] w-full sm:w-auto">
                     {savingProfile ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <Loader2 className="h-4 w-4 animate-spin"/>
                     ) : (
-                      <Save className="h-4 w-4" />
+                      <Save className="h-4 w-4"/>
                     )}
                     {savingProfile
-                      ? "Saving Changes..."
-                      : emailChangedPending
-                        ? "Continue to Verify Password"
-                        : "Save Profile Changes"}
+                      ? "Saving Changes..." : emailChangedPending
+                        ? "Continue to Verify Password" : "Save Profile Changes"}
                   </Button>
                 </div>
               </form>
@@ -894,7 +837,7 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <CardTitle className="flex items-center gap-2 text-base">
-                    <ScanFace className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                    <ScanFace className="h-4 w-4 text-primary"/>
                     5-Pose Biometric Face ID
                   </CardTitle>
                   <CardDescription>
@@ -904,33 +847,28 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
                   </CardDescription>
                 </div>
                 <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => {
+                  type="button" variant="outline" onClick={() => {
                     setShowFaceUpdate((v) => !v);
                     setFaceError(null);
                     setFaceMessage(null);
                   }}
-                  className="min-h-[40px]"
-                >
+                  className="min-h-[40px]">
                   {showFaceUpdate
-                    ? "Close Camera"
-                    : hasFace
-                      ? "Re-Capture Face ID"
-                      : "Enroll Face ID"}
+                    ? "Close Camera" : hasFace
+                      ? "Re-Capture Face ID" : "Enroll Face ID"}
                 </Button>
               </div>
             </CardHeader>
             <CardContent className="space-y-4">
               {faceMessage && (
                 <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">
-                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  <CheckCircle2 className="h-4 w-4 shrink-0"/>
                   <span>{faceMessage}</span>
                 </div>
               )}
               {faceError && (
                 <div className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
-                  <AlertCircle className="h-4 w-4 shrink-0" />
+                  <AlertCircle className="h-4 w-4 shrink-0"/>
                   <span>{faceError}</span>
                 </div>
               )}
@@ -947,14 +885,12 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
                   onContinue={
                     pendingFace ? () => void handleSaveFaceUpdate() : undefined
                   }
-                  continueLabel="Save Updated Face ID"
-                  continuing={savingFace}
+                  continueLabel="Save Updated Face ID" continuing={savingFace}
                 />
               ) : (
                 <p className="text-xs text-slate-500 dark:text-zinc-400">
                   {hasFace
-                    ? "Your 5-pose Face ID profile is active. Re-capture only if lighting, glasses, or appearance changed significantly."
-                    : "No Face ID baseline stored yet. Enroll now so you can launch proctored examinations smoothly."}
+                    ? "Your 5-pose Face ID profile is active. Re-capture only if lighting, glasses, or appearance changed significantly." : "No Face ID baseline stored yet. Enroll now so you can launch proctored examinations smoothly."}
                 </p>
               )}
             </CardContent>
@@ -966,7 +902,7 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-base">
-                <ShieldCheck className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                <ShieldCheck className="h-4 w-4 text-primary"/>
                 Institutional Account Record
               </CardTitle>
               <CardDescription>
@@ -976,7 +912,7 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
             </CardHeader>
             <CardContent className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-zinc-800 dark:bg-black">
-                <p className="text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                <p className="text-xs font-medium text-slate-500 dark:text-zinc-400">
                   Student Roll ID
                 </p>
                 <p className="mt-0.5 text-sm font-bold text-slate-900 dark:text-white">
@@ -984,7 +920,7 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
                 </p>
               </div>
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-zinc-800 dark:bg-black">
-                <p className="text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                <p className="text-xs font-medium text-slate-500 dark:text-zinc-400">
                   Account Role
                 </p>
                 <p className="mt-0.5 text-sm font-bold capitalize text-slate-900 dark:text-white">
@@ -992,11 +928,11 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
                 </p>
               </div>
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 sm:col-span-2 dark:border-zinc-800 dark:bg-black">
-                <p className="text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                <p className="text-xs font-medium text-slate-500 dark:text-zinc-400">
                   Account UID
                 </p>
                 <p className="mt-0.5 truncate font-mono text-xs text-slate-700 dark:text-zinc-300">
-                  {profile?.uid || "—"}
+                  {profile?.uid || " — "}
                 </p>
               </div>
             </CardContent>
@@ -1005,7 +941,7 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-base">
-                <GraduationCap className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+                <GraduationCap className="h-4 w-4 text-teal-600 dark:text-teal-400"/>
                 Class Assignment &amp; Transfer Request
               </CardTitle>
               <CardDescription>
@@ -1015,7 +951,7 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 dark:border-zinc-800 dark:bg-black">
-                <p className="text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                <p className="text-xs font-medium text-slate-500 dark:text-zinc-400">
                   Current Assigned Class
                 </p>
                 <p className="mt-1 text-sm font-bold text-slate-900 dark:text-white">
@@ -1025,8 +961,7 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
 
               <form
                 onSubmit={(e) => void handleSubmitClassChangeRequest(e)}
-                className="space-y-3"
-              >
+                className="space-y-3">
                 {requestError && (
                   <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
                     {requestError}
@@ -1041,18 +976,15 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
                 <div className="space-y-1.5">
                   <Label htmlFor="target_class">Requested New Class</Label>
                   <select
-                    id="target_class"
-                    value={targetClassId}
+                    id="target_class" value={targetClassId}
                     onChange={(e) => setTargetClassId(e.target.value)}
                     disabled={
                       hasPendingClassRequest || alternativeClasses.length === 0
                     }
-                    className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 disabled:opacity-60 dark:border-zinc-700 dark:bg-black dark:text-white"
-                  >
+                    className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 focus:border-primary focus:outline-none focus:ring-2 focus:ring-ring/25 disabled:opacity-60 dark:border-zinc-700 dark:bg-black dark:text-white">
                     <option value="">
                       {alternativeClasses.length === 0
-                        ? "No other active classes available"
-                        : "Select target class..."}
+                        ? "No other active classes available" : "Select target class..."}
                     </option>
                     {alternativeClasses.map((c) => (
                       <option key={c.id} value={c.id}>
@@ -1066,34 +998,28 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
                 <div className="space-y-1.5">
                   <Label htmlFor="class_change_reason">Reason (optional)</Label>
                   <Textarea
-                    id="class_change_reason"
-                    rows={2}
+                    id="class_change_reason" rows={2}
                     value={requestReason}
                     onChange={(e) => setRequestReason(e.target.value)}
                     disabled={hasPendingClassRequest}
-                    placeholder="e.g., Enrolled in Section B lab group this term..."
-                  />
+                    placeholder="e.g., Enrolled in Section B lab group this term..."/>
                 </div>
 
                 <Button
-                  type="submit"
-                  disabled={
+                  type="submit" disabled={
                     submittingRequest ||
                     hasPendingClassRequest ||
                     !targetClassId
                   }
-                  className="min-h-[44px] w-full"
-                >
+                  className="min-h-[44px] w-full">
                   {submittingRequest ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <Loader2 className="h-4 w-4 animate-spin"/>
                   ) : (
-                    <Send className="h-4 w-4" />
+                    <Send className="h-4 w-4"/>
                   )}
                   {hasPendingClassRequest
-                    ? "Pending Request Under Review"
-                    : submittingRequest
-                      ? "Submitting Request..."
-                      : "Submit Class Change Request"}
+                    ? "Pending Request Under Review" : submittingRequest
+                      ? "Submitting Request..." : "Submit Class Change Request"}
                 </Button>
               </form>
 
@@ -1115,22 +1041,16 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
                     {requests.map((reqItem) => (
                       <div
                         key={reqItem.id}
-                        className="rounded-xl border border-slate-200/80 p-3 text-xs space-y-1.5 dark:border-zinc-800"
-                      >
+                        className="rounded-xl border border-slate-200/80 p-3 text-xs space-y-1.5 dark:border-zinc-800">
                         <div className="flex items-center justify-between gap-2">
                           <span className="inline-flex items-center gap-1 font-semibold text-slate-900 dark:text-white">
                             {reqItem.fromClassName || "Unassigned"}
-                            <ArrowRight className="h-3 w-3 text-slate-400" />
+                            <ArrowRight className="h-3 w-3 text-slate-400"/>
                             {reqItem.toClassName || reqItem.toClassId}
                           </span>
                           <Badge
                             variant={
-                              reqItem.status === "approved"
-                                ? "success"
-                                : reqItem.status === "rejected"
-                                  ? "destructive"
-                                  : "warning"
-                            }
+                              reqItem.status === "approved" ? "success" : reqItem.status === "rejected" ? "destructive" : "warning"}
                           >
                             {reqItem.status}
                           </Badge>
@@ -1141,12 +1061,12 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
                           </p>
                         )}
                         {reqItem.reviewNotes && (
-                          <p className="rounded-lg bg-slate-50 px-2.5 py-1.5 text-[11px] text-slate-700 dark:bg-black dark:text-zinc-300">
+                          <p className="rounded-lg bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700 dark:bg-black dark:text-zinc-300">
                             <strong>Admin Note:</strong> {reqItem.reviewNotes}
                           </p>
                         )}
-                        <p className="flex items-center gap-1 text-[11px] text-slate-400 tabular-nums">
-                          <Clock className="h-3 w-3" />
+                        <p className="flex items-center gap-1 text-xs text-slate-400 tabular-nums">
+                          <Clock className="h-3 w-3"/>
                           Submitted {formatDateTime(reqItem.createdAt)}
                         </p>
                       </div>
@@ -1162,22 +1082,16 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
       {/* Inline Password Confirmation Modal for Email Changes */}
       {emailConfirmOpen && (
         <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="confirm-email-modal-title"
-          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-3 sm:p-4 backdrop-blur-xs"
-        >
+          role="dialog" aria-modal="true" aria-labelledby="confirm-email-modal-title" className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-3 sm:p-4 backdrop-blur-xs">
           <div className="modal-enter flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-[#050507]">
             <div className="flex shrink-0 items-start justify-between gap-3 border-b border-slate-100 px-5 py-4 sm:px-6 dark:border-zinc-800/80">
               <div className="flex min-w-0 items-center gap-2.5">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-100 text-indigo-700 dark:bg-indigo-950/70 dark:text-indigo-300">
-                  <KeyRound className="h-5 w-5" />
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/15 text-primary">
+                  <KeyRound className="h-5 w-5"/>
                 </div>
                 <div className="min-w-0">
                   <h3
-                    id="confirm-email-modal-title"
-                    className="text-base font-bold text-slate-900 dark:text-white"
-                  >
+                    id="confirm-email-modal-title" className="text-base font-bold text-slate-900 dark:text-white">
                     Confirm Email Change
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-zinc-400">
@@ -1186,17 +1100,14 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
                 </div>
               </div>
               <button
-                type="button"
-                disabled={savingProfile}
+                type="button" disabled={savingProfile}
                 onClick={() => {
                   setEmailConfirmOpen(false);
                   setConfirmPassword("");
                   setConfirmModalError(null);
                 }}
-                aria-label="Close confirmation modal"
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-400 transition-[transform,colors] duration-150 hover:bg-slate-100 hover:text-slate-700 active:scale-90 dark:hover:bg-zinc-900 dark:hover:text-zinc-200 cursor-pointer touch-manipulation"
-              >
-                <X className="h-4 w-4" />
+                aria-label="Close confirmation modal" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-400 transition-[transform,colors] duration-150 hover:bg-slate-100 hover:text-slate-700 active:scale-90 dark:hover:bg-zinc-900 dark:hover:text-zinc-200 cursor-pointer touch-manipulation">
+                <X className="h-4 w-4"/>
               </button>
             </div>
 
@@ -1210,11 +1121,11 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
                 </p>
                 <p className="break-all text-slate-500 dark:text-zinc-400">
                   New:{" "}
-                  <strong className="text-indigo-700 dark:text-indigo-300">
+                  <strong className="text-primary">
                     {email.trim().toLowerCase()}
                   </strong>
                 </p>
-                <p className="pt-1 text-[11px] text-amber-700 dark:text-amber-300">
+                <p className="pt-1 text-xs text-amber-700 dark:text-amber-300">
                   Your email status will reset to Unverified and a fresh
                   verification link will be sent.
                 </p>
@@ -1222,11 +1133,10 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
 
               <form
                 onSubmit={(e) => void handleConfirmEmailUpdate(e)}
-                className="mt-4 space-y-4"
-              >
+                className="mt-4 space-y-4">
                 {confirmModalError && (
                   <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-200">
-                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0"/>
                     <span>{confirmModalError}</span>
                   </div>
                 )}
@@ -1236,38 +1146,31 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
                     Current Account Password <span className="text-rose-500">*</span>
                   </Label>
                   <PasswordInput
-                    id="confirm_current_password"
-                    value={confirmPassword}
+                    id="confirm_current_password" value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="Enter your current password"
-                    autoFocus
+                    placeholder="Enter your current password" autoFocus
                     required
                   />
                 </div>
 
                 <div className="flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:justify-end">
                   <Button
-                    type="button"
-                    variant="outline"
-                    disabled={savingProfile}
+                    type="button" variant="outline" disabled={savingProfile}
                     onClick={() => {
                       setEmailConfirmOpen(false);
                       setConfirmPassword("");
                       setConfirmModalError(null);
                     }}
-                    className="min-h-[44px]"
-                  >
+                    className="min-h-[44px]">
                     Cancel
                   </Button>
                   <Button
-                    type="submit"
-                    disabled={savingProfile}
-                    className="min-h-[44px]"
-                  >
+                    type="submit" disabled={savingProfile}
+                    className="min-h-[44px]">
                     {savingProfile ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <Loader2 className="h-4 w-4 animate-spin"/>
                     ) : (
-                      <ShieldCheck className="h-4 w-4" />
+                      <ShieldCheck className="h-4 w-4"/>
                     )}
                     {savingProfile ? "Verifying & Saving..." : "Confirm & Save Email"}
                   </Button>

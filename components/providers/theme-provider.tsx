@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-type Theme = "light" | "dark";
+type Theme = "light"| "dark";
 
 interface ThemeContextValue {
   theme: Theme;
@@ -19,8 +19,7 @@ function readClientTheme(): Theme {
   const saved = window.localStorage.getItem("proctor-theme") as Theme | null;
   if (saved === "light" || saved === "dark") return saved;
   return window.matchMedia("(prefers-color-scheme: dark)").matches
-    ? "dark"
-    : "light";
+    ? "dark" : "light";
 }
 
 function subscribeTheme(callback: () => void) {
@@ -39,8 +38,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const theme = React.useSyncExternalStore<Theme>(
     subscribeTheme,
     readClientTheme,
-    () => "light"
-  );
+    () => "light");
 
   React.useEffect(() => {
     document.documentElement.classList.toggle("dark", theme === "dark");

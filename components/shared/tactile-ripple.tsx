@@ -28,8 +28,7 @@ export function TactileRippleLayer() {
       if (
         targetEl.hasAttribute("disabled") ||
         targetEl.getAttribute("aria-disabled") === "true" ||
-        targetEl.dataset.noRipple === "true"
-      ) {
+        targetEl.dataset.noRipple === "true") {
         return;
       }
 
@@ -92,11 +91,11 @@ export function TactileRippleLayer() {
       if (typeof circle.animate === "function") {
         const anim = circle.animate(
           [
-            { transform: "translate(-50%, -50%) scale(0.08)", opacity: 0.18 },
+            { transform: "translate(-50%, -50%) scale(0.08)", opacity: 0.12 },
             { transform: "translate(-50%, -50%) scale(1)", opacity: 0 },
           ],
           {
-            duration: 210,
+            duration: 180,
             easing: "cubic-bezier(0.22, 1, 0.36, 1)",
             fill: "forwards",
           }
@@ -136,8 +135,7 @@ export function TactileRippleLayer() {
   return (
     <div
       ref={layerRef}
-      aria-hidden="true"
-      className="pointer-events-none fixed inset-0 z-[120]"
+      aria-hidden="true" className="pointer-events-none fixed inset-0 z-[120]"
     />
   );
 }

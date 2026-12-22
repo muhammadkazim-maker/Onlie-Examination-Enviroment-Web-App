@@ -68,9 +68,8 @@ export default function ExamDetailsPage() {
 
   const [attemptSearch, setAttemptSearch] = React.useState("");
   const [attemptFilter, setAttemptFilter] = React.useState<
-    "all" | "attempted" | "not_attempted" | "mcq_available" | "awaiting_grading" | "finalized"
-  >("all");
-  const [attemptSort, setAttemptSort] = React.useState<"name" | "submitted" | "mcq" | "final">("submitted");
+  "all"| "attempted"| "not_attempted"| "mcq_available"| "awaiting_grading"| "finalized">("all");
+  const [attemptSort, setAttemptSort] = React.useState<"name"| "submitted"| "mcq"| "final">("submitted");
 
   const handleConfirmDelete = async () => {
     if (!exam || deleting) return;
@@ -227,8 +226,7 @@ export default function ExamDetailsPage() {
         attemptFilter === "awaiting_grading" &&
         att.gradingStatus !== "awaiting_manual_grading" &&
         att.gradingStatus !== "partially_graded" &&
-        att.gradingStatus !== "ready_for_finalization"
-      ) {
+        att.gradingStatus !== "ready_for_finalization") {
         return false;
       }
       if (attemptFilter === "finalized" && att.gradingStatus !== "finalized") {
@@ -264,15 +262,14 @@ export default function ExamDetailsPage() {
   if (loading) {
     return (
       <TeacherShell
-        title="Loading Examination..."
-        breadcrumbs={[
-          { label: "Dashboard", href: "/teacher" },
-          { label: "Published Exams", href: "/teacher/exams" },
-          { label: "Details" },
+        title="Loading Examination..." breadcrumbs={[
+          { label: "Dashboard", href: "/teacher"},
+          { label: "Published Exams", href: "/teacher/exams"},
+          { label: "Details"},
         ]}
       >
         <div className="flex items-center justify-center py-24">
-          <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
+          <Loader2 className="h-8 w-8 animate-spin text-primary"/>
         </div>
       </TeacherShell>
     );
@@ -281,11 +278,10 @@ export default function ExamDetailsPage() {
   if (error || !exam) {
     return (
       <TeacherShell
-        title="Examination Unavailable"
-        breadcrumbs={[
-          { label: "Dashboard", href: "/teacher" },
-          { label: "Published Exams", href: "/teacher/exams" },
-          { label: "Not Found" },
+        title="Examination Unavailable" breadcrumbs={[
+          { label: "Dashboard", href: "/teacher"},
+          { label: "Published Exams", href: "/teacher/exams"},
+          { label: "Not Found"},
         ]}
       >
         <div className="rounded-2xl border border-rose-200 bg-rose-50 p-6 text-sm text-rose-800 dark:border-rose-900 dark:bg-rose-950/30 dark:text-rose-200">
@@ -299,18 +295,15 @@ export default function ExamDetailsPage() {
     return (
       <TeacherShell
         title={`Edit Draft: ${exam.title}`}
-        subtitle="Modify draft questions, marks, schedule window, shuffle flags, and security settings before publishing"
-        breadcrumbs={[
-          { label: "Dashboard", href: "/teacher" },
-          { label: "Published Exams", href: "/teacher/exams" },
+        subtitle="Modify draft questions, marks, schedule window, shuffle flags, and security settings before publishing" breadcrumbs={[
+          { label: "Dashboard", href: "/teacher"},
+          { label: "Published Exams", href: "/teacher/exams"},
           { label: exam.title },
         ]}
         actions={
           <Button
-            variant="outline"
-            onClick={() => setEditingDraft(false)}
-            className="min-h-[44px] lg:h-9 lg:min-h-0"
-          >
+            variant="outline" onClick={() => setEditingDraft(false)}
+            className="min-h-[44px] lg:h-9 lg:min-h-0">
             Cancel Edit
           </Button>
         }
@@ -335,43 +328,36 @@ export default function ExamDetailsPage() {
       title={exam.title}
       subtitle={`${exam.subject} · ${formatDurationReadable(exam.durationMinutes)} · Pass: ${exam.passingScorePercent}%`}
       breadcrumbs={[
-        { label: "Dashboard", href: "/teacher" },
-        { label: "Published Exams", href: "/teacher/exams" },
+        { label: "Dashboard", href: "/teacher"},
+        { label: "Published Exams", href: "/teacher/exams"},
         { label: exam.title },
       ]}
       actions={
         <div className="flex flex-wrap items-center gap-2">
           {canEditDraft ? (
             <Button
-              variant="outline"
-              onClick={() => setEditingDraft(true)}
-              className="min-h-[44px] lg:h-9 lg:min-h-0 lg:px-3 lg:text-xs"
-            >
-              <Edit3 className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
+              variant="outline" onClick={() => setEditingDraft(true)}
+              className="min-h-[44px] lg:h-9 lg:min-h-0 lg:px-3 lg:text-xs">
+              <Edit3 className="h-4 w-4 lg:h-3.5 lg:w-3.5"/>
               Edit Draft
             </Button>
           ) : (
             <Button
               asChild
-              variant="outline"
-              className="min-h-[44px] lg:h-9 lg:min-h-0 lg:px-3 lg:text-xs"
-            >
+              variant="outline" className="min-h-[44px] lg:h-9 lg:min-h-0 lg:px-3 lg:text-xs">
               <Link href={`/teacher/war-room?examId=${exam.id}`}>
-                <Radio className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
+                <Radio className="h-4 w-4 lg:h-3.5 lg:w-3.5"/>
                 Live War Room
               </Link>
             </Button>
           )}
           <Button
-            type="button"
-            variant="destructive"
-            onClick={() => {
+            type="button" variant="destructive" onClick={() => {
               setDeleteError(null);
               setDeleteOpen(true);
             }}
-            className="min-h-[44px] lg:h-9 lg:min-h-0 lg:px-3 lg:text-xs"
-          >
-            <Trash2 className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
+            className="min-h-[44px] lg:h-9 lg:min-h-0 lg:px-3 lg:text-xs">
+            <Trash2 className="h-4 w-4 lg:h-3.5 lg:w-3.5"/>
             Delete Exam
           </Button>
         </div>
@@ -383,26 +369,19 @@ export default function ExamDetailsPage() {
           <div className="flex flex-wrap items-center gap-2">
             <Badge
               variant={
-                winEval.windowState === "available"
-                  ? "success"
-                  : winEval.windowState === "draft"
-                    ? "warning"
-                    : winEval.windowState === "scheduled"
-                      ? "default"
-                      : "secondary"
-              }
+                winEval.windowState === "available" ? "success" : winEval.windowState === "draft" ? "warning" : winEval.windowState === "scheduled" ? "default" : "secondary"}
             >
               {winEval.label}
             </Badge>
             {exam.publishedOnBehalfOfTeacher && (
               <Badge variant="default">
-                <ShieldCheck className="mr-1 h-3 w-3" />
+                <ShieldCheck className="mr-1 h-3 w-3"/>
                 Published by Admin on your behalf
               </Badge>
             )}
             {!canEditDraft && (
               <span className="inline-flex items-center gap-1 text-xs text-slate-500">
-                <Lock className="h-3 w-3" />
+                <Lock className="h-3 w-3"/>
                 Question structure locked to protect grading integrity
               </span>
             )}
@@ -413,16 +392,16 @@ export default function ExamDetailsPage() {
         </div>
 
         {(exam.scheduledAt || exam.scheduledEndAt) && (
-          <div className="flex flex-wrap items-center gap-4 rounded-xl border border-indigo-200/70 bg-indigo-50/50 px-4 py-2.5 text-xs text-indigo-950 dark:border-indigo-900/50 dark:bg-indigo-950/20 dark:text-indigo-200 tabular-nums">
+          <div className="flex flex-wrap items-center gap-4 rounded-xl border border-primary/25 bg-primary/10 px-4 py-2.5 text-xs text-primary tabular-nums">
             {exam.scheduledAt && (
               <span className="inline-flex items-center gap-1.5">
-                <CalendarClock className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                <CalendarClock className="h-3.5 w-3.5 text-primary"/>
                 <strong>Starts:</strong> {formatDateTime(exam.scheduledAt)}
               </span>
             )}
             {exam.scheduledEndAt && (
               <span className="inline-flex items-center gap-1.5">
-                <Clock className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+                <Clock className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400"/>
                 <strong>Expires:</strong> {formatDateTime(exam.scheduledEndAt)}
               </span>
             )}
@@ -433,7 +412,7 @@ export default function ExamDetailsPage() {
           <div>
             <p className="text-xs text-slate-500">Duration</p>
             <p className="mt-1 text-base font-bold text-slate-900 dark:text-white flex items-center gap-1">
-              <Clock className="h-4 w-4 text-indigo-500" />
+              <Clock className="h-4 w-4 text-primary"/>
               {formatDurationReadable(exam.durationMinutes)}
             </p>
           </div>
@@ -451,7 +430,7 @@ export default function ExamDetailsPage() {
           </div>
           <div>
             <p className="text-xs text-slate-500">MCQs</p>
-            <p className="mt-1 text-base font-bold text-indigo-600 dark:text-indigo-400">
+            <p className="mt-1 text-base font-bold text-primary">
               {exam.mcqCount}
             </p>
           </div>
@@ -464,7 +443,7 @@ export default function ExamDetailsPage() {
           <div>
             <p className="text-xs text-slate-500">Assigned</p>
             <p className="mt-1 text-base font-bold text-slate-900 dark:text-white flex items-center gap-1">
-              <Users className="h-4 w-4 text-teal-500" />
+              <Users className="h-4 w-4 text-teal-500"/>
               {assignedStudentList.length}
             </p>
           </div>
@@ -503,24 +482,21 @@ export default function ExamDetailsPage() {
 
           <div className="space-y-2">
             <p className="font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
-              <ShieldCheck className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+              <ShieldCheck className="h-4 w-4 text-primary"/>
               Configured Security & Proctoring
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
               {securityItems.map((s) => (
                 <div
                   key={s.label}
-                  className="flex items-start justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 dark:bg-slate-950"
-                >
+                  className="flex items-start justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 dark:bg-slate-950">
                   <span className="leading-snug text-slate-700 dark:text-slate-300">
                     {s.label}
                   </span>
                   <span
                     className={`shrink-0 ${
                       s.enabled
-                        ? "font-semibold text-emerald-700 dark:text-emerald-400"
-                        : "text-slate-400"
-                    }`}
+                        ? "font-semibold text-emerald-700 dark:text-emerald-400" : "text-slate-400"}`}
                   >
                     {s.enabled ? "On" : "Off"}
                   </span>
@@ -544,22 +520,16 @@ export default function ExamDetailsPage() {
           </div>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 md:flex md:flex-wrap md:items-center">
             <div className="relative sm:col-span-3 md:col-span-1 md:w-48">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 md:h-3.5 md:w-3.5 -translate-y-1/2 text-slate-400" />
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 md:h-3.5 md:w-3.5 -translate-y-1/2 text-slate-400"/>
               <input
-                type="search"
-                value={attemptSearch}
+                type="search" value={attemptSearch}
                 onChange={(e) => setAttemptSearch(e.target.value)}
-                placeholder="Search student..."
-                aria-label="Search student attempts"
-                className="h-11 md:h-9 w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 md:pl-8 pr-3 text-xs dark:border-slate-700 dark:bg-slate-950"
-              />
+                placeholder="Search student..." aria-label="Search student attempts" className="h-11 md:h-9 w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 md:pl-8 pr-3 text-xs dark:border-slate-700 dark:bg-slate-950"/>
             </div>
             <select
               value={attemptFilter}
               onChange={(e) => setAttemptFilter(e.target.value as typeof attemptFilter)}
-              aria-label="Filter student attempts"
-              className="h-11 md:h-9 w-full md:w-auto rounded-xl border border-slate-200 bg-white px-3 md:px-2.5 text-xs font-medium dark:border-slate-700 dark:bg-slate-950"
-            >
+              aria-label="Filter student attempts" className="h-11 md:h-9 w-full md:w-auto rounded-xl border border-slate-200 bg-white px-3 md:px-2.5 text-xs font-medium dark:border-slate-700 dark:bg-slate-950">
               <option value="all">All</option>
               <option value="attempted">Attempted</option>
               <option value="not_attempted">Not Attempted</option>
@@ -570,9 +540,7 @@ export default function ExamDetailsPage() {
             <select
               value={attemptSort}
               onChange={(e) => setAttemptSort(e.target.value as typeof attemptSort)}
-              aria-label="Sort student attempts"
-              className="h-11 md:h-9 w-full md:w-auto rounded-xl border border-slate-200 bg-white px-3 md:px-2.5 text-xs font-medium dark:border-slate-700 dark:bg-slate-950"
-            >
+              aria-label="Sort student attempts" className="h-11 md:h-9 w-full md:w-auto rounded-xl border border-slate-200 bg-white px-3 md:px-2.5 text-xs font-medium dark:border-slate-700 dark:bg-slate-950">
               <option value="submitted">Sort: Latest</option>
               <option value="name">Sort: Name</option>
               <option value="mcq">Sort: MCQ Score</option>
@@ -592,30 +560,28 @@ export default function ExamDetailsPage() {
               {filteredAttempts.map((att) => {
                 const writtenTotal = exam.writtenCount;
                 const writtenGraded = Object.values(att.writtenGrades).filter(
-                  (g) => g.status === "graded"
-                ).length;
+                  (g) => g.status === "graded").length;
                 const isFinal = att.gradingStatus === "finalized";
                 const eventCount = att.securityEvents.length || att.strikeCount || 0;
                 return (
                   <Link
                     key={att.id}
                     href={`/teacher/exams/${exam.id}/attempts/${att.id}`}
-                    className="block rounded-xl border border-slate-200/90 bg-slate-50/50 p-4 space-y-3 transition-colors active:bg-indigo-50/50 hover:border-indigo-300 dark:border-slate-800 dark:bg-slate-950/50 dark:hover:border-indigo-700"
-                  >
+                    className="block rounded-xl border border-slate-200/90 bg-slate-50/50 p-4 space-y-3 transition-colors active:bg-primary/15 hover:border-primary/45 dark:border-slate-800 dark:bg-slate-950/50">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                          <p className="truncate text-sm font-bold text-indigo-700 dark:text-indigo-300">
+                          <p className="truncate text-sm font-bold text-primary">
                             {att.studentName || "Student"}
                           </p>
                           {((att.attemptNumber ?? 1) > 1 ||
                             enrichedAttempts.filter((x) => x.studentId === att.studentId).length > 1) && (
-                            <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
+                            <Badge variant="secondary" className="text-xs px-1.5 py-0">
                               Attempt #{att.attemptNumber ?? 1}
                             </Badge>
                           )}
                         </div>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 break-words">
+                        <p className="text-xs text-slate-500 dark:text-slate-400 break-words">
                           {att.studentCode || att.studentId}
                           {att.className ? ` · ${att.className}` : ""}
                         </p>
@@ -624,31 +590,25 @@ export default function ExamDetailsPage() {
                         variant={
                           isFinal
                             ? att.finalPassed
-                              ? "success"
-                              : "destructive"
-                            : "warning"
-                        }
-                        className="shrink-0"
-                      >
+                              ? "success" : "destructive" : "warning"}
+                        className="shrink-0">
                         {isFinal
                           ? att.finalPassed
-                            ? "Pass"
-                            : "Fail"
-                          : getGradingStatusLabel(att.gradingStatus)}
+                            ? "Pass" : "Fail" : getGradingStatusLabel(att.gradingStatus)}
                       </Badge>
                     </div>
 
                     <div className="grid grid-cols-2 gap-2.5 text-xs tabular-nums border-t border-slate-200/70 pt-2.5 dark:border-slate-800">
                       <div>
-                        <p className="text-[11px] text-slate-500">MCQ Score</p>
+                        <p className="text-xs text-slate-500">MCQ Score</p>
                         <p className="font-semibold text-slate-900 dark:text-white">
                           {att.mcqMaxMarks > 0
                             ? `${att.mcqScore}/${att.mcqMaxMarks} (${att.mcqPercentage}%)`
-                            : "—"}
+                            : " — "}
                         </p>
                       </div>
                       <div>
-                        <p className="text-[11px] text-slate-500">Final Score</p>
+                        <p className="text-xs text-slate-500">Final Score</p>
                         <p className="font-bold text-slate-900 dark:text-white">
                           {isFinal && att.finalScore !== null && att.finalPercentage !== null ? (
                             `${att.finalScore}/${exam.totalMarks} (${att.finalPercentage}%)`
@@ -661,16 +621,16 @@ export default function ExamDetailsPage() {
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                       <span>
                         {writtenTotal > 0
                           ? `${writtenGraded}/${writtenTotal} written graded`
                           : "MCQ-only"}
                         {eventCount > 0 ? ` · ${eventCount} event${eventCount === 1 ? "" : "s"}` : ""}
                       </span>
-                      <span className="inline-flex items-center gap-1 font-semibold text-indigo-600 dark:text-indigo-400">
+                      <span className="inline-flex items-center gap-1 font-semibold text-primary">
                         Review
-                        <ArrowRight className="h-3 w-3" />
+                        <ArrowRight className="h-3 w-3"/>
                       </span>
                     </div>
                   </Link>
@@ -680,13 +640,12 @@ export default function ExamDetailsPage() {
               {filteredNotAttempted.map((stu) => (
                 <div
                   key={`m_not_${stu.id}`}
-                  className="flex items-center justify-between gap-3 rounded-xl border border-dashed border-slate-200 p-3.5 text-xs dark:border-slate-800"
-                >
+                  className="flex items-center justify-between gap-3 rounded-xl border border-dashed border-slate-200 p-3.5 text-xs dark:border-slate-800">
                   <div className="min-w-0">
                     <p className="truncate font-semibold text-slate-700 dark:text-slate-300">
                       {stu.name}
                     </p>
-                    <p className="text-[11px] text-slate-400">
+                    <p className="text-xs text-slate-400">
                       {stu.studentCode} · {stu.className}
                     </p>
                   </div>
@@ -716,36 +675,33 @@ export default function ExamDetailsPage() {
                 {filteredAttempts.map((att) => {
                   const writtenTotal = exam.writtenCount;
                   const writtenGraded = Object.values(att.writtenGrades).filter(
-                    (g) => g.status === "graded"
-                  ).length;
+                    (g) => g.status === "graded").length;
                   const isFinal = att.gradingStatus === "finalized";
                   return (
                     <tr
                       key={att.id}
-                      className="hover:bg-slate-50/80 dark:hover:bg-slate-800/30 transition-colors"
-                    >
+                      className="hover:bg-slate-50/80 dark:hover:bg-slate-800/30 transition-colors">
                       <td className="py-3 pr-4">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Link
                             href={`/teacher/exams/${exam.id}/attempts/${att.id}`}
-                            className="font-semibold text-indigo-700 hover:underline dark:text-indigo-300 inline-flex items-center gap-1"
-                          >
+                            className="font-semibold text-primary hover:underline inline-flex items-center gap-1">
                             {att.studentName || "Student"}
-                            <ArrowRight className="h-3 w-3" />
+                            <ArrowRight className="h-3 w-3"/>
                           </Link>
                           {((att.attemptNumber ?? 1) > 1 ||
                             enrichedAttempts.filter((x) => x.studentId === att.studentId).length > 1) && (
-                            <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
+                            <Badge variant="secondary" className="text-xs px-1.5 py-0">
                               Attempt #{att.attemptNumber ?? 1}
                             </Badge>
                           )}
                         </div>
-                        <p className="text-[11px] text-slate-400">
+                        <p className="text-xs text-slate-400">
                           {att.studentCode || att.studentId}
                         </p>
                       </td>
                       <td className="py-3 px-3 text-slate-600 dark:text-slate-300">
-                        {att.className || "—"}
+                        {att.className || " — "}
                       </td>
                       <td className="py-3 px-3 text-slate-500">
                         {formatDateTime(att.submittedAt || att.startedAt)}
@@ -753,7 +709,7 @@ export default function ExamDetailsPage() {
                       <td className="py-3 px-3 font-medium text-slate-900 dark:text-white">
                         {att.mcqMaxMarks > 0
                           ? `${att.mcqScore}/${att.mcqMaxMarks} (${att.mcqPercentage}%)`
-                          : "—"}
+                          : " — "}
                       </td>
                       <td className="py-3 px-3 text-slate-600 dark:text-slate-300">
                         {writtenTotal > 0
@@ -777,16 +733,11 @@ export default function ExamDetailsPage() {
                             variant={
                               isFinal
                                 ? att.finalPassed
-                                  ? "success"
-                                  : "destructive"
-                                : "warning"
-                            }
+                                  ? "success" : "destructive" : "warning"}
                           >
                             {isFinal
                               ? att.finalPassed
-                                ? "Final · Pass"
-                                : "Final · Fail"
-                              : getGradingStatusLabel(att.gradingStatus)}
+                                ? "Final · Pass" : "Final · Fail" : getGradingStatusLabel(att.gradingStatus)}
                           </Badge>
                         </div>
                       </td>
@@ -803,7 +754,7 @@ export default function ExamDetailsPage() {
                       <p className="font-medium text-slate-600 dark:text-slate-300">
                         {stu.name}
                       </p>
-                      <p className="text-[11px]">{stu.studentCode}</p>
+                      <p className="text-xs">{stu.studentCode}</p>
                     </td>
                     <td className="py-3 px-3">{stu.className}</td>
                     <td className="py-3 px-3">—</td>
@@ -858,8 +809,7 @@ export default function ExamDetailsPage() {
           const renderQuestionCard = (q: PortalExam["questions"][number], displayNumber: number) => (
             <div
               key={q.id}
-              className="rounded-xl border border-slate-200/80 p-4 space-y-2.5 dark:border-slate-800"
-            >
+              className="rounded-xl border border-slate-200/80 p-4 space-y-2.5 dark:border-slate-800">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs font-bold text-slate-500 tabular-nums">
@@ -891,9 +841,7 @@ export default function ExamDetailsPage() {
                         key={opt.id}
                         className={`flex items-center justify-between rounded-lg border px-3 py-2 text-xs ${
                           isCorrect
-                            ? "border-emerald-300 bg-emerald-50 text-emerald-900 font-semibold dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200"
-                            : "border-slate-200 text-slate-700 dark:border-slate-800 dark:text-slate-300"
-                        }`}
+                            ? "border-emerald-300 bg-emerald-50 text-emerald-900 font-semibold dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200" : "border-slate-200 text-slate-700 dark:border-slate-800 dark:text-slate-300"}`}
                       >
                         <span>
                           <span className="font-bold mr-1.5">
@@ -901,7 +849,7 @@ export default function ExamDetailsPage() {
                           </span>
                           {opt.text}
                         </span>
-                        {isCorrect && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />}
+                        {isCorrect && <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0"/>}
                       </div>
                     );
                   })}
@@ -929,11 +877,10 @@ export default function ExamDetailsPage() {
             <div className="space-y-6">
               {examPhases.hasMcqs && (
                 <div className="space-y-3">
-                  <div className="flex items-center justify-between gap-2 border-b border-indigo-100 pb-2 dark:border-indigo-900/50">
-                    <span className="inline-flex items-center rounded-lg border border-indigo-200/80 bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 dark:border-indigo-800/60 dark:bg-indigo-950/50 dark:text-indigo-200">
+                  <div className="flex items-center justify-between gap-2 border-b border-primary/25 pb-2">
+                    <span className="inline-flex items-center rounded-lg border border-primary/25 bg-primary/10 px-2.5 py-1 text-xs font-semibold text-primary">
                       {examPhases.isMixed
-                        ? "Phase 1 of 2 • Multiple Choice Questions (MCQs)"
-                        : "Phase 1 • Multiple Choice Questions (MCQs)"}
+                        ? "Phase 1 of 2 • Multiple Choice Questions (MCQs)" : "Phase 1 • Multiple Choice Questions (MCQs)"}
                     </span>
                     <span className="text-xs text-slate-500 tabular-nums">
                       {examPhases.mcqs.length} question{examPhases.mcqs.length === 1 ? "" : "s"}
@@ -947,8 +894,7 @@ export default function ExamDetailsPage() {
                   <div className="flex items-center justify-between gap-2 border-b border-amber-100 pb-2 dark:border-amber-900/50">
                     <span className="inline-flex items-center rounded-lg border border-amber-200/80 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/50 dark:text-amber-200">
                       {examPhases.isMixed
-                        ? "Phase 2 of 2 • Written Response Questions"
-                        : "Phase 2 • Written Response Questions"}
+                        ? "Phase 2 of 2 • Written Response Questions" : "Phase 2 • Written Response Questions"}
                     </span>
                     <span className="text-xs text-slate-500 tabular-nums">
                       {examPhases.written.length} question{examPhases.written.length === 1 ? "" : "s"}
@@ -966,12 +912,9 @@ export default function ExamDetailsPage() {
 
       {toastError && (
         <div
-          aria-live="assertive"
-          className="pointer-events-none fixed bottom-[calc(5.25rem+env(safe-area-inset-bottom,0px))] left-3 right-3 z-[75] mx-auto flex max-w-md justify-center lg:bottom-6 lg:left-auto lg:right-6"
-        >
+          aria-live="assertive" className="pointer-events-none fixed bottom-[calc(5.25rem+env(safe-area-inset-bottom,0px))] left-3 right-3 z-[75] mx-auto flex max-w-md justify-center lg:bottom-6 lg:left-auto lg:right-6">
           <div
-            role="alert"
-            className="pointer-events-auto w-full rounded-2xl border border-rose-300/80 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-900 shadow-xl dark:border-rose-500/35 dark:bg-[#1A0D10] dark:text-rose-200"
+            role="alert" className="pointer-events-auto w-full rounded-2xl border border-rose-300/80 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-900 shadow-xl dark:border-rose-500/35 dark:bg-[#1A0D10] dark:text-rose-200"
           >
             {toastError}
           </div>

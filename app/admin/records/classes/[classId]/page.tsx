@@ -24,7 +24,7 @@ import { downloadCsvFile, slugifyReportFilename } from "@/lib/report-export";
 import { useTeacherGrandRecords } from "@/lib/teacher-grand-records";
 import type { PortalExam } from "@/types/teacher-portal";
 
-type SortKey = "name" | "code" | "attempts" | "average";
+type SortKey = "name"| "code"| "attempts"| "average";
 
 export default function AdminClassRecordPage() {
   const params = useParams<{ classId: string }>();
@@ -147,14 +147,14 @@ export default function AdminClassRecordPage() {
     downloadCsvFile(
       `${slug}.csv`,
       [
-        "Student Name",
-        "Roll / Student ID",
-        "Email",
-        "Class",
-        "Total Attempts",
-        "Finalized Exams (Latest Attempt)",
-        "Awaiting Grading",
-        "Finalized Average (%)",
+      "Student Name",
+      "Roll / Student ID",
+      "Email",
+      "Class",
+      "Total Attempts",
+      "Finalized Exams (Latest Attempt)",
+      "Awaiting Grading",
+      "Finalized Average (%)",
       ],
       studentRows.map((row) => [
         row.student.name,
@@ -180,14 +180,13 @@ export default function AdminClassRecordPage() {
   if (loading) {
     return (
       <AdminShell
-        title="Loading Class Record..."
-        breadcrumbs={[
-          { label: "Overview", href: "/admin" },
-          { label: "Grand Records", href: "/admin/records" },
-          { label: "Class" },
+        title="Loading Class Record..." breadcrumbs={[
+          { label: "Overview", href: "/admin"},
+          { label: "Grand Records", href: "/admin/records"},
+          { label: "Class"},
         ]}
       >
-        <div className="h-64 animate-pulse rounded-2xl bg-slate-200/70 dark:bg-slate-800/60" />
+        <div className="h-64 animate-pulse rounded-2xl bg-slate-200/70 dark:bg-slate-800/60"/>
       </AdminShell>
     );
   }
@@ -195,20 +194,19 @@ export default function AdminClassRecordPage() {
   if (error || !schoolClass) {
     return (
       <AdminShell
-        title="Class Not Found"
-        breadcrumbs={[
-          { label: "Overview", href: "/admin" },
-          { label: "Grand Records", href: "/admin/records" },
-          { label: "Not Found" },
+        title="Class Not Found" breadcrumbs={[
+          { label: "Overview", href: "/admin"},
+          { label: "Grand Records", href: "/admin/records"},
+          { label: "Not Found"},
         ]}
       >
-        <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+        <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center dark:border-white/[0.10] dark:bg-background">
           <p className="text-sm text-slate-600 dark:text-slate-400">
             {error || "This class could not be found."}
           </p>
           <Button asChild variant="outline" className="mt-4">
             <Link href="/admin/records">
-              <ArrowLeft className="h-4 w-4" />
+              <ArrowLeft className="h-4 w-4"/>
               Back to Grand Records
             </Link>
           </Button>
@@ -222,35 +220,27 @@ export default function AdminClassRecordPage() {
       title={schoolClass.name}
       subtitle={`${schoolClass.section || "General Curriculum"} · ${schoolClass.academicYear || "Active Term"}`}
       breadcrumbs={[
-        { label: "Overview", href: "/admin" },
-        { label: "Grand Records", href: "/admin/records" },
+        { label: "Overview", href: "/admin"},
+        { label: "Grand Records", href: "/admin/records"},
         { label: schoolClass.name },
       ]}
       actions={
         <div className="flex flex-wrap items-center gap-2">
           <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={handleExportCsv}
-            className="min-h-[44px] lg:min-h-0 lg:h-9 gap-1.5"
-          >
-            <Download className="h-4 w-4" />
+            type="button" variant="outline" size="sm" onClick={handleExportCsv}
+            className="min-h-[44px] lg:min-h-0 lg:h-9 gap-1.5">
+            <Download className="h-4 w-4"/>
             Export CSV
           </Button>
           <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => window.print()}
-            className="min-h-[44px] lg:min-h-0 lg:h-9 gap-1.5"
-          >
-            <Printer className="h-4 w-4" />
+            type="button" variant="outline" size="sm" onClick={() => window.print()}
+            className="min-h-[44px] lg:min-h-0 lg:h-9 gap-1.5">
+            <Printer className="h-4 w-4"/>
             Print Report
           </Button>
           <Button asChild variant="outline" size="sm" className="min-h-[44px] lg:min-h-0 lg:h-9">
             <Link href="/admin/records">
-              <ArrowLeft className="h-4 w-4" />
+              <ArrowLeft className="h-4 w-4"/>
               All Classes
             </Link>
           </Button>
@@ -272,7 +262,7 @@ export default function AdminClassRecordPage() {
 
         {/* Overview KPIs */}
         <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-white/[0.10] dark:bg-background">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
               Enrolled Students
             </p>
@@ -280,7 +270,7 @@ export default function AdminClassRecordPage() {
               {students.length}
             </p>
           </div>
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-white/[0.10] dark:bg-background">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
               Assigned Exams
             </p>
@@ -288,7 +278,7 @@ export default function AdminClassRecordPage() {
               {classExams.length}
             </p>
           </div>
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-white/[0.10] dark:bg-background">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
               Finalized Submissions
             </p>
@@ -296,56 +286,49 @@ export default function AdminClassRecordPage() {
               {classLatestFinalized.length}
             </p>
           </div>
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-white/[0.10] dark:bg-background">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
               Class Final Average
             </p>
-            <p className="mt-1.5 text-3xl font-bold text-indigo-600 tabular-nums dark:text-indigo-400">
-              {classAvgFinal !== null ? `${classAvgFinal.toFixed(1)}%` : "—"}
+            <p className="mt-1.5 text-3xl font-bold text-primary tabular-nums">
+              {classAvgFinal !== null ? `${classAvgFinal.toFixed(1)}%` : " — "}
             </p>
-            <p className="mt-1 text-[11px] text-slate-400">Latest finalized per exam</p>
+            <p className="mt-1 text-xs text-slate-400">Latest finalized per exam</p>
           </div>
         </div>
 
         <CohortAnalyticsPanel
-          title="Class Cohort Analytics"
-          subtitle={`Performance analytics across all subjects for ${schoolClass.name}.`}
+          title="Class Cohort Analytics" subtitle={`Performance analytics across all subjects for ${schoolClass.name}.`}
           studentsCount={students.length}
           exams={classExams}
           attempts={classAttempts}
         />
 
-        <div className="rounded-2xl border border-slate-200 bg-white dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+        <div className="rounded-2xl border border-slate-200 bg-white dark:border-white/[0.10] dark:bg-background">
           <div className="print-hide flex flex-col gap-3 border-b border-slate-100 p-4 sm:flex-row sm:items-center sm:justify-between dark:border-white/[0.08]">
             <div className="relative flex-1 md:max-w-md">
-              <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400"/>
               <Input
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search enrolled students by name, code, or email..."
-                className="h-11 sm:h-10 pl-9"
-              />
+                placeholder="Search enrolled students by name, code, or email..." className="h-11 sm:h-10 pl-9"/>
             </div>
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 md:hidden flex-1">
                 <select
                   value={sortBy}
                   onChange={(e) => setSortBy(e.target.value as SortKey)}
-                  aria-label="Sort students"
-                  className="h-11 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 dark:border-white/[0.12] dark:bg-[#101018] dark:text-slate-200"
-                >
+                  aria-label="Sort students" className="h-11 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 dark:border-white/[0.12] dark:bg-card dark:text-slate-200">
                   <option value="name">Sort: Name</option>
                   <option value="code">Sort: Student ID</option>
                   <option value="attempts">Sort: Attempts</option>
                   <option value="average">Sort: Final Avg</option>
                 </select>
                 <button
-                  type="button"
-                  onClick={() => setSortAsc((v) => !v)}
+                  type="button" onClick={() => setSortAsc((v) => !v)}
                   aria-label={sortAsc ? "Sort descending" : "Sort ascending"}
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 dark:border-white/[0.12] dark:bg-[#101018] dark:text-slate-300 cursor-pointer"
-                >
-                  <ArrowUpDown className="h-4 w-4" />
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 dark:border-white/[0.12] dark:bg-card dark:text-slate-300 cursor-pointer">
+                  <ArrowUpDown className="h-4 w-4"/>
                 </button>
               </div>
               <p className="shrink-0 text-xs text-slate-500 tabular-nums dark:text-slate-400">
@@ -356,7 +339,7 @@ export default function AdminClassRecordPage() {
 
           {students.length === 0 ? (
             <div className="px-6 py-14 text-center space-y-2">
-              <Users className="mx-auto h-7 w-7 text-slate-400" />
+              <Users className="mx-auto h-7 w-7 text-slate-400"/>
               <p className="text-sm font-semibold text-slate-800 dark:text-white">
                 No students enrolled in this class yet
               </p>
@@ -366,43 +349,35 @@ export default function AdminClassRecordPage() {
               {/* Desktop Table */}
               <div className="hidden overflow-x-auto py-2 md:block print:block">
                 <table className="w-full text-left text-sm">
-                  <thead className="border-b border-slate-100 bg-slate-50/70 text-xs font-semibold text-slate-500 dark:border-white/[0.08] dark:bg-[#101018] dark:text-slate-400">
+                  <thead className="border-b border-slate-100 bg-slate-50/70 text-xs font-semibold text-slate-500 dark:border-white/[0.08] dark:bg-card dark:text-slate-400">
                     <tr>
                       <th className="px-5 py-3">
                         <button
-                          type="button"
-                          onClick={() => toggleSort("name")}
-                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                        >
-                          Student <ArrowUpDown className="h-3.5 w-3.5" />
+                          type="button" onClick={() => toggleSort("name")}
+                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer">
+                          Student <ArrowUpDown className="h-3.5 w-3.5"/>
                         </button>
                       </th>
                       <th className="px-5 py-3">
                         <button
-                          type="button"
-                          onClick={() => toggleSort("code")}
-                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                        >
-                          Student ID <ArrowUpDown className="h-3.5 w-3.5" />
+                          type="button" onClick={() => toggleSort("code")}
+                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer">
+                          Student ID <ArrowUpDown className="h-3.5 w-3.5"/>
                         </button>
                       </th>
                       <th className="px-5 py-3">
                         <button
-                          type="button"
-                          onClick={() => toggleSort("attempts")}
-                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                        >
-                          Attempts <ArrowUpDown className="h-3.5 w-3.5" />
+                          type="button" onClick={() => toggleSort("attempts")}
+                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer">
+                          Attempts <ArrowUpDown className="h-3.5 w-3.5"/>
                         </button>
                       </th>
                       <th className="px-5 py-3">Status</th>
                       <th className="px-5 py-3">
                         <button
-                          type="button"
-                          onClick={() => toggleSort("average")}
-                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                        >
-                          Final Average <ArrowUpDown className="h-3.5 w-3.5" />
+                          type="button" onClick={() => toggleSort("average")}
+                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer">
+                          Final Average <ArrowUpDown className="h-3.5 w-3.5"/>
                         </button>
                       </th>
                       <th className="print-hide px-5 py-3 text-right">Grand Report</th>
@@ -412,13 +387,11 @@ export default function AdminClassRecordPage() {
                     {studentRows.map((row) => (
                       <tr
                         key={row.student.id}
-                        className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]"
-                      >
+                        className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02]">
                         <td className="px-5 py-3.5">
                           <Link
                             href={`/admin/records/students/${row.student.id}`}
-                            className="font-semibold text-slate-900 hover:text-indigo-600 dark:text-white dark:hover:text-indigo-400"
-                          >
+                            className="font-semibold text-slate-900 hover:text-primary dark:text-white">
                             {row.student.name}
                           </Link>
                           <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -452,15 +425,14 @@ export default function AdminClassRecordPage() {
                         <td className="px-5 py-3.5 font-semibold text-slate-900 tabular-nums dark:text-white">
                           {row.averageFinalPercent !== null
                             ? `${row.averageFinalPercent.toFixed(1)}%`
-                            : "—"}
+                            : " — "}
                         </td>
                         <td className="print-hide px-5 py-3.5 text-right">
                           <Link
                             href={`/admin/records/students/${row.student.id}`}
-                            className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-700 dark:text-indigo-400"
-                          >
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:text-primary">
                             Open Report
-                            <ArrowRight className="h-3.5 w-3.5" />
+                            <ArrowRight className="h-3.5 w-3.5"/>
                           </Link>
                         </td>
                       </tr>
@@ -475,8 +447,7 @@ export default function AdminClassRecordPage() {
                   <Link
                     key={row.student.id}
                     href={`/admin/records/students/${row.student.id}`}
-                    className="flex min-h-[72px] items-center justify-between gap-3 p-4 transition-colors active:bg-slate-50 hover:bg-slate-50 dark:hover:bg-white/[0.02]"
-                  >
+                    className="flex min-h-[72px] items-center justify-between gap-3 p-4 transition-colors active:bg-slate-50 hover:bg-slate-50 dark:hover:bg-white/[0.02]">
                     <div className="min-w-0 space-y-0.5">
                       <p className="truncate text-sm font-semibold text-slate-900 dark:text-white">
                         {row.student.name}
@@ -485,7 +456,7 @@ export default function AdminClassRecordPage() {
                         {row.student.studentCode} · {row.attemptCount} attempt
                         {row.attemptCount === 1 ? "" : "s"}
                       </p>
-                      <p className="text-[11px] font-medium">
+                      <p className="text-xs font-medium">
                         {row.awaitingCount > 0 ? (
                           <span className="text-amber-700 dark:text-amber-400">
                             {row.awaitingCount} awaiting review
@@ -505,9 +476,9 @@ export default function AdminClassRecordPage() {
                       <p className="text-base font-bold text-slate-900 tabular-nums dark:text-white">
                         {row.averageFinalPercent !== null
                           ? `${row.averageFinalPercent.toFixed(1)}%`
-                          : "—"}
+                          : " — "}
                       </p>
-                      <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                      <span className="inline-flex items-center gap-0.5 text-xs font-semibold text-primary">
                         Open
                         <ArrowRight className="h-3 w-3" />
                       </span>

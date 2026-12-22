@@ -64,8 +64,7 @@ export default function StudentAttemptDetailsPage() {
   const [gradeError, setGradeError] = React.useState<string | null>(null);
   const [statusBanner, setStatusBanner] = React.useState<string | null>(null);
   const [questionFilter, setQuestionFilter] = React.useState<
-    "all" | "awaiting_review" | "graded"
-  >("all");
+  "all"| "awaiting_review"| "graded">("all");
 
   React.useEffect(() => {
     let active = true;
@@ -131,15 +130,14 @@ export default function StudentAttemptDetailsPage() {
   if (loading) {
     return (
       <TeacherShell
-        title="Loading Attempt..."
-        breadcrumbs={[
-          { label: "Dashboard", href: "/teacher" },
-          { label: "Published Exams", href: "/teacher/exams" },
-          { label: "Attempt" },
+        title="Loading Attempt..." breadcrumbs={[
+          { label: "Dashboard", href: "/teacher"},
+          { label: "Published Exams", href: "/teacher/exams"},
+          { label: "Attempt"},
         ]}
       >
         <div className="flex items-center justify-center py-24">
-          <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
+          <Loader2 className="h-8 w-8 animate-spin text-primary"/>
         </div>
       </TeacherShell>
     );
@@ -148,11 +146,10 @@ export default function StudentAttemptDetailsPage() {
   if (error || !exam || !attempt) {
     return (
       <TeacherShell
-        title="Attempt Not Found"
-        breadcrumbs={[
-          { label: "Dashboard", href: "/teacher" },
-          { label: "Published Exams", href: "/teacher/exams" },
-          { label: "Attempt" },
+        title="Attempt Not Found" breadcrumbs={[
+          { label: "Dashboard", href: "/teacher"},
+          { label: "Published Exams", href: "/teacher/exams"},
+          { label: "Attempt"},
         ]}
       >
         <div className="rounded-2xl border border-rose-200 bg-rose-50 p-6 text-sm text-rose-800 dark:border-rose-900 dark:bg-rose-950/30 dark:text-rose-200">
@@ -182,18 +179,14 @@ export default function StudentAttemptDetailsPage() {
   const ringLabel = isFinalized ? "Final Exam Score" : "MCQ Provisional Score";
   const ringTone = isFinalized
     ? summary.passed
-      ? "emerald"
-      : "rose"
-    : "indigo";
+      ? "emerald" : "rose" : "indigo";
 
   const openGradePanel = (q: PortalQuestion) => {
     const existing = attempt.writtenGrades[q.id];
     setActiveGradeQId(q.id);
     setDraftMarks(
-      existing && typeof existing.marksAwarded === "number"
-        ? String(existing.marksAwarded)
-        : ""
-    );
+      existing && typeof existing.marksAwarded === "number" ? String(existing.marksAwarded)
+        : "");
     setDraftFeedback(existing?.feedback ?? "");
     setGradeError(null);
     setStatusBanner(null);
@@ -224,16 +217,13 @@ export default function StudentAttemptDetailsPage() {
         (item) =>
           item.type === "written" &&
           item.id !== q.id &&
-          updated.writtenGrades[item.id]?.status !== "graded"
-      );
+          updated.writtenGrades[item.id]?.status !== "graded");
       if (nextUngraded) {
         const existing = updated.writtenGrades[nextUngraded.id];
         setActiveGradeQId(nextUngraded.id);
         setDraftMarks(
-          existing && typeof existing.marksAwarded === "number"
-            ? String(existing.marksAwarded)
-            : ""
-        );
+          existing && typeof existing.marksAwarded === "number" ? String(existing.marksAwarded)
+            : "");
         setDraftFeedback(existing?.feedback ?? "");
         setStatusBanner(
           `Saved Q${q.order} (${validated.value}/${q.marks}). Now grading Q${nextUngraded.order}.`
@@ -262,8 +252,7 @@ export default function StudentAttemptDetailsPage() {
       setAttempt(res.updatedAttempt);
     }
     setStatusBanner(
-      "Final exam result calculated, locked, and released! A notification has been recorded."
-    );
+    "Final exam result calculated, locked, and released! A notification has been recorded.");
   };
 
   const orderedAttemptQuestions = enforceTwoPhaseOnSavedOrder(
@@ -285,20 +274,18 @@ export default function StudentAttemptDetailsPage() {
       title={`${attempt.studentName || "Student"} — Attempt Review`}
       subtitle={`${exam.title} · ${attempt.className || "Class"} · ${attempt.studentCode || attempt.studentId}`}
       breadcrumbs={[
-        { label: "Dashboard", href: "/teacher" },
-        { label: "Published Exams", href: "/teacher/exams" },
+        { label: "Dashboard", href: "/teacher"},
+        { label: "Published Exams", href: "/teacher/exams"},
         { label: exam.title, href: `/teacher/exams/${exam.id}` },
-        { label: attempt.studentName || "Attempt" },
+        { label: attempt.studentName || "Attempt"},
       ]}
       actions={
         summary.hasWrittenQuestions && (
           <Button
-            type="button"
-            disabled={!summary.canFinalize}
+            type="button" disabled={!summary.canFinalize}
             onClick={handleFinalize}
-            className="min-h-[44px] w-full sm:w-auto lg:h-9 lg:min-h-0 lg:px-3.5 lg:text-xs bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50"
-          >
-            <CheckCircle2 className="h-4 w-4" />
+            className="min-h-[44px] w-full sm:w-auto lg:h-9 lg:min-h-0 lg:px-3.5 lg:text-xs bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50">
+            <CheckCircle2 className="h-4 w-4"/>
             {isFinalized ? "Final Result Released" : "Finalize & Release Final Result"}
           </Button>
         )
@@ -316,7 +303,7 @@ export default function StudentAttemptDetailsPage() {
           </Badge>
         </div>
         <span className="text-slate-500 flex items-center gap-1.5">
-          <Clock className="h-3.5 w-3.5" />
+          <Clock className="h-3.5 w-3.5"/>
           Submitted: {formatDateTime(attempt.submittedAt || attempt.startedAt)}
         </span>
       </div>
@@ -343,15 +330,14 @@ export default function StudentAttemptDetailsPage() {
               isFinalized
                 ? `${summary.finalScore} / ${summary.totalMaxMarks} marks`
                 : summary.hasWrittenQuestions
-                  ? "Written Pending"
-                  : `${summary.mcqScore} / ${summary.mcqMaxMarks} marks`
+                  ? "Written Pending" : `${summary.mcqScore} / ${summary.mcqMaxMarks} marks`
             }
             tone={ringTone}
             size={184}
             strokeWidth={15}
           />
           {!isFinalized && summary.hasWrittenQuestions && (
-            <p className="text-[11px] font-medium text-amber-700 dark:text-amber-400 text-center">
+            <p className="text-xs font-medium text-amber-700 dark:text-amber-400 text-center">
               Provisional MCQ score only — final result stays pending until all written responses are graded and finalized.
             </p>
           )}
@@ -361,7 +347,7 @@ export default function StudentAttemptDetailsPage() {
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/60">
               <p className="text-xs text-slate-500">Instant MCQ Score</p>
-              <p className="mt-1 portal-display text-2xl font-bold text-indigo-700 dark:text-indigo-300">
+              <p className="mt-1 portal-display text-2xl font-bold text-primary">
                 {summary.mcqMaxMarks > 0
                   ? `${summary.mcqScore} / ${summary.mcqMaxMarks}`
                   : "N/A"}
@@ -376,8 +362,7 @@ export default function StudentAttemptDetailsPage() {
               <p className="mt-1 portal-display text-2xl font-bold text-teal-700 dark:text-teal-300">
                 {summary.hasWrittenQuestions
                   ? summary.writtenPendingCount > 0
-                    ? "Pending"
-                    : `${summary.writtenMarksAwarded} / ${summary.writtenMaxMarks}`
+                    ? "Pending" : `${summary.writtenMarksAwarded} / ${summary.writtenMaxMarks}`
                   : "N/A"}
               </p>
               {summary.hasWrittenQuestions && (
@@ -400,9 +385,7 @@ export default function StudentAttemptDetailsPage() {
                   <span
                     className={`ml-2 font-bold ${
                       summary.passed
-                        ? "text-emerald-600 dark:text-emerald-400"
-                        : "text-rose-600 dark:text-rose-400"
-                    }`}
+                        ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}
                   >
                     {summary.passed ? "PASS" : "FAIL"}
                   </span>
@@ -429,12 +412,11 @@ export default function StudentAttemptDetailsPage() {
             ].map((item) => (
               <div
                 key={item.k}
-                className="rounded-xl border border-slate-200/80 px-2 py-2.5 dark:border-slate-800"
-              >
+                className="rounded-xl border border-slate-200/80 px-2 py-2.5 dark:border-slate-800">
                 <p className="text-base font-bold text-slate-900 dark:text-white">
                   {item.v}
                 </p>
-                <p className="text-[10px] text-slate-500 leading-tight mt-0.5">
+                <p className="text-xs text-slate-500 leading-tight mt-0.5">
                   {item.k}
                 </p>
               </div>
@@ -447,9 +429,9 @@ export default function StudentAttemptDetailsPage() {
       <section className="rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-6 space-y-4 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex items-center gap-2">
           {events.length > 0 ? (
-            <ShieldAlert className="h-5 w-5 text-amber-600 dark:text-amber-400" />
+            <ShieldAlert className="h-5 w-5 text-amber-600 dark:text-amber-400"/>
           ) : (
-            <ShieldCheck className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
+            <ShieldCheck className="h-5 w-5 text-emerald-600 dark:text-emerald-400"/>
           )}
           <h2 className="portal-display text-lg font-bold text-slate-900 dark:text-white">
             Exam Security & Activity Log
@@ -465,8 +447,7 @@ export default function StudentAttemptDetailsPage() {
             {events.map((ev) => (
               <li
                 key={ev.id}
-                className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 rounded-xl border border-slate-200/80 p-3.5 text-xs dark:border-slate-800"
-              >
+                className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 rounded-xl border border-slate-200/80 p-3.5 text-xs dark:border-slate-800">
                 <div className="space-y-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold text-slate-900 dark:text-white break-words">
@@ -474,19 +455,14 @@ export default function StudentAttemptDetailsPage() {
                     </span>
                     <Badge
                       variant={
-                        ev.reviewStatus === "confirmed"
-                          ? "destructive"
-                          : ev.reviewStatus === "needs_review"
-                            ? "warning"
-                            : "secondary"
-                      }
+                        ev.reviewStatus === "confirmed" ? "destructive" : ev.reviewStatus === "needs_review" ? "warning" : "secondary"}
                     >
                       {ev.reviewStatus.replace("_", " ")}
                     </Badge>
                   </div>
                   <p className="text-slate-600 dark:text-slate-300 break-words">{ev.description}</p>
                 </div>
-                <span className="shrink-0 text-[11px] text-slate-500 tabular-nums">
+                <span className="shrink-0 text-xs text-slate-500 tabular-nums">
                   {formatDateTime(ev.timestamp)}
                 </span>
               </li>
@@ -512,19 +488,16 @@ export default function StudentAttemptDetailsPage() {
           {summary.hasWrittenQuestions && (
             <div className="flex w-full sm:w-auto items-center gap-1 overflow-x-auto portal-no-scrollbar rounded-xl bg-slate-100 p-1 dark:bg-slate-800 text-xs">
               {[
-                { id: "all", label: "All Questions" },
-                { id: "awaiting_review", label: "Awaiting Review" },
-                { id: "graded", label: "Fully Graded" },
+                { id: "all", label: "All Questions"},
+                { id: "awaiting_review", label: "Awaiting Review"},
+                { id: "graded", label: "Fully Graded"},
               ].map((f) => (
                 <button
                   key={f.id}
-                  type="button"
-                  onClick={() => setQuestionFilter(f.id as typeof questionFilter)}
+                  type="button" onClick={() => setQuestionFilter(f.id as typeof questionFilter)}
                   className={`min-h-[44px] sm:min-h-[30px] whitespace-nowrap shrink-0 rounded-lg px-3 py-1.5 sm:py-1 font-medium cursor-pointer touch-manipulation ${
                     questionFilter === f.id
-                      ? "bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-white"
-                      : "text-slate-600 dark:text-slate-400"
-                  }`}
+                      ? "bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-white" : "text-slate-600 dark:text-slate-400"}`}
                 >
                   {f.label}
                 </button>
@@ -564,11 +537,10 @@ export default function StudentAttemptDetailsPage() {
               return (
                 <React.Fragment key={q.id}>
                   {showMcqHeader && (
-                    <div className="flex items-center justify-between gap-2 border-b border-indigo-100 pb-2 dark:border-indigo-900/50">
-                      <span className="inline-flex items-center rounded-lg border border-indigo-200/80 bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 dark:border-indigo-800/60 dark:bg-indigo-950/50 dark:text-indigo-200">
+                    <div className="flex items-center justify-between gap-2 border-b border-primary/25 pb-2">
+                      <span className="inline-flex items-center rounded-lg border border-primary/25 bg-primary/10 px-2.5 py-1 text-xs font-semibold text-primary">
                         {hasBothInExam
-                          ? "Phase 1 of 2 • Multiple Choice Questions (MCQs)"
-                          : "Phase 1 • Multiple Choice Questions (MCQs)"}
+                          ? "Phase 1 of 2 • Multiple Choice Questions (MCQs)" : "Phase 1 • Multiple Choice Questions (MCQs)"}
                       </span>
                     </div>
                   )}
@@ -583,11 +555,11 @@ export default function StudentAttemptDetailsPage() {
                           <Badge variant="secondary">Unanswered</Badge>
                         ) : isCorrect ? (
                           <Badge variant="success">
-                            <CheckCircle2 className="h-3 w-3 mr-1" /> Correct
+                            <CheckCircle2 className="h-3 w-3 mr-1"/> Correct
                           </Badge>
                         ) : (
                           <Badge variant="destructive">
-                            <XCircle className="h-3 w-3 mr-1" /> Incorrect
+                            <XCircle className="h-3 w-3 mr-1"/> Incorrect
                           </Badge>
                         )}
                       </div>
@@ -609,11 +581,8 @@ export default function StudentAttemptDetailsPage() {
                             key={opt.id}
                             className={`rounded-lg border px-3 py-2 flex items-center justify-between gap-2 ${
                               key
-                                ? "border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200"
-                                : picked && !key
-                                  ? "border-rose-300 bg-rose-50 text-rose-900 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200"
-                                  : "border-slate-200 text-slate-600 dark:border-slate-800 dark:text-slate-300"
-                            }`}
+                                ? "border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200" : picked && !key
+                                  ? "border-rose-300 bg-rose-50 text-rose-900 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200" : "border-slate-200 text-slate-600 dark:border-slate-800 dark:text-slate-300"}`}
                           >
                             <span>
                               <strong className="mr-1.5">
@@ -621,14 +590,11 @@ export default function StudentAttemptDetailsPage() {
                               </strong>
                               {opt.text}
                             </span>
-                            <span className="text-[10px] font-semibold shrink-0">
+                            <span className="text-xs font-semibold shrink-0">
                               {picked && key
-                                ? "Selected · Key"
-                                : picked
-                                  ? "Selected"
-                                  : key
-                                    ? "Correct Key"
-                                    : ""}
+                                ? "Selected · Key" : picked
+                                  ? "Selected" : key
+                                    ? "Correct Key" : ""}
                             </span>
                           </div>
                         );
@@ -651,17 +617,14 @@ export default function StudentAttemptDetailsPage() {
                   <div className="flex items-center justify-between gap-2 border-b border-amber-100 pb-2 pt-2 dark:border-amber-900/50">
                     <span className="inline-flex items-center rounded-lg border border-amber-200/80 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/50 dark:text-amber-200">
                       {hasBothInExam
-                        ? "Phase 2 of 2 • Written Response Questions"
-                        : "Phase 2 • Written Response Questions"}
+                        ? "Phase 2 of 2 • Written Response Questions" : "Phase 2 • Written Response Questions"}
                     </span>
                   </div>
                 )}
               <div
                 className={`rounded-xl border p-4 space-y-3 ${
                   isGraded
-                    ? "border-emerald-200 dark:border-emerald-900/60"
-                    : "border-amber-300 dark:border-amber-800"
-                }`}
+                    ? "border-emerald-200 dark:border-emerald-900/60" : "border-amber-300 dark:border-amber-800"}`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -675,15 +638,13 @@ export default function StudentAttemptDetailsPage() {
                   </div>
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-200">
-                      {isGraded ? savedGrade.marksAwarded : "—"} / {q.marks} marks
+                      {isGraded ? savedGrade.marksAwarded : " — "} / {q.marks} marks
                     </span>
                     {!isEditing && (
                       <Button
-                        type="button"
-                        variant={isGraded ? "outline" : "default"}
+                        type="button" variant={isGraded ? "outline" : "default"}
                         onClick={() => openGradePanel(q)}
-                        className="min-h-[40px] sm:h-8.5 sm:min-h-0 sm:px-3 sm:text-xs"
-                      >
+                        className="min-h-[40px] sm:h-8.5 sm:min-h-0 sm:px-3 sm:text-xs">
                         {isGraded ? "Edit Grade" : "Grade Response"}
                       </Button>
                     )}
@@ -710,7 +671,7 @@ export default function StudentAttemptDetailsPage() {
                       </div>
                     )}
                     {q.expectedAnswer && (
-                      <div className="rounded-lg bg-indigo-50/60 p-2.5 text-indigo-900 dark:bg-indigo-950/30 dark:text-indigo-200">
+                      <div className="rounded-lg bg-primary/10 p-2.5 text-primary">
                         <p className="font-semibold">Expected Answer</p>
                         <p>{q.expectedAnswer}</p>
                       </div>
@@ -726,7 +687,7 @@ export default function StudentAttemptDetailsPage() {
                 )}
 
                 {isEditing && (
-                  <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-3 dark:border-indigo-900 dark:bg-indigo-950/25">
+                  <div className="rounded-xl border border-primary/25 bg-primary/10 p-4 space-y-3">
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                       <div className="space-y-1">
                         <Label htmlFor={`marks_${q.id}`} className="text-xs">
@@ -734,15 +695,11 @@ export default function StudentAttemptDetailsPage() {
                         </Label>
                         <Input
                           id={`marks_${q.id}`}
-                          type="number"
-                          inputMode="decimal"
-                          step="0.5"
-                          min={0}
+                          type="number" inputMode="decimal" step="0.5" min={0}
                           max={q.marks}
                           value={draftMarks}
                           onChange={(e) => setDraftMarks(e.target.value)}
-                          className="h-11 sm:h-9 tabular-nums bg-white dark:bg-slate-900"
-                        />
+                          className="h-11 sm:h-9 tabular-nums bg-white dark:bg-slate-900"/>
                       </div>
                       <div className="space-y-1 sm:col-span-2">
                         <Label htmlFor={`fb_${q.id}`} className="text-xs">
@@ -753,38 +710,28 @@ export default function StudentAttemptDetailsPage() {
                           rows={2}
                           value={draftFeedback}
                           onChange={(e) => setDraftFeedback(e.target.value)}
-                          placeholder="Add constructive feedback or rationale for awarded marks..."
-                          className="text-xs bg-white dark:bg-slate-900"
-                        />
+                          placeholder="Add constructive feedback or rationale for awarded marks..." className="text-xs bg-white dark:bg-slate-900"/>
                       </div>
                     </div>
                     <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2">
                       <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() => {
+                        type="button" variant="outline" onClick={() => {
                           setActiveGradeQId(null);
                           setGradeError(null);
                         }}
-                        className="min-h-[44px] sm:h-9 sm:min-h-0 sm:px-3 sm:text-xs"
-                      >
+                        className="min-h-[44px] sm:h-9 sm:min-h-0 sm:px-3 sm:text-xs">
                         Cancel
                       </Button>
                       <Button
-                        type="button"
-                        onClick={() => handleSaveGrade(q, false)}
-                        className="min-h-[44px] sm:h-9 sm:min-h-0 sm:px-3.5 sm:text-xs bg-indigo-600 hover:bg-indigo-700 text-white"
-                      >
-                        <Save className="h-3.5 w-3.5" />
+                        type="button" onClick={() => handleSaveGrade(q, false)}
+                        className="min-h-[44px] sm:h-9 sm:min-h-0 sm:px-3.5 sm:text-xs bg-primary hover:bg-primary-hover text-white">
+                        <Save className="h-3.5 w-3.5"/>
                         Save Mark
                       </Button>
                       {summary.writtenPendingCount > (isGraded ? 0 : 1) && (
                         <Button
-                          type="button"
-                          variant="secondary"
-                          onClick={() => handleSaveGrade(q, true)}
-                          className="min-h-[44px] sm:h-9 sm:min-h-0 sm:px-3.5 sm:text-xs"
-                        >
+                          type="button" variant="secondary" onClick={() => handleSaveGrade(q, true)}
+                          className="min-h-[44px] sm:h-9 sm:min-h-0 sm:px-3.5 sm:text-xs">
                           Save & Next Ungraded
                         </Button>
                       )}
@@ -806,17 +753,14 @@ export default function StudentAttemptDetailsPage() {
               </p>
               <p className="mt-0.5 text-slate-500 dark:text-slate-400">
                 {summary.canFinalize
-                  ? "All written questions are checked. Finalize to calculate and release the final result."
-                  : "Check every remaining written question to unlock final result release."}
+                  ? "All written questions are checked. Finalize to calculate and release the final result." : "Check every remaining written question to unlock final result release."}
               </p>
             </div>
             <Button
-              type="button"
-              disabled={!summary.canFinalize}
+              type="button" disabled={!summary.canFinalize}
               onClick={handleFinalize}
-              className="min-h-[44px] w-full sm:w-auto bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50"
-            >
-              <CheckCircle2 className="h-4 w-4" />
+              className="min-h-[44px] w-full sm:w-auto bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50">
+              <CheckCircle2 className="h-4 w-4"/>
               {isFinalized ? "Final Result Released" : "Finalize & Release Final Result"}
             </Button>
           </div>

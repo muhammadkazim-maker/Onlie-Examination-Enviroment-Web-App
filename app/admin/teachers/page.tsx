@@ -55,12 +55,12 @@ const ADMIN_TEACHERS_KEY = "admin-teachers-snapshot";
 
 const STATUS_BADGE: Record<
   ApprovalStatus,
-  { label: string; variant: "success" | "warning" | "destructive" | "secondary" }
+  { label: string; variant: "success"| "warning"| "destructive"| "secondary"}
 > = {
-  approved: { label: "Approved", variant: "success" },
-  pending_approval: { label: "Pending Approval", variant: "warning" },
-  rejected: { label: "Rejected", variant: "destructive" },
-  suspended: { label: "Suspended", variant: "secondary" },
+  approved: { label: "Approved", variant: "success"},
+  pending_approval: { label: "Pending Approval", variant: "warning"},
+  rejected: { label: "Rejected", variant: "destructive"},
+  suspended: { label: "Suspended", variant: "secondary"},
 };
 
 function generateTemporaryPassword(length = 12): string {
@@ -115,8 +115,7 @@ export default function AdminTeachersPage() {
   const [toast, setToast] = React.useState<string | null>(null);
 
   const [filterStatus, setFilterStatus] = React.useState<
-    "all" | "pending_approval" | "approved" | "rejected_suspended"
-  >("all");
+  "all"| "pending_approval"| "approved"| "rejected_suspended">("all");
   const [search, setSearch] = React.useState("");
   const [busyUid, setBusyUid] = React.useState<string | null>(null);
   const [sendingResetUid, setSendingResetUid] = React.useState<string | null>(null);
@@ -162,12 +161,12 @@ export default function AdminTeachersPage() {
           }
           const headers = { Authorization: `Bearer ${token}` };
           const [usersRes, staffClasses, examsRes] = await Promise.all([
-            fetch("/api/admin/users?role=teacher", { headers, cache: "no-store" }),
+            fetch("/api/admin/users?role=teacher", { headers, cache: "no-store"}),
             fetchStaffClassesCached<SchoolClass>(uidScope, token, {
               force,
               ttlMs: 20_000,
             }).catch(() => null),
-            fetch("/api/admin/exams", { headers, cache: "no-store" }),
+            fetch("/api/admin/exams", { headers, cache: "no-store"}),
           ]);
           if (!usersRes.ok) {
             const b = (await usersRes.json().catch(() => ({}))) as { error?: string };
@@ -243,7 +242,7 @@ export default function AdminTeachersPage() {
       const res = await fetch("/api/admin/users", {
         method: "PATCH",
         headers: {
-          "Content-Type": "application/json",
+        "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({ uid: teacher.uid, approvalStatus }),
@@ -289,7 +288,7 @@ export default function AdminTeachersPage() {
       const res = await fetch("/api/admin/password-reset", {
         method: "POST",
         headers: {
-          "Content-Type": "application/json",
+        "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({ uid: teacher.uid }),
@@ -336,7 +335,7 @@ export default function AdminTeachersPage() {
       const res = await fetch("/api/admin/teachers", {
         method: "POST",
         headers: {
-          "Content-Type": "application/json",
+        "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
@@ -440,7 +439,7 @@ export default function AdminTeachersPage() {
       const res = await fetch("/api/admin/users", {
         method: "PATCH",
         headers: {
-          "Content-Type": "application/json",
+        "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify(payload),
@@ -486,8 +485,7 @@ export default function AdminTeachersPage() {
       if (
         filterStatus === "rejected_suspended" &&
         st !== "rejected" &&
-        st !== "suspended"
-      ) {
+        st !== "suspended") {
         return false;
       }
       if (q) {
@@ -518,11 +516,9 @@ export default function AdminTeachersPage() {
 
   return (
     <AdminShell
-      title="Teacher Management"
-      subtitle="Approve faculty registrations, provision pre-approved teachers, inspect owned exams, and manage subjects & class authorizations."
-      breadcrumbs={[
-        { label: "Overview", href: "/admin" },
-        { label: "Teachers" },
+      title="Teacher Management" subtitle="Approve faculty registrations, provision pre-approved teachers, inspect owned exams, and manage subjects & class authorizations." breadcrumbs={[
+        { label: "Overview", href: "/admin"},
+        { label: "Teachers"},
       ]}
       actions={
         <Button
@@ -530,9 +526,8 @@ export default function AdminTeachersPage() {
             setCreateError(null);
             setAddOpen(true);
           }}
-          className="min-h-[42px] bg-indigo-600 text-white hover:bg-indigo-700"
-        >
-          <Plus className="h-4 w-4" />
+          className="min-h-[42px] bg-primary text-white hover:bg-primary-hover">
+          <Plus className="h-4 w-4"/>
           Add Approved Teacher
         </Button>
       }
@@ -566,24 +561,18 @@ export default function AdminTeachersPage() {
             </div>
             <div className="flex items-center gap-2 shrink-0">
               <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => {
+                type="button" variant="outline" size="sm" onClick={() => {
                   void navigator.clipboard?.writeText(
                     `Email: ${handoffInfo.email}\nTemporary Password: ${handoffInfo.temporaryPassword}`
                   );
                   setToast("Credentials copied to clipboard.");
                 }}
               >
-                <Copy className="h-3.5 w-3.5" />
+                <Copy className="h-3.5 w-3.5"/>
                 Copy
               </Button>
               <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => setHandoffInfo(null)}
+                type="button" variant="ghost" size="sm" onClick={() => setHandoffInfo(null)}
               >
                 Dismiss
               </Button>
@@ -593,16 +582,14 @@ export default function AdminTeachersPage() {
       )}
 
       {/* Search & Status Tabs */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3 dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3 dark:border-white/[0.10] dark:bg-background">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="relative flex-1 max-w-md">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"/>
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search teacher name, email, phone, or subject..."
-              className="pl-9"
-            />
+              placeholder="Search teacher name, email, phone, or subject..." className="pl-9"/>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             {[
@@ -613,13 +600,10 @@ export default function AdminTeachersPage() {
             ].map((tab) => (
               <button
                 key={tab.id}
-                type="button"
-                onClick={() => setFilterStatus(tab.id as typeof filterStatus)}
+                type="button" onClick={() => setFilterStatus(tab.id as typeof filterStatus)}
                 className={`min-h-[36px] rounded-xl px-3 text-xs font-medium transition-[transform,colors] duration-150 active:scale-[0.97] cursor-pointer ${
                   filterStatus === tab.id
-                    ? "bg-indigo-600 text-white"
-                    : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-[#12121A] dark:text-slate-300 dark:hover:bg-[#1A1A26]"
-                }`}
+                    ? "bg-primary text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-muted dark:text-slate-300 dark:hover:bg-[#1A1A26]"}`}
               >
                 {tab.label}
               </button>
@@ -634,14 +618,13 @@ export default function AdminTeachersPage() {
           {[1, 2, 3].map((n) => (
             <div
               key={n}
-              className="h-24 animate-pulse rounded-2xl bg-slate-200/70 dark:bg-slate-800/60"
-            />
+              className="h-24 animate-pulse rounded-2xl bg-slate-200/70 dark:bg-slate-800/60"/>
           ))}
         </div>
       ) : filtered.length === 0 ? (
         <Card>
           <CardContent className="py-12 text-center space-y-2">
-            <UserCheck className="mx-auto h-8 w-8 text-slate-400" />
+            <UserCheck className="mx-auto h-8 w-8 text-slate-400"/>
             <p className="text-sm font-semibold text-slate-800 dark:text-white">
               No teacher accounts match this filter
             </p>
@@ -665,8 +648,7 @@ export default function AdminTeachersPage() {
             return (
               <Card
                 key={t.uid}
-                className="border-slate-200 dark:border-white/[0.10] dark:bg-[#0A0A0E]"
-              >
+                className="border-slate-200 dark:border-white/[0.10] dark:bg-background">
                 <CardContent className="flex flex-col gap-4 p-4 sm:p-5 lg:flex-row lg:items-center lg:justify-between">
                   <div className="min-w-0 flex-1 space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2">
@@ -716,36 +698,29 @@ export default function AdminTeachersPage() {
                     {st === "approved" && (
                       <Button asChild variant="outline" size="sm" className="min-h-[38px]">
                         <Link href={`/admin/publish?teacherId=${encodeURIComponent(t.uid)}`}>
-                          <BookOpenCheck className="h-3.5 w-3.5" />
+                          <BookOpenCheck className="h-3.5 w-3.5"/>
                           Publish Exam
                         </Link>
                       </Button>
                     )}
 
                     <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={isBusy}
+                      type="button" variant="outline" size="sm" disabled={isBusy}
                       onClick={() => openEditModal(t)}
-                      className="min-h-[38px]"
-                    >
-                      <Edit3 className="h-3.5 w-3.5" />
+                      className="min-h-[38px]">
+                      <Edit3 className="h-3.5 w-3.5"/>
                       Inspect &amp; Edit
                     </Button>
 
                     {st !== "approved" && (
                       <Button
-                        type="button"
-                        size="sm"
-                        disabled={isBusy}
+                        type="button" size="sm" disabled={isBusy}
                         onClick={() => void handleStatusChange(t, "approved")}
-                        className="min-h-[38px] bg-emerald-600 text-white hover:bg-emerald-700"
-                      >
+                        className="min-h-[38px] bg-emerald-600 text-white hover:bg-emerald-700">
                         {isBusy ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          <Loader2 className="h-3.5 w-3.5 animate-spin"/>
                         ) : (
-                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          <CheckCircle2 className="h-3.5 w-3.5"/>
                         )}
                         Approve
                       </Button>
@@ -753,28 +728,20 @@ export default function AdminTeachersPage() {
 
                     {st === "pending_approval" && (
                       <Button
-                        type="button"
-                        variant="destructive"
-                        size="sm"
-                        disabled={isBusy}
+                        type="button" variant="destructive" size="sm" disabled={isBusy}
                         onClick={() => void handleStatusChange(t, "rejected")}
-                        className="min-h-[38px]"
-                      >
-                        <XCircle className="h-3.5 w-3.5" />
+                        className="min-h-[38px]">
+                        <XCircle className="h-3.5 w-3.5"/>
                         Reject
                       </Button>
                     )}
 
                     {st === "approved" && (
                       <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={isBusy}
+                        type="button" variant="outline" size="sm" disabled={isBusy}
                         onClick={() => void handleStatusChange(t, "suspended")}
-                        className="min-h-[38px] text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/30"
-                      >
-                        <Ban className="h-3.5 w-3.5" />
+                        className="min-h-[38px] text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/30">
+                        <Ban className="h-3.5 w-3.5"/>
                         Suspend
                       </Button>
                     )}
@@ -789,13 +756,11 @@ export default function AdminTeachersPage() {
       {/* Add Approved Teacher Modal */}
       {addOpen && (
         <div
-          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-3 sm:p-4"
-          onClick={() => !creating && setAddOpen(false)}
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-3 sm:p-4" onClick={() => !creating && setAddOpen(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="modal-enter flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-white/[0.12] dark:bg-[#0A0A0E]"
-          >
+            className="modal-enter flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-white/[0.12] dark:bg-background">
             <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-white/[0.08] sm:px-6">
               <div className="min-w-0">
                 <h2 className="portal-display text-lg font-bold text-slate-900 dark:text-white">
@@ -806,12 +771,9 @@ export default function AdminTeachersPage() {
                 </p>
               </div>
               <button
-                type="button"
-                aria-label="Close modal"
-                onClick={() => setAddOpen(false)}
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-400 transition-[transform,colors] duration-150 hover:bg-slate-100 hover:text-slate-700 active:scale-90 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
-              >
-                <X className="h-5 w-5" />
+                type="button" aria-label="Close modal" onClick={() => setAddOpen(false)}
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-400 transition-[transform,colors] duration-150 hover:bg-slate-100 hover:text-slate-700 active:scale-90 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer">
+                <X className="h-5 w-5"/>
               </button>
             </div>
 
@@ -823,41 +785,32 @@ export default function AdminTeachersPage() {
                       Full Name *
                     </Label>
                     <Input
-                      id="new-teacher-name"
-                      required
+                      id="new-teacher-name" required
                       value={newName}
                       onChange={(e) => setNewName(e.target.value)}
-                      placeholder="Dr. Ayesha Khan"
-                    />
+                      placeholder="Dr. Ayesha Khan"/>
                   </div>
                   <div className="space-y-1.5 min-w-0">
                     <Label htmlFor="new-teacher-email" className="text-xs font-semibold">
                       Email *
                     </Label>
                     <Input
-                      id="new-teacher-email"
-                      type="email"
-                      required
+                      id="new-teacher-email" type="email" required
                       value={newEmail}
                       onChange={(e) => setNewEmail(e.target.value)}
-                      placeholder="ayesha@school.edu"
-                    />
+                      placeholder="ayesha@school.edu"/>
                   </div>
                 </div>
 
                 <PhoneInputField
-                  id="new-teacher-phone"
-                  label="Phone Number"
-                  value={newPhone}
+                  id="new-teacher-phone" label="Phone Number" value={newPhone}
                   country={newPhoneCountry}
                   onValueChange={setNewPhone}
                   onCountryChange={setNewPhoneCountry}
                 />
 
                 <SubjectChipInput
-                  id="new-teacher-subjects"
-                  label="Assigned Subjects"
-                  subjects={newSubjects}
+                  id="new-teacher-subjects" label="Assigned Subjects" subjects={newSubjects}
                   onChange={setNewSubjects}
                 />
 
@@ -870,11 +823,9 @@ export default function AdminTeachersPage() {
                         return (
                           <label
                             key={cls.id}
-                            className="flex min-h-[36px] items-center gap-2 py-1 text-xs text-slate-700 dark:text-slate-200 cursor-pointer"
-                          >
+                            className="flex min-h-[36px] items-center gap-2 py-1 text-xs text-slate-700 dark:text-slate-200 cursor-pointer">
                             <input
-                              type="checkbox"
-                              checked={checked}
+                              type="checkbox" checked={checked}
                               onChange={(e) =>
                                 setNewClassIds((prev) =>
                                   e.target.checked
@@ -882,8 +833,7 @@ export default function AdminTeachersPage() {
                                     : prev.filter((id) => id !== cls.id)
                                 )
                               }
-                              className="h-4 w-4 rounded border-slate-300 text-indigo-600"
-                            />
+                              className="h-4 w-4 rounded border-slate-300 text-primary"/>
                             <span className="truncate">{cls.name}</span>
                           </label>
                         );
@@ -899,21 +849,16 @@ export default function AdminTeachersPage() {
                   <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                     <div className="min-w-0 flex-1">
                       <PasswordInput
-                        id="new-teacher-pass"
-                        required
+                        id="new-teacher-pass" required
                         minLength={6}
                         value={newTempPassword}
                         onChange={(e) => setNewTempPassword(e.target.value)}
-                        placeholder="Enter custom or generate secure password"
-                      />
+                        placeholder="Enter custom or generate secure password"/>
                     </div>
                     <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() => setNewTempPassword(generateTemporaryPassword())}
-                      className="h-10 shrink-0"
-                    >
-                      <RefreshCw className="h-3.5 w-3.5" />
+                      type="button" variant="outline" onClick={() => setNewTempPassword(generateTemporaryPassword())}
+                      className="h-10 shrink-0">
+                      <RefreshCw className="h-3.5 w-3.5"/>
                       Generate
                     </Button>
                   </div>
@@ -928,19 +873,15 @@ export default function AdminTeachersPage() {
 
               <div className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-slate-200 px-5 py-3.5 dark:border-white/[0.08] sm:px-6">
                 <Button
-                  type="button"
-                  variant="outline"
-                  disabled={creating}
+                  type="button" variant="outline" disabled={creating}
                   onClick={() => setAddOpen(false)}
                 >
                   Cancel
                 </Button>
                 <Button
-                  type="submit"
-                  disabled={creating}
-                  className="bg-indigo-600 text-white hover:bg-indigo-700"
-                >
-                  {creating ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                  type="submit" disabled={creating}
+                  className="bg-primary text-white hover:bg-primary-hover">
+                  {creating ? <Loader2 className="h-4 w-4 animate-spin"/> : null}
                   Create Approved Teacher
                 </Button>
               </div>
@@ -952,13 +893,11 @@ export default function AdminTeachersPage() {
       {/* Full Teacher Profile, Assignments & Owned Exams Inspector Modal */}
       {editingTeacher && (
         <div
-          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-3 sm:p-4"
-          onClick={() => !savingEdit && setEditingTeacher(null)}
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-3 sm:p-4" onClick={() => !savingEdit && setEditingTeacher(null)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="modal-enter flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-white/[0.12] dark:bg-[#0A0A0E]"
-          >
+            className="modal-enter flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-white/[0.12] dark:bg-background">
             <div className="flex shrink-0 items-start justify-between gap-4 border-b border-slate-200 px-5 py-4 dark:border-white/[0.08] sm:px-6">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
@@ -985,30 +924,24 @@ export default function AdminTeachersPage() {
                 </p>
               </div>
               <button
-                type="button"
-                aria-label="Close modal"
-                onClick={() => setEditingTeacher(null)}
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-400 transition-[transform,colors] duration-150 hover:bg-slate-100 hover:text-slate-700 active:scale-90 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
-              >
-                <X className="h-5 w-5" />
+                type="button" aria-label="Close modal" onClick={() => setEditingTeacher(null)}
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-400 transition-[transform,colors] duration-150 hover:bg-slate-100 hover:text-slate-700 active:scale-90 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer">
+                <X className="h-5 w-5"/>
               </button>
             </div>
 
             <form onSubmit={handleSaveEdit} className="flex min-h-0 flex-1 flex-col">
               <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-y-contain px-5 py-4 sm:px-6">
                 {/* Account Security Actions */}
-                <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-white/[0.08] dark:bg-[#101018]">
+                <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-white/[0.08] dark:bg-card">
                   <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={sendingResetUid === editingTeacher.uid}
+                    type="button" variant="outline" size="sm" disabled={sendingResetUid === editingTeacher.uid}
                     onClick={() => void handleTriggerPasswordReset(editingTeacher)}
                   >
                     {sendingResetUid === editingTeacher.uid ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <Loader2 className="h-3.5 w-3.5 animate-spin"/>
                     ) : (
-                      <KeyRound className="h-3.5 w-3.5" />
+                      <KeyRound className="h-3.5 w-3.5"/>
                     )}
                     Trigger Password Reset
                   </Button>
@@ -1017,32 +950,25 @@ export default function AdminTeachersPage() {
                       <Link
                         href={`/admin/publish?teacherId=${encodeURIComponent(editingTeacher.uid)}`}
                       >
-                        <BookOpenCheck className="h-3.5 w-3.5" />
+                        <BookOpenCheck className="h-3.5 w-3.5"/>
                         Publish Exam for Teacher
                       </Link>
                     </Button>
                   )}
                   {(editingTeacher.approvalStatus ?? "approved") !== "approved" ? (
                     <Button
-                      type="button"
-                      size="sm"
-                      disabled={busyUid === editingTeacher.uid}
+                      type="button" size="sm" disabled={busyUid === editingTeacher.uid}
                       onClick={() => void handleStatusChange(editingTeacher, "approved")}
-                      className="bg-emerald-600 text-white hover:bg-emerald-700"
-                    >
-                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      className="bg-emerald-600 text-white hover:bg-emerald-700">
+                      <CheckCircle2 className="h-3.5 w-3.5"/>
                       Approve Account
                     </Button>
                   ) : (
                     <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={busyUid === editingTeacher.uid}
+                      type="button" variant="outline" size="sm" disabled={busyUid === editingTeacher.uid}
                       onClick={() => void handleStatusChange(editingTeacher, "suspended")}
-                      className="text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/30"
-                    >
-                      <Ban className="h-3.5 w-3.5" />
+                      className="text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/30">
+                      <Ban className="h-3.5 w-3.5"/>
                       Suspend Account
                     </Button>
                   )}
@@ -1054,16 +980,13 @@ export default function AdminTeachersPage() {
                       Teacher Full Name *
                     </Label>
                     <Input
-                      id="edit-teacher-name"
-                      required
+                      id="edit-teacher-name" required
                       value={editName}
                       onChange={(e) => setEditName(e.target.value)}
                     />
                   </div>
                   <PhoneInputField
-                    id="edit-teacher-phone"
-                    label="Phone Number"
-                    value={editPhone}
+                    id="edit-teacher-phone" label="Phone Number" value={editPhone}
                     country={editPhoneCountry}
                     onValueChange={setEditPhone}
                     onCountryChange={setEditPhoneCountry}
@@ -1074,9 +997,7 @@ export default function AdminTeachersPage() {
                 </div>
 
                 <SubjectChipInput
-                  id="edit-teacher-subjects"
-                  label="Assigned Subjects"
-                  subjects={editSubjects}
+                  id="edit-teacher-subjects" label="Assigned Subjects" subjects={editSubjects}
                   onChange={setEditSubjects}
                   required={false}
                 />
@@ -1094,11 +1015,9 @@ export default function AdminTeachersPage() {
                       {classes.map((cls) => (
                         <label
                           key={cls.id}
-                          className="flex min-h-[36px] items-center gap-2 py-1 text-xs text-slate-700 dark:text-slate-200 cursor-pointer"
-                        >
+                          className="flex min-h-[36px] items-center gap-2 py-1 text-xs text-slate-700 dark:text-slate-200 cursor-pointer">
                           <input
-                            type="checkbox"
-                            checked={editClassIds.includes(cls.id)}
+                            type="checkbox" checked={editClassIds.includes(cls.id)}
                             onChange={(e) =>
                               setEditClassIds((prev) =>
                                 e.target.checked
@@ -1106,8 +1025,7 @@ export default function AdminTeachersPage() {
                                   : prev.filter((id) => id !== cls.id)
                               )
                             }
-                            className="h-4 w-4 rounded border-slate-300 text-indigo-600"
-                          />
+                            className="h-4 w-4 rounded border-slate-300 text-primary"/>
                           <span className="truncate">{cls.name}</span>
                         </label>
                       ))}
@@ -1118,11 +1036,9 @@ export default function AdminTeachersPage() {
                 {editPhone && (
                   <label className="flex min-h-[44px] items-center gap-2.5 rounded-xl border border-slate-200 p-3 text-xs font-medium text-slate-700 dark:border-white/[0.12] dark:text-slate-200 cursor-pointer">
                     <input
-                      type="checkbox"
-                      checked={editPhoneVerified}
+                      type="checkbox" checked={editPhoneVerified}
                       onChange={(e) => setEditPhoneVerified(e.target.checked)}
-                      className="h-4 w-4 rounded border-slate-300 text-indigo-600"
-                    />
+                      className="h-4 w-4 rounded border-slate-300 text-primary"/>
                     <span>Mark phone verified</span>
                   </label>
                 )}
@@ -1143,8 +1059,7 @@ export default function AdminTeachersPage() {
                         return (
                           <div
                             key={ex.id}
-                            className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
-                          >
+                            className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
                             <div className="min-w-0 space-y-0.5">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="truncate font-semibold text-slate-900 dark:text-white">
@@ -1155,7 +1070,7 @@ export default function AdminTeachersPage() {
                                   <Badge variant="outline">Published by Admin</Badge>
                                 )}
                               </div>
-                              <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                              <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                                 {ex.subject || "General"}
                                 {ex.scheduledEndAt
                                   ? ` · Expires ${formatPktDateTime(ex.scheduledEndAt)}`
@@ -1164,10 +1079,9 @@ export default function AdminTeachersPage() {
                             </div>
                             <Link
                               href={`/admin/exams/${ex.id}`}
-                              className="inline-flex shrink-0 items-center gap-1 font-medium text-indigo-600 transition-[transform,opacity] duration-150 hover:underline active:scale-[0.97] dark:text-indigo-400"
-                            >
+                              className="inline-flex shrink-0 items-center gap-1 font-medium text-primary transition-[transform,opacity] duration-150 hover:underline active:scale-[0.97]">
                               Inspect
-                              <ArrowRight className="h-3 w-3" />
+                              <ArrowRight className="h-3 w-3"/>
                             </Link>
                           </div>
                         );
@@ -1185,18 +1099,14 @@ export default function AdminTeachersPage() {
 
               <div className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-slate-200 px-5 py-3.5 dark:border-white/[0.08] sm:px-6">
                 <Button
-                  type="button"
-                  variant="outline"
-                  disabled={savingEdit}
+                  type="button" variant="outline" disabled={savingEdit}
                   onClick={() => setEditingTeacher(null)}
                 >
                   Cancel
                 </Button>
                 <Button
-                  type="submit"
-                  disabled={savingEdit}
-                  className="bg-indigo-600 text-white hover:bg-indigo-700"
-                >
+                  type="submit" disabled={savingEdit}
+                  className="bg-primary text-white hover:bg-primary-hover">
                   {savingEdit ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
                   Save Teacher Profile
                 </Button>

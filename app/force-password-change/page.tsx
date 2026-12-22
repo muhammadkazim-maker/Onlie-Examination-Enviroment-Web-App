@@ -54,8 +54,7 @@ export default function ForcePasswordChangePage() {
       router.replace(getPostAuthDestination(updated));
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : "Failed to update your password."
-      );
+        err instanceof Error ? err.message : "Failed to update your password.");
     } finally {
       setSubmitting(false);
     }
@@ -63,18 +62,18 @@ export default function ForcePasswordChangePage() {
 
   if (loading || !profile) {
     return (
-      <div className="min-h-[100dvh] flex items-center justify-center bg-slate-50 dark:bg-black">
-        <Loader2 className="h-8 w-8 animate-spin text-indigo-600 dark:text-indigo-400" />
+      <div className="min-h-[100dvh] flex items-center justify-center bg-background">
+        <Loader2 className="h-8 w-8 animate-spin text-primary"/>
       </div>
     );
   }
 
   return (
-    <div className="min-h-[100dvh] flex items-center justify-center bg-gradient-to-b from-slate-50 via-white to-indigo-50/40 px-4 py-10 dark:bg-black dark:from-black dark:via-black dark:to-[#090914]">
-      <Card className="modal-enter w-full max-w-md min-w-0 border-slate-200/90 shadow-xl dark:border-zinc-800 dark:bg-[#0A0A0E]">
-        <CardHeader className="space-y-2">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-indigo-200 bg-indigo-50 text-indigo-600 dark:border-indigo-500/30 dark:bg-indigo-500/15 dark:text-indigo-300">
-            <KeyRound className="h-6 w-6" />
+    <div className="min-h-[100dvh] flex items-center justify-center bg-background px-4 py-10 text-foreground">
+      <Card className="modal-enter w-full max-w-md min-w-0 shadow-[var(--shadow-floating)]">
+        <CardHeader className="space-y-2.5">
+          <div className="flex h-12 w-12 items-center justify-center rounded-[14px] border border-primary-border bg-primary-soft text-primary">
+            <KeyRound className="h-6 w-6"/>
           </div>
           <CardTitle className="text-xl">Set Your Personal Password</CardTitle>
           <CardDescription>
@@ -85,7 +84,8 @@ export default function ForcePasswordChangePage() {
         <CardContent>
           <form onSubmit={handleSubmit} className="space-y-4">
             {error && (
-              <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+              <div
+                role="alert" className="rounded-[10px] border border-danger-border bg-danger-soft px-3.5 py-2.5 text-xs font-medium text-danger-text">
                 {error}
               </div>
             )}
@@ -93,11 +93,9 @@ export default function ForcePasswordChangePage() {
             <div className="space-y-1.5">
               <Label htmlFor="new-personal-pass">New Personal Password</Label>
               <PasswordInput
-                id="new-personal-pass"
-                required
+                id="new-personal-pass" required
                 minLength={8}
-                placeholder="At least 8 characters"
-                value={newPassword}
+                placeholder="At least 8 characters" value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
               />
             </div>
@@ -105,11 +103,9 @@ export default function ForcePasswordChangePage() {
             <div className="space-y-1.5">
               <Label htmlFor="confirm-personal-pass">Confirm Password</Label>
               <PasswordInput
-                id="confirm-personal-pass"
-                required
+                id="confirm-personal-pass" required
                 minLength={8}
-                placeholder="Re-enter your new password"
-                value={confirmPassword}
+                placeholder="Re-enter your new password" value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
               />
             </div>
@@ -118,20 +114,18 @@ export default function ForcePasswordChangePage() {
               <Button type="submit" disabled={submitting} size="lg" className="w-full">
                 {submitting ? (
                   <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <Loader2 className="h-4 w-4 animate-spin"/>
                     Activating Account...
                   </>
                 ) : (
                   <>
-                    <ShieldCheck className="h-4 w-4" />
+                    <ShieldCheck className="h-4 w-4"/>
                     Save Password &amp; Enter Portal
                   </>
                 )}
               </Button>
               <Button
-                type="button"
-                variant="ghost"
-                onClick={() => void signOut().then(() => router.replace("/"))}
+                type="button" variant="ghost" onClick={() => void signOut().then(() => router.replace("/"))}
               >
                 <LogOut className="h-4 w-4" />
                 Sign Out

@@ -40,7 +40,7 @@ export function DeleteExamDialog({
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <div className="mb-1 flex h-11 w-11 items-center justify-center rounded-xl border border-rose-200/90 bg-rose-50 text-rose-600 dark:border-rose-500/30 dark:bg-rose-950/50 dark:text-rose-400">
-            <AlertTriangle className="h-5 w-5" aria-hidden="true" />
+            <AlertTriangle className="h-5 w-5" aria-hidden="true"/>
           </div>
           <DialogTitle className="pr-8">Delete Examination?</DialogTitle>
           <DialogDescription className="break-words text-slate-600 dark:text-zinc-300">
@@ -61,8 +61,8 @@ export function DeleteExamDialog({
         </DialogHeader>
 
         {loadingAttemptCount ? (
-          <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600 dark:border-white/10 dark:bg-[#12121A] dark:text-zinc-300">
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-500 shrink-0" />
+          <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600 dark:border-white/10 dark:bg-muted dark:text-zinc-300">
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-primary shrink-0"/>
             Checking recorded student attempts...
           </div>
         ) : attemptCount > 0 ? (
@@ -77,40 +77,32 @@ export function DeleteExamDialog({
             </p>
           </div>
         ) : (
-          <div className="rounded-xl border border-slate-200/90 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600 dark:border-white/10 dark:bg-[#12121A] dark:text-zinc-300">
+          <div className="rounded-xl border border-slate-200/90 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600 dark:border-white/10 dark:bg-muted dark:text-zinc-300">
             No student attempts are recorded for this exam yet.
           </div>
         )}
 
         {error && (
           <div
-            role="alert"
-            className="rounded-xl border border-rose-300/80 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 dark:border-rose-500/35 dark:bg-rose-950/40 dark:text-rose-200 break-words"
-          >
+            role="alert" className="rounded-xl border border-rose-300/80 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 dark:border-rose-500/35 dark:bg-rose-950/40 dark:text-rose-200 break-words">
             {error}
           </div>
         )}
 
         <DialogFooter className="gap-2 pt-1">
           <Button
-            type="button"
-            variant="outline"
-            disabled={deleting}
+            type="button" variant="outline" disabled={deleting}
             onClick={onClose}
-            className="min-h-[44px] w-full sm:w-auto"
-          >
+            className="min-h-[44px] w-full sm:w-auto">
             Cancel
           </Button>
           <Button
-            type="button"
-            variant="destructive"
-            disabled={deleting || loadingAttemptCount}
+            type="button" variant="destructive" disabled={deleting || loadingAttemptCount}
             onClick={onConfirm}
-            className="min-h-[44px] w-full sm:w-auto"
-          >
+            className="min-h-[44px] w-full sm:w-auto">
             {deleting ? (
               <>
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <Loader2 className="h-4 w-4 animate-spin"/>
                 Deleting...
               </>
             ) : (

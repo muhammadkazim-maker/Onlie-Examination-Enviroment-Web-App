@@ -25,7 +25,7 @@ import { downloadCsvFile, slugifyReportFilename } from "@/lib/report-export";
 import { useTeacherGrandRecords } from "@/lib/teacher-grand-records";
 import type { PortalExam } from "@/types/teacher-portal";
 
-type SortKey = "name" | "code" | "attempts" | "average";
+type SortKey = "name"| "code"| "attempts"| "average";
 
 export default function ClassRecordPage() {
   const params = useParams<{ classId: string }>();
@@ -150,14 +150,14 @@ export default function ClassRecordPage() {
     downloadCsvFile(
       `${slug}.csv`,
       [
-        "Student Name",
-        "Roll / Student ID",
-        "Email",
-        "Class",
-        "Total Attempts",
-        "Finalized Exams (Latest Attempt)",
-        "Awaiting Grading",
-        "Finalized Average (%)",
+      "Student Name",
+      "Roll / Student ID",
+      "Email",
+      "Class",
+      "Total Attempts",
+      "Finalized Exams (Latest Attempt)",
+      "Awaiting Grading",
+      "Finalized Average (%)",
       ],
       studentRows.map((row) => [
         row.student.name,
@@ -184,15 +184,14 @@ export default function ClassRecordPage() {
   if (loading) {
     return (
       <TeacherShell
-        title="Class Record"
-        breadcrumbs={[
-          { label: "Dashboard", href: "/teacher" },
-          { label: "Grand Records", href: "/teacher/records" },
-          { label: "Loading..." },
+        title="Class Record" breadcrumbs={[
+          { label: "Dashboard", href: "/teacher"},
+          { label: "Grand Records", href: "/teacher/records"},
+          { label: "Loading..."},
         ]}
       >
         <div className="flex items-center justify-center py-24">
-          <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
+          <Loader2 className="h-8 w-8 animate-spin text-primary"/>
         </div>
       </TeacherShell>
     );
@@ -201,21 +200,20 @@ export default function ClassRecordPage() {
   if (!schoolClass) {
     return (
       <TeacherShell
-        title="Class Not Found"
-        breadcrumbs={[
-          { label: "Dashboard", href: "/teacher" },
-          { label: "Grand Records", href: "/teacher/records" },
-          { label: "Not Found" },
+        title="Class Not Found" breadcrumbs={[
+          { label: "Dashboard", href: "/teacher"},
+          { label: "Grand Records", href: "/teacher/records"},
+          { label: "Not Found"},
         ]}
       >
-        <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+        <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center dark:border-white/[0.10] dark:bg-background">
           <p className="text-sm text-slate-600 dark:text-slate-400">
             {error ||
-              "This class record was not found or is outside your authorized faculty class assignments."}
+            "This class record was not found or is outside your authorized faculty class assignments."}
           </p>
           <Button asChild variant="outline" className="mt-4 gap-1.5">
             <Link href="/teacher/records">
-              <ArrowLeft className="h-4 w-4" />
+              <ArrowLeft className="h-4 w-4"/>
               Back to Grand Records
             </Link>
           </Button>
@@ -229,37 +227,29 @@ export default function ClassRecordPage() {
       title={schoolClass.name}
       subtitle={`${schoolClass.section || "General Curriculum"} · Academic Year ${schoolClass.academicYear || "2026–2027"}`}
       breadcrumbs={[
-        { label: "Dashboard", href: "/teacher" },
-        { label: "Grand Records", href: "/teacher/records" },
+        { label: "Dashboard", href: "/teacher"},
+        { label: "Grand Records", href: "/teacher/records"},
         { label: schoolClass.name },
       ]}
       actions={
         <div className="flex flex-wrap items-center gap-2">
           <Button
-            type="button"
-            variant="outline"
-            onClick={handleExportCsv}
-            className="min-h-[44px] lg:h-9 lg:min-h-0 lg:px-3 lg:text-xs gap-1.5"
-          >
-            <Download className="h-4 w-4" />
+            type="button" variant="outline" onClick={handleExportCsv}
+            className="min-h-[44px] lg:h-9 lg:min-h-0 lg:px-3 lg:text-xs gap-1.5">
+            <Download className="h-4 w-4"/>
             Export CSV
           </Button>
           <Button
-            type="button"
-            variant="outline"
-            onClick={() => window.print()}
-            className="min-h-[44px] lg:h-9 lg:min-h-0 lg:px-3 lg:text-xs gap-1.5"
-          >
-            <Printer className="h-4 w-4" />
+            type="button" variant="outline" onClick={() => window.print()}
+            className="min-h-[44px] lg:h-9 lg:min-h-0 lg:px-3 lg:text-xs gap-1.5">
+            <Printer className="h-4 w-4"/>
             Print Report
           </Button>
           <Button
             asChild
-            variant="outline"
-            className="min-h-[44px] lg:h-9 lg:min-h-0 lg:px-3 lg:text-xs gap-1.5"
-          >
+            variant="outline" className="min-h-[44px] lg:h-9 lg:min-h-0 lg:px-3 lg:text-xs gap-1.5">
             <Link href="/teacher/records">
-              <ArrowLeft className="h-4 w-4" />
+              <ArrowLeft className="h-4 w-4"/>
               All Classes
             </Link>
           </Button>
@@ -281,7 +271,7 @@ export default function ClassRecordPage() {
 
         {/* Overview KPIs */}
         <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs dark:border-white/[0.10] dark:bg-background">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
               Enrolled Students
             </p>
@@ -289,7 +279,7 @@ export default function ClassRecordPage() {
               {students.length}
             </p>
           </div>
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs dark:border-white/[0.10] dark:bg-background">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
               Assigned Exams
             </p>
@@ -297,7 +287,7 @@ export default function ClassRecordPage() {
               {classExams.length}
             </p>
           </div>
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs dark:border-white/[0.10] dark:bg-background">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
               Finalized Submissions
             </p>
@@ -305,57 +295,50 @@ export default function ClassRecordPage() {
               {classLatestFinalized.length}
             </p>
           </div>
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs dark:border-white/[0.10] dark:bg-background">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
               Class Final Average
             </p>
-            <p className="mt-1.5 text-3xl font-bold text-indigo-600 tabular-nums dark:text-indigo-400">
-              {classAvgFinal !== null ? `${classAvgFinal.toFixed(1)}%` : "—"}
+            <p className="mt-1.5 text-3xl font-bold text-primary tabular-nums">
+              {classAvgFinal !== null ? `${classAvgFinal.toFixed(1)}%` : " — "}
             </p>
-            <p className="mt-1 text-[11px] text-slate-400">Latest finalized per exam</p>
+            <p className="mt-1 text-xs text-slate-400">Latest finalized per exam</p>
           </div>
         </div>
 
         <CohortAnalyticsPanel
-          title="Class Performance Analytics"
-          subtitle={`Cross-subject metrics and score distributions for ${schoolClass.name}.`}
+          title="Class Performance Analytics" subtitle={`Cross-subject metrics and score distributions for ${schoolClass.name}.`}
           studentsCount={students.length}
           exams={classExams}
           attempts={classAttempts}
         />
 
         {/* Search & Roster Table */}
-        <div className="rounded-2xl border border-slate-200 bg-white shadow-xs dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+        <div className="rounded-2xl border border-slate-200 bg-white shadow-xs dark:border-white/[0.10] dark:bg-background">
           <div className="print-hide flex flex-col gap-3 border-b border-slate-100 p-4 sm:flex-row sm:items-center sm:justify-between dark:border-white/[0.08]">
             <div className="relative flex-1 md:max-w-md">
-              <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400"/>
               <Input
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search students by name, ID, or email..."
-                className="h-11 sm:h-10 pl-9"
-              />
+                placeholder="Search students by name, ID, or email..." className="h-11 sm:h-10 pl-9"/>
             </div>
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 md:hidden flex-1">
                 <select
                   value={sortBy}
                   onChange={(e) => setSortBy(e.target.value as SortKey)}
-                  aria-label="Sort students"
-                  className="h-11 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 dark:border-white/[0.12] dark:bg-[#101018] dark:text-slate-200"
-                >
+                  aria-label="Sort students" className="h-11 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 dark:border-white/[0.12] dark:bg-card dark:text-slate-200">
                   <option value="name">Sort: Name</option>
                   <option value="code">Sort: Student ID</option>
                   <option value="attempts">Sort: Attempts</option>
                   <option value="average">Sort: Final Avg</option>
                 </select>
                 <button
-                  type="button"
-                  onClick={() => setSortAsc((v) => !v)}
+                  type="button" onClick={() => setSortAsc((v) => !v)}
                   aria-label={sortAsc ? "Sort descending" : "Sort ascending"}
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 dark:border-white/[0.12] dark:bg-[#101018] dark:text-slate-300 cursor-pointer"
-                >
-                  <ArrowUpDown className="h-4 w-4" />
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 dark:border-white/[0.12] dark:bg-card dark:text-slate-300 cursor-pointer">
+                  <ArrowUpDown className="h-4 w-4"/>
                 </button>
               </div>
               <p className="shrink-0 text-xs text-slate-500 tabular-nums dark:text-slate-400">
@@ -366,8 +349,8 @@ export default function ClassRecordPage() {
 
           {students.length === 0 ? (
             <div className="flex flex-col items-center justify-center px-6 py-14 text-center">
-              <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl bg-slate-100 text-slate-500 dark:bg-[#12121A]">
-                <Users className="h-5 w-5" />
+              <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl bg-slate-100 text-slate-500 dark:bg-muted">
+                <Users className="h-5 w-5"/>
               </div>
               <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
                 No students assigned to this class yet
@@ -381,47 +364,39 @@ export default function ClassRecordPage() {
               {/* Desktop Table */}
               <div className="hidden overflow-x-auto py-2 md:block print:block">
                 <table className="w-full text-left text-sm">
-                  <thead className="border-b border-slate-100 bg-slate-50/70 text-xs font-semibold text-slate-500 dark:border-white/[0.08] dark:bg-[#101018] dark:text-slate-400">
+                  <thead className="border-b border-slate-100 bg-slate-50/70 text-xs font-semibold text-slate-500 dark:border-white/[0.08] dark:bg-card dark:text-slate-400">
                     <tr>
                       <th className="px-5 py-3">
                         <button
-                          type="button"
-                          onClick={() => toggleSort("name")}
-                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                        >
+                          type="button" onClick={() => toggleSort("name")}
+                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer">
                           Student
-                          <ArrowUpDown className="h-3.5 w-3.5" />
+                          <ArrowUpDown className="h-3.5 w-3.5"/>
                         </button>
                       </th>
                       <th className="px-5 py-3">
                         <button
-                          type="button"
-                          onClick={() => toggleSort("code")}
-                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                        >
+                          type="button" onClick={() => toggleSort("code")}
+                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer">
                           Student ID
-                          <ArrowUpDown className="h-3.5 w-3.5" />
+                          <ArrowUpDown className="h-3.5 w-3.5"/>
                         </button>
                       </th>
                       <th className="px-5 py-3">
                         <button
-                          type="button"
-                          onClick={() => toggleSort("attempts")}
-                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                        >
+                          type="button" onClick={() => toggleSort("attempts")}
+                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer">
                           Attempts
-                          <ArrowUpDown className="h-3.5 w-3.5" />
+                          <ArrowUpDown className="h-3.5 w-3.5"/>
                         </button>
                       </th>
                       <th className="px-5 py-3">Status</th>
                       <th className="px-5 py-3">
                         <button
-                          type="button"
-                          onClick={() => toggleSort("average")}
-                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer"
-                        >
+                          type="button" onClick={() => toggleSort("average")}
+                          className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-white cursor-pointer">
                           Final Average
-                          <ArrowUpDown className="h-3.5 w-3.5" />
+                          <ArrowUpDown className="h-3.5 w-3.5"/>
                         </button>
                       </th>
                       <th className="print-hide px-5 py-3 text-right">Record</th>
@@ -431,13 +406,11 @@ export default function ClassRecordPage() {
                     {studentRows.map((row) => (
                       <tr
                         key={row.student.id}
-                        className="transition-colors hover:bg-slate-50/80 dark:hover:bg-white/[0.02]"
-                      >
+                        className="transition-colors hover:bg-slate-50/80 dark:hover:bg-white/[0.02]">
                         <td className="px-5 py-3.5">
                           <Link
                             href={`/teacher/records/students/${row.student.id}`}
-                            className="font-semibold text-slate-900 hover:text-indigo-600 dark:text-white dark:hover:text-indigo-400"
-                          >
+                            className="font-semibold text-slate-900 hover:text-primary dark:text-white">
                             {row.student.name}
                           </Link>
                           <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -471,15 +444,14 @@ export default function ClassRecordPage() {
                         <td className="px-5 py-3.5 font-semibold text-slate-900 tabular-nums dark:text-white">
                           {row.averageFinalPercent !== null
                             ? `${row.averageFinalPercent.toFixed(1)}%`
-                            : "—"}
+                            : " — "}
                         </td>
                         <td className="print-hide px-5 py-3.5 text-right">
                           <Link
                             href={`/teacher/records/students/${row.student.id}`}
-                            className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-700 dark:text-indigo-400"
-                          >
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:text-primary">
                             View Report
-                            <ArrowRight className="h-3.5 w-3.5" />
+                            <ArrowRight className="h-3.5 w-3.5"/>
                           </Link>
                         </td>
                       </tr>
@@ -494,8 +466,7 @@ export default function ClassRecordPage() {
                   <Link
                     key={row.student.id}
                     href={`/teacher/records/students/${row.student.id}`}
-                    className="flex min-h-[72px] items-center justify-between gap-3 p-4 transition-colors active:bg-slate-50 hover:bg-slate-50 dark:hover:bg-white/[0.02]"
-                  >
+                    className="flex min-h-[72px] items-center justify-between gap-3 p-4 transition-colors active:bg-slate-50 hover:bg-slate-50 dark:hover:bg-white/[0.02]">
                     <div className="min-w-0 space-y-0.5">
                       <p className="truncate text-sm font-semibold text-slate-900 dark:text-white">
                         {row.student.name}
@@ -504,7 +475,7 @@ export default function ClassRecordPage() {
                         {row.student.studentCode} · {row.attemptCount} attempt
                         {row.attemptCount === 1 ? "" : "s"}
                       </p>
-                      <p className="text-[11px] font-medium">
+                      <p className="text-xs font-medium">
                         {row.awaitingCount > 0 ? (
                           <span className="text-amber-700 dark:text-amber-400">
                             {row.awaitingCount} awaiting review
@@ -524,9 +495,9 @@ export default function ClassRecordPage() {
                       <p className="text-base font-bold text-slate-900 tabular-nums dark:text-white">
                         {row.averageFinalPercent !== null
                           ? `${row.averageFinalPercent.toFixed(1)}%`
-                          : "—"}
+                          : " — "}
                       </p>
-                      <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                      <span className="inline-flex items-center gap-0.5 text-xs font-semibold text-primary">
                         Open
                         <ArrowRight className="h-3 w-3" />
                       </span>

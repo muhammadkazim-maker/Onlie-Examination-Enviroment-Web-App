@@ -122,14 +122,12 @@ function StudentExamPageContent() {
             setError(
               scheduleWin.startsAtMs
                 ? `This examination is scheduled to open at ${formatPktDateTime(scheduleWin.startsAtMs)}. You cannot enter early.`
-                : "This examination is scheduled for a future date and has not opened yet."
-            );
+                : "This examination is scheduled for a future date and has not opened yet.");
           } else if (scheduleWin.isExpired) {
             setError(
               scheduleWin.endsAtMs
                 ? `This examination expired at ${formatPktDateTime(scheduleWin.endsAtMs)} and is no longer accepting submissions.`
-                : "This examination has expired."
-            );
+                : "This examination has expired.");
           } else {
             setExam(sanitizeExamForStudentActiveAttempt(fetched));
           }
@@ -137,8 +135,7 @@ function StudentExamPageContent() {
       } catch (err) {
         if (active) {
           setError(
-            err instanceof Error ? err.message : "Failed to load exam details."
-          );
+            err instanceof Error ? err.message : "Failed to load exam details.");
         }
       } finally {
         if (active) setLoading(false);
@@ -175,7 +172,7 @@ function StudentExamPageContent() {
       // Authoritative server-side attempt creation enforces maxAttempts & increments attemptNumber
       try {
         const token = await getIdToken();
-        const headers: HeadersInit = { "Content-Type": "application/json" };
+        const headers: HeadersInit = {"Content-Type": "application/json"};
         if (token) {
           headers.Authorization = `Bearer ${token}`;
         }
@@ -249,15 +246,14 @@ function StudentExamPageContent() {
       stream.getTracks().forEach((t) => t.stop());
       audioContext?.close().catch(() => {});
       setError(
-        err instanceof Error ? err.message : "Unable to start exam attempt."
-      );
+        err instanceof Error ? err.message : "Unable to start exam attempt.");
     }
   };
 
   if (authLoading || loading) {
     return (
       <div className="min-h-[100dvh] overflow-x-hidden flex items-center justify-center bg-slate-50 dark:bg-slate-950">
-        <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
+        <Loader2 className="h-8 w-8 animate-spin text-primary"/>
       </div>
     );
   }
@@ -271,7 +267,7 @@ function StudentExamPageContent() {
               {error || "Unable to load exam."}
             </p>
             <Button variant="outline" onClick={() => router.push("/student")}>
-              <ArrowLeft className="h-4 w-4" />
+              <ArrowLeft className="h-4 w-4"/>
               Back to Student Portal
             </Button>
           </CardContent>
@@ -321,13 +317,11 @@ function StudentExamPageContent() {
 export default function StudentExamPage() {
   return (
     <ErrorBoundary
-      title="Something went wrong — Reload without losing answers"
-      preserveHint="All selected answers, timer progress, and strike logs remain safely saved locally."
-    >
+      title="Something went wrong — Reload without losing answers" preserveHint="All selected answers, timer progress, and strike logs remain safely saved locally.">
       <React.Suspense
         fallback={
           <div className="min-h-[100dvh] overflow-x-hidden flex items-center justify-center bg-slate-50 dark:bg-slate-950">
-            <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
+            <Loader2 className="h-8 w-8 animate-spin text-primary" />
           </div>
         }
       >

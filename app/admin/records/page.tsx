@@ -27,10 +27,10 @@ const TONE_STYLES: Record<
   { badge: string; iconBg: string; border: string; ring: string }
 > = {
   indigo: {
-    badge: "bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300",
-    iconBg: "bg-indigo-600 text-white",
-    border: "hover:border-indigo-300 dark:hover:border-indigo-700",
-    ring: "text-indigo-600 dark:text-indigo-400",
+    badge: "bg-primary/10 text-primary ",
+    iconBg: "bg-primary text-white",
+    border: "hover:border-primary/45 ",
+    ring: "text-primary ",
   },
   teal: {
     badge: "bg-teal-50 text-teal-700 dark:bg-teal-950/60 dark:text-teal-300",
@@ -39,10 +39,10 @@ const TONE_STYLES: Record<
     ring: "text-teal-600 dark:text-teal-400",
   },
   violet: {
-    badge: "bg-violet-50 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300",
-    iconBg: "bg-violet-600 text-white",
-    border: "hover:border-violet-300 dark:hover:border-violet-700",
-    ring: "text-violet-600 dark:text-violet-400",
+    badge: "bg-primary/10 text-primary ",
+    iconBg: "bg-primary text-white",
+    border: "hover:border-primary/45 ",
+    ring: "text-primary ",
   },
   blue: {
     badge: "bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300",
@@ -159,21 +159,16 @@ export default function AdminRecordsPage() {
 
   return (
     <AdminShell
-      title="Institutional Grand Records"
-      subtitle="Verified academic metrics across every class, subject, and enrolled student."
-      breadcrumbs={[
-        { label: "Overview", href: "/admin" },
-        { label: "Grand Records" },
+      title="Institutional Grand Records" subtitle="Verified academic metrics across every class, subject, and enrolled student." breadcrumbs={[
+        { label: "Overview", href: "/admin"},
+        { label: "Grand Records"},
       ]}
       actions={
         <div className="flex flex-wrap items-center gap-2">
           <Button
-            variant="outline"
-            size="sm"
-            onClick={() => void refresh()}
+            variant="outline" size="sm" onClick={() => void refresh()}
             disabled={loading}
-            className="min-h-[44px] lg:min-h-0 lg:h-9 gap-1.5"
-          >
+            className="min-h-[44px] lg:min-h-0 lg:h-9 gap-1.5">
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             Refresh
           </Button>
@@ -194,22 +189,19 @@ export default function AdminRecordsPage() {
 
       {loading ? (
         <div className="space-y-4">
-          <div className="h-56 animate-pulse rounded-2xl bg-slate-200/70 dark:bg-slate-800/60" />
+          <div className="h-56 animate-pulse rounded-2xl bg-slate-200/70 dark:bg-slate-800/60"/>
           <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
             {[1, 2, 3].map((n) => (
               <div
                 key={n}
-                className="h-44 animate-pulse rounded-2xl bg-slate-200/70 dark:bg-slate-800/60"
-              />
+                className="h-44 animate-pulse rounded-2xl bg-slate-200/70 dark:bg-slate-800/60"/>
             ))}
           </div>
         </div>
       ) : (
         <div className="space-y-6">
           <CohortAnalyticsPanel
-            title="Institution-Wide Grand Analytics"
-            subtitle="Verified latest-finalized results across all enrolled cohorts."
-            studentsCount={students.length}
+            title="Institution-Wide Grand Analytics" subtitle="Verified latest-finalized results across all enrolled cohorts." studentsCount={students.length}
             exams={exams}
             attempts={attempts}
             subject={selectedSubject}
@@ -217,7 +209,7 @@ export default function AdminRecordsPage() {
           />
 
           <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
-            <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-white/[0.10] dark:bg-background">
               <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
                 Total Classes
               </p>
@@ -225,7 +217,7 @@ export default function AdminRecordsPage() {
                 {classes.length}
               </p>
             </div>
-            <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-white/[0.10] dark:bg-background">
               <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
                 Registered Students
               </p>
@@ -233,7 +225,7 @@ export default function AdminRecordsPage() {
                 {students.length}
               </p>
             </div>
-            <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-white/[0.10] dark:bg-background">
               <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
                 Published &amp; Past Exams
               </p>
@@ -241,7 +233,7 @@ export default function AdminRecordsPage() {
                 {exams.length}
               </p>
             </div>
-            <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 dark:border-white/[0.10] dark:bg-background">
               <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
                 Finalized Results
               </p>
@@ -251,23 +243,19 @@ export default function AdminRecordsPage() {
             </div>
           </div>
 
-          <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 lg:flex-row lg:items-center dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+          <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 lg:flex-row lg:items-center dark:border-white/[0.10] dark:bg-background">
             <div className="relative flex-1">
-              <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400"/>
               <Input
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search classes, student names, IDs, or email..."
-                className="pl-9"
-              />
+                placeholder="Search classes, student names, IDs, or email..." className="pl-9"/>
             </div>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:flex lg:flex-wrap lg:items-center">
               <select
                 value={selectedClassId}
                 onChange={(e) => setSelectedClassId(e.target.value)}
-                aria-label="Filter by class"
-                className="h-11 sm:h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-white/[0.12] dark:bg-[#101018] dark:text-slate-200"
-              >
+                aria-label="Filter by class" className="h-11 sm:h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-white/[0.12] dark:bg-card dark:text-slate-200">
                 <option value="all">All Classes</option>
                 {classes.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -278,9 +266,7 @@ export default function AdminRecordsPage() {
               <select
                 value={selectedSubject}
                 onChange={(e) => setSelectedSubject(e.target.value)}
-                aria-label="Filter by subject"
-                className="h-11 sm:h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-white/[0.12] dark:bg-[#101018] dark:text-slate-200"
-              >
+                aria-label="Filter by subject" className="h-11 sm:h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-white/[0.12] dark:bg-card dark:text-slate-200">
                 <option value="all">All Subjects</option>
                 {subjects.map((sub) => (
                   <option key={sub} value={sub}>
@@ -291,9 +277,7 @@ export default function AdminRecordsPage() {
               <select
                 value={selectedYear}
                 onChange={(e) => setSelectedYear(e.target.value)}
-                aria-label="Filter by academic year"
-                className="h-11 sm:h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-white/[0.12] dark:bg-[#101018] dark:text-slate-200"
-              >
+                aria-label="Filter by academic year" className="h-11 sm:h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-white/[0.12] dark:bg-card dark:text-slate-200">
                 <option value="all">All Years</option>
                 {years.map((yr) => (
                   <option key={yr} value={yr}>
@@ -304,9 +288,7 @@ export default function AdminRecordsPage() {
               <select
                 value={dateRange}
                 onChange={(e) => setDateRange(e.target.value as DateRangeKey)}
-                aria-label="Filter analytics by date range"
-                className="h-11 sm:h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-white/[0.12] dark:bg-[#101018] dark:text-slate-200"
-              >
+                aria-label="Filter analytics by date range" className="h-11 sm:h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-white/[0.12] dark:bg-card dark:text-slate-200">
                 <option value="all">All Dates</option>
                 <option value="7d">Last 7 Days</option>
                 <option value="30d">Last 30 Days</option>
@@ -317,7 +299,7 @@ export default function AdminRecordsPage() {
           </div>
 
           {matchingStudents.length > 0 && (
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-white/[0.10] dark:bg-background">
               <h2 className="mb-3 text-sm font-semibold text-slate-900 dark:text-white">
                 Matching Students ({matchingStudents.length})
               </h2>
@@ -326,8 +308,7 @@ export default function AdminRecordsPage() {
                   <Link
                     key={stu.id}
                     href={`/admin/records/students/${stu.id}`}
-                    className="flex min-h-[52px] min-w-0 items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2.5 transition-[transform,border-color,background-color] duration-150 hover:border-indigo-300 hover:bg-indigo-50/40 active:scale-[0.985] dark:border-white/[0.10] dark:hover:border-indigo-700 dark:hover:bg-indigo-950/30"
-                  >
+                    className="flex min-h-[52px] min-w-0 items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2.5 transition-[transform,border-color,background-color] duration-150 hover:border-primary/45 hover:bg-primary/10 active:scale-[0.985] dark:border-white/[0.10]">
                     <div className="min-w-0">
                       <p className="truncate text-sm font-semibold text-slate-900 dark:text-white">
                         {stu.name}
@@ -336,7 +317,7 @@ export default function AdminRecordsPage() {
                         {stu.studentCode} · {stu.className}
                       </p>
                     </div>
-                    <ArrowRight className="h-4 w-4 shrink-0 text-slate-400" />
+                    <ArrowRight className="h-4 w-4 shrink-0 text-slate-400"/>
                   </Link>
                 ))}
               </div>
@@ -344,28 +325,25 @@ export default function AdminRecordsPage() {
           )}
 
           {classes.length === 0 ? (
-            <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center dark:border-slate-700 dark:bg-[#0A0A0E]">
-              <FolderKanban className="mb-3 h-9 w-9 text-slate-400" />
+            <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center dark:border-slate-700 dark:bg-background">
+              <FolderKanban className="mb-3 h-9 w-9 text-slate-400"/>
               <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
                 No classes created yet
               </h2>
               <p className="mt-1 max-w-md text-xs text-slate-500 dark:text-slate-400">
                 Create institutional classes in Class Management to begin tracking cohort analytics.
               </p>
-              <Button asChild className="mt-5 bg-indigo-600 text-white hover:bg-indigo-700">
+              <Button asChild className="mt-5 bg-primary text-white hover:bg-primary-hover">
                 <Link href="/admin/classes">Open Class Management</Link>
               </Button>
             </div>
           ) : filteredClasses.length === 0 ? (
-            <div className="rounded-2xl border border-slate-200 bg-white px-6 py-12 text-center dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+            <div className="rounded-2xl border border-slate-200 bg-white px-6 py-12 text-center dark:border-white/[0.10] dark:bg-background">
               <p className="text-sm text-slate-600 dark:text-slate-300">
                 No classes match these filters.
               </p>
               <Button
-                variant="outline"
-                size="sm"
-                className="mt-3"
-                onClick={() => {
+                variant="outline" size="sm" className="mt-3" onClick={() => {
                   setSearchQuery("");
                   setSelectedClassId("all");
                   setSelectedSubject("all");
@@ -408,32 +386,32 @@ export default function AdminRecordsPage() {
                   <Link
                     key={cls.id}
                     href={`/admin/records/classes/${cls.id}`}
-                    className={`group flex min-w-0 flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 transition-[transform,border-color,box-shadow] duration-150 active:scale-[0.985] ${tone.border} dark:border-white/[0.10] dark:bg-[#0A0A0E]`}
+                    className={`group flex min-w-0 flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 transition-[transform,border-color,box-shadow] duration-150 active:scale-[0.985] ${tone.border} dark:border-white/[0.10] dark:bg-background`}
                   >
                     <div>
                       <div className="flex items-start justify-between gap-3">
                         <div
                           className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${tone.iconBg}`}
                         >
-                          <GraduationCap className="h-5 w-5" />
+                          <GraduationCap className="h-5 w-5"/>
                         </div>
                         <span
-                          className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${tone.badge}`}
+                          className={`rounded-md px-2 py-0.5 text-xs font-medium ${tone.badge}`}
                         >
                           {cls.academicYear || "Active Term"}
                         </span>
                       </div>
 
-                      <h3 className="mt-4 text-lg font-semibold text-slate-900 group-hover:text-indigo-700 dark:text-white dark:group-hover:text-indigo-300">
+                      <h3 className="mt-4 text-lg font-semibold text-slate-900 group-hover:text-primary dark:text-white">
                         {cls.name}
                       </h3>
                       <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
                         {cls.section || "General Curriculum"}
                       </p>
 
-                      <div className="mt-5 grid grid-cols-3 gap-2 rounded-xl border border-slate-100 bg-slate-50/70 p-3 dark:border-white/[0.08] dark:bg-[#101018]">
+                      <div className="mt-5 grid grid-cols-3 gap-2 rounded-xl border border-slate-100 bg-slate-50/70 p-3 dark:border-white/[0.08] dark:bg-card">
                         <div>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
                             Students
                           </p>
                           <p className="text-base font-bold text-slate-900 tabular-nums dark:text-white">
@@ -441,7 +419,7 @@ export default function AdminRecordsPage() {
                           </p>
                         </div>
                         <div>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
                             Exams
                           </p>
                           <p className="text-base font-bold text-slate-900 tabular-nums dark:text-white">
@@ -449,11 +427,11 @@ export default function AdminRecordsPage() {
                           </p>
                         </div>
                         <div>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
                             Final Avg
                           </p>
                           <p className="text-base font-bold text-slate-900 tabular-nums dark:text-white">
-                            {avgPct !== null ? `${avgPct.toFixed(1)}%` : "—"}
+                            {avgPct !== null ? `${avgPct.toFixed(1)}%` : " — "}
                           </p>
                         </div>
                       </div>
@@ -461,7 +439,7 @@ export default function AdminRecordsPage() {
 
                     <div className="mt-4 flex items-center justify-between gap-2 pt-3 text-sm border-t border-slate-100 dark:border-white/[0.08]">
                       <span className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-                        <Users className="h-3.5 w-3.5" />
+                        <Users className="h-3.5 w-3.5"/>
                         {pendingCount > 0
                           ? `${pendingCount} awaiting grading`
                           : "Inspect class roster"}

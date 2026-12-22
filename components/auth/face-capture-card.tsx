@@ -65,19 +65,15 @@ interface FaceCaptureCardProps {
   continuing?: boolean;
 }
 
-type CameraPermState = "granted" | "denied" | "prompt" | "unknown";
+type CameraPermState = "granted"| "denied"| "prompt"| "unknown";
 
 function MiniHeadIcon({ pose, active, done }: { pose: RegistrationStepId; active?: boolean; done?: boolean }) {
   const stroke = done
-    ? "stroke-emerald-600 dark:stroke-emerald-400"
-    : active
-      ? "stroke-indigo-600 dark:stroke-indigo-400"
-      : "stroke-slate-500 dark:stroke-zinc-400";
+    ? "stroke-success" : active
+      ? "stroke-primary" : "stroke-muted-foreground";
   const fill = done
-    ? "fill-emerald-600 dark:fill-emerald-400"
-    : active
-      ? "fill-indigo-600 dark:fill-indigo-400"
-      : "fill-slate-500 dark:fill-zinc-400";
+    ? "fill-success" : active
+      ? "fill-primary" : "fill-muted-foreground";
 
   const shiftX = pose === "left" ? -3.2 : pose === "right" ? 3.2 : 0;
   const shiftY = pose === "up" ? -2.8 : pose === "down" ? 2.8 : 0;
@@ -85,29 +81,20 @@ function MiniHeadIcon({ pose, active, done }: { pose: RegistrationStepId; active
   return (
     <svg viewBox="0 0 36 36" className="h-7 w-7 sm:h-8 sm:w-8" fill="none" aria-hidden="true">
       <circle
-        cx="18"
-        cy="18"
-        r="14"
-        className={stroke}
-        strokeWidth="1.75"
-        strokeDasharray={pose === "center" ? undefined : "3 2"}
+        cx="18" cy="18" r="14" className={stroke}
+        strokeWidth="1.75" strokeDasharray={pose === "center" ? undefined : "3 2"}
       />
       <ellipse
         cx={18 + shiftX * 0.25}
         cy={18 + shiftY * 0.25}
-        rx="7.5"
-        ry="9.5"
-        className={stroke}
-        strokeWidth="1.75"
-      />
+        rx="7.5" ry="9.5" className={stroke}
+        strokeWidth="1.75"/>
       <circle cx={15.2 + shiftX} cy={16.5 + shiftY} r="1.1" className={fill} />
       <circle cx={20.8 + shiftX} cy={16.5 + shiftY} r="1.1" className={fill} />
       <path
         d={`M ${15.5 + shiftX * 0.85} ${21.8 + shiftY * 0.85} Q ${18 + shiftX * 0.9} ${23.5 + shiftY * 0.85} ${20.5 + shiftX * 0.85} ${21.8 + shiftY * 0.85}`}
         className={stroke}
-        strokeWidth="1.5"
-        strokeLinecap="round"
-      />
+        strokeWidth="1.5" strokeLinecap="round"/>
     </svg>
   );
 }
@@ -120,129 +107,69 @@ function GestureCoachBanner({
   inZone: boolean;
 }) {
   const animClass =
-    pose === "left"
-      ? "animate-face-guide-left"
-      : pose === "right"
-        ? "animate-face-guide-right"
-        : pose === "up"
-          ? "animate-face-guide-up"
-          : pose === "down"
-            ? "animate-face-guide-down"
-            : "animate-face-guide-center";
+    pose === "left" ? "animate-face-guide-left" : pose === "right" ? "animate-face-guide-right" : pose === "up" ? "animate-face-guide-up" : pose === "down" ? "animate-face-guide-down" : "animate-face-guide-center";
 
   const accent = inZone
-    ? "text-emerald-600 dark:text-emerald-400"
-    : "text-indigo-600 dark:text-indigo-400";
+    ? "text-success" : "text-primary";
 
   const eyeShiftX = pose === "left" ? -4.5 : pose === "right" ? 4.5 : 0;
   const eyeShiftY = pose === "up" ? -3.2 : pose === "down" ? 3.2 : 0;
 
   return (
     <div
-      className={`flex items-center justify-center gap-3 rounded-2xl border px-4 py-2.5 transition-colors duration-200 ${
+      className={`flex items-center justify-center gap-3 rounded-[14px] border px-4 py-2.5 transition-colors duration-[160ms] ${
         inZone
-          ? "border-emerald-200 bg-emerald-50/90 dark:border-emerald-500/30 dark:bg-emerald-950/35"
-          : "border-slate-200/90 bg-slate-50/90 dark:border-white/10 dark:bg-[#12121A]"
-      }`}
+          ? "border-success-border bg-success-soft" : "border-border bg-muted/60"}`}
     >
       <div className="flex h-12 w-20 shrink-0 items-center justify-center">
         <svg viewBox="0 0 88 48" className="h-12 w-20" fill="none" aria-hidden="true">
           {pose === "left" && (
             <path
-              d="M22 24H8M8 24L14 18M8 24L14 30"
-              className={`${accent} animate-face-guide-left`}
-              stroke="currentColor"
-              strokeWidth="2.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
+              d="M22 24H8M8 24L14 18M8 24L14 30" className={`${accent} animate-face-guide-left`}
+              stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"/>
           )}
           {pose === "up" && (
             <path
-              d="M44 12V3M44 3L39 8M44 3L49 8"
-              className={`${accent} animate-face-guide-up`}
-              stroke="currentColor"
-              strokeWidth="2.3"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
+              d="M44 12V3M44 3L39 8M44 3L49 8" className={`${accent} animate-face-guide-up`}
+              stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round"/>
           )}
           <g className={animClass}>
             <ellipse
-              cx="44"
-              cy="24"
-              rx="11.5"
-              ry="14"
-              className={accent}
-              stroke="currentColor"
-              strokeWidth="2.2"
-            />
+              cx="44" cy="24" rx="11.5" ry="14" className={accent}
+              stroke="currentColor" strokeWidth="2.2"/>
             <circle
               cx={40 + eyeShiftX}
               cy={21 + eyeShiftY}
-              r="1.55"
-              fill="currentColor"
-              className={accent}
+              r="1.55" fill="currentColor" className={accent}
             />
             <circle
               cx={48 + eyeShiftX}
               cy={21 + eyeShiftY}
-              r="1.55"
-              fill="currentColor"
-              className={accent}
+              r="1.55" fill="currentColor" className={accent}
             />
             <path
               d={`M ${40 + eyeShiftX * 0.75} ${29 + eyeShiftY * 0.75} Q ${44 + eyeShiftX * 0.75} ${31.6 + eyeShiftY * 0.75} ${48 + eyeShiftX * 0.75} ${29 + eyeShiftY * 0.75}`}
               className={accent}
-              stroke="currentColor"
-              strokeWidth="1.9"
-              strokeLinecap="round"
-            />
+              stroke="currentColor" strokeWidth="1.9" strokeLinecap="round"/>
           </g>
           {pose === "right" && (
             <path
-              d="M66 24H80M80 24L74 18M80 24L74 30"
-              className={`${accent} animate-face-guide-right`}
-              stroke="currentColor"
-              strokeWidth="2.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
+              d="M66 24H80M80 24L74 18M80 24L74 30" className={`${accent} animate-face-guide-right`}
+              stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"/>
           )}
           {pose === "down" && (
             <path
-              d="M44 36V45M44 45L39 40M44 45L49 40"
-              className={`${accent} animate-face-guide-down`}
-              stroke="currentColor"
-              strokeWidth="2.3"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
+              d="M44 36V45M44 45L39 40M44 45L49 40" className={`${accent} animate-face-guide-down`}
+              stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round"/>
           )}
         </svg>
       </div>
       <div className="min-w-0 text-left">
-        <p className={`text-sm font-bold leading-tight ${inZone ? "text-emerald-700 dark:text-emerald-300" : "text-slate-900 dark:text-white"}`}>
-          {pose === "center"
-            ? "Look Straight"
-            : pose === "left"
-              ? "← Turn Left"
-              : pose === "right"
-                ? "Turn Right →"
-                : pose === "up"
-                  ? "↑ Look Up"
-                  : "↓ Look Down"}
+        <p className={`text-sm font-bold leading-tight ${inZone ? "text-success-text" : "text-foreground"}`}>
+          {pose === "center" ? "Look Straight" : pose === "left" ? "← Turn Left" : pose === "right" ? "Turn Right →" : pose === "up" ? "↑ Look Up" : "↓ Look Down"}
         </p>
-        <p className="mt-0.5 text-xs text-slate-600 dark:text-zinc-400">
-          {pose === "center"
-            ? "Face the camera straight ahead"
-            : pose === "left"
-              ? "Slowly turn slightly to your left"
-              : pose === "right"
-                ? "Slowly turn slightly to your right"
-                : pose === "up"
-                  ? "Gently tilt your chin upward"
-                  : "Gently tilt your chin downward"}
+        <p className="mt-0.5 text-xs text-muted-foreground">
+          {pose === "center" ? "Face the camera straight ahead" : pose === "left" ? "Slowly turn slightly to your left" : pose === "right" ? "Slowly turn slightly to your right" : pose === "up" ? "Gently tilt your chin upward" : "Gently tilt your chin downward"}
         </p>
       </div>
     </div>
@@ -252,7 +179,7 @@ function GestureCoachBanner({
 async function dataUrlToFile(dataUrl: string, filename = "face-ref.jpg"): Promise<File> {
   const res = await fetch(dataUrl);
   const blob = await res.blob();
-  return new File([blob], filename, { type: blob.type || "image/jpeg" });
+  return new File([blob], filename, { type: blob.type || "image/jpeg"});
 }
 
 export function FaceCaptureCard({
@@ -285,8 +212,7 @@ export function FaceCaptureCard({
   });
 
   const [phase, setPhase] = React.useState<RegistrationPhase>(
-    capturedPreview ? "completed" : "intro"
-  );
+    capturedPreview ? "completed" : "intro");
   const [completedPreview, setCompletedPreview] = React.useState<string | null>(
     capturedPreview ?? null
   );
@@ -297,15 +223,13 @@ export function FaceCaptureCard({
     React.useState<CameraPermState>("unknown");
   const [detectorReady, setDetectorReady] = React.useState(false);
   const [detectorStatus, setDetectorStatus] = React.useState(
-    "Preparing fast face scanner..."
-  );
+  "Preparing fast face scanner...");
 
   const [stepIndex, setStepIndex] = React.useState<0 | 1 | 2 | 3 | 4>(0);
   const [displayPercent, setDisplayPercent] = React.useState(0);
   const [inTargetZone, setInTargetZone] = React.useState(false);
   const [coachHint, setCoachHint] = React.useState(
-    "Center your face inside the circle"
-  );
+  "Center your face inside the circle");
   const [error, setError] = React.useState<string | null>(null);
   const [localContinuing, setLocalContinuing] = React.useState(false);
 
@@ -358,8 +282,7 @@ export function FaceCaptureCard({
           setError(
             err instanceof Error
               ? err.message
-              : "Failed to load face detection engine."
-          );
+              : "Failed to load face detection engine.");
         }
       });
 
@@ -478,7 +401,7 @@ export function FaceCaptureCard({
       setPhase((prev) =>
         transitionRegistrationPhase(
           prev,
-          "camera_started",
+        "camera_started",
           hasCompletedRegistrationRef.current
         )
       );
@@ -494,8 +417,7 @@ export function FaceCaptureCard({
       setError(
         err instanceof Error
           ? err.message
-          : "Could not access camera. Try the selfie upload option below."
-      );
+          : "Could not access camera. Try the selfie upload option below.");
     } finally {
       if (mountedRef.current) setStartingCamera(false);
     }
@@ -538,14 +460,13 @@ export function FaceCaptureCard({
         verticalRatio: Number(regStateRef.current.neutralVerticalRatio.toFixed(4)),
       };
 
-      // Stop camera cleanly NOW — phase stays locked on "saving" -> "completed"!
+      // Stop camera cleanly NOW — phase stays locked on"saving" ->"completed"!
       stopCamera();
 
       try {
         if (!bestPhoto?.dataUrl) {
           throw new Error(
-            "Could not capture a clear front-facing photo. Please retry in better lighting."
-          );
+          "Could not capture a clear front-facing photo. Please retry in better lighting.");
         }
 
         // Wait for background Step 1 descriptor (or extract from the sharp frontal JPEG)
@@ -650,8 +571,7 @@ export function FaceCaptureCard({
           setError(
             err instanceof Error
               ? err.message
-              : "Could not complete registration. Please try again."
-          );
+              : "Could not complete registration. Please try again.");
           setPhase((prev) =>
             transitionRegistrationPhase(prev, "save_failed", true)
           );
@@ -831,8 +751,7 @@ export function FaceCaptureCard({
         setError(
           err instanceof Error
             ? err.message
-            : "Could not detect a clear single face in that photo. Retake in good lighting."
-        );
+            : "Could not detect a clear single face in that photo. Retake in good lighting.");
         setPhase((prev) =>
           transitionRegistrationPhase(prev, "save_failed", true)
         );
@@ -882,23 +801,21 @@ export function FaceCaptureCard({
   const activeStep = REGISTRATION_STEPS[stepIndex] ?? REGISTRATION_STEPS[0];
   const effectivePreview = completedPreview ?? capturedPreview ?? null;
   const effectivePhase: RegistrationPhase =
-    capturedPreview && phase !== "saving" && phase !== "error"
-      ? "completed"
-      : phase;
+    capturedPreview && phase !== "saving" && phase !== "error" ? "completed" : phase;
   const isContinueBusy = continuing || localContinuing;
 
-  // PHASE: "saving" (camera stopped cleanly; never bounce back to Start Camera)
+  // PHASE:"saving"(camera stopped cleanly; never bounce back to Start Camera)
   if (effectivePhase === "saving") {
     return (
-      <div className="flex flex-col items-center justify-center gap-3 rounded-3xl border border-indigo-200/80 bg-white px-6 py-12 text-center shadow-sm dark:border-indigo-500/25 dark:bg-[#0A0A0E]">
-        <div className="flex h-16 w-16 items-center justify-center rounded-full border border-indigo-200 bg-indigo-50 text-indigo-600 dark:border-indigo-400/30 dark:bg-indigo-500/15 dark:text-indigo-300">
-          <Loader2 className="h-8 w-8 animate-spin" />
+      <div className="flex flex-col items-center justify-center gap-3 rounded-[14px] border border-primary-border bg-card px-6 py-12 text-center shadow-[var(--shadow-resting)]">
+        <div className="flex h-14 w-14 items-center justify-center rounded-full border border-primary-border bg-primary-soft text-primary">
+          <Loader2 className="h-7 w-7 animate-spin"/>
         </div>
         <div className="space-y-1">
-          <h3 className="portal-display text-base font-bold text-slate-900 dark:text-white">
+          <h3 className="portal-display text-base font-bold text-foreground">
             Saving your face profile...
           </h3>
-          <p className="text-xs text-slate-500 dark:text-zinc-400">
+          <p className="text-xs text-muted-foreground">
             Locking your 5-angle biometric setup securely.
           </p>
         </div>
@@ -906,57 +823,52 @@ export function FaceCaptureCard({
     );
   }
 
-  // PHASE: "error" (explicit retry — never silently loops to Start Camera)
+  // PHASE:"error"(explicit retry — never silently loops to Start Camera)
   if (effectivePhase === "error") {
     return (
-      <div className="space-y-4 rounded-3xl border border-rose-200 bg-white p-5 text-center shadow-sm dark:border-rose-500/30 dark:bg-[#0A0A0E]">
-        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-rose-50 text-rose-600 dark:bg-rose-950/40 dark:text-rose-400">
-          <AlertCircle className="h-6 w-6" />
+      <div className="space-y-4 rounded-[14px] border border-danger-border bg-card p-5 text-center shadow-[var(--shadow-resting)]">
+        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-danger-soft text-danger-text">
+          <AlertCircle className="h-6 w-6"/>
         </div>
         <div className="space-y-1">
-          <h3 className="portal-display text-base font-bold text-slate-900 dark:text-white">
+          <h3 className="portal-display text-base font-bold text-foreground">
             Setup Needs a Quick Retry
           </h3>
-          <p className="text-xs leading-relaxed text-slate-600 dark:text-zinc-400">
+          <p className="text-xs leading-relaxed text-muted-foreground">
             {error || "Could not finish saving your face profile. Please try again."}
           </p>
         </div>
         <Button
-          type="button"
-          size="lg"
-          onClick={handleRetake}
-          className="min-h-[48px] w-full"
-        >
-          <RefreshCw className="h-4 w-4" />
+          type="button" size="lg" onClick={handleRetake}
+          className="min-h-[48px] w-full">
+          <RefreshCw className="h-4 w-4"/>
           Retry Face Setup
         </Button>
       </div>
     );
   }
 
-  // PHASE: "completed" (emerald confirmation — Redo Setup is the ONLY reset to intro)
+  // PHASE:"completed"(success confirmation — Redo Setup is the ONLY reset to intro)
   if (effectivePhase === "completed" && effectivePreview) {
     return (
-      <div className="space-y-4 rounded-3xl border border-emerald-200/90 bg-white p-5 text-center shadow-sm dark:border-emerald-500/25 dark:bg-[#0A0A0E]">
+      <div className="space-y-4 rounded-[14px] border border-success-border bg-card p-5 text-center shadow-[var(--shadow-resting)]">
         <div className="relative mx-auto w-fit">
-          <div className="h-32 w-32 overflow-hidden rounded-full border-4 border-emerald-500/80 shadow-[0_0_24px_rgba(16,185,129,0.28)] sm:h-36 sm:w-36">
+          <div className="h-32 w-32 overflow-hidden rounded-full border-4 border-success sm:h-36 sm:w-36">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src={effectivePreview}
-              alt="Registered student reference photo"
-              className="h-full w-full -scale-x-100 object-cover"
-            />
+              alt="Registered student reference photo" className="h-full w-full -scale-x-100 object-cover"/>
           </div>
-          <div className="absolute -bottom-1 -right-1 flex h-10 w-10 items-center justify-center rounded-full border-2 border-white bg-gradient-to-b from-emerald-500 to-teal-600 text-white shadow-md dark:border-[#0A0A0E]">
-            <Check className="h-5 w-5 stroke-[3]" />
+          <div className="absolute -bottom-1 -right-1 flex h-10 w-10 items-center justify-center rounded-full border-2 border-card bg-success text-success-foreground">
+            <Check className="h-5 w-5 stroke-[3]"/>
           </div>
         </div>
 
         <div className="space-y-1">
-          <h3 className="portal-display text-lg font-bold text-slate-900 dark:text-white">
+          <h3 className="portal-display text-lg font-bold text-foreground">
             Face Registration Complete!
           </h3>
-          <p className="text-xs leading-relaxed text-slate-600 dark:text-zinc-400">
+          <p className="text-xs leading-relaxed text-muted-foreground">
             All set! Press the button below to continue.
           </p>
         </div>
@@ -964,33 +876,26 @@ export function FaceCaptureCard({
         <div className="flex flex-col gap-2.5 pt-1">
           {onContinue && (
             <Button
-              type="button"
-              variant="success"
-              size="lg"
-              disabled={isContinueBusy}
+              type="button" variant="success" size="lg" disabled={isContinueBusy}
               onClick={handleContinueClick}
-              className="min-h-[48px] w-full"
-            >
+              className="min-h-[48px] w-full">
               {isContinueBusy ? (
                 <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <Loader2 className="h-4 w-4 animate-spin"/>
                   Saving...
                 </>
               ) : (
                 <>
-                  <CheckCircle2 className="h-4 w-4" />
+                  <CheckCircle2 className="h-4 w-4"/>
                   {continueLabel}
                 </>
               )}
             </Button>
           )}
           <Button
-            type="button"
-            variant="outline"
-            onClick={handleRetake}
-            className="min-h-[44px] w-full"
-          >
-            <RefreshCw className="h-4 w-4" />
+            type="button" variant="outline" onClick={handleRetake}
+            className="min-h-[44px] w-full">
+            <RefreshCw className="h-4 w-4"/>
             Redo Setup
           </Button>
         </div>
@@ -1002,25 +907,19 @@ export function FaceCaptureCard({
     <div className="space-y-4">
       <input
         ref={fileInputRef}
-        type="file"
-        accept="image/*"
-        capture="user"
-        onChange={handleSelfieFileChange}
-        className="hidden"
-        aria-label="Capture selfie with phone camera app"
-      />
+        type="file" accept="image/*" capture="user" onChange={handleSelfieFileChange}
+        className="hidden" aria-label="Capture selfie with phone camera app"/>
 
-      {/* PHASE: "intro" (Step 0 Guided Start Screen — strictly controlled by phase!) */}
+      {/* PHASE:"intro"(Step 0 Guided Start Screen — strictly controlled by phase!) */}
       {effectivePhase === "intro" ? (
-        <div className="space-y-5 rounded-3xl border border-slate-200/90 bg-white p-5 shadow-sm dark:border-white/[0.10] dark:bg-[#0A0A0E] sm:p-6">
+        <div className="space-y-5 rounded-[14px] border border-border bg-card p-5 shadow-[var(--shadow-resting)] sm:p-6">
           <div className="grid grid-cols-5 gap-1.5 sm:gap-2">
             {REGISTRATION_STEPS.map((step, idx) => (
               <div
                 key={step.id}
-                className="flex flex-col items-center gap-1 rounded-2xl border border-slate-200/80 bg-slate-50/90 px-1 py-2.5 text-center dark:border-white/[0.08] dark:bg-[#12121A]"
-              >
+                className="flex flex-col items-center gap-1 rounded-[10px] border border-border bg-muted/60 px-1 py-2.5 text-center">
                 <MiniHeadIcon pose={step.id} active={idx === 0} />
-                <span className="truncate max-w-full text-[10px] font-semibold text-slate-700 dark:text-zinc-200 sm:text-[11px]">
+                <span className="truncate max-w-full text-xs font-semibold text-foreground">
                   {idx + 1}. {step.shortLabel}
                 </span>
               </div>
@@ -1028,20 +927,19 @@ export function FaceCaptureCard({
           </div>
 
           <div className="flex flex-col items-center gap-2 text-center">
-            <div className="inline-flex items-center gap-1.5 rounded-full border border-indigo-200/80 bg-indigo-50 px-3 py-1 text-xs font-medium text-indigo-700 dark:border-indigo-400/25 dark:bg-indigo-500/15 dark:text-indigo-200">
-              <ArrowDown className="h-3.5 w-3.5 shrink-0" />
+            <div className="inline-flex items-center gap-1.5 rounded-[8px] border border-primary-border bg-primary-soft px-3 py-1 text-xs font-semibold text-primary">
+              <ArrowDown className="h-3.5 w-3.5 shrink-0"/>
               Step 1: Press the button below to turn on your camera
             </div>
-            <p className="max-w-xs text-xs leading-relaxed text-slate-500 dark:text-zinc-400">
+            <p className="max-w-xs text-xs leading-relaxed text-muted-foreground">
               {detectorReady
-                ? "Takes ~4 seconds — we automatically capture your face from 5 quick angles."
-                : detectorStatus}
+                ? "Takes ~4 seconds — we automatically capture your face from 5 quick angles." : detectorStatus}
             </p>
           </div>
 
           {permissionState === "denied" && (
-            <div className="flex items-start gap-2.5 rounded-2xl border border-amber-300/70 bg-amber-50 px-3.5 py-3 text-left text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-950/35 dark:text-amber-200">
-              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+            <div className="flex items-start gap-2.5 rounded-[10px] border border-warning-border bg-warning-soft px-3.5 py-3 text-left text-xs text-warning-text">
+              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0"/>
               <p className="leading-relaxed">
                 <strong>Camera permission is blocked.</strong> Tap the lock icon in
                 your browser address bar, set <strong>Camera → Allow</strong>, then
@@ -1051,48 +949,42 @@ export function FaceCaptureCard({
           )}
 
           {error && (
-            <div className="flex items-start gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-left text-xs text-rose-700 dark:border-rose-500/30 dark:bg-rose-950/35 dark:text-rose-300">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <div className="flex items-start gap-2 rounded-[10px] border border-danger-border bg-danger-soft px-3.5 py-2.5 text-left text-xs text-danger-text">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0"/>
               <span>{error}</span>
             </div>
           )}
 
           <div className="flex flex-col gap-2.5">
             <Button
-              type="button"
-              size="lg"
-              onClick={handleStartCamera}
+              type="button" size="lg" onClick={handleStartCamera}
               disabled={startingCamera}
-              className="animate-face-cta-glow min-h-[48px] w-full text-sm sm:text-[15px]"
-            >
+              className="animate-face-cta-glow min-h-[48px] w-full text-sm sm:text-[15px]">
               {startingCamera ? (
                 <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <Loader2 className="h-4 w-4 animate-spin"/>
                   Turning on Camera...
                 </>
               ) : (
                 <>
-                  <Camera className="h-4 w-4" />
+                  <Camera className="h-4 w-4"/>
                   Start Camera &amp; Begin Setup
                 </>
               )}
             </Button>
 
             <Button
-              type="button"
-              variant="outline"
-              onClick={() => fileInputRef.current?.click()}
+              type="button" variant="outline" onClick={() => fileInputRef.current?.click()}
               disabled={processingSelfie}
-              className="min-h-[44px] w-full text-xs sm:text-sm"
-            >
+              className="min-h-[44px] w-full text-xs sm:text-sm">
               {processingSelfie ? (
                 <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <Loader2 className="h-4 w-4 animate-spin"/>
                   Analyzing Selfie...
                 </>
               ) : (
                 <>
-                  <Smartphone className="h-4 w-4" />
+                  <Smartphone className="h-4 w-4"/>
                   Use Phone Camera App (Selfie)
                 </>
               )}
@@ -1100,8 +992,8 @@ export function FaceCaptureCard({
           </div>
         </div>
       ) : (
-        /* SCREEN 2: Apple Face ID–Style Live Capture Screen */
-        <div className="space-y-4 rounded-3xl border border-slate-200/90 bg-white p-4 shadow-sm dark:border-white/[0.10] dark:bg-[#0A0A0E] sm:p-5">
+        /* Live Capture Screen */
+        <div className="space-y-4 rounded-[14px] border border-border bg-card p-4 shadow-[var(--shadow-resting)] sm:p-5">
           {/* 5-Step Top Progress Stepper (mobile-safe at 320px) */}
           <div className="grid grid-cols-5 gap-1 sm:gap-1.5">
             {REGISTRATION_STEPS.map((step, idx) => {
@@ -1110,30 +1002,25 @@ export function FaceCaptureCard({
               return (
                 <div
                   key={step.id}
-                  className={`flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl border px-1 py-1.5 text-[10px] font-semibold transition-colors duration-200 sm:flex-row sm:gap-1 sm:px-2 sm:py-2 sm:text-[11px] ${
+                  className={`flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-[10px] border px-1 py-1.5 text-xs font-semibold transition-colors duration-[160ms] sm:flex-row sm:gap-1 sm:px-2 sm:py-2 ${
                     isDone
-                      ? "border-emerald-300/80 bg-emerald-50 text-emerald-700 dark:border-emerald-500/35 dark:bg-emerald-950/35 dark:text-emerald-300"
-                      : isCurrent
-                        ? "border-indigo-300 bg-indigo-50 text-indigo-700 dark:border-indigo-400/40 dark:bg-indigo-500/15 dark:text-indigo-200"
-                        : "border-slate-200/80 bg-slate-50/70 text-slate-500 dark:border-white/[0.08] dark:bg-[#12121A] dark:text-zinc-500"
-                  }`}
+                      ? "border-success-border bg-success-soft text-success-text" : isCurrent
+                        ? "border-primary-border bg-primary-soft text-primary" : "border-border bg-muted/60 text-muted-foreground"}`}
                 >
                   {isDone ? (
-                    <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-white dark:bg-emerald-500">
-                      <Check className="h-2.5 w-2.5 stroke-[3]" />
+                    <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-success text-success-foreground">
+                      <Check className="h-3 w-3 stroke-[3]"/>
                     </span>
                   ) : (
                     <span
-                      className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[9px] font-bold sm:text-[10px] ${
+                      className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
                         isCurrent
-                          ? "bg-indigo-600 text-white dark:bg-indigo-500"
-                          : "bg-slate-200 text-slate-600 dark:bg-white/10 dark:text-zinc-400"
-                      }`}
+                          ? "bg-primary text-primary-foreground" : "bg-border text-foreground"}`}
                     >
                       {idx + 1}
                     </span>
                   )}
-                  <span className="max-w-full truncate">{step.shortLabel}</span>
+                  <span className="hidden sm:inline max-w-full truncate">{step.shortLabel}</span>
                 </div>
               );
             })}
@@ -1142,70 +1029,36 @@ export function FaceCaptureCard({
           {/* Circular Live Camera Frame + 60fps SVG Progress Ring */}
           <div className="relative mx-auto aspect-square w-full max-w-[260px] sm:max-w-[300px]">
             <svg
-              className="pointer-events-none absolute inset-0 z-10 h-full w-full -rotate-90"
-              viewBox="0 0 300 300"
-              aria-hidden="true"
-            >
-              <defs>
-                <linearGradient id="faceRingActive" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stopColor="#6366f1" />
-                  <stop offset="100%" stopColor="#8b5cf6" />
-                </linearGradient>
-                <linearGradient id="faceRingDone" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stopColor="#10b981" />
-                  <stop offset="100%" stopColor="#14b8a6" />
-                </linearGradient>
-              </defs>
+              className="pointer-events-none absolute inset-0 z-10 h-full w-full -rotate-90" viewBox="0 0 300 300" aria-hidden="true">
               <circle
-                cx="150"
-                cy="150"
-                r={ringRadius}
-                fill="none"
-                className="stroke-slate-200 dark:stroke-white/10"
-                strokeWidth="8"
-              />
+                cx="150" cy="150" r={ringRadius}
+                fill="none" className="stroke-border" strokeWidth="8"/>
               <circle
                 ref={progressCircleRef}
-                cx="150"
-                cy="150"
-                r={ringRadius}
-                fill="none"
-                stroke={
+                cx="150" cy="150" r={ringRadius}
+                fill="none" className={
                   inTargetZone || displayPercent >= 100
-                    ? "url(#faceRingDone)"
-                    : "url(#faceRingActive)"
-                }
-                strokeWidth="8"
-                strokeLinecap="round"
-                strokeDasharray={ringCircumference}
+                    ? "stroke-success" : "stroke-primary"}
+                strokeWidth="8" strokeLinecap="round" strokeDasharray={ringCircumference}
                 strokeDashoffset={ringCircumference}
-                style={{
-                  filter: inTargetZone
-                    ? "drop-shadow(0 0 6px rgba(16,185,129,0.5))"
-                    : undefined,
-                }}
               />
             </svg>
 
-            <div className="absolute inset-[10px] overflow-hidden rounded-full border border-slate-200/80 bg-slate-950 dark:border-white/10">
+            <div className="absolute inset-[10px] overflow-hidden rounded-full border border-border bg-nav">
               <video
                 ref={videoRef}
                 autoPlay
                 playsInline
                 muted
-                className="h-full w-full -scale-x-100 object-cover"
-              />
+                className="h-full w-full -scale-x-100 object-cover"/>
               {/* Subtle face alignment oval guide */}
               <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
                 <div
-                  className={`h-[70%] w-[54%] rounded-[50%] border-2 border-dashed transition-colors duration-200 ${
+                  className={`h-[70%] w-[54%] rounded-[50%] border-2 border-dashed transition-colors duration-[160ms] ${
                     inTargetZone
-                      ? "border-emerald-400/85"
-                      : "border-white/45"
-                  }`}
+                      ? "border-success" : "border-white/50"}`}
                 />
               </div>
-
             </div>
           </div>
 
@@ -1213,49 +1066,39 @@ export function FaceCaptureCard({
           <GestureCoachBanner pose={activeStep.id} inZone={inTargetZone} />
 
           {/* Smart Coaching Pill (fixed min-height -> zero layout shift) */}
-          <div className="flex min-h-[42px] items-center justify-between gap-3 rounded-xl border border-slate-200/80 bg-slate-50/90 px-3.5 py-2 dark:border-white/[0.08] dark:bg-[#12121A]">
+          <div className="flex min-h-[42px] items-center justify-between gap-3 rounded-[10px] border border-border bg-muted/60 px-3.5 py-2">
             <span
               className={`min-w-0 truncate text-xs font-medium ${
                 inTargetZone
-                  ? "text-emerald-700 dark:text-emerald-300"
-                  : "text-slate-700 dark:text-zinc-200"
-              }`}
+                  ? "text-success-text" : "text-foreground"}`}
             >
               {coachHint}
             </span>
-            <span className="shrink-0 font-mono text-xs font-bold text-slate-900 tabular-nums dark:text-white">
+            <span className="shrink-0 font-mono text-xs font-bold text-foreground tabular-nums">
               {displayPercent}%
             </span>
           </div>
 
           {error && (
-            <div className="flex items-start gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700 dark:border-rose-500/30 dark:bg-rose-950/35 dark:text-rose-300">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <div className="flex items-start gap-2 rounded-[10px] border border-danger-border bg-danger-soft px-3.5 py-2.5 text-xs text-danger-text">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0"/>
               <span>{error}</span>
             </div>
           )}
 
           <div className="flex items-center justify-between gap-2 pt-0.5">
             <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={handleCancelCamera}
-              className="text-xs text-slate-600 dark:text-zinc-400"
-            >
+              type="button" variant="ghost" size="sm" onClick={handleCancelCamera}
+              className="text-xs text-muted-foreground">
               Cancel Camera
             </Button>
             <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => fileInputRef.current?.click()}
+              type="button" variant="outline" size="sm" onClick={() => fileInputRef.current?.click()}
               disabled={processingSelfie}
-              className="text-xs"
-            >
+              className="text-xs">
               {processingSelfie ? (
                 <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <Loader2 className="h-3.5 w-3.5 animate-spin"/>
                   Analyzing...
                 </>
               ) : (

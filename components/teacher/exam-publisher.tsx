@@ -68,10 +68,10 @@ import type {
 import { DEFAULT_SECURITY_SETTINGS } from "@/types/teacher-portal";
 
 const STEPS = [
-  { id: 1, title: "Upload Exam PDF", short: "PDF" },
-  { id: 2, title: "Exam Details", short: "Details" },
-  { id: 3, title: "Exam Security & Proctoring", short: "Security" },
-  { id: 4, title: "Review & Publish", short: "Review" },
+  { id: 1, title: "Upload Exam PDF", short: "PDF"},
+  { id: 2, title: "Exam Details", short: "Details"},
+  { id: 3, title: "Exam Security & Proctoring", short: "Security"},
+  { id: 4, title: "Review & Publish", short: "Review"},
 ] as const;
 
 const SECURITY_OPTIONS: Array<{
@@ -83,44 +83,44 @@ const SECURITY_OPTIONS: Array<{
     key: "enableVoiceDetection",
     label: "Enable Voice Violation Detection",
     description:
-      "Enable the supported voice-related monitoring and violation detection features during the examination.",
+    "Enable the supported voice-related monitoring and violation detection features during the examination.",
   },
   {
     key: "enableInFrameFace",
     label: "Enable In-Frame Face Detection",
     description:
-      "Detect whether a face is visible in the examination frame, where supported.",
+    "Detect whether a face is visible in the examination frame, where supported.",
   },
   {
     key: "enableFaceTurn",
     label: "Enable Face-Turn Detection",
     description:
-      "Detect configured face-turn or looking-away events using the supported monitoring service.",
+    "Detect configured face-turn or looking-away events using the supported monitoring service.",
   },
   {
     key: "enableMultiplePeople",
     label: "Enable Multiple People Detection",
     description:
-      "Detect when more than one person appears in the examination frame, where supported.",
+    "Detect when more than one person appears in the examination frame, where supported.",
   },
   {
     key: "enableUnauthorizedAccess",
     label: "Enable Unauthorized Access Detection",
     description:
-      "Monitor the supported signals for prohibited access, attempts to leave the exam environment, or other configured unauthorized actions.",
+    "Monitor the supported signals for prohibited access, attempts to leave the exam environment, or other configured unauthorized actions.",
   },
 ];
 
 const SUGGESTED_SUBJECTS = [
-  "Mathematics",
-  "Physics",
-  "Chemistry",
-  "Biology",
-  "Computer Science",
-  "English Literature",
-  "History",
-  "Geography",
-  "Economics",
+ "Mathematics",
+ "Physics",
+ "Chemistry",
+ "Biology",
+ "Computer Science",
+ "English Literature",
+ "History",
+ "Geography",
+ "Economics",
 ];
 
 const MAX_PDF_BYTES = 25 * 1024 * 1024;
@@ -275,9 +275,9 @@ export function ExamPublisher({
           : {};
 
         const [clsRes, grRes, tRes] = await Promise.all([
-          fetch("/api/classes", { headers, cache: "no-store" }),
+          fetch("/api/classes", { headers, cache: "no-store"}),
           token
-            ? fetch("/api/teacher/grand-records", { headers, cache: "no-store" })
+            ? fetch("/api/teacher/grand-records", { headers, cache: "no-store"})
             : Promise.resolve(null),
           adminDelegationMode && token
             ? fetch("/api/admin/users?role=teacher&status=approved", {
@@ -433,8 +433,7 @@ export function ExamPublisher({
 
       if (normalized.length === 0) {
         setPdfNotice(
-          "No structured questions could be detected in this PDF. You can add MCQ or Written Response questions manually below."
-        );
+        "No structured questions could be detected in this PDF. You can add MCQ or Written Response questions manually below.");
       } else {
         const solvedSummary =
           result.mcqCount > 0
@@ -554,23 +553,21 @@ export function ExamPublisher({
     [approvedTeachers, ownerTeacherId]
   );
 
-  const handleSave = async (targetStatus: "draft" | "published") => {
+  const handleSave = async (targetStatus: "draft"| "published") => {
     if (submitLockRef.current) return;
     setSubmitError(null);
     setToastMsg(null);
 
     if (adminDelegationMode && !ownerTeacherId.trim()) {
       setSubmitError(
-        "Select the responsible approved teacher in Step 2 (Exam Details) before saving."
-      );
+      "Select the responsible approved teacher in Step 2 (Exam Details) before saving.");
       return;
     }
 
     if (!scheduleRangeValidation.valid) {
       setSubmitError(
         scheduleRangeValidation.error ||
-          "Expiry date & time must be after the scheduled start date & time."
-      );
+        "Expiry date & time must be after the scheduled start date & time.");
       return;
     }
 
@@ -592,8 +589,7 @@ export function ExamPublisher({
       targetStatus === "published" &&
       scheduledAtIso &&
       Date.parse(scheduledAtIso) > Date.now()
-        ? "scheduled"
-        : targetStatus;
+        ? "scheduled" : targetStatus;
 
     submitLockRef.current = true;
     setSaving(true);
@@ -604,10 +600,9 @@ export function ExamPublisher({
       const resolvedOwnerName = adminDelegationMode
         ? selectedOwnerTeacher?.name ||
           initialExam?.ownerTeacherName ||
-          "Faculty Member"
-        : initialExam?.ownerTeacherName || profile?.name || "Faculty Member";
+        "Faculty Member": initialExam?.ownerTeacherName || profile?.name || "Faculty Member";
 
-      const payload: Omit<PortalExam, "createdAt" | "updatedAt"> = {
+      const payload: Omit<PortalExam, "createdAt"| "updatedAt"> = {
         id: initialExam?.id || generateId("exam"),
         title: title.trim(),
         subject: subject.trim() || "General",
@@ -641,8 +636,7 @@ export function ExamPublisher({
           ? profile?.uid ?? null
           : initialExam?.createdByAdminId ?? null,
         publishedByAdminId:
-          adminDelegationMode && targetStatus === "published"
-            ? profile?.uid ?? null
+          adminDelegationMode && targetStatus === "published" ? profile?.uid ?? null
             : initialExam?.publishedByAdminId ?? null,
         publishedOnBehalfOfTeacher:
           adminDelegationMode || Boolean(initialExam?.publishedOnBehalfOfTeacher),
@@ -658,7 +652,7 @@ export function ExamPublisher({
         const res = await fetch("/api/admin/exams", {
           method: "POST",
           headers: {
-            "Content-Type": "application/json",
+          "Content-Type": "application/json",
             Authorization: `Bearer ${token}`,
           },
           body: JSON.stringify({ exam: payload }),
@@ -671,8 +665,7 @@ export function ExamPublisher({
           throw new Error(body.error || "Failed to publish delegated exam.");
         }
         setToastMsg(
-          targetStatus === "published"
-            ? `Exam published on behalf of ${resolvedOwnerName}.`
+          targetStatus === "published" ? `Exam published on behalf of ${resolvedOwnerName}.`
             : `Draft saved for ${resolvedOwnerName}.`
         );
         router.push(`${redirectBasePath}/${body.id}`);
@@ -682,20 +675,14 @@ export function ExamPublisher({
       const saved = await savePortalExam(payload, !initialExam);
 
       setToastMsg(
-        targetStatus === "published"
-          ? resolvedStatus === "scheduled"
-            ? "Exam scheduled successfully."
-            : "Exam published successfully."
-          : "Draft saved."
-      );
+        targetStatus === "published" ? resolvedStatus === "scheduled" ? "Exam scheduled successfully." : "Exam published successfully." : "Draft saved.");
 
       router.push(`${redirectBasePath}/${saved.id}`);
     } catch (err) {
       setSubmitError(
         err instanceof Error
           ? `${err.message} Your form state has been kept safely.`
-          : "Failed to save exam. Your form state has been kept safely."
-      );
+          : "Failed to save exam. Your form state has been kept safely.");
     } finally {
       submitLockRef.current = false;
       setSaving(false);
@@ -706,16 +693,13 @@ export function ExamPublisher({
     <div className="space-y-6">
       {adminDelegationMode && (
         <div
-          role="region"
-          aria-label="Delegated teacher publishing context"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-300/80 bg-indigo-50/80 px-4 py-3 text-sm dark:border-indigo-500/35 dark:bg-indigo-950/35"
-        >
+          role="region" aria-label="Delegated teacher publishing context" className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-primary/25 bg-primary/10 px-4 py-3 text-sm">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white">
-              <UserCheck className="h-4.5 w-4.5" />
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary text-white">
+              <UserCheck className="h-4.5 w-4.5"/>
             </div>
             <div className="min-w-0">
-              <p className="text-xs font-semibold text-indigo-700 dark:text-indigo-300">
+              <p className="text-xs font-semibold text-primary">
                 {selectedOwnerTeacher
                   ? `Publishing on behalf of: ${selectedOwnerTeacher.name}`
                   : "Delegated Admin Publishing"}
@@ -729,15 +713,11 @@ export function ExamPublisher({
           </div>
           {step !== 2 && (
             <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => {
+              type="button" size="sm" variant="outline" onClick={() => {
                 setPreviewMode(false);
                 setStep(2);
               }}
-              className="shrink-0"
-            >
+              className="shrink-0">
               {selectedOwnerTeacher ? "Change Teacher" : "Select Teacher"}
             </Button>
           )}
@@ -746,37 +726,28 @@ export function ExamPublisher({
 
       {/* 4-Step Progress Stepper */}
       <nav
-        aria-label="Exam publishing steps"
-        className="grid grid-cols-2 gap-1.5 sm:grid-cols-4 sm:gap-2 rounded-2xl border border-slate-200/80 bg-white p-1.5 sm:p-2 dark:border-slate-800 dark:bg-slate-900"
-      >
+        aria-label="Exam publishing steps" className="grid grid-cols-2 gap-1.5 sm:grid-cols-4 sm:gap-2 rounded-2xl border border-slate-200/80 bg-white p-1.5 sm:p-2 dark:border-slate-800 dark:bg-slate-900">
         {STEPS.map((s) => {
           const active = step === s.id;
           const completed = step > s.id;
           return (
             <button
               key={s.id}
-              type="button"
-              aria-current={active ? "step" : undefined}
+              type="button" aria-current={active ? "step" : undefined}
               onClick={() => {
                 setPreviewMode(false);
                 setStep(s.id);
               }}
-              className={`min-h-[44px] flex items-center gap-2 rounded-xl px-2.5 sm:px-3 py-2 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+              className={`min-h-[44px] flex items-center gap-2 rounded-xl px-2.5 sm:px-3 py-2 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                 active
-                  ? "bg-indigo-600 text-white"
-                  : completed
-                    ? "bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-300"
-                    : "text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
-              }`}
+                  ? "bg-primary text-white" : completed
+                    ? "bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-300" : "text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"}`}
             >
               <span
                 className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-xs font-bold tabular-nums ${
                   active
-                    ? "bg-white/20 text-white"
-                    : completed
-                      ? "bg-emerald-600/15 text-emerald-700 dark:text-emerald-300"
-                      : "bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300"
-                }`}
+                    ? "bg-white/20 text-white" : completed
+                      ? "bg-emerald-600/15 text-emerald-700 dark:text-emerald-300" : "bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300"}`}
               >
                 {completed ? "✓" : s.id}
               </span>
@@ -797,7 +768,7 @@ export function ExamPublisher({
           </span>
           <span aria-hidden="true">·</span>
           <span>
-            <strong className="text-indigo-600 dark:text-indigo-400">{totals.mcqCount}</strong> MCQ
+            <strong className="text-primary">{totals.mcqCount}</strong> MCQ
           </span>
           <span aria-hidden="true">·</span>
           <span>
@@ -817,25 +788,23 @@ export function ExamPublisher({
           )}
         </div>
         <button
-          type="button"
-          onClick={() => setPreviewMode((p) => !p)}
-          className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-lg px-2.5 font-semibold text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950/40 cursor-pointer touch-manipulation"
-        >
-          <Eye className="h-3.5 w-3.5" />
+          type="button" onClick={() => setPreviewMode((p) => !p)}
+          className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-lg px-2.5 font-semibold text-primary hover:bg-primary/10 cursor-pointer touch-manipulation">
+          <Eye className="h-3.5 w-3.5"/>
           {previewMode ? "Back to Editor" : "Preview"}
         </button>
       </div>
 
       {toastMsg && (
         <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">
-          <CheckCircle2 className="h-4 w-4 shrink-0" />
+          <CheckCircle2 className="h-4 w-4 shrink-0"/>
           {toastMsg}
         </div>
       )}
 
       {submitError && (
         <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200">
-          <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+          <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5"/>
           <span>{submitError}</span>
         </div>
       )}
@@ -845,7 +814,7 @@ export function ExamPublisher({
         <div className="rounded-2xl border border-slate-200/80 bg-white p-6 space-y-6 dark:border-slate-800 dark:bg-slate-900">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4 dark:border-slate-800">
             <div>
-              <p className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">
+              <p className="text-xs font-semibold text-primary">
                 Student-Facing Preview
               </p>
               <h2 className="portal-display text-xl font-bold text-slate-900 dark:text-white">
@@ -869,8 +838,7 @@ export function ExamPublisher({
             const renderPreviewCard = (q: PortalQuestion, displayNumber: number) => (
               <div
                 key={q.id}
-                className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-4 space-y-3 dark:border-slate-800 dark:bg-slate-950/50"
-              >
+                className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-4 space-y-3 dark:border-slate-800 dark:bg-slate-950/50">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-bold text-slate-500 tabular-nums">
@@ -892,8 +860,7 @@ export function ExamPublisher({
                     {q.optionObjects.map((opt, optIdx) => (
                       <div
                         key={opt.id}
-                        className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
-                      >
+                        className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">
                         <span className="font-bold mr-1.5">
                           {String.fromCharCode(65 + optIdx)}.
                         </span>
@@ -913,11 +880,10 @@ export function ExamPublisher({
               <div className="space-y-6">
                 {previewPhases.hasMcqs && (
                   <div className="space-y-4">
-                    <div className="flex items-center justify-between gap-2 border-b border-indigo-100 pb-2 dark:border-indigo-900/50">
-                      <span className="inline-flex items-center rounded-lg border border-indigo-200/80 bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 dark:border-indigo-800/60 dark:bg-indigo-950/50 dark:text-indigo-200">
+                    <div className="flex items-center justify-between gap-2 border-b border-primary/25 pb-2">
+                      <span className="inline-flex items-center rounded-lg border border-primary/25 bg-primary/10 px-2.5 py-1 text-xs font-semibold text-primary">
                         {previewPhases.isMixed
-                          ? "Phase 1 of 2 • Multiple Choice Questions (MCQs)"
-                          : "Phase 1 • Multiple Choice Questions (MCQs)"}
+                          ? "Phase 1 of 2 • Multiple Choice Questions (MCQs)" : "Phase 1 • Multiple Choice Questions (MCQs)"}
                       </span>
                       <span className="text-xs text-slate-500 tabular-nums">
                         {previewPhases.mcqs.length} question{previewPhases.mcqs.length === 1 ? "" : "s"}
@@ -934,8 +900,7 @@ export function ExamPublisher({
                     <div className="flex items-center justify-between gap-2 border-b border-amber-100 pb-2 dark:border-amber-900/50">
                       <span className="inline-flex items-center rounded-lg border border-amber-200/80 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 dark:border-amber-800/60 dark:bg-amber-950/50 dark:text-amber-200">
                         {previewPhases.isMixed
-                          ? "Phase 2 of 2 • Written Response Questions"
-                          : "Phase 2 • Written Response Questions"}
+                          ? "Phase 2 of 2 • Written Response Questions" : "Phase 2 • Written Response Questions"}
                       </span>
                       <span className="text-xs text-slate-500 tabular-nums">
                         {previewPhases.written.length} question{previewPhases.written.length === 1 ? "" : "s"}
@@ -959,8 +924,8 @@ export function ExamPublisher({
             <div className="space-y-6">
               <section className="rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-6 dark:border-slate-800 dark:bg-slate-900">
                 <div className="flex items-start gap-3 mb-4">
-                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400">
-                    <FileUp className="h-5 w-5" />
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                    <FileUp className="h-5 w-5"/>
                   </div>
                   <div>
                     <h2 className="portal-display text-lg font-bold text-slate-900 dark:text-white">
@@ -986,11 +951,9 @@ export function ExamPublisher({
                   }}
                   className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed px-4 py-8 sm:px-6 sm:py-10 text-center transition-colors ${
                     isDragging
-                      ? "border-indigo-500 bg-indigo-50/70 dark:bg-indigo-950/30"
-                      : "border-slate-300 bg-slate-50/60 hover:border-indigo-400 dark:border-slate-700 dark:bg-slate-950/50"
-                  }`}
+                      ? "border-primary bg-primary/10 " : "border-slate-300 bg-slate-50/60 hover:border-primary/45 dark:border-slate-700 dark:bg-slate-950/50"}`}
                 >
-                  <Upload className="h-8 w-8 text-indigo-500 mb-3" />
+                  <Upload className="h-8 w-8 text-primary mb-3"/>
                   <p className="text-sm font-semibold text-slate-900 dark:text-white">
                     Drag & drop your examination PDF here
                   </p>
@@ -999,10 +962,7 @@ export function ExamPublisher({
                   </p>
                   <input
                     ref={fileInputRef}
-                    type="file"
-                    accept="application/pdf,.pdf"
-                    className="hidden"
-                    onChange={(e) => {
+                    type="file" accept="application/pdf,.pdf" className="hidden" onChange={(e) => {
                       const file = e.target.files?.[0];
                       if (file) void handleProcessPdf(file);
                       e.target.value = "";
@@ -1010,28 +970,24 @@ export function ExamPublisher({
                   />
                   <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
                     <Button
-                      type="button"
-                      disabled={extracting}
+                      type="button" disabled={extracting}
                       onClick={() => fileInputRef.current?.click()}
-                      className="bg-indigo-600 hover:bg-indigo-700 text-white"
-                    >
+                      className="bg-primary hover:bg-primary-hover text-white">
                       {extracting ? (
                         <>
-                          <Loader2 className="h-4 w-4 animate-spin" />
+                          <Loader2 className="h-4 w-4 animate-spin"/>
                           Processing PDF...
                         </>
                       ) : (
                         <>
-                          <FileText className="h-4 w-4" />
+                          <FileText className="h-4 w-4"/>
                           Browse Files
                         </>
                       )}
                     </Button>
                     {extracting && (
                       <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() => abortRef.current?.abort()}
+                        type="button" variant="outline" onClick={() => abortRef.current?.abort()}
                       >
                         Cancel
                       </Button>
@@ -1040,8 +996,8 @@ export function ExamPublisher({
                 </div>
 
                 {pdfProgress && extracting && (
-                  <div className="mt-4 space-y-2 rounded-xl border border-indigo-200 bg-indigo-50/60 p-3.5 sm:p-4 dark:border-indigo-900/60 dark:bg-indigo-950/30">
-                    <div className="flex items-center justify-between gap-2 text-xs font-medium text-indigo-900 dark:text-indigo-200 tabular-nums">
+                  <div className="mt-4 space-y-2 rounded-xl border border-primary/25 bg-primary/10 p-3.5 sm:p-4">
+                    <div className="flex items-center justify-between gap-2 text-xs font-medium text-primary tabular-nums">
                       <span className="min-w-0 break-words">{pdfProgress.stageLabel}</span>
                       <span className="shrink-0">{pdfProgress.percent}%</span>
                     </div>
@@ -1075,31 +1031,25 @@ export function ExamPublisher({
                   </div>
                   <div className="grid grid-cols-2 gap-2 w-full sm:w-auto sm:flex sm:flex-wrap sm:items-center">
                     <Button
-                      type="button"
-                      variant="outline"
-                      className="min-h-[44px] sm:h-9 sm:min-h-0 sm:px-3 sm:text-xs"
-                      onClick={() =>
+                      type="button" variant="outline" className="min-h-[44px] sm:h-9 sm:min-h-0 sm:px-3 sm:text-xs" onClick={() =>
                         setQuestions((prev) => [
                           ...prev,
                           { ...createEmptyMcq(), order: prev.length + 1 },
                         ])
                       }
                     >
-                      <Plus className="h-3.5 w-3.5" />
+                      <Plus className="h-3.5 w-3.5"/>
                       Add MCQ
                     </Button>
                     <Button
-                      type="button"
-                      variant="outline"
-                      className="min-h-[44px] sm:h-9 sm:min-h-0 sm:px-3 sm:text-xs"
-                      onClick={() =>
+                      type="button" variant="outline" className="min-h-[44px] sm:h-9 sm:min-h-0 sm:px-3 sm:text-xs" onClick={() =>
                         setQuestions((prev) => [
                           ...prev,
                           { ...createEmptyWritten(), order: prev.length + 1 },
                         ])
                       }
                     >
-                      <Plus className="h-3.5 w-3.5" />
+                      <Plus className="h-3.5 w-3.5"/>
                       Add Written
                     </Button>
                   </div>
@@ -1112,7 +1062,7 @@ export function ExamPublisher({
                       <span className="text-slate-500 dark:text-slate-400">Total Extracted:</span>
                       <span className="text-slate-900 dark:text-white">{totals.totalQuestions}</span>
                     </div>
-                    <div className="inline-flex min-w-0 items-center gap-1.5 rounded-xl border border-indigo-200/80 bg-indigo-50/70 px-3 py-1.5 text-xs font-semibold text-indigo-800 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-200">
+                    <div className="inline-flex min-w-0 items-center gap-1.5 rounded-xl border border-primary/25 bg-primary/10 px-3 py-1.5 text-xs font-semibold text-primary">
                       <span>MCQs (Auto-Solved):</span>
                       <span>
                         {
@@ -1146,9 +1096,7 @@ export function ExamPublisher({
                           key={q.id}
                           className={`rounded-2xl border bg-white p-4 sm:p-5 space-y-4 dark:bg-slate-900 ${
                             q.reviewStatus === "needs_review" || qErrors.length > 0
-                              ? "border-amber-300 dark:border-amber-800"
-                              : "border-slate-200/80 dark:border-slate-800"
-                          }`}
+                              ? "border-amber-300 dark:border-amber-800" : "border-slate-200/80 dark:border-slate-800"}`}
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2.5">
                             <div className="flex flex-wrap items-center gap-2">
@@ -1157,24 +1105,16 @@ export function ExamPublisher({
                               </span>
                               <div className="flex items-center rounded-xl bg-slate-100 p-0.5 dark:bg-slate-800">
                                 <button
-                                  type="button"
-                                  onClick={() => handleToggleType(q, "mcq")}
-                                  className={`min-h-[44px] sm:min-h-[30px] rounded-lg px-3.5 sm:px-3 py-1.5 sm:py-1 text-xs sm:text-[11px] font-semibold cursor-pointer touch-manipulation ${
-                                    q.type === "mcq"
-                                      ? "bg-white text-indigo-700 shadow-xs dark:bg-slate-900 dark:text-indigo-300"
-                                      : "text-slate-600 dark:text-slate-400"
-                                  }`}
+                                  type="button" onClick={() => handleToggleType(q, "mcq")}
+                                  className={`min-h-[44px] sm:min-h-[30px] rounded-lg px-3.5 sm:px-3 py-1.5 sm:py-1 text-xs sm:text-xs font-semibold cursor-pointer touch-manipulation ${
+                                    q.type === "mcq" ? "bg-white text-primary shadow-xs dark:bg-slate-900 " : "text-slate-600 dark:text-slate-400"}`}
                                 >
                                   MCQ
                                 </button>
                                 <button
-                                  type="button"
-                                  onClick={() => handleToggleType(q, "written")}
-                                  className={`min-h-[44px] sm:min-h-[30px] rounded-lg px-3.5 sm:px-3 py-1.5 sm:py-1 text-xs sm:text-[11px] font-semibold cursor-pointer touch-manipulation ${
-                                    q.type === "written"
-                                      ? "bg-white text-teal-700 shadow-xs dark:bg-slate-900 dark:text-teal-300"
-                                      : "text-slate-600 dark:text-slate-400"
-                                  }`}
+                                  type="button" onClick={() => handleToggleType(q, "written")}
+                                  className={`min-h-[44px] sm:min-h-[30px] rounded-lg px-3.5 sm:px-3 py-1.5 sm:py-1 text-xs sm:text-xs font-semibold cursor-pointer touch-manipulation ${
+                                    q.type === "written" ? "bg-white text-teal-700 shadow-xs dark:bg-slate-900 dark:text-teal-300" : "text-slate-600 dark:text-slate-400"}`}
                                 >
                                   Written
                                 </button>
@@ -1201,49 +1141,35 @@ export function ExamPublisher({
                               <label className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 mr-1">
                                 <span>Marks</span>
                                 <input
-                                  type="number"
-                                  inputMode="decimal"
-                                  min="0.5"
-                                  step="0.5"
-                                  value={q.marks}
+                                  type="number" inputMode="decimal" min="0.5" step="0.5" value={q.marks}
                                   onChange={(e) => {
                                     const val = Math.max(0.5, Number(e.target.value) || 0.5);
                                     updateQuestion(q.id, (cur) => ({ ...cur, marks: val }));
                                   }}
-                                  className="h-10 sm:h-8 w-16 rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs font-semibold tabular-nums dark:border-slate-700 dark:bg-slate-950"
-                                />
+                                  className="h-10 sm:h-8 w-16 rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs font-semibold tabular-nums dark:border-slate-700 dark:bg-slate-950"/>
                               </label>
                               <button
-                                type="button"
-                                onClick={() => handleMoveQuestion(idx, -1)}
+                                type="button" onClick={() => handleMoveQuestion(idx, -1)}
                                 disabled={idx === 0}
-                                aria-label="Move question up"
-                                className="flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 disabled:opacity-30 dark:hover:bg-slate-800 cursor-pointer"
-                              >
-                                <ArrowUp className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                                aria-label="Move question up" className="flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 disabled:opacity-30 dark:hover:bg-slate-800 cursor-pointer">
+                                <ArrowUp className="h-4 w-4 sm:h-3.5 sm:w-3.5"/>
                               </button>
                               <button
-                                type="button"
-                                onClick={() => handleMoveQuestion(idx, 1)}
+                                type="button" onClick={() => handleMoveQuestion(idx, 1)}
                                 disabled={idx === questions.length - 1}
-                                aria-label="Move question down"
-                                className="flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 disabled:opacity-30 dark:hover:bg-slate-800 cursor-pointer"
-                              >
-                                <ArrowDown className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                                aria-label="Move question down" className="flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 disabled:opacity-30 dark:hover:bg-slate-800 cursor-pointer">
+                                <ArrowDown className="h-4 w-4 sm:h-3.5 sm:w-3.5"/>
                               </button>
                               <button
-                                type="button"
-                                onClick={() =>
+                                type="button" onClick={() =>
                                   setQuestions((prev) =>
                                     prev
                                       .filter((item) => item.id !== q.id)
                                       .map((item, i) => ({ ...item, order: i + 1 }))
                                   )
                                 }
-                                aria-label="Delete question"
-                                className="flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-xl text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
-                              >
-                                <Trash2 className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                                aria-label="Delete question" className="flex h-10 w-10 sm:h-8 sm:w-8 items-center justify-center rounded-xl text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer">
+                                <Trash2 className="h-4 w-4 sm:h-3.5 sm:w-3.5"/>
                               </button>
                             </div>
                           </div>
@@ -1262,27 +1188,20 @@ export function ExamPublisher({
                                 topic: e.target.value,
                               }))
                             }
-                            placeholder="Optional Topic / Chapter tag (e.g., Thermodynamics, Algebra)"
-                            className="h-9 text-xs"
-                          />
+                            placeholder="Optional Topic / Chapter tag (e.g., Thermodynamics, Algebra)" className="h-9 text-xs"/>
 
                           <Textarea
                             value={q.text}
                             onChange={(e) =>
                               updateQuestion(q.id, (cur) => ({ ...cur, text: e.target.value }))
                             }
-                            placeholder="Enter question text..."
-                            rows={2}
+                            placeholder="Enter question text..." rows={2}
                           />
 
                           {q.type === "mcq" ? (
                             <div className="space-y-2">
-                              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                                {q.correctOptionId && q.answerSource === "ai_solved"
-                                  ? "Auto-solved answer highlighted in green — tap any option to override:"
-                                  : q.correctOptionId && q.answerSource === "pdf_key"
-                                    ? "Answer key detected from PDF — tap any option to override:"
-                                    : "Select the radio button next to the correct answer:"}
+                              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                                {q.correctOptionId && q.answerSource === "ai_solved" ? "Auto-solved answer highlighted in green — tap any option to override:" : q.correctOptionId && q.answerSource === "pdf_key" ? "Answer key detected from PDF — tap any option to override:" : "Select the radio button next to the correct answer:"}
                               </p>
                               {q.optionObjects.map((opt, optIdx) => {
                                 const isCorrect = q.correctOptionId === opt.id;
@@ -1291,14 +1210,11 @@ export function ExamPublisher({
                                     key={opt.id}
                                     className={`flex items-center gap-1.5 sm:gap-2 rounded-xl border p-1.5 transition-colors ${
                                       isCorrect
-                                        ? "border-emerald-300 bg-emerald-50/70 dark:border-emerald-800 dark:bg-emerald-950/30"
-                                        : "border-transparent"
-                                    }`}
+                                        ? "border-emerald-300 bg-emerald-50/70 dark:border-emerald-800 dark:bg-emerald-950/30" : "border-transparent"}`}
                                   >
                                     <label className="flex h-10 w-10 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">
                                       <input
-                                        type="radio"
-                                        name={`correct_${q.id}`}
+                                        type="radio" name={`correct_${q.id}`}
                                         checked={isCorrect}
                                         onChange={() =>
                                           updateQuestion(q.id, (cur) => ({
@@ -1312,15 +1228,12 @@ export function ExamPublisher({
                                           }))
                                         }
                                         aria-label={`Mark option ${String.fromCharCode(65 + optIdx)} as correct`}
-                                        className="h-4.5 w-4.5 accent-emerald-600 cursor-pointer"
-                                      />
+                                        className="h-4.5 w-4.5 accent-emerald-600 cursor-pointer"/>
                                     </label>
                                     <span
                                       className={`w-4 shrink-0 text-xs font-bold ${
                                         isCorrect
-                                          ? "text-emerald-700 dark:text-emerald-400"
-                                          : "text-slate-500"
-                                      }`}
+                                          ? "text-emerald-700 dark:text-emerald-400" : "text-slate-500"}`}
                                     >
                                       {String.fromCharCode(65 + optIdx)}.
                                     </span>
@@ -1343,14 +1256,11 @@ export function ExamPublisher({
                                       placeholder={`Option ${String.fromCharCode(65 + optIdx)}`}
                                       className={`flex-1 min-w-0 h-11 sm:h-9 text-xs ${
                                         isCorrect
-                                          ? "border-emerald-300 bg-white font-semibold text-emerald-950 dark:border-emerald-700 dark:bg-slate-900 dark:text-emerald-100"
-                                          : ""
-                                      }`}
+                                          ? "border-emerald-300 bg-white font-semibold text-emerald-950 dark:border-emerald-700 dark:bg-slate-900 dark:text-emerald-100" : ""}`}
                                     />
                                     {q.optionObjects.length > 2 && (
                                       <button
-                                        type="button"
-                                        aria-label={`Delete option ${String.fromCharCode(65 + optIdx)}`}
+                                        type="button" aria-label={`Delete option ${String.fromCharCode(65 + optIdx)}`}
                                         onClick={() =>
                                           updateQuestion(q.id, (cur) => {
                                             const filtered = cur.optionObjects.filter(
@@ -1371,9 +1281,8 @@ export function ExamPublisher({
                                             };
                                           })
                                         }
-                                        className="flex h-10 w-10 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40 cursor-pointer"
-                                      >
-                                        <Trash2 className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                                        className="flex h-10 w-10 sm:h-8 sm:w-8 shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40 cursor-pointer">
+                                        <Trash2 className="h-4 w-4 sm:h-3.5 sm:w-3.5"/>
                                       </button>
                                     )}
                                   </div>
@@ -1381,8 +1290,7 @@ export function ExamPublisher({
                               })}
                               {q.optionObjects.length < 6 && (
                                 <button
-                                  type="button"
-                                  onClick={() =>
+                                  type="button" onClick={() =>
                                     updateQuestion(q.id, (cur) => {
                                       const nextObj = {
                                         id: makeStableOptionId(cur.id, cur.optionObjects.length),
@@ -1396,8 +1304,7 @@ export function ExamPublisher({
                                       };
                                     })
                                   }
-                                  className="inline-flex min-h-[40px] items-center rounded-lg px-2.5 text-xs font-semibold text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950/40 cursor-pointer"
-                                >
+                                  className="inline-flex min-h-[40px] items-center rounded-lg px-2.5 text-xs font-semibold text-primary hover:bg-primary/10 cursor-pointer">
                                   + Add Option
                                 </button>
                               )}
@@ -1418,10 +1325,8 @@ export function ExamPublisher({
                                         markingRubric: e.target.value,
                                       }))
                                     }
-                                    placeholder="e.g., 2 marks for formula, 3 marks for explanation..."
-                                    rows={2}
-                                    className="text-xs"
-                                  />
+                                    placeholder="e.g., 2 marks for formula, 3 marks for explanation..." rows={2}
+                                    className="text-xs"/>
                                 </div>
                                 <div className="space-y-1">
                                   <Label className="text-xs">Expected Key / Guidance (optional)</Label>
@@ -1433,10 +1338,8 @@ export function ExamPublisher({
                                         expectedAnswer: e.target.value,
                                       }))
                                     }
-                                    placeholder="Model answer visible only to teachers during grading"
-                                    rows={2}
-                                    className="text-xs"
-                                  />
+                                    placeholder="Model answer visible only to teachers during grading" rows={2}
+                                    className="text-xs"/>
                                 </div>
                               </div>
                             </div>
@@ -1445,10 +1348,7 @@ export function ExamPublisher({
                           {q.reviewStatus === "needs_review" && (
                             <div className="flex justify-end">
                               <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                onClick={() => {
+                                type="button" size="sm" variant="outline" onClick={() => {
                                   if (q.type === "mcq" && !q.correctOptionId) {
                                     setSubmitError(
                                       `Select a correct answer key for Q${idx + 1} before marking it verified.`
@@ -1484,18 +1384,16 @@ export function ExamPublisher({
 
               <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
                 {adminDelegationMode && (
-                  <div className="space-y-1.5 rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 md:col-span-2 dark:border-indigo-500/30 dark:bg-indigo-950/20">
+                  <div className="space-y-1.5 rounded-xl border border-primary/25 bg-primary/10 p-4 md:col-span-2">
                     <Label htmlFor="exam-owner-teacher" className="flex items-center gap-1.5 font-semibold">
-                      <UserCheck className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                      <UserCheck className="h-4 w-4 text-primary"/>
                       Responsible Approved Teacher *
                     </Label>
                     <select
-                      id="exam-owner-teacher"
-                      required
+                      id="exam-owner-teacher" required
                       value={ownerTeacherId}
                       onChange={(e) => setOwnerTeacherId(e.target.value)}
-                      className="h-11 sm:h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 dark:border-white/[0.12] dark:bg-[#101018] dark:text-white"
-                    >
+                      className="h-11 sm:h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 dark:border-white/[0.12] dark:bg-card dark:text-white">
                       <option value="">Select responsible teacher...</option>
                       {approvedTeachers.map((t) => (
                         <option key={t.uid} value={t.uid}>
@@ -1515,22 +1413,17 @@ export function ExamPublisher({
                 <div className="space-y-1.5 md:col-span-2">
                   <Label htmlFor="exam-title">Exam Title *</Label>
                   <Input
-                    id="exam-title"
-                    value={title}
+                    id="exam-title" value={title}
                     onChange={(e) => setTitle(e.target.value)}
-                    placeholder="Enter examination title"
-                  />
+                    placeholder="Enter examination title"/>
                 </div>
 
                 <div className="space-y-1.5">
                   <Label htmlFor="exam-subject">Subject</Label>
                   <Input
-                    id="exam-subject"
-                    list="suggested-subjects"
-                    value={subject}
+                    id="exam-subject" list="suggested-subjects" value={subject}
                     onChange={(e) => setSubject(e.target.value)}
-                    placeholder="e.g., Computer Science, Physics"
-                  />
+                    placeholder="e.g., Computer Science, Physics"/>
                   <datalist id="suggested-subjects">
                     {SUGGESTED_SUBJECTS.map((s) => (
                       <option key={s} value={s} />
@@ -1541,27 +1434,21 @@ export function ExamPublisher({
                 <div className="space-y-1.5">
                   <Label htmlFor="exam-pass">Passing Score (%)</Label>
                   <Input
-                    id="exam-pass"
-                    type="number"
-                    inputMode="numeric"
-                    min={0}
+                    id="exam-pass" type="number" inputMode="numeric" min={0}
                     max={100}
                     value={passingScorePercent}
                     onChange={(e) =>
                       setPassingScorePercent(Number(e.target.value))
                     }
-                    className="h-11 sm:h-10 tabular-nums"
-                  />
+                    className="h-11 sm:h-10 tabular-nums"/>
                 </div>
 
                 <div className="space-y-1.5 md:col-span-2">
                   <Label htmlFor="exam-syllabus">Syllabus & Covered Topics</Label>
                   <Textarea
-                    id="exam-syllabus"
-                    value={syllabus}
+                    id="exam-syllabus" value={syllabus}
                     onChange={(e) => setSyllabus(e.target.value)}
-                    placeholder="List chapters, topics, or units covered in this exam..."
-                    rows={3}
+                    placeholder="List chapters, topics, or units covered in this exam..." rows={3}
                   />
                 </div>
 
@@ -1570,32 +1457,24 @@ export function ExamPublisher({
                   <div className="flex items-center gap-2">
                     <div className="flex flex-1 min-w-0 items-center gap-1.5">
                       <Input
-                        type="number"
-                        inputMode="numeric"
-                        min={0}
+                        type="number" inputMode="numeric" min={0}
                         max={10}
                         value={durationHours}
                         onChange={(e) =>
                           setDurationHours(Math.max(0, Math.min(10, Number(e.target.value) || 0)))
                         }
-                        aria-label="Duration hours"
-                        className="h-11 sm:h-10 min-w-0 max-w-[110px] tabular-nums"
-                      />
+                        aria-label="Duration hours" className="h-11 sm:h-10 min-w-0 max-w-[110px] tabular-nums"/>
                       <span className="shrink-0 text-xs text-slate-500">hrs</span>
                     </div>
                     <div className="flex flex-1 min-w-0 items-center gap-1.5">
                       <Input
-                        type="number"
-                        inputMode="numeric"
-                        min={0}
+                        type="number" inputMode="numeric" min={0}
                         max={59}
                         value={durationMins}
                         onChange={(e) =>
                           setDurationMins(Math.max(0, Math.min(59, Number(e.target.value) || 0)))
                         }
-                        aria-label="Duration minutes"
-                        className="h-11 sm:h-10 min-w-0 max-w-[110px] tabular-nums"
-                      />
+                        aria-label="Duration minutes" className="h-11 sm:h-10 min-w-0 max-w-[110px] tabular-nums"/>
                       <span className="shrink-0 text-xs text-slate-500">mins</span>
                     </div>
                   </div>
@@ -1611,7 +1490,7 @@ export function ExamPublisher({
                   <div className="grid grid-cols-2 gap-2 text-xs text-slate-600 dark:text-slate-400">
                     <span>Total Questions: <strong className="text-slate-900 dark:text-white">{totals.totalQuestions}</strong></span>
                     <span>Total Marks: <strong className="text-slate-900 dark:text-white">{totals.totalMarks}</strong></span>
-                    <span>MCQs: <strong className="text-indigo-600 dark:text-indigo-400">{totals.mcqCount}</strong></span>
+                    <span>MCQs: <strong className="text-primary">{totals.mcqCount}</strong></span>
                     <span>Written: <strong className="text-teal-600 dark:text-teal-400">{totals.writtenCount}</strong></span>
                     <span>Needs Review: <strong className="text-amber-600 dark:text-amber-400">{totals.needsReviewCount}</strong></span>
                   </div>
@@ -1621,7 +1500,7 @@ export function ExamPublisher({
                 <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/60 p-4 md:col-span-2 dark:border-slate-800 dark:bg-slate-950/40">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
-                      <CalendarClock className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                      <CalendarClock className="h-4 w-4 text-primary"/>
                       Schedule Window &amp; Automatic Expiry (Optional)
                     </div>
                     <div className="flex items-center gap-2">
@@ -1637,12 +1516,10 @@ export function ExamPublisher({
                         Scheduled Start Date &amp; Time (PKT)
                       </Label>
                       <Input
-                        id="exam-scheduled-at"
-                        type="datetime-local"
-                        value={scheduledAtInput}
+                        id="exam-scheduled-at" type="datetime-local" value={scheduledAtInput}
                         onChange={(e) => setScheduledAtInput(e.target.value)}
                       />
-                      <p className="text-[11px] text-slate-500">
+                      <p className="text-xs text-slate-500">
                         Leave blank to open immediately upon publishing. Interpreted in {INSTITUTION_TIMEZONE_LABEL}.
                       </p>
                     </div>
@@ -1651,12 +1528,10 @@ export function ExamPublisher({
                         Expiry Date &amp; Time (PKT)
                       </Label>
                       <Input
-                        id="exam-scheduled-end-at"
-                        type="datetime-local"
-                        value={scheduledEndAtInput}
+                        id="exam-scheduled-end-at" type="datetime-local" value={scheduledEndAtInput}
                         onChange={(e) => setScheduledEndAtInput(e.target.value)}
                       />
-                      <p className="text-[11px] text-slate-500">
+                      <p className="text-xs text-slate-500">
                         Active attempts receive a 1-minute warning and auto-submit immediately at expiry.
                       </p>
                     </div>
@@ -1692,13 +1567,10 @@ export function ExamPublisher({
                           key={cls.id}
                           className={`flex items-start gap-3 rounded-xl border p-3 text-xs cursor-pointer transition-colors ${
                             checked
-                              ? "border-indigo-400 bg-indigo-50/60 dark:border-indigo-700 dark:bg-indigo-950/30"
-                              : "border-slate-200 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/40"
-                          }`}
+                              ? "border-primary/45 bg-primary/10 " : "border-slate-200 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/40"}`}
                         >
                           <input
-                            type="checkbox"
-                            checked={checked}
+                            type="checkbox" checked={checked}
                             onChange={(e) => {
                               setAssignedClassIds((prev) =>
                                 e.target.checked
@@ -1706,8 +1578,7 @@ export function ExamPublisher({
                                   : prev.filter((id) => id !== cls.id)
                               );
                             }}
-                            className="mt-0.5 h-4 w-4 accent-indigo-600"
-                          />
+                            className="mt-0.5 h-4 w-4 accent-primary"/>
                           <div>
                             <p className="font-semibold text-slate-900 dark:text-white">
                               {cls.name}
@@ -1733,8 +1604,7 @@ export function ExamPublisher({
                         return (
                           <button
                             key={s.id}
-                            type="button"
-                            onClick={() =>
+                            type="button" onClick={() =>
                               setExcludedStudentIds((prev) =>
                                 included
                                   ? [...prev, s.id]
@@ -1743,9 +1613,7 @@ export function ExamPublisher({
                             }
                             className={`min-h-[40px] rounded-xl border px-3 py-1.5 text-xs font-medium cursor-pointer transition-colors ${
                               included
-                                ? "border-indigo-300 bg-indigo-50 text-indigo-800 dark:border-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-200"
-                                : "border-slate-200 bg-slate-100 text-slate-400 line-through dark:border-slate-700 dark:bg-slate-800"
-                            }`}
+                                ? "border-primary/25 bg-primary/10 text-primary  " : "border-slate-200 bg-slate-100 text-slate-400 line-through dark:border-slate-700 dark:bg-slate-800"}`}
                           >
                             {s.name}
                           </button>
@@ -1759,17 +1627,15 @@ export function ExamPublisher({
               {/* Shuffle Settings */}
               <div className="space-y-3 border-t border-slate-100 pt-5 dark:border-slate-800">
                 <div className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
-                  <Shuffle className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                  <Shuffle className="h-4 w-4 text-primary"/>
                   Randomization Settings
                 </div>
 
                 <label className="flex items-start gap-3 rounded-xl border border-slate-200 p-4 cursor-pointer hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/40">
                   <input
-                    type="checkbox"
-                    checked={shuffleQuestions}
+                    type="checkbox" checked={shuffleQuestions}
                     onChange={(e) => setShuffleQuestions(e.target.checked)}
-                    className="mt-0.5 h-4 w-4 accent-indigo-600"
-                  />
+                    className="mt-0.5 h-4 w-4 accent-primary"/>
                   <div>
                     <p className="text-sm font-semibold text-slate-900 dark:text-white">
                       Shuffle Question Order Per Student
@@ -1782,11 +1648,9 @@ export function ExamPublisher({
 
                 <label className="flex items-start gap-3 rounded-xl border border-slate-200 p-4 cursor-pointer hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/40">
                   <input
-                    type="checkbox"
-                    checked={shuffleOptions}
+                    type="checkbox" checked={shuffleOptions}
                     onChange={(e) => setShuffleOptions(e.target.checked)}
-                    className="mt-0.5 h-4 w-4 accent-indigo-600"
-                  />
+                    className="mt-0.5 h-4 w-4 accent-primary"/>
                   <div>
                     <p className="text-sm font-semibold text-slate-900 dark:text-white">
                       Shuffle Option Order Per Student
@@ -1807,10 +1671,10 @@ export function ExamPublisher({
 
           {/* SECTION 3 — EXAM SECURITY & PROCTORING */}
           {step === 3 && (
-            <section className="rounded-2xl border border-indigo-200/80 bg-white p-4 sm:p-6 space-y-5 dark:border-indigo-900/60 dark:bg-slate-900">
+            <section className="rounded-2xl border border-primary/25 bg-white p-4 sm:p-6 space-y-5 dark:bg-slate-900">
               <div className="flex items-start gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400">
-                  <ShieldCheck className="h-5 w-5" />
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                  <ShieldCheck className="h-5 w-5"/>
                 </div>
                 <div>
                   <h2 className="portal-display text-lg font-bold text-slate-900 dark:text-white">
@@ -1830,21 +1694,17 @@ export function ExamPublisher({
                       key={opt.key}
                       className={`flex items-start gap-3.5 rounded-xl border p-4 cursor-pointer transition-colors ${
                         checked
-                          ? "border-indigo-300 bg-indigo-50/40 dark:border-indigo-800 dark:bg-indigo-950/25"
-                          : "border-slate-200 bg-white hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/40"
-                      }`}
+                          ? "border-primary/25 bg-primary/10 " : "border-slate-200 bg-white hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/40"}`}
                     >
                       <input
-                        type="checkbox"
-                        checked={checked}
+                        type="checkbox" checked={checked}
                         onChange={(e) =>
                           setSecuritySettings((prev) => ({
                             ...prev,
                             [opt.key]: e.target.checked,
                           }))
                         }
-                        className="mt-1 h-4.5 w-4.5 accent-indigo-600"
-                      />
+                        className="mt-1 h-4.5 w-4.5 accent-primary"/>
                       <div className="space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-sm font-semibold text-slate-900 dark:text-white">
@@ -1885,7 +1745,7 @@ export function ExamPublisher({
                     Subject: {subject || "General"} · Duration: {formatDurationReadable(totalDurationMinutes)} · Pass: {passingScorePercent}%
                   </p>
                   {adminDelegationMode && (
-                    <p className="text-xs font-medium text-indigo-700 dark:text-indigo-300">
+                    <p className="text-xs font-medium text-primary">
                       Responsible Teacher: {selectedOwnerTeacher?.name || "Not selected"}
                     </p>
                   )}
@@ -1933,7 +1793,7 @@ export function ExamPublisher({
                     {SECURITY_OPTIONS.map((opt) => (
                       <div key={opt.key} className="flex items-start justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 dark:bg-slate-950">
                         <span className="text-slate-700 dark:text-slate-300 leading-snug">
-                          {opt.label.replace("Enable ", "")}
+                          {opt.label.replace("Enable", "")}
                         </span>
                         <span className={`shrink-0 ${securitySettings[opt.key] ? "font-semibold text-emerald-700 dark:text-emerald-400" : "font-medium text-slate-400"}`}>
                           {securitySettings[opt.key] ? "On" : "Off"}
@@ -1960,12 +1820,9 @@ export function ExamPublisher({
 
               <div className="flex items-center justify-between gap-2 pt-1">
                 <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setStep(1)}
-                  className="min-h-[44px] sm:h-9 sm:min-h-0"
-                >
-                  <ArrowLeft className="h-4 w-4" />
+                  type="button" variant="outline" onClick={() => setStep(1)}
+                  className="min-h-[44px] sm:h-9 sm:min-h-0">
+                  <ArrowLeft className="h-4 w-4"/>
                   Back to Questions
                 </Button>
                 <span className="text-xs text-slate-500 dark:text-slate-400">
@@ -1980,48 +1837,37 @@ export function ExamPublisher({
       {/* Single-Source Compact Safe-Area Sticky Footer Bar */}
       {!keyboardOpen && (
         <div
-          role="region"
-          aria-label="Exam builder actions"
-          className="fixed inset-x-0 bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] z-30 border-t border-slate-200/85 bg-white/90 px-3 py-2.5 glass-chrome shadow-[0_-4px_18px_-8px_rgba(15,23,42,0.14)] dark:border-slate-800/85 dark:bg-slate-950/90 lg:sticky lg:bottom-0 lg:inset-x-auto lg:mt-6 lg:rounded-2xl lg:border lg:px-5 lg:py-3.5 lg:shadow-[0_10px_28px_-14px_rgba(15,23,42,0.16)]"
-        >
+          role="region" aria-label="Exam builder actions" className="fixed inset-x-0 bottom-[calc(3.5rem+env(safe-area-inset-bottom,0px))] z-30 border-t border-slate-200/85 bg-white/90 px-3 py-2.5 glass-chrome shadow-[0_-4px_18px_-8px_rgba(15,23,42,0.14)] dark:border-slate-800/85 dark:bg-slate-950/90 lg:sticky lg:bottom-0 lg:inset-x-auto lg:mt-6 lg:rounded-2xl lg:border lg:px-5 lg:py-3.5 lg:shadow-[0_10px_28px_-14px_rgba(15,23,42,0.16)]">
           <div className="mx-auto flex max-w-7xl items-center justify-between gap-2">
             {previewMode ? (
               <>
                 <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setPreviewMode(false)}
-                  className="min-h-[44px] px-3 sm:px-4"
-                >
-                  <ArrowLeft className="h-4 w-4" />
+                  type="button" variant="outline" onClick={() => setPreviewMode(false)}
+                  className="min-h-[44px] px-3 sm:px-4">
+                  <ArrowLeft className="h-4 w-4"/>
                   <span>Back to Edit</span>
                 </Button>
                 <div className="flex items-center gap-2">
                   <Button
-                    type="button"
-                    variant="secondary"
-                    disabled={saving}
+                    type="button" variant="secondary" disabled={saving}
                     onClick={() => void handleSave("draft")}
-                    className="min-h-[44px] px-3 sm:px-4"
-                  >
-                    <Save className="h-4 w-4" />
+                    className="min-h-[44px] px-3 sm:px-4">
+                    <Save className="h-4 w-4"/>
                     <span className="hidden sm:inline">Save Draft</span>
                     <span className="sm:hidden">Draft</span>
                   </Button>
                   <Button
-                    type="button"
-                    disabled={saving || !validation.valid}
+                    type="button" disabled={saving || !validation.valid}
                     onClick={() => void handleSave("published")}
-                    className="min-h-[44px] px-3.5 sm:px-5 bg-indigo-600 hover:bg-indigo-700 text-white"
-                  >
+                    className="min-h-[44px] px-3.5 sm:px-5 bg-primary hover:bg-primary-hover text-white">
                     {saving ? (
                       <>
-                        <Loader2 className="h-4 w-4 animate-spin" />
+                        <Loader2 className="h-4 w-4 animate-spin"/>
                         <span>Saving...</span>
                       </>
                     ) : (
                       <>
-                        <CheckCircle2 className="h-4 w-4" />
+                        <CheckCircle2 className="h-4 w-4"/>
                         <span>Publish</span>
                       </>
                     )}
@@ -2031,37 +1877,29 @@ export function ExamPublisher({
             ) : step < 4 ? (
               <>
                 <Button
-                  type="button"
-                  variant="outline"
-                  disabled={step === 1}
+                  type="button" variant="outline" disabled={step === 1}
                   onClick={() => setStep((s) => Math.max(1, s - 1) as 1 | 2 | 3 | 4)}
-                  className="min-h-[44px] px-3 sm:px-4"
-                >
-                  <ArrowLeft className="h-4 w-4" />
+                  className="min-h-[44px] px-3 sm:px-4">
+                  <ArrowLeft className="h-4 w-4"/>
                   <span className="hidden sm:inline">Previous Step</span>
                   <span className="sm:hidden">Back</span>
                 </Button>
 
                 <div className="flex items-center gap-2">
                   <Button
-                    type="button"
-                    variant="secondary"
-                    disabled={saving}
+                    type="button" variant="secondary" disabled={saving}
                     onClick={() => void handleSave("draft")}
-                    className="min-h-[44px] px-3 sm:px-4"
-                  >
-                    <Save className="h-4 w-4" />
+                    className="min-h-[44px] px-3 sm:px-4">
+                    <Save className="h-4 w-4"/>
                     <span className="hidden sm:inline">Save Draft</span>
                     <span className="sm:hidden">Draft</span>
                   </Button>
                   <Button
-                    type="button"
-                    onClick={() => setStep((s) => Math.min(4, s + 1) as 1 | 2 | 3 | 4)}
-                    className="min-h-[44px] px-3.5 sm:px-5 bg-indigo-600 hover:bg-indigo-700 text-white"
-                  >
+                    type="button" onClick={() => setStep((s) => Math.min(4, s + 1) as 1 | 2 | 3 | 4)}
+                    className="min-h-[44px] px-3.5 sm:px-5 bg-primary hover:bg-primary-hover text-white">
                     <span className="hidden sm:inline">Next Step</span>
                     <span className="sm:hidden">Next</span>
-                    <ArrowRight className="h-4 w-4" />
+                    <ArrowRight className="h-4 w-4"/>
                   </Button>
                 </div>
               </>
@@ -2069,37 +1907,29 @@ export function ExamPublisher({
               <>
                 <div className="flex items-center gap-1.5 sm:gap-2">
                   <Button
-                    type="button"
-                    variant="secondary"
-                    disabled={saving}
+                    type="button" variant="secondary" disabled={saving}
                     onClick={() => void handleSave("draft")}
-                    className="min-h-[44px] px-3 sm:px-4"
-                  >
-                    <Save className="h-4 w-4" />
+                    className="min-h-[44px] px-3 sm:px-4">
+                    <Save className="h-4 w-4"/>
                     <span className="hidden sm:inline">Save Draft</span>
                     <span className="sm:hidden">Draft</span>
                   </Button>
                   <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => setPreviewMode(true)}
-                    className="min-h-[44px] px-3 sm:px-4"
-                  >
-                    <Eye className="h-4 w-4" />
+                    type="button" variant="outline" onClick={() => setPreviewMode(true)}
+                    className="min-h-[44px] px-3 sm:px-4">
+                    <Eye className="h-4 w-4"/>
                     <span className="hidden sm:inline">Preview Exam</span>
                     <span className="sm:hidden">Preview</span>
                   </Button>
                 </div>
 
                 <Button
-                  type="button"
-                  disabled={saving || !validation.valid}
+                  type="button" disabled={saving || !validation.valid}
                   onClick={() => void handleSave("published")}
-                  className="min-h-[44px] px-3.5 sm:px-5 bg-indigo-600 hover:bg-indigo-700 text-white"
-                >
+                  className="min-h-[44px] px-3.5 sm:px-5 bg-primary hover:bg-primary-hover text-white">
                   {saving ? (
                     <>
-                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <Loader2 className="h-4 w-4 animate-spin"/>
                       <span>Publishing...</span>
                     </>
                   ) : (

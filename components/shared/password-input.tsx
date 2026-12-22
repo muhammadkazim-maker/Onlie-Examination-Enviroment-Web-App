@@ -7,8 +7,7 @@ import { cn } from "@/lib/utils";
 
 export type PasswordInputProps = Omit<
   React.ComponentPropsWithoutRef<typeof Input>,
-  "type"
->;
+ "type">;
 
 export const PasswordInput = React.forwardRef<
   HTMLInputElement,
@@ -25,16 +24,14 @@ export const PasswordInput = React.forwardRef<
         {...props}
       />
       <button
-        type="button"
-        onClick={() => setVisible((v) => !v)}
+        type="button" onClick={() => setVisible((v) => !v)}
         aria-label={visible ? "Hide password" : "Show password"}
         aria-pressed={visible}
-        className="absolute right-1.5 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:hover:bg-white/[0.08] dark:hover:text-zinc-200 cursor-pointer touch-manipulation"
-      >
+        className="absolute right-1.5 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-muted-foreground transition-colors duration-160 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer touch-manipulation">
         {visible ? (
-          <EyeOff className="h-4 w-4" />
+          <EyeOff className="h-4 w-4"/>
         ) : (
-          <Eye className="h-4 w-4" />
+          <Eye className="h-4 w-4"/>
         )}
       </button>
     </div>

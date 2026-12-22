@@ -20,15 +20,14 @@ export default function AdminGrandAttemptReportPage() {
   if (loading) {
     return (
       <AdminShell
-        title="Attempt Report"
-        breadcrumbs={[
-          { label: "Overview", href: "/admin" },
-          { label: "Grand Records", href: "/admin/records" },
-          { label: "Attempt Report" },
+        title="Attempt Report" breadcrumbs={[
+          { label: "Overview", href: "/admin"},
+          { label: "Grand Records", href: "/admin/records"},
+          { label: "Attempt Report"},
         ]}
       >
         <div className="flex items-center justify-center py-24">
-          <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
+          <Loader2 className="h-8 w-8 animate-spin text-primary"/>
         </div>
       </AdminShell>
     );
@@ -37,18 +36,17 @@ export default function AdminGrandAttemptReportPage() {
   if (error || !attempt || !exam) {
     return (
       <AdminShell
-        title="Report Unavailable"
-        breadcrumbs={[
-          { label: "Overview", href: "/admin" },
-          { label: "Grand Records", href: "/admin/records" },
-          { label: "Unavailable" },
+        title="Report Unavailable" breadcrumbs={[
+          { label: "Overview", href: "/admin"},
+          { label: "Grand Records", href: "/admin/records"},
+          { label: "Unavailable"},
         ]}
       >
         <div className="rounded-2xl border border-rose-200 bg-rose-50 p-8 text-center text-sm text-rose-800 dark:border-rose-500/30 dark:bg-rose-950/30 dark:text-rose-200 space-y-4">
           <p>{error || "This examination attempt report could not be located."}</p>
           <Button asChild variant="outline">
             <Link href="/admin/records">
-              <ArrowLeft className="h-4 w-4" />
+              <ArrowLeft className="h-4 w-4"/>
               Back to Grand Records
             </Link>
           </Button>
@@ -66,7 +64,7 @@ export default function AdminGrandAttemptReportPage() {
       title={`${student?.name || attempt.studentName} — Attempt Report`}
       subtitle={`${exam.title} · ${exam.subject || "General"}`}
       breadcrumbs={[
-        { label: "Overview", href: "/admin" },
+        { label: "Overview", href: "/admin"},
         { label: "Grand Records", href: "/admin/records" },
         ...(student?.classId
           ? [

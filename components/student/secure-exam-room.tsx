@@ -769,7 +769,7 @@ const ForensicWatermarkAndBlackoutShield = React.memo(
           </p>
           <p className="text-xs leading-relaxed text-slate-300">
             Screenshots, screen recording, snipping tools, printing, and OS
-            capture overlays are strictly prohibited during Online Examination System and
+            capture overlays are strictly prohibited during SentinelExam and
             are logged immediately to the Proctor War Room.
           </p>
         </div>
@@ -834,7 +834,7 @@ const ViolationOverlayCard = React.memo(function ViolationOverlayCard({
         className={`w-[min(92vw,380px)] aspect-square rounded-2xl border-2 p-5 sm:p-6 text-center text-white flex flex-col items-center justify-between ${
           isMasterExit
             ? "border-rose-500 bg-[#14060A]/98 shadow-[0_0_64px_rgba(225,29,72,0.52)]"
-            : "border-red-500/80 bg-[#0A0A0E]/96 shadow-[0_0_55px_rgba(239,68,68,0.38)]"
+            : "border-red-500/80 bg-nav shadow-[0_0_55px_rgba(239,68,68,0.38)]"
         }`}
       >
         {/* 1. Prominent Violation Sign */}
@@ -883,7 +883,7 @@ const ViolationOverlayCard = React.memo(function ViolationOverlayCard({
             })}
           </div>
           <p
-            className={`text-[11px] sm:text-xs font-bold ${
+            className={`text-xs sm:text-xs font-bold ${
               isTerminated || isMasterExit ? "text-red-300" : "text-amber-300"
             }`}
           >
@@ -895,7 +895,7 @@ const ViolationOverlayCard = React.memo(function ViolationOverlayCard({
         <div className="w-full pt-1">
           {isTerminated ? (
             <div className="space-y-2">
-              <p className="text-[11px] leading-tight text-red-200/90">
+              <p className="text-xs leading-tight text-red-200/90">
                 {isMasterExit
                   ? "Your 2nd exit attempt triggered immediate termination. Answered responses were saved and submitted."
                   : "Maximum 3/3 violations reached in this category. Your answers have been saved and the exam has ended."}
@@ -1009,7 +1009,7 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
         className="shrink-0 gap-1.5 whitespace-nowrap"
       >
         {visionStatus === "active" && (
-          <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+          <span className="h-2 w-2 rounded-full bg-success" />
         )}
         {visionStatus === "loading" && (
           <Loader2 className="h-3 w-3 animate-spin" />
@@ -1060,7 +1060,7 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
         {micStatus !== "active" ? (
           <span className="inline-flex items-center gap-1.5">
             <span>Audio Guard: Mic Blocked / Inactive</span>
-            <span className="rounded bg-white/20 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">
+            <span className="rounded bg-white/20 px-1.5 py-0.5 text-xs font-bold uppercase tracking-wide text-white">
               Enable Mic
             </span>
           </span>
@@ -1225,7 +1225,7 @@ const ProctoringTelemetrySidebar = React.memo(
             </span>
             <Badge
               variant={livekitStatus === "connected" ? "success" : "secondary"}
-              className="text-[10px]"
+              className="text-xs"
             >
               <Radio className="h-3 w-3" />
               {livekitStatus === "connected" ? "LiveKit" : "Local AI"}
@@ -1235,7 +1235,7 @@ const ProctoringTelemetrySidebar = React.memo(
         <CardContent className="space-y-3 text-xs">
           <div className="flex items-center justify-between rounded-xl bg-slate-50 p-2.5 dark:bg-slate-950">
             <span className="flex items-center gap-1.5 text-slate-500">
-              <Eye className="h-3.5 w-3.5 text-indigo-500" />
+              <Eye className="h-3.5 w-3.5 text-primary" />
               Head &amp; Gaze
             </span>
             <span
@@ -1254,7 +1254,7 @@ const ProctoringTelemetrySidebar = React.memo(
                 : "border-emerald-200 bg-emerald-50/70 text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200"
             }`}
           >
-            <div className="flex items-center justify-between text-[11px] font-semibold">
+            <div className="flex items-center justify-between text-xs font-semibold">
               <span className="flex items-center gap-1.5">
                 {identityGuardStatus === "multiple_people" ? (
                   <Users className="h-3.5 w-3.5 text-red-500" />
@@ -1264,7 +1264,7 @@ const ProctoringTelemetrySidebar = React.memo(
                 Identity &amp; Crowd Guard
               </span>
             </div>
-            <p className="font-mono text-[11px] font-bold">
+            <p className="font-mono text-xs font-bold">
               Faces: <span ref={faceCountRef}>1</span> |{" "}
               {identityGuardStatus === "multiple_people" ? (
                 "MULTIPLE PEOPLE!"
@@ -1292,14 +1292,14 @@ const ProctoringTelemetrySidebar = React.memo(
           <SidebarMicMeter subscribeMicLevel={subscribeMicLevel} />
 
           {(livekitStatus === "error" || livekitStatus === "unavailable") && (
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-[11px] text-slate-600 dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-300">
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950/70 dark:text-slate-300">
               WebRTC video stream unavailable — local AI proctoring &amp;
               violation snapshots remain fully active.
             </div>
           )}
 
           {fallbackNotices.length > 0 && (
-            <div className="rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-300">
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-300">
               {fallbackNotices.join(" • ")}
             </div>
           )}
@@ -1329,7 +1329,7 @@ const QuestionNavControls = React.memo(function QuestionNavControls({
   return (
     <nav
       aria-label="Exam question navigation"
-      className="fixed bottom-0 inset-x-0 z-30 border-t border-slate-200/90 bg-white/95 glass-chrome px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 dark:border-white/10 dark:bg-[#0A0A0D]/95"
+      className="fixed bottom-0 inset-x-0 z-30 border-t border-slate-200/90 bg-white/95 glass-chrome px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-6 dark:border-white/10 dark:bg-background/95"
     >
       <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 sm:gap-4">
         <Button
@@ -1348,7 +1348,7 @@ const QuestionNavControls = React.memo(function QuestionNavControls({
             Q {currentIndex + 1} / {Math.max(1, totalQuestions)}
           </span>
           {phaseLabel && (
-            <span className="hidden truncate text-[11px] font-medium text-slate-500 sm:block dark:text-zinc-400">
+            <span className="hidden truncate text-xs font-medium text-slate-500 sm:block dark:text-zinc-400">
               {phaseLabel}
             </span>
           )}
@@ -1426,13 +1426,13 @@ const QuestionCardPanel = React.memo(function QuestionCardPanel({
       : "Phase 1 • Multiple Choice Questions (MCQs)";
 
   return (
-    <Card className="flex-1 transition-all duration-200 ease-out dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+    <Card className="flex-1 dark:border-border dark:bg-card">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 pt-4 pb-2.5 dark:border-white/[0.08] sm:px-6">
         <span
-          className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-semibold tracking-wide ${
+          className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold tracking-wide ${
             isWritten
               ? "bg-amber-50 text-amber-800 border border-amber-200/80 dark:bg-amber-500/15 dark:text-amber-200 dark:border-amber-400/30"
-              : "bg-indigo-50 text-indigo-700 border border-indigo-200/80 dark:bg-indigo-500/15 dark:text-indigo-200 dark:border-indigo-400/30"
+              : "bg-primary/10 text-primary border border-primary/25   "
           }`}
         >
           {phaseLabel}
@@ -1469,7 +1469,7 @@ const QuestionCardPanel = React.memo(function QuestionCardPanel({
         <Button
           type="button"
           size="sm"
-          className="min-h-[44px] transition-all duration-200 ease-out"
+          className="min-h-[44px]"
           variant={isMarkedForReview ? "secondary" : "outline"}
           onClick={() => onToggleMarkReview(question.id)}
         >
@@ -1480,7 +1480,7 @@ const QuestionCardPanel = React.memo(function QuestionCardPanel({
         </Button>
       </CardHeader>
 
-      <CardContent className="space-y-5 pt-6 transition-all duration-200 ease-out">
+      <CardContent className="space-y-5 pt-6">
         <p className="text-base font-medium leading-relaxed text-slate-900 dark:text-zinc-50 sm:text-lg">
           {question.text}
         </p>
@@ -1509,7 +1509,7 @@ const QuestionCardPanel = React.memo(function QuestionCardPanel({
               className={`w-full rounded-2xl border p-4 text-base leading-relaxed transition-colors sm:text-base ${
                 isLocked
                   ? "cursor-not-allowed border-emerald-300/80 bg-emerald-50/40 text-slate-700 dark:border-emerald-400/30 dark:bg-emerald-500/10 dark:text-zinc-200"
-                  : "border-slate-200 bg-white text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-white/[0.12] dark:bg-[#12121A] dark:text-zinc-50 dark:placeholder:text-zinc-500"
+                  : "border-slate-200 bg-white text-slate-900 placeholder:text-slate-400 focus:border-primary focus:outline-none focus:ring-2 focus:ring-ring/25 dark:border-white/[0.12] dark:bg-muted dark:text-zinc-50 dark:placeholder:text-zinc-500"
               }`}
             />
             <div className="flex items-center justify-between text-xs text-slate-500 dark:text-zinc-400">
@@ -1548,14 +1548,14 @@ const QuestionCardPanel = React.memo(function QuestionCardPanel({
                     if (isLocked) return;
                     onSelectOption(question.id, originalIdx);
                   }}
-                  className={`flex min-h-[48px] w-full items-center justify-between gap-3.5 rounded-2xl border p-4 text-left transition-all duration-150 ease-out touch-manipulation ${
+                  className={`flex min-h-[48px] w-full items-center justify-between gap-3.5 rounded-2xl border p-4 text-left touch-manipulation ${
                     isLocked
                       ? selected
                         ? "cursor-not-allowed border-emerald-500/80 bg-emerald-50/85 text-emerald-950 ring-1 ring-emerald-500/60 dark:border-emerald-400/50 dark:bg-emerald-500/18 dark:text-emerald-100"
-                        : "cursor-not-allowed border-slate-200/70 bg-slate-50/60 text-slate-400 opacity-65 dark:border-white/[0.06] dark:bg-[#0D0D13] dark:text-zinc-500"
+                        : "cursor-not-allowed border-slate-200/70 bg-slate-50/60 text-slate-400 opacity-65 dark:border-white/[0.06] dark:bg-muted/60 dark:text-zinc-500"
                       : selected
-                        ? "cursor-pointer border-indigo-600 bg-indigo-50/90 text-indigo-950 shadow-xs ring-1 ring-indigo-600 active:scale-[0.99] dark:border-indigo-400 dark:bg-indigo-500/20 dark:text-indigo-100"
-                        : "cursor-pointer border-slate-200 bg-white text-slate-800 hover:border-indigo-300 hover:bg-slate-50 active:scale-[0.99] dark:border-white/[0.10] dark:bg-[#12121A] dark:text-zinc-200 dark:hover:border-indigo-500/40 dark:hover:bg-[#191924]"
+                        ? "cursor-pointer border-primary bg-primary/12 text-foreground shadow-xs ring-1 ring-primary   "
+                        : "cursor-pointer border-slate-200 bg-white text-slate-800 hover:border-primary/45 hover:bg-slate-50  dark:border-white/[0.10] dark:bg-muted dark:text-zinc-200  dark:hover:bg-muted"
                   }`}
                 >
                   <div className="flex min-w-0 items-center gap-3.5">
@@ -1564,7 +1564,7 @@ const QuestionCardPanel = React.memo(function QuestionCardPanel({
                         isLocked && selected
                           ? "bg-emerald-600 text-white"
                           : selected
-                            ? "bg-indigo-600 text-white"
+                            ? "bg-primary text-white"
                             : "bg-slate-100 text-slate-600 dark:bg-white/[0.08] dark:text-zinc-300"
                       }`}
                     >
@@ -1646,16 +1646,16 @@ const QuestionPaletteCard = React.memo(function QuestionPaletteCard({
         type="button"
         onClick={() => onSelectIndex(idx)}
         aria-label={`Question ${idx + 1}${isLocked ? " (Locked)" : isAnswered ? " (Answered)" : ""}`}
-        className={`relative min-h-[44px] rounded-xl text-xs font-bold transition-all duration-200 ease-out active:scale-95 cursor-pointer flex items-center justify-center gap-0.5 tabular-nums ${
+        className={`relative min-h-[44px] rounded-xl text-xs font-bold  ease-out active:scale-95 cursor-pointer flex items-center justify-center gap-0.5 tabular-nums ${
           isCurrent
-            ? "bg-indigo-600 text-white ring-2 ring-indigo-300 dark:ring-indigo-500/60"
+            ? "bg-primary text-white ring-2 ring-ring/40 "
             : isLocked
               ? "border border-emerald-300/80 bg-emerald-100 text-emerald-800 dark:border-emerald-400/35 dark:bg-emerald-500/20 dark:text-emerald-200"
               : isMarked
                 ? "border border-amber-300 bg-amber-100 text-amber-800 dark:border-amber-400/35 dark:bg-amber-500/18 dark:text-amber-200"
                 : isAnswered
                   ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-500/18 dark:text-emerald-200"
-                  : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-[#12121A] dark:text-zinc-300 dark:border dark:border-white/[0.08] dark:hover:bg-[#191924]"
+                  : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-muted dark:text-zinc-300 dark:border dark:border-white/[0.08] dark:hover:bg-muted"
         }`}
       >
         <span>{idx + 1}</span>
@@ -1677,7 +1677,7 @@ const QuestionPaletteCard = React.memo(function QuestionPaletteCard({
       <CardContent className="space-y-4">
         {mcqEntries.length > 0 && (
           <div className="space-y-2">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
+            <p className="text-xs font-semibold uppercase tracking-wider text-primary">
               Phase 1: MCQs ({mcqEntries.length})
             </p>
             <div className="grid grid-cols-5 gap-2">
@@ -1694,7 +1694,7 @@ const QuestionPaletteCard = React.memo(function QuestionPaletteCard({
                 : ""
             }`}
           >
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-300">
+            <p className="text-xs font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-300">
               Phase 2: Written Questions ({writtenEntries.length})
             </p>
             <div className="grid grid-cols-5 gap-2">
@@ -1703,7 +1703,7 @@ const QuestionPaletteCard = React.memo(function QuestionPaletteCard({
           </div>
         )}
 
-        <div className="flex flex-wrap gap-3 text-[11px] text-slate-500 dark:text-slate-400">
+        <div className="flex flex-wrap gap-3 text-xs text-slate-500 dark:text-slate-400">
           <span className="flex items-center gap-1.5">
             <span className="h-2.5 w-2.5 rounded-xs bg-emerald-400" />
             Answered
@@ -3345,9 +3345,9 @@ export function SecureExamRoom({
           />
         )}
 
-        <Card className="w-full max-w-lg text-center shadow-xl dark:border-white/[0.12] dark:bg-[#0A0A0E]">
+        <Card className="w-full max-w-lg text-center shadow-xl dark:border-white/[0.12] dark:bg-card">
           <CardHeader className="space-y-3">
-            <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-slate-100 dark:bg-[#12121A]">
+            <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-slate-100 dark:bg-muted">
               {wasTerminated ? (
                 <XCircle className="h-9 w-9 text-red-500" />
               ) : (
@@ -3399,7 +3399,7 @@ export function SecureExamRoom({
                   </>
                 ) : (
                   <>
-                    <p className="font-semibold text-indigo-900 dark:text-indigo-200">
+                    <p className="font-semibold text-foreground">
                       Instant MCQ Score: {finalResult.mcqScore ?? 0} /{" "}
                       {finalResult.mcqMaxMarks ?? 0} ({finalResult.mcqPercentage ?? 0}%)
                     </p>
@@ -3451,7 +3451,7 @@ export function SecureExamRoom({
                       ? "MCQ Score"
                       : "Final Score"}
                 </p>
-                <p className="mt-1 text-2xl font-extrabold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                <p className="mt-1 text-2xl font-extrabold text-primary tabular-nums">
                   {isWrittenOnly ? "Submitted" : `${finalResult.score}%`}
                 </p>
               </div>
@@ -3526,7 +3526,7 @@ export function SecureExamRoom({
 
             <Button
               size="lg"
-              className="min-h-[44px] w-full bg-indigo-600 text-white hover:bg-indigo-500"
+              className="min-h-[44px] w-full bg-primary text-white hover:bg-primary/100"
               onClick={() => {
                 clearLocalBackup(backupKey, legacyBackupKey);
                 if (wasTerminated || !finalResult.passed) {
@@ -3661,8 +3661,8 @@ export function SecureExamRoom({
 
       {/* Fullscreen Restore Alert Overlay (non-strike prompt when fullscreen is exited) */}
       {!proctoring.activeViolationCard && proctoring.browserOverlay && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/75 p-4 glass-chrome transition-opacity duration-200 ease-out">
-          <Card className="relative z-[70] w-full max-w-md border-indigo-500/60 bg-slate-900/95 text-white shadow-2xl transition-all duration-200 ease-out">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4">
+          <Card className="relative z-[70] w-full max-w-md border-primary bg-nav text-white shadow-[var(--shadow-floating)]">
             <CardHeader className="text-center space-y-3">
               <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-500/20 text-amber-400">
                 <AlertTriangle className="h-8 w-8" />
@@ -3682,7 +3682,7 @@ export function SecureExamRoom({
                 type="button"
                 size="lg"
                 onClick={proctoring.dismissBrowserOverlay}
-                className="min-h-[44px] w-full bg-indigo-600 text-white hover:bg-indigo-500 transition-all duration-200"
+                className="min-h-[44px] w-full bg-primary text-white hover:bg-primary/100 transition-all duration-200"
               >
                 {proctoring.browserOverlay.requiresFullscreenRestore ? (
                   <>
@@ -3703,8 +3703,8 @@ export function SecureExamRoom({
 
       {/* Non-blocking In-App Submit Confirmation Modal (avoids window.confirm fullscreen exit) */}
       {confirmSubmitOpen && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/65 p-4 glass-chrome transition-opacity duration-200 ease-out">
-          <Card className="relative z-[70] w-full max-w-md border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900 transition-all duration-200 ease-out">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/65 p-4">
+          <Card className="relative z-[70] w-full max-w-md border-border bg-card shadow-[var(--shadow-floating)]">
             <CardHeader className="text-center space-y-2">
               <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-600 dark:bg-emerald-950 dark:text-emerald-400">
                 <Send className="h-6 w-6" />
@@ -3729,8 +3729,8 @@ export function SecureExamRoom({
                 if (mcqQs.length === 0 || writtenQs.length === 0) return null;
                 return (
                   <div className="grid grid-cols-2 gap-2 text-xs tabular-nums">
-                    <div className="rounded-xl bg-indigo-50 px-3 py-2 dark:bg-indigo-950/30">
-                      <p className="font-semibold text-indigo-700 dark:text-indigo-300">
+                    <div className="rounded-xl bg-primary/10 px-3 py-2">
+                      <p className="font-semibold text-primary">
                         Phase 1 · MCQs
                       </p>
                       <p className="mt-0.5 text-slate-700 dark:text-slate-200">
@@ -3787,7 +3787,7 @@ export function SecureExamRoom({
         >
           <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 text-xs sm:text-sm font-semibold">
             <div className="flex items-center gap-2">
-              <Clock className="h-4 w-4 shrink-0 animate-pulse" />
+              <Clock className="h-4 w-4 shrink-0" />
               <span>
                 Final 1-Minute Warning: This examination closes in{" "}
                 <span className="font-mono tabular-nums underline">
@@ -3822,7 +3822,7 @@ export function SecureExamRoom({
       )}
 
       {/* Mobile-First Sticky Exam & Proctoring Header */}
-      <header className="sticky top-0 z-40 border-b border-slate-200/85 bg-white/92 glass-chrome portal-safe-top dark:border-white/[0.10] dark:bg-[#0A0A0E]/92">
+      <header className="sticky top-0 z-40 border-b border-slate-200/85 bg-white/92 glass-chrome portal-safe-top dark:border-white/[0.10] dark:bg-background/95">
         <div className="mx-auto flex max-w-7xl flex-col gap-2 px-3 py-2 sm:px-6 sm:py-2.5 md:flex-row md:items-center md:justify-between">
           <div className="flex items-center justify-between gap-2 min-w-0">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -3834,13 +3834,13 @@ export function SecureExamRoom({
                 <p className="truncate text-xs font-bold text-slate-900 dark:text-zinc-50 sm:text-sm">
                   {exam.title}
                 </p>
-                <div className="flex items-center gap-2 text-[11px] text-slate-500 dark:text-zinc-400">
+                <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-zinc-400">
                   <span className="inline-flex items-center gap-1">
-                    <Lock className="h-3 w-3 text-indigo-500 dark:text-indigo-400" />
+                    <Lock className="h-3 w-3 text-primary" />
                     Exam Session
                   </span>
                   {proctoring.modelsLoading && (
-                    <span className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400">
+                    <span className="inline-flex items-center gap-1 text-primary">
                       <Loader2 className="h-3 w-3 animate-spin" />
                       <span className="hidden sm:inline">
                         {proctoring.modelStatus}
@@ -3936,7 +3936,7 @@ export function SecureExamRoom({
               <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
               <span>{proctoring.yellowPreWarning.message}</span>
             </span>
-            <span className="rounded-md bg-amber-200/80 px-2 py-0.5 font-mono text-[11px] font-bold text-amber-900 dark:bg-amber-900/70 dark:text-amber-200">
+            <span className="rounded-md bg-amber-200/80 px-2 py-0.5 font-mono text-xs font-bold text-amber-900 dark:bg-amber-900/70 dark:text-amber-200">
               Pre-Warning • 0 Strikes Logged
             </span>
           </div>
@@ -3957,7 +3957,7 @@ export function SecureExamRoom({
               type="button"
               onClick={() => void flushPendingOfflineOperations()}
               disabled={retryingQueue}
-              className="inline-flex items-center gap-1 rounded-lg border border-amber-400/60 bg-white/70 px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-white dark:bg-amber-900/40 dark:text-amber-100"
+              className="inline-flex items-center gap-1 rounded-lg border border-amber-400/60 bg-white/70 px-2.5 py-1 text-xs font-semibold text-amber-900 hover:bg-white dark:bg-amber-900/40 dark:text-amber-100"
             >
               <RefreshCw
                 className={`h-3 w-3 ${retryingQueue ? "animate-spin" : ""}`}
@@ -4109,10 +4109,10 @@ export function SecureExamRoom({
       {mobilePaletteOpen && (
         <div className="fixed inset-0 z-[70] lg:hidden transition-opacity duration-200 ease-out">
           <div
-            className="fixed inset-0 z-[60] bg-black/75 glass-chrome"
+            className="fixed inset-0 z-[60] bg-black/70"
             onClick={() => setMobilePaletteOpen(false)}
           />
-          <div className="fixed inset-x-0 bottom-0 z-[70] rounded-t-3xl border-t border-slate-200 bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl dark:border-white/[0.12] dark:bg-[#0A0A0E]">
+          <div className="fixed inset-x-0 bottom-0 z-[70] rounded-t-3xl border-t border-slate-200 bg-white p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl dark:border-white/[0.12] dark:bg-card">
             <div className="mb-4 flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-900 dark:text-zinc-50 tabular-nums">
                 Question Palette ({answeredCount}/{orderedQuestions.length})
@@ -4120,7 +4120,7 @@ export function SecureExamRoom({
               <button
                 type="button"
                 onClick={() => setMobilePaletteOpen(false)}
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-[#191924] dark:text-zinc-300 cursor-pointer touch-manipulation"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-muted dark:text-zinc-300 cursor-pointer touch-manipulation"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -4128,7 +4128,7 @@ export function SecureExamRoom({
             <div className="space-y-4 max-h-64 overflow-y-auto overscroll-y-contain pb-2">
               {phaseStats.hasMcqs && (
                 <div className="space-y-2">
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-primary">
                     Phase 1: MCQs
                   </p>
                   <div className="grid grid-cols-6 gap-2">
@@ -4145,14 +4145,14 @@ export function SecureExamRoom({
                           onClick={() => goToQuestion(idx)}
                           className={`min-h-[44px] rounded-xl text-xs font-bold transition-all duration-200 ease-out flex items-center justify-center gap-0.5 tabular-nums touch-manipulation ${
                             isCurrent
-                              ? "bg-indigo-600 text-white"
+                              ? "bg-primary text-white"
                               : isLocked
                                 ? "border border-emerald-400/40 bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200"
                                 : isMarked
                                   ? "bg-amber-100 text-amber-800 dark:bg-amber-500/18 dark:text-amber-200"
                                   : isAnswered
                                     ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-500/18 dark:text-emerald-200"
-                                    : "bg-slate-100 text-slate-600 dark:bg-[#12121A] dark:text-zinc-300"
+                                    : "bg-slate-100 text-slate-600 dark:bg-muted dark:text-zinc-300"
                           }`}
                         >
                           <span>{idx + 1}</span>
@@ -4171,7 +4171,7 @@ export function SecureExamRoom({
                       : ""
                   }`}
                 >
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-300">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-300">
                     Phase 2: Written Questions
                   </p>
                   <div className="grid grid-cols-6 gap-2">
@@ -4188,14 +4188,14 @@ export function SecureExamRoom({
                           onClick={() => goToQuestion(idx)}
                           className={`min-h-[44px] rounded-xl text-xs font-bold transition-all duration-200 ease-out flex items-center justify-center gap-0.5 tabular-nums touch-manipulation ${
                             isCurrent
-                              ? "bg-indigo-600 text-white"
+                              ? "bg-primary text-white"
                               : isLocked
                                 ? "border border-emerald-400/40 bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200"
                                 : isMarked
                                   ? "bg-amber-100 text-amber-800 dark:bg-amber-500/18 dark:text-amber-200"
                                   : isAnswered
                                     ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-500/18 dark:text-emerald-200"
-                                    : "bg-slate-100 text-slate-600 dark:bg-[#12121A] dark:text-zinc-300"
+                                    : "bg-slate-100 text-slate-600 dark:bg-muted dark:text-zinc-300"
                           }`}
                         >
                           <span>{idx + 1}</span>

@@ -31,7 +31,7 @@ export interface RegisterInput {
   name: string;
   email: string;
   password: string;
-  role: "teacher" | "student";
+  role: "teacher"| "student";
   phone: string;
   phoneCountry?: string;
   subjects?: string[];
@@ -203,8 +203,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setFirebaseUser(null);
           setProfile(null);
           throw new Error(
-            "No registered profile was found for this account. Please create an account or contact your administrator."
-          );
+          "No registered profile was found for this account. Please create an account or contact your administrator.");
         }
 
         if (expectedRole && resolved.role !== expectedRole) {
@@ -223,8 +222,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setFirebaseUser(null);
           setProfile(null);
           throw new Error(
-            "Your account has been suspended by an administrator."
-          );
+          "Your account has been suspended by an administrator.");
         }
 
         authGenRef.current += 1;
@@ -263,7 +261,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         const res = await fetch("/api/auth/register-profile", {
           method: "POST",
           headers: {
-            "Content-Type": "application/json",
+          "Content-Type": "application/json",
             Authorization: `Bearer ${idToken}`,
           },
           body: JSON.stringify({
@@ -347,7 +345,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const res = await fetch("/api/profile", {
         method: "PATCH",
         headers: {
-          "Content-Type": "application/json",
+        "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({ clearMustChangePassword: true }),
@@ -389,8 +387,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (nextEmail && nextEmail !== prevEmail) {
           if (!currentPassword || !currentPassword.trim()) {
             throw new Error(
-              "Please enter your current password to confirm changing your email address."
-            );
+            "Please enter your current password to confirm changing your email address.");
           }
           try {
             if (current.email) {
@@ -410,21 +407,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 : "";
             if (
               code === "auth/wrong-password" ||
-              code === "auth/invalid-credential"
-            ) {
+              code === "auth/invalid-credential") {
               throw new Error(
-                "Incorrect current password. Please verify your password and try again."
-              );
+              "Incorrect current password. Please verify your password and try again.");
             }
             if (code === "auth/email-already-in-use") {
               throw new Error(
-                "That email address is already linked to another account."
-              );
+              "That email address is already linked to another account.");
             }
             throw new Error(
               formatAuthError(err) ||
-                "Unable to re-authenticate and update your email address."
-            );
+              "Unable to re-authenticate and update your email address.");
           }
         }
       }
@@ -433,7 +426,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const res = await fetch("/api/profile", {
         method: "PATCH",
         headers: {
-          "Content-Type": "application/json",
+        "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify(patchPayload),
@@ -466,7 +459,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     } catch (err) {
       console.warn(
-        "[Auth] Remote signOut failed; completing local sign-out:",
+      "[Auth] Remote signOut failed; completing local sign-out:",
         err instanceof Error ? err.message : err
       );
     } finally {

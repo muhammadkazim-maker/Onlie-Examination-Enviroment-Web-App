@@ -8,7 +8,7 @@ export interface AnchoredPortalOverlayProps {
   open: boolean;
   onClose: () => void;
   triggerRef: React.RefObject<HTMLElement | null>;
-  align?: "left" | "right";
+  align?: "left"| "right";
   ariaLabel: string;
   desktopWidthPx?: number;
   className?: string;
@@ -17,12 +17,6 @@ export interface AnchoredPortalOverlayProps {
   children: React.ReactNode;
 }
 
-/**
- * Renders a mobile-safe sheet/popover directly into document.body so it escapes
- * sticky/blurred header containing blocks on iOS Safari & Android Chrome.
- * - Mobile (< 640px): inset-x-3 top-16 max-h-[75dvh] with dim backdrop + body scroll lock.
- * - Desktop (640px+): anchored cleanly beneath triggerRef.current via getBoundingClientRect().
- */
 const emptySubscribe = () => () => {};
 
 export function AnchoredPortalOverlay({
@@ -85,7 +79,6 @@ export function AnchoredPortalOverlay({
     };
   }, [open, updatePosition]);
 
-  // Body scroll lock on mobile (< 640px) while open
   React.useEffect(() => {
     if (!open || typeof window === "undefined") return;
     if (window.innerWidth >= 640) return;
@@ -97,7 +90,6 @@ export function AnchoredPortalOverlay({
     };
   }, [open]);
 
-  // Escape key dismissal & focus return
   React.useEffect(() => {
     if (!open) return;
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -114,32 +106,28 @@ export function AnchoredPortalOverlay({
     return null;
   }
 
-  const dataAttrs = dataHelpSupport ? { "data-help-support": "true" } : {};
+  const dataAttrs = dataHelpSupport ? {"data-help-support" : "true"} : {};
 
   return createPortal(
     <>
-      {/* Backdrop: dimmed on mobile (< sm), transparent outside-click catcher on sm+ */}
       <div
-        aria-hidden="true"
-        onClick={onClose}
+        aria-hidden="true" onClick={onClose}
         {...dataAttrs}
         className={cn(
-          "backdrop-fade fixed inset-0 z-[60] bg-slate-950/55 sm:bg-transparent dark:bg-black/75 dark:sm:bg-transparent",
+        "backdrop-fade fixed inset-0 z-[60] bg-nav/60 sm:bg-transparent dark:bg-black/70 dark:sm:bg-transparent",
           backdropClassName
         )}
       />
 
-      {/* Portal panel */}
       <div
-        role="dialog"
-        aria-modal={!isDesktop ? "true" : "false"}
+        role="dialog" aria-modal={!isDesktop ? "true" : "false"}
         aria-label={ariaLabel}
         style={isDesktop ? anchorStyle : undefined}
         {...dataAttrs}
         className={cn(
-          "popover-enter fixed z-[70] flex flex-col overflow-hidden rounded-2xl border border-slate-200/90 bg-white/95 floating-nav-glass text-slate-900 shadow-[0_24px_60px_-16px_rgba(15,23,42,0.34)] dark:border-zinc-800 dark:bg-zinc-950/95 dark:text-zinc-50 dark:shadow-[0_28px_72px_-16px_rgba(0,0,0,0.94)]",
+        "popover-enter fixed z-[70] flex flex-col overflow-hidden rounded-[20px] border border-border bg-popover text-popover-foreground shadow-[var(--shadow-floating)]",
           !isDesktop &&
-            "inset-x-3 top-[calc(env(safe-area-inset-top,0px)+5.25rem)] max-h-[75dvh] overflow-y-auto overscroll-y-contain",
+          "inset-x-3 top-[calc(env(safe-area-inset-top,0px)+4.75rem)] max-h-[75dvh] overflow-y-auto overscroll-y-contain",
           className
         )}
       >

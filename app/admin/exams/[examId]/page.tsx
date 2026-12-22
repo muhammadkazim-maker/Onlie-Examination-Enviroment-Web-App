@@ -79,8 +79,8 @@ export default function AdminExamDetailPage() {
         const headers = { Authorization: `Bearer ${token}` };
 
         const [exRes, grRes] = await Promise.all([
-          fetch("/api/admin/exams", { headers, cache: "no-store" }),
-          fetch("/api/teacher/grand-records", { headers, cache: "no-store" }),
+          fetch("/api/admin/exams", { headers, cache: "no-store"}),
+          fetch("/api/teacher/grand-records", { headers, cache: "no-store"}),
         ]);
 
         if (!exRes.ok) {
@@ -106,8 +106,7 @@ export default function AdminExamDetailPage() {
       } catch (err) {
         if (active) {
           setError(
-            err instanceof Error ? err.message : "Failed to load examination."
-          );
+            err instanceof Error ? err.message : "Failed to load examination.");
         }
       } finally {
         if (active) setLoading(false);
@@ -122,15 +121,14 @@ export default function AdminExamDetailPage() {
   if (loading) {
     return (
       <AdminShell
-        title="Loading Examination..."
-        breadcrumbs={[
-          { label: "Overview", href: "/admin" },
-          { label: "Exams", href: "/admin/exams" },
-          { label: "Inspect" },
+        title="Loading Examination..." breadcrumbs={[
+          { label: "Overview", href: "/admin"},
+          { label: "Exams", href: "/admin/exams"},
+          { label: "Inspect"},
         ]}
       >
         <div className="flex items-center justify-center py-20">
-          <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
+          <Loader2 className="h-8 w-8 animate-spin text-primary"/>
         </div>
       </AdminShell>
     );
@@ -139,11 +137,10 @@ export default function AdminExamDetailPage() {
   if (error || !exam) {
     return (
       <AdminShell
-        title="Examination Unavailable"
-        breadcrumbs={[
-          { label: "Overview", href: "/admin" },
-          { label: "Exams", href: "/admin/exams" },
-          { label: "Unavailable" },
+        title="Examination Unavailable" breadcrumbs={[
+          { label: "Overview", href: "/admin"},
+          { label: "Exams", href: "/admin/exams"},
+          { label: "Unavailable"},
         ]}
       >
         <div className="rounded-2xl border border-rose-200 bg-rose-50 p-6 text-sm text-rose-800 dark:border-rose-500/30 dark:bg-rose-950/30 dark:text-rose-200">
@@ -157,10 +154,9 @@ export default function AdminExamDetailPage() {
     return (
       <AdminShell
         title={`Edit Exam: ${exam.title}`}
-        subtitle="Update responsible teacher, schedule expiry window, or questions."
-        breadcrumbs={[
-          { label: "Overview", href: "/admin" },
-          { label: "Exams", href: "/admin/exams" },
+        subtitle="Update responsible teacher, schedule expiry window, or questions." breadcrumbs={[
+          { label: "Overview", href: "/admin"},
+          { label: "Exams", href: "/admin/exams"},
           { label: exam.title },
         ]}
         actions={
@@ -172,8 +168,7 @@ export default function AdminExamDetailPage() {
         <ExamPublisher
           initialExam={exam}
           adminDelegationMode
-          redirectBasePath="/admin/exams"
-        />
+          redirectBasePath="/admin/exams"/>
       </AdminShell>
     );
   }
@@ -186,43 +181,33 @@ export default function AdminExamDetailPage() {
       title={exam.title}
       subtitle={`${exam.subject} · ${formatDurationReadable(exam.durationMinutes)} · Owner: ${ownerName}`}
       breadcrumbs={[
-        { label: "Overview", href: "/admin" },
-        { label: "Exams", href: "/admin/exams" },
+        { label: "Overview", href: "/admin"},
+        { label: "Exams", href: "/admin/exams"},
         { label: exam.title },
       ]}
       actions={
         <div className="flex items-center gap-2">
           <Button asChild variant="outline" size="sm">
             <Link href="/admin/exams">
-              <ArrowLeft className="h-4 w-4" />
+              <ArrowLeft className="h-4 w-4"/>
               All Exams
             </Link>
           </Button>
           <Button
-            type="button"
-            size="sm"
-            onClick={() => setEditing(true)}
-            className="bg-indigo-600 text-white hover:bg-indigo-700"
-          >
-            <Edit3 className="h-4 w-4" />
+            type="button" size="sm" onClick={() => setEditing(true)}
+            className="bg-primary text-white hover:bg-primary-hover">
+            <Edit3 className="h-4 w-4"/>
             Edit Exam / Schedule
           </Button>
         </div>
       }
     >
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4 dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4 dark:border-white/[0.10] dark:bg-background">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <Badge
               variant={
-                win.windowState === "available"
-                  ? "success"
-                  : win.windowState === "scheduled"
-                    ? "warning"
-                    : win.windowState === "expired"
-                      ? "destructive"
-                      : "secondary"
-              }
+                win.windowState === "available" ? "success" : win.windowState === "scheduled" ? "warning" : win.windowState === "expired" ? "destructive" : "secondary"}
             >
               {win.label}
             </Badge>
@@ -230,12 +215,12 @@ export default function AdminExamDetailPage() {
               <Badge variant="outline">Published by Admin</Badge>
             )}
             <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300">
-              <UserCheck className="h-3.5 w-3.5 text-indigo-500" />
+              <UserCheck className="h-3.5 w-3.5 text-primary"/>
               Responsible Teacher: {ownerName}
             </span>
           </div>
           <span className="inline-flex items-center gap-1.5 text-xs text-slate-500 tabular-nums dark:text-slate-400">
-            <CalendarClock className="h-3.5 w-3.5" />
+            <CalendarClock className="h-3.5 w-3.5"/>
             {exam.scheduledAt
               ? `Starts ${formatDateTime(exam.scheduledAt)}`
               : "Opened immediately"}
@@ -250,7 +235,7 @@ export default function AdminExamDetailPage() {
           <div>
             <p className="text-xs text-slate-500">Duration</p>
             <p className="mt-1 text-base font-bold text-slate-900 dark:text-white flex items-center gap-1">
-              <Clock className="h-4 w-4 text-indigo-500" />
+              <Clock className="h-4 w-4 text-primary"/>
               {formatDurationReadable(exam.durationMinutes)}
             </p>
           </div>

@@ -67,7 +67,7 @@ function AdminStudentsContent() {
 
   const initialTab =
     searchParams.get("tab") === "requests" ? "requests" : "directory";
-  const [tab, setTab] = React.useState<"directory" | "requests">(initialTab);
+  const [tab, setTab] = React.useState<"directory"| "requests">(initialTab);
 
   const [students, setStudents] = React.useState<UserProfile[]>(
     () => initialSnap?.students ?? []
@@ -88,8 +88,7 @@ function AdminStudentsContent() {
   const [search, setSearch] = React.useState("");
   const [classFilter, setClassFilter] = React.useState<string>("all");
   const [phoneFilter, setPhoneFilter] = React.useState<
-    "all" | "verified" | "unverified"
-  >("all");
+  "all"| "verified"| "unverified">("all");
 
   // Edit / Inspect modal state
   const [selectedStudent, setSelectedStudent] = React.useState<UserProfile | null>(
@@ -114,8 +113,7 @@ function AdminStudentsContent() {
 
   // Request review state
   const [requestFilter, setRequestFilter] = React.useState<
-    "pending" | "all"
-  >("pending");
+  "pending"| "all">("pending");
   const [reviewNotesById, setReviewNotesById] = React.useState<
     Record<string, string>
   >({});
@@ -135,13 +133,13 @@ function AdminStudentsContent() {
           const headers = { Authorization: `Bearer ${token}` };
 
           const [usersRes, staffClasses, reqRes, grandRes] = await Promise.all([
-            fetch("/api/admin/users?role=student", { headers, cache: "no-store" }),
+            fetch("/api/admin/users?role=student", { headers, cache: "no-store"}),
             fetchStaffClassesCached<SchoolClass>(uidScope, token, {
               force,
               ttlMs: 20_000,
             }).catch(() => null),
-            fetch("/api/admin/class-change-requests", { headers, cache: "no-store" }),
-            fetch("/api/teacher/grand-records", { headers, cache: "no-store" }),
+            fetch("/api/admin/class-change-requests", { headers, cache: "no-store"}),
+            fetch("/api/teacher/grand-records", { headers, cache: "no-store"}),
           ]);
 
           if (!usersRes.ok) {
@@ -271,7 +269,7 @@ function AdminStudentsContent() {
       const res = await fetch("/api/admin/users", {
         method: "PATCH",
         headers: {
-          "Content-Type": "application/json",
+        "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({ uid: student.uid, approvalStatus: nextStatus }),
@@ -301,8 +299,7 @@ function AdminStudentsContent() {
         setSelectedStudent(body.user);
       }
       setToast(
-        nextStatus === "approved"
-          ? `Reactivated student account for ${student.name}.`
+        nextStatus === "approved" ? `Reactivated student account for ${student.name}.`
           : `Suspended student account for ${student.name}.`
       );
     } catch (err) {
@@ -322,7 +319,7 @@ function AdminStudentsContent() {
       const res = await fetch("/api/admin/password-reset", {
         method: "POST",
         headers: {
-          "Content-Type": "application/json",
+        "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({ uid: student.uid }),
@@ -415,7 +412,7 @@ function AdminStudentsContent() {
       const res = await fetch("/api/admin/users", {
         method: "PATCH",
         headers: {
-          "Content-Type": "application/json",
+        "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify(payload),
@@ -450,8 +447,7 @@ function AdminStudentsContent() {
       setToast(`Updated student record for ${body.user.name}.`);
     } catch (err) {
       setSaveError(
-        err instanceof Error ? err.message : "Failed to save student changes."
-      );
+        err instanceof Error ? err.message : "Failed to save student changes.");
     } finally {
       setSavingStudent(false);
     }
@@ -459,8 +455,7 @@ function AdminStudentsContent() {
 
   const handleReviewRequest = async (
     request: ClassChangeRequest,
-    decision: "approve" | "reject"
-  ) => {
+    decision: "approve"| "reject") => {
     setBusyReqId(request.id);
     setError(null);
     try {
@@ -470,7 +465,7 @@ function AdminStudentsContent() {
       const res = await fetch("/api/admin/class-change-requests", {
         method: "PATCH",
         headers: {
-          "Content-Type": "application/json",
+        "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
@@ -480,7 +475,7 @@ function AdminStudentsContent() {
         }),
       });
       const body = (await res.json().catch(() => ({}))) as {
-        status?: "approved" | "rejected";
+        status?: "approved"| "rejected";
         error?: string;
       };
       if (!res.ok || !body.status) {
@@ -496,8 +491,7 @@ function AdminStudentsContent() {
       await loadData();
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : "Failed to process request."
-      );
+        err instanceof Error ? err.message : "Failed to process request.");
     } finally {
       setBusyReqId(null);
     }
@@ -528,33 +522,23 @@ function AdminStudentsContent() {
 
   return (
     <AdminShell
-      title="Student Governance & Transfers"
-      subtitle="Inspect full student profiles, update roll IDs and classes, inspect exam grading status, trigger password resets, and review transfers."
-      breadcrumbs={[
-        { label: "Overview", href: "/admin" },
-        { label: "Students" },
+      title="Student Governance & Transfers" subtitle="Inspect full student profiles, update roll IDs and classes, inspect exam grading status, trigger password resets, and review transfers." breadcrumbs={[
+        { label: "Overview", href: "/admin"},
+        { label: "Students"},
       ]}
       actions={
         <div className="flex flex-wrap items-center gap-2">
           <button
-            type="button"
-            onClick={() => setTab("directory")}
+            type="button" onClick={() => setTab("directory")}
             className={`min-h-[38px] rounded-xl px-3.5 text-xs font-semibold transition-[transform,colors] duration-150 active:scale-[0.97] cursor-pointer ${
-              tab === "directory"
-                ? "bg-indigo-600 text-white"
-                : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-white/[0.12] dark:bg-[#0A0A0E] dark:text-slate-200"
-            }`}
+              tab === "directory" ? "bg-primary text-white" : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-white/[0.12] dark:bg-background dark:text-slate-200"}`}
           >
             Directory ({students.length})
           </button>
           <button
-            type="button"
-            onClick={() => setTab("requests")}
+            type="button" onClick={() => setTab("requests")}
             className={`min-h-[38px] rounded-xl px-3.5 text-xs font-semibold transition-[transform,colors] duration-150 active:scale-[0.97] cursor-pointer ${
-              tab === "requests"
-                ? "bg-indigo-600 text-white"
-                : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-white/[0.12] dark:bg-[#0A0A0E] dark:text-slate-200"
-            }`}
+              tab === "requests" ? "bg-primary text-white" : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-white/[0.12] dark:bg-background dark:text-slate-200"}`}
           >
             Transfer Requests ({pendingRequestCount})
           </button>
@@ -576,23 +560,20 @@ function AdminStudentsContent() {
       {tab === "directory" ? (
         <>
           {/* Filter Bar */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-white/[0.10] dark:bg-background">
             <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
               <div className="relative md:col-span-6">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"/>
                 <Input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search student name, ID code, email, phone, or father..."
-                  className="pl-9"
-                />
+                  placeholder="Search student name, ID code, email, phone, or father..." className="pl-9"/>
               </div>
               <div className="md:col-span-3">
                 <select
                   value={classFilter}
                   onChange={(e) => setClassFilter(e.target.value)}
-                  className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 dark:border-white/[0.12] dark:bg-[#101018] dark:text-white"
-                >
+                  className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 dark:border-white/[0.12] dark:bg-card dark:text-white">
                   <option value="all">All Classes ({classes.length})</option>
                   {classes.map((cls) => (
                     <option key={cls.id} value={cls.id}>
@@ -608,8 +589,7 @@ function AdminStudentsContent() {
                   onChange={(e) =>
                     setPhoneFilter(e.target.value as typeof phoneFilter)
                   }
-                  className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 dark:border-white/[0.12] dark:bg-[#101018] dark:text-white"
-                >
+                  className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 dark:border-white/[0.12] dark:bg-card dark:text-white">
                   <option value="all">All Phone States</option>
                   <option value="verified">Phone Verified</option>
                   <option value="unverified">Phone Unverified</option>
@@ -623,14 +603,13 @@ function AdminStudentsContent() {
               {[1, 2, 3, 4].map((n) => (
                 <div
                   key={n}
-                  className="h-24 animate-pulse rounded-2xl bg-slate-200/70 dark:bg-slate-800/60"
-                />
+                  className="h-24 animate-pulse rounded-2xl bg-slate-200/70 dark:bg-slate-800/60"/>
               ))}
             </div>
           ) : filteredStudents.length === 0 ? (
             <Card>
               <CardContent className="py-12 text-center space-y-2">
-                <GraduationCap className="mx-auto h-8 w-8 text-slate-400" />
+                <GraduationCap className="mx-auto h-8 w-8 text-slate-400"/>
                 <p className="text-sm font-semibold text-slate-800 dark:text-white">
                   No students match these filters
                 </p>
@@ -645,7 +624,7 @@ function AdminStudentsContent() {
                 const resolvedClass =
                   (s.classId && classMap.get(s.classId)?.name) ||
                   s.className ||
-                  "Unassigned";
+                "Unassigned";
                 const isSuspended = s.approvalStatus === "suspended";
                 const studentAttemptCount = attempts.filter(
                   (a) => a.studentId === s.uid
@@ -654,9 +633,8 @@ function AdminStudentsContent() {
                 return (
                   <Card
                     key={s.uid}
-                    className={`border-slate-200 dark:border-white/[0.10] dark:bg-[#0A0A0E] ${
-                      isSuspended ? "opacity-75" : ""
-                    }`}
+                    className={`border-slate-200 dark:border-white/[0.10] dark:bg-background ${
+                      isSuspended ? "opacity-75" : ""}`}
                   >
                     <CardContent className="flex flex-col gap-4 p-4 sm:p-5 lg:flex-row lg:items-center lg:justify-between">
                       <div className="flex items-start gap-3.5 min-w-0 flex-1">
@@ -665,11 +643,10 @@ function AdminStudentsContent() {
                           <img
                             src={s.photoUrl}
                             alt={s.name}
-                            className="h-12 w-12 shrink-0 rounded-xl object-cover border border-slate-200 dark:border-white/15"
-                          />
+                            className="h-12 w-12 shrink-0 rounded-xl object-cover border border-slate-200 dark:border-white/15"/>
                         ) : (
-                          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-300">
-                            <UserCircle2 className="h-6 w-6" />
+                          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                            <UserCircle2 className="h-6 w-6"/>
                           </div>
                         )}
 
@@ -678,7 +655,7 @@ function AdminStudentsContent() {
                             <h3 className="text-base font-bold text-slate-900 dark:text-white truncate">
                               {s.name}
                             </h3>
-                            <span className="font-mono text-xs font-semibold text-indigo-600 dark:text-indigo-300">
+                            <span className="font-mono text-xs font-semibold text-primary">
                               {s.studentCode || `HES-${s.uid.slice(-5).toUpperCase()}`}
                             </span>
                             <Badge variant="outline">{resolvedClass}</Badge>
@@ -711,9 +688,7 @@ function AdminStudentsContent() {
                                 <span
                                   className={
                                     s.phoneVerified
-                                      ? "text-emerald-600 dark:text-emerald-400 font-semibold"
-                                      : "text-amber-600 dark:text-amber-400"
-                                  }
+                                      ? "text-emerald-600 dark:text-emerald-400 font-semibold" : "text-amber-600 dark:text-amber-400"}
                                 >
                                   ({s.phoneVerified ? "Verified" : "Unverified"})
                                 </span>
@@ -726,8 +701,8 @@ function AdminStudentsContent() {
                                 <span
                                   className={
                                     s.fatherPhoneVerified
-                                      ? " text-emerald-600 dark:text-emerald-400 font-semibold"
-                                      : " text-amber-600 dark:text-amber-400"
+                                      ? "text-emerald-600 dark:text-emerald-400 font-semibold"
+                                      : "text-amber-600 dark:text-amber-400"
                                   }
                                 >
                                   {" "}
@@ -742,18 +717,14 @@ function AdminStudentsContent() {
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
                         <Button asChild variant="outline" size="sm" className="min-h-[38px]">
                           <Link href={`/admin/records/students/${encodeURIComponent(s.uid)}`}>
-                            <FileText className="h-3.5 w-3.5" />
+                            <FileText className="h-3.5 w-3.5"/>
                             Grand Report
                           </Link>
                         </Button>
                         <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={() => openInspector(s)}
-                          className="min-h-[38px]"
-                        >
-                          <Edit3 className="h-3.5 w-3.5" />
+                          type="button" variant="outline" size="sm" onClick={() => openInspector(s)}
+                          className="min-h-[38px]">
+                          <Edit3 className="h-3.5 w-3.5"/>
                           Inspect &amp; Edit
                         </Button>
                       </div>
@@ -777,15 +748,12 @@ function AdminStudentsContent() {
               ].map((item) => (
                 <button
                   key={item.id}
-                  type="button"
-                  onClick={() =>
-                    setRequestFilter(item.id as "pending" | "all")
+                  type="button" onClick={() =>
+                    setRequestFilter(item.id as "pending"| "all")
                   }
                   className={`min-h-[34px] rounded-xl px-3 text-xs font-medium transition-[transform,colors] duration-150 active:scale-[0.97] cursor-pointer ${
                     requestFilter === item.id
-                      ? "bg-indigo-600 text-white"
-                      : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-[#12121A] dark:text-slate-300 dark:hover:bg-[#1A1A26]"
-                  }`}
+                      ? "bg-primary text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-muted dark:text-slate-300 dark:hover:bg-[#1A1A26]"}`}
                 >
                   {item.label}
                 </button>
@@ -796,11 +764,9 @@ function AdminStudentsContent() {
           {filteredRequests.length === 0 ? (
             <Card>
               <CardContent className="py-12 text-center space-y-2">
-                <ArrowRightLeft className="mx-auto h-8 w-8 text-slate-400" />
+                <ArrowRightLeft className="mx-auto h-8 w-8 text-slate-400"/>
                 <p className="text-sm font-semibold text-slate-800 dark:text-white">
-                  {requestFilter === "pending"
-                    ? "No pending class transfer requests"
-                    : "No class transfer history yet"}
+                  {requestFilter === "pending" ? "No pending class transfer requests" : "No class transfer history yet"}
                 </p>
               </CardContent>
             </Card>
@@ -811,8 +777,7 @@ function AdminStudentsContent() {
                 return (
                   <Card
                     key={req.id}
-                    className="border-slate-200 dark:border-white/[0.10] dark:bg-[#0A0A0E]"
-                  >
+                    className="border-slate-200 dark:border-white/[0.10] dark:bg-background">
                     <CardContent className="flex flex-col gap-4 p-4 sm:p-5 lg:flex-row lg:items-center lg:justify-between">
                       <div className="space-y-1.5 min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
@@ -821,23 +786,14 @@ function AdminStudentsContent() {
                           </h3>
                           <Badge
                             variant={
-                              req.status === "approved"
-                                ? "success"
-                                : req.status === "rejected"
-                                  ? "destructive"
-                                  : "warning"
-                            }
+                              req.status === "approved" ? "success" : req.status === "rejected" ? "destructive" : "warning"}
                           >
-                            {req.status === "pending"
-                              ? "Pending Review"
-                              : req.status === "approved"
-                                ? "Approved"
-                                : "Rejected"}
+                            {req.status === "pending" ? "Pending Review" : req.status === "approved" ? "Approved" : "Rejected"}
                           </Badge>
                         </div>
                         <p className="text-xs font-medium text-slate-700 dark:text-slate-200">
                           {req.fromClassName || "Unassigned"} →{" "}
-                          <span className="font-bold text-indigo-600 dark:text-indigo-400">
+                          <span className="font-bold text-primary">
                             {req.toClassName || req.toClassId}
                           </span>
                         </p>
@@ -846,7 +802,7 @@ function AdminStudentsContent() {
                             Reason: &ldquo;{req.reason}&rdquo;
                           </p>
                         )}
-                        <p className="text-[11px] text-slate-400 tabular-nums">
+                        <p className="text-xs text-slate-400 tabular-nums">
                           Submitted {formatPktDateTime(req.createdAt)}
                           {req.reviewedAt
                             ? ` · Reviewed by ${req.reviewedByName || "Admin"} on ${formatPktDateTime(req.reviewedAt)}`
@@ -869,37 +825,28 @@ function AdminStudentsContent() {
                                 [req.id]: e.target.value,
                               }))
                             }
-                            placeholder="Optional review notes..."
-                            className="h-9 sm:w-52 text-xs"
-                          />
+                            placeholder="Optional review notes..." className="h-9 sm:w-52 text-xs"/>
                           <div className="flex items-center gap-2">
                             <Button
-                              type="button"
-                              size="sm"
-                              disabled={isBusy}
+                              type="button" size="sm" disabled={isBusy}
                               onClick={() =>
                                 void handleReviewRequest(req, "approve")
                               }
-                              className="min-h-[38px] bg-emerald-600 text-white hover:bg-emerald-700"
-                            >
+                              className="min-h-[38px] bg-emerald-600 text-white hover:bg-emerald-700">
                               {isBusy ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                <Loader2 className="h-3.5 w-3.5 animate-spin"/>
                               ) : (
-                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                <CheckCircle2 className="h-3.5 w-3.5"/>
                               )}
                               Approve
                             </Button>
                             <Button
-                              type="button"
-                              size="sm"
-                              variant="destructive"
-                              disabled={isBusy}
+                              type="button" size="sm" variant="destructive" disabled={isBusy}
                               onClick={() =>
                                 void handleReviewRequest(req, "reject")
                               }
-                              className="min-h-[38px]"
-                            >
-                              <XCircle className="h-3.5 w-3.5" />
+                              className="min-h-[38px]">
+                              <XCircle className="h-3.5 w-3.5"/>
                               Reject
                             </Button>
                           </div>
@@ -917,13 +864,11 @@ function AdminStudentsContent() {
       {/* Full Profile Inspector / Edit Modal */}
       {selectedStudent && (
         <div
-          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-3 sm:p-4"
-          onClick={() => !savingStudent && setSelectedStudent(null)}
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-3 sm:p-4" onClick={() => !savingStudent && setSelectedStudent(null)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="modal-enter flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-white/[0.12] dark:bg-[#0A0A0E]"
-          >
+            className="modal-enter flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-white/[0.12] dark:bg-background">
             <div className="flex shrink-0 items-start justify-between gap-4 border-b border-slate-200 px-5 py-4 dark:border-white/[0.08] sm:px-6">
               <div className="flex min-w-0 items-center gap-3">
                 {selectedStudent.photoUrl ? (
@@ -931,11 +876,10 @@ function AdminStudentsContent() {
                   <img
                     src={selectedStudent.photoUrl}
                     alt={selectedStudent.name}
-                    className="h-14 w-14 shrink-0 rounded-xl object-cover border border-slate-200 dark:border-white/15"
-                  />
+                    className="h-14 w-14 shrink-0 rounded-xl object-cover border border-slate-200 dark:border-white/15"/>
                 ) : (
-                  <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-300">
-                    <UserCircle2 className="h-7 w-7" />
+                  <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                    <UserCircle2 className="h-7 w-7"/>
                   </div>
                 )}
                 <div className="min-w-0">
@@ -956,53 +900,41 @@ function AdminStudentsContent() {
                 </div>
               </div>
               <button
-                type="button"
-                aria-label="Close modal"
-                onClick={() => setSelectedStudent(null)}
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-400 transition-[transform,colors] duration-150 hover:bg-slate-100 hover:text-slate-700 active:scale-90 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
-              >
-                <X className="h-5 w-5" />
+                type="button" aria-label="Close modal" onClick={() => setSelectedStudent(null)}
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-400 transition-[transform,colors] duration-150 hover:bg-slate-100 hover:text-slate-700 active:scale-90 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer">
+                <X className="h-5 w-5"/>
               </button>
             </div>
 
             <form onSubmit={handleSaveStudent} className="flex min-h-0 flex-1 flex-col">
               <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-y-contain px-5 py-4 sm:px-6">
                 {/* Account Security & Grand Report Shortcuts */}
-                <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-white/[0.08] dark:bg-[#101018]">
+                <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-white/[0.08] dark:bg-card">
                   <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={sendingResetUid === selectedStudent.uid}
+                    type="button" variant="outline" size="sm" disabled={sendingResetUid === selectedStudent.uid}
                     onClick={() => void handleTriggerPasswordReset(selectedStudent)}
                   >
                     {sendingResetUid === selectedStudent.uid ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      <Loader2 className="h-3.5 w-3.5 animate-spin"/>
                     ) : (
-                      <KeyRound className="h-3.5 w-3.5" />
+                      <KeyRound className="h-3.5 w-3.5"/>
                     )}
                     Trigger Password Reset
                   </Button>
                   <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={busyActionUid === selectedStudent.uid}
+                    type="button" variant="outline" size="sm" disabled={busyActionUid === selectedStudent.uid}
                     onClick={() => void handleToggleStudentStatus(selectedStudent)}
                     className={
-                      selectedStudent.approvalStatus === "suspended"
-                        ? "text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400"
-                        : "text-rose-600 hover:bg-rose-50 dark:text-rose-400"
-                    }
+                      selectedStudent.approvalStatus === "suspended" ? "text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400" : "text-rose-600 hover:bg-rose-50 dark:text-rose-400"}
                   >
                     {selectedStudent.approvalStatus === "suspended" ? (
                       <>
-                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        <CheckCircle2 className="h-3.5 w-3.5"/>
                         Reactivate Account
                       </>
                     ) : (
                       <>
-                        <Ban className="h-3.5 w-3.5" />
+                        <Ban className="h-3.5 w-3.5"/>
                         Suspend Account
                       </>
                     )}
@@ -1011,7 +943,7 @@ function AdminStudentsContent() {
                     <Link
                       href={`/admin/records/students/${encodeURIComponent(selectedStudent.uid)}`}
                     >
-                      <ExternalLink className="h-3.5 w-3.5" />
+                      <ExternalLink className="h-3.5 w-3.5"/>
                       Open Student Grand Report
                     </Link>
                   </Button>
@@ -1023,8 +955,7 @@ function AdminStudentsContent() {
                       Student Full Name *
                     </Label>
                     <Input
-                      id="edit-st-name"
-                      required
+                      id="edit-st-name" required
                       value={editName}
                       onChange={(e) => setEditName(e.target.value)}
                     />
@@ -1034,12 +965,9 @@ function AdminStudentsContent() {
                       Roll ID / Student Code
                     </Label>
                     <Input
-                      id="edit-st-code"
-                      value={editStudentCode}
+                      id="edit-st-code" value={editStudentCode}
                       onChange={(e) => setEditStudentCode(e.target.value)}
-                      placeholder="HES-1001"
-                      className="font-mono"
-                    />
+                      placeholder="HES-1001" className="font-mono"/>
                   </div>
                 </div>
 
@@ -1049,9 +977,7 @@ function AdminStudentsContent() {
                       Date of Birth
                     </Label>
                     <Input
-                      id="edit-st-dob"
-                      type="date"
-                      value={editDob}
+                      id="edit-st-dob" type="date" value={editDob}
                       onChange={(e) => setEditDob(e.target.value)}
                     />
                   </div>
@@ -1060,22 +986,18 @@ function AdminStudentsContent() {
                       Father / Guardian Name
                     </Label>
                     <Input
-                      id="edit-st-father"
-                      value={editFatherName}
+                      id="edit-st-father" value={editFatherName}
                       onChange={(e) => setEditFatherName(e.target.value)}
-                      placeholder="Full guardian name"
-                    />
+                      placeholder="Full guardian name"/>
                   </div>
                   <div className="space-y-1.5 min-w-0">
                     <Label htmlFor="edit-st-class" className="text-xs font-semibold">
                       Assigned Class
                     </Label>
                     <select
-                      id="edit-st-class"
-                      value={editClassId}
+                      id="edit-st-class" value={editClassId}
                       onChange={(e) => setEditClassId(e.target.value)}
-                      className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 dark:border-white/[0.12] dark:bg-[#101018] dark:text-white"
-                    >
+                      className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 dark:border-white/[0.12] dark:bg-card dark:text-white">
                       <option value="">Unassigned</option>
                       {classes.map((cls) => (
                         <option key={cls.id} value={cls.id}>
@@ -1089,9 +1011,7 @@ function AdminStudentsContent() {
 
                 <div className="space-y-2 rounded-xl border border-slate-200 p-3.5 dark:border-white/[0.10]">
                   <PhoneInputField
-                    id="edit-st-phone"
-                    label="Student Phone Number"
-                    value={editPhone}
+                    id="edit-st-phone" label="Student Phone Number" value={editPhone}
                     country={editPhoneCountry}
                     onValueChange={setEditPhone}
                     onCountryChange={setEditPhoneCountry}
@@ -1101,20 +1021,16 @@ function AdminStudentsContent() {
                   />
                   <label className="flex min-h-[36px] items-center gap-2 pt-1 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
                     <input
-                      type="checkbox"
-                      checked={editPhoneVerified}
+                      type="checkbox" checked={editPhoneVerified}
                       onChange={(e) => setEditPhoneVerified(e.target.checked)}
-                      className="h-4 w-4 rounded border-slate-300 text-indigo-600"
-                    />
+                      className="h-4 w-4 rounded border-slate-300 text-primary"/>
                     <span>Mark student phone number as verified</span>
                   </label>
                 </div>
 
                 <div className="space-y-2 rounded-xl border border-slate-200 p-3.5 dark:border-white/[0.10]">
                   <PhoneInputField
-                    id="edit-st-fphone"
-                    label="Father / Guardian Phone Number"
-                    value={editFatherPhone}
+                    id="edit-st-fphone" label="Father / Guardian Phone Number" value={editFatherPhone}
                     country={editFatherPhoneCountry}
                     onValueChange={setEditFatherPhone}
                     onCountryChange={setEditFatherPhoneCountry}
@@ -1124,27 +1040,24 @@ function AdminStudentsContent() {
                   />
                   <label className="flex min-h-[36px] items-center gap-2 pt-1 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
                     <input
-                      type="checkbox"
-                      checked={editFatherPhoneVerified}
+                      type="checkbox" checked={editFatherPhoneVerified}
                       onChange={(e) =>
                         setEditFatherPhoneVerified(e.target.checked)
                       }
-                      className="h-4 w-4 rounded border-slate-300 text-indigo-600"
-                    />
+                      className="h-4 w-4 rounded border-slate-300 text-primary"/>
                     <span>Mark father / guardian phone number as verified</span>
                   </label>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3.5 py-2.5 text-xs text-slate-500 dark:bg-[#12121A] dark:text-slate-400">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3.5 py-2.5 text-xs text-slate-500 dark:bg-muted dark:text-slate-400">
                   <span className="inline-flex items-center gap-1.5">
-                    <ShieldCheck className="h-4 w-4 text-indigo-500" />
+                    <ShieldCheck className="h-4 w-4 text-primary"/>
                     Face Registration:{" "}
                     <strong className="text-slate-900 dark:text-white">
                       {selectedStudent.photoUrl ||
                       (Array.isArray(selectedStudent.faceDescriptor) &&
                         selectedStudent.faceDescriptor.length === 128)
-                        ? "Enrolled (5-angle descriptor)"
-                        : "Not enrolled yet"}
+                        ? "Enrolled (5-angle descriptor)" : "Not enrolled yet"}
                     </strong>
                   </span>
                   {Boolean(selectedStudent.lastLoginAt) ? (
@@ -1168,47 +1081,34 @@ function AdminStudentsContent() {
                     <div className="max-h-44 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-200 dark:divide-white/[0.06] dark:border-white/[0.10]">
                       {selectedStudentAttempts.map((att) => {
                         const pct =
-                          typeof att.finalPercentage === "number"
-                            ? att.finalPercentage
+                          typeof att.finalPercentage === "number" ? att.finalPercentage
                             : att.score;
                         const isTerm = isAttemptTerminated(att.status);
                         return (
                           <div
                             key={att.id}
-                            className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
-                          >
+                            className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
                             <div className="min-w-0 space-y-0.5">
                               <p className="truncate font-semibold text-slate-900 dark:text-white">
                                 {att.examTitle || att.examId}
                               </p>
-                              <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                              <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                                 {formatPktDateTime(att.submittedAt || att.startedAt)}
                                 {" · "}
-                                {att.gradingStatus === "finalized"
-                                  ? "Finalized Grade"
-                                  : "Awaiting Final Grading"}
+                                {att.gradingStatus === "finalized" ? "Finalized Grade" : "Awaiting Final Grading"}
                               </p>
                             </div>
                             <div className="flex shrink-0 items-center gap-2">
                               <Badge
                                 variant={
                                   isTerm
-                                    ? "destructive"
-                                    : att.status === "in_progress"
-                                      ? "warning"
-                                      : "success"
-                                }
+                                    ? "destructive" : att.status === "in_progress" ? "warning" : "success"}
                               >
-                                {att.status === "auto_submitted"
-                                  ? "Auto-Submitted"
-                                  : att.status === "submitted"
-                                    ? "Submitted"
-                                    : isTerm
-                                      ? "Terminated"
-                                      : "In Progress"}
+                                {att.status === "auto_submitted" ? "Auto-Submitted" : att.status === "submitted" ? "Submitted" : isTerm
+                                      ? "Terminated" : "In Progress"}
                               </Badge>
                               <span className="font-mono font-bold text-slate-900 dark:text-white tabular-nums">
-                                {typeof pct === "number" ? `${Math.round(pct)}%` : "—"}
+                                {typeof pct === "number" ? `${Math.round(pct)}%` : " — "}
                               </span>
                             </div>
                           </div>
@@ -1227,20 +1127,16 @@ function AdminStudentsContent() {
 
               <div className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-slate-200 px-5 py-3.5 dark:border-white/[0.08] sm:px-6">
                 <Button
-                  type="button"
-                  variant="outline"
-                  disabled={savingStudent}
+                  type="button" variant="outline" disabled={savingStudent}
                   onClick={() => setSelectedStudent(null)}
                 >
                   Cancel
                 </Button>
                 <Button
-                  type="submit"
-                  disabled={savingStudent}
-                  className="bg-indigo-600 text-white hover:bg-indigo-700"
-                >
+                  type="submit" disabled={savingStudent}
+                  className="bg-primary text-white hover:bg-primary-hover">
                   {savingStudent ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <Loader2 className="h-4 w-4 animate-spin"/>
                   ) : null}
                   Save Student Profile
                 </Button>

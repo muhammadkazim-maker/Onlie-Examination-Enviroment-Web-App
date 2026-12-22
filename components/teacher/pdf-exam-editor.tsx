@@ -88,55 +88,41 @@ function CircularProgressRing({
   return (
     <div
       onClick={(e) => e.stopPropagation()}
-      className="flex flex-col items-center justify-center gap-4 py-3 cursor-default"
-    >
+      className="flex flex-col items-center justify-center gap-4 py-3 cursor-default">
       <div className="relative flex items-center justify-center">
         <svg
           width={size}
           height={size}
           viewBox={`0 0 ${size} ${size}`}
-          className="-rotate-90 transform"
-          aria-label={`PDF extraction progress ${clamped}%`}
+          className=" -rotate-90 transform" aria-label={`PDF extraction progress ${clamped}%`}
         >
           <defs>
             <linearGradient
-              id="sentinelRingGrad"
-              x1="0%"
-              y1="0%"
-              x2="100%"
-              y2="100%"
-            >
-              <stop offset="0%" stopColor="#4f46e5" />
-              <stop offset="100%" stopColor="#10b981" />
+              id="sentinelRingGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stopColor="var(--primary)"/>
+              <stop offset="100%" stopColor="var(--success)"/>
             </linearGradient>
           </defs>
           <circle
             cx={size / 2}
             cy={size / 2}
             r={radius}
-            fill="transparent"
-            stroke="currentColor"
-            strokeWidth={strokeWidth}
-            className="text-slate-200 dark:text-slate-800"
-          />
+            fill="transparent" stroke="currentColor" strokeWidth={strokeWidth}
+            className="text-slate-200 dark:text-slate-800"/>
           <circle
             cx={size / 2}
             cy={size / 2}
             r={radius}
-            fill="transparent"
-            stroke="url(#sentinelRingGrad)"
-            strokeWidth={strokeWidth}
+            fill="transparent" stroke="url(#sentinelRingGrad)" strokeWidth={strokeWidth}
             strokeDasharray={circumference}
             strokeDashoffset={strokeDashoffset}
-            strokeLinecap="round"
-            className="transition-[stroke-dashoffset] duration-300 ease-out"
-          />
+            strokeLinecap="round" className="transition-[stroke-dashoffset] duration-300 ease-out"/>
         </svg>
         <div className="absolute inset-0 flex flex-col items-center justify-center">
           <span className="font-mono text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">
             {clamped}%
           </span>
-          <span className="text-[10px] font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+          <span className="text-xs font-semibold uppercase tracking-wider text-primary">
             Extracting
           </span>
         </div>
@@ -154,13 +140,9 @@ function CircularProgressRing({
       </div>
 
       <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        onClick={onCancel}
-        className="border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/40"
-      >
-        <XCircle className="h-4 w-4" />
+        type="button" variant="outline" size="sm" onClick={onCancel}
+        className="border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700 dark:border-red-900/60 dark:text-red-400 dark:hover:bg-red-950/40">
+        <XCircle className="h-4 w-4"/>
         Cancel Upload
       </Button>
     </div>
@@ -177,8 +159,7 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
   const [examId] = React.useState(() => initialExam?.id ?? generateId("exam"));
   const [title, setTitle] = React.useState(initialExam?.title ?? "");
   const [description, setDescription] = React.useState(
-    initialExam?.description ?? ""
-  );
+    initialExam?.description ?? "");
   const [durationMinutes, setDurationMinutes] = React.useState(
     initialExam?.durationMinutes ?? 45
   );
@@ -332,8 +313,7 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
         setError(
           err instanceof Error
             ? err.message
-            : "Unable to parse PDF. Verify GEMINI_API_KEY in Settings > Secrets."
-        );
+            : "Unable to parse PDF. Verify GEMINI_API_KEY in Settings > Secrets.");
       }
     } finally {
       stopElapsedTimer();
@@ -456,27 +436,24 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
     setQuestions((prev) => prev.filter((_, idx) => idx !== index));
   };
 
-  const handleSaveExam = async (targetStatus: "draft" | "published") => {
+  const handleSaveExam = async (targetStatus: "draft"| "published") => {
     setPublishError(null);
     setSuccessMsg(null);
 
     if (!profile) {
       setPublishError(
-        "Validation Error: You must be signed in as a teacher to save or publish an exam."
-      );
+      "Validation Error: You must be signed in as a teacher to save or publish an exam.");
       return;
     }
     if (!title.trim()) {
       setPublishError(
-        "Validation Error: Exam Title is required before saving or publishing."
-      );
+      "Validation Error: Exam Title is required before saving or publishing.");
       document.getElementById("exam-title")?.focus();
       return;
     }
     if (questions.length === 0) {
       setPublishError(
-        "Validation Error: Add or extract at least 1 multiple-choice question before publishing."
-      );
+      "Validation Error: Add or extract at least 1 multiple-choice question before publishing.");
       return;
     }
 
@@ -512,7 +489,7 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
       }
     }
 
-    const sanitizedPayload: Omit<ExamDoc, "createdAt" | "updatedAt"> = {
+    const sanitizedPayload: Omit<ExamDoc, "createdAt"| "updatedAt"> = {
       id: examId,
       title: title.trim(),
       description: description.trim() ?? "",
@@ -551,8 +528,7 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
             () =>
               reject(
                 new Error(
-                  "Save timed out after 45 seconds. Check your internet connection and retry."
-                )
+                "Save timed out after 45 seconds. Check your internet connection and retry.")
               ),
             45_000
           );
@@ -564,8 +540,7 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
       setPublishError(
         err instanceof Error
           ? err.message
-          : "Failed to save exam. Please try again."
-      );
+          : "Failed to save exam. Please try again.");
     } finally {
       if (timeoutId) clearTimeout(timeoutId);
       setSaving(false);
@@ -575,12 +550,12 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
   return (
     <div className="space-y-6">
       {/* Gemini PDF Upload Card */}
-      <Card className="border-indigo-200/80 dark:border-indigo-900/50">
-        <CardHeader className="overflow-hidden rounded-t-[calc(1rem-1px)] bg-gradient-to-r from-indigo-50/80 via-white to-violet-50/60 dark:from-indigo-950/30 dark:via-slate-900 dark:to-violet-950/20">
+      <Card className="border-primary/25">
+        <CardHeader className="overflow-hidden rounded-t-[calc(1rem-1px)] bg-gradient-to-r from-primary/10 via-white to-muted dark:via-slate-900">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <CardTitle className="flex items-center gap-2 text-lg">
-                <Sparkles className="h-5 w-5 text-indigo-600 dark:text-indigo-400" />
+                <Sparkles className="h-5 w-5 text-primary"/>
                 Zero-Timeout 2,000+ MCQ Chunked PDF Extractor
               </CardTitle>
               <CardDescription>
@@ -614,18 +589,12 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
             onClick={() => !extracting && fileInputRef.current?.click()}
             className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-6 text-center transition-all sm:p-8 ${
               extracting
-                ? "border-indigo-400 bg-slate-50/90 dark:border-indigo-700 dark:bg-slate-950/70"
-                : dragging
-                  ? "border-indigo-500 bg-indigo-50/70 cursor-pointer dark:bg-indigo-950/40"
-                  : "border-slate-300 bg-slate-50/70 hover:border-indigo-400 cursor-pointer dark:border-slate-700 dark:bg-slate-950/50"
-            }`}
+                ? "border-primary/45 bg-slate-50/90 dark:bg-slate-950/70" : dragging
+                  ? "border-primary bg-primary/10 cursor-pointer " : "border-slate-300 bg-slate-50/70 hover:border-primary/45 cursor-pointer dark:border-slate-700 dark:bg-slate-950/50"}`}
           >
             <input
               ref={fileInputRef}
-              type="file"
-              accept="application/pdf,.pdf"
-              className="hidden"
-              onChange={(e) => {
+              type="file" accept="application/pdf,.pdf" className="hidden" onChange={(e) => {
                 const file = e.target.files?.[0];
                 if (file) void handlePdfUpload(file);
                 e.target.value = "";
@@ -643,8 +612,8 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
               />
             ) : (
               <div className="flex flex-col items-center gap-2.5">
-                <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-100 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-400">
-                  <FileUp className="h-6 w-6" />
+                <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/15 text-primary">
+                  <FileUp className="h-6 w-6"/>
                 </div>
                 <div>
                   <p className="text-sm font-semibold text-slate-900 dark:text-white">
@@ -657,7 +626,7 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
                 </div>
                 {pdfFileName && (
                   <Badge variant="secondary" className="mt-1">
-                    <FileText className="h-3.5 w-3.5" />
+                    <FileText className="h-3.5 w-3.5"/>
                     Last file: {pdfFileName}
                   </Badge>
                 )}
@@ -667,14 +636,14 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
 
           {error && (
             <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 p-3.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0"/>
               <span>{error}</span>
             </div>
           )}
 
           {successMsg && (
             <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 text-xs text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300">
-              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0"/>
               <span>{successMsg}</span>
             </div>
           )}
@@ -695,9 +664,7 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
             <div className="space-y-1.5">
               <Label htmlFor="exam-title">Exam Title</Label>
               <Input
-                id="exam-title"
-                placeholder="e.g. CS-301 Midterm Assessment"
-                value={title}
+                id="exam-title" placeholder="e.g. CS-301 Midterm Assessment" value={title}
                 onChange={(e) => setTitle(e.target.value)}
               />
             </div>
@@ -706,9 +673,7 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
                 Instructions / Subject (Optional)
               </Label>
               <Input
-                id="exam-desc"
-                placeholder="Closed-book examination. Stay centered in camera."
-                value={description}
+                id="exam-desc" placeholder="Closed-book examination. Stay centered in camera." value={description}
                 onChange={(e) => setDescription(e.target.value)}
               />
             </div>
@@ -718,9 +683,7 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
             <div className="space-y-1.5">
               <Label htmlFor="exam-duration">Duration (Minutes)</Label>
               <Input
-                id="exam-duration"
-                type="number"
-                min={1}
+                id="exam-duration" type="number" min={1}
                 max={360}
                 value={durationMinutes}
                 onChange={(e) => setDurationMinutes(Number(e.target.value))}
@@ -729,9 +692,7 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
             <div className="space-y-1.5">
               <Label htmlFor="exam-passing">Passing Score (%)</Label>
               <Input
-                id="exam-passing"
-                type="number"
-                min={1}
+                id="exam-passing" type="number" min={1}
                 max={100}
                 value={passingScorePercent}
                 onChange={(e) => setPassingScorePercent(Number(e.target.value))}
@@ -740,9 +701,7 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
             <div className="space-y-1.5">
               <Label htmlFor="exam-strikes">Max Cheating Strikes</Label>
               <Input
-                id="exam-strikes"
-                type="number"
-                min={1}
+                id="exam-strikes" type="number" min={1}
                 max={20}
                 value={maxStrikes}
                 onChange={(e) => setMaxStrikes(Number(e.target.value))}
@@ -751,9 +710,7 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
             <div className="space-y-1.5">
               <Label htmlFor="exam-grace">Gaze Grace Period (Sec)</Label>
               <Input
-                id="exam-grace"
-                type="number"
-                min={1}
+                id="exam-grace" type="number" min={1}
                 max={15}
                 value={gracePeriodSec}
                 onChange={(e) => setGracePeriodSec(Number(e.target.value))}
@@ -804,7 +761,7 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
           <div className="flex flex-wrap items-center gap-2">
             {questions.length > 0 && (
               <div className="relative w-56 sm:w-64">
-                <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
+                <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-slate-400"/>
                 <Input
                   value={searchQuery}
                   onChange={(e) => {
@@ -812,13 +769,11 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
                     setCurrentPage(1);
                     setJumpPageInput("1");
                   }}
-                  placeholder="Search question or #number..."
-                  className="h-9 pl-8 text-xs"
-                />
+                  placeholder="Search question or #number..." className="h-9 pl-8 text-xs"/>
               </div>
             )}
             <Button type="button" variant="outline" onClick={addBlankQuestion}>
-              <Plus className="h-4 w-4" />
+              <Plus className="h-4 w-4"/>
               Add Question
             </Button>
           </div>
@@ -844,21 +799,17 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
 
             <div className="flex flex-wrap items-center gap-2">
               <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={safePage <= 1}
+                type="button" variant="outline" size="sm" disabled={safePage <= 1}
                 onClick={() => goToPage(safePage - 1)}
               >
-                <ChevronLeft className="h-3.5 w-3.5" />
+                <ChevronLeft className="h-3.5 w-3.5"/>
                 Prev
               </Button>
 
               <div className="flex items-center gap-1.5">
                 <span className="text-slate-500">Jump to page:</span>
                 <Input
-                  type="number"
-                  min={1}
+                  type="number" min={1}
                   max={totalPages}
                   value={jumpPageInput}
                   onChange={(e) => setJumpPageInput(e.target.value)}
@@ -869,13 +820,9 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
                       if (Number.isFinite(parsed)) goToPage(parsed);
                     }
                   }}
-                  className="h-8 w-16 px-2 text-center font-mono text-xs"
-                />
+                  className="h-8 w-16 px-2 text-center font-mono text-xs"/>
                 <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => {
+                  type="button" variant="secondary" size="sm" onClick={() => {
                     const parsed = Number.parseInt(jumpPageInput, 10);
                     if (Number.isFinite(parsed)) goToPage(parsed);
                   }}
@@ -885,14 +832,11 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
               </div>
 
               <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={safePage >= totalPages}
+                type="button" variant="outline" size="sm" disabled={safePage >= totalPages}
                 onClick={() => goToPage(safePage + 1)}
               >
                 Next
-                <ChevronRight className="h-3.5 w-3.5" />
+                <ChevronRight className="h-3.5 w-3.5"/>
               </Button>
             </div>
           </div>
@@ -905,12 +849,9 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
                 No questions yet. Upload a PDF above or add questions manually.
               </p>
               <Button
-                type="button"
-                variant="default"
-                onClick={addBlankQuestion}
-                className="mt-4"
-              >
-                <Plus className="h-4 w-4" />
+                type="button" variant="default" onClick={addBlankQuestion}
+                className="mt-4">
+                <Plus className="h-4 w-4"/>
                 Create First Question
               </Button>
             </CardContent>
@@ -922,12 +863,8 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
                 No questions match &ldquo;{searchQuery}&rdquo;.
               </p>
               <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setSearchQuery("")}
-                className="mt-3"
-              >
+                type="button" variant="outline" size="sm" onClick={() => setSearchQuery("")}
+                className="mt-3">
                 Clear Search
               </Button>
             </CardContent>
@@ -945,34 +882,21 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
                 </div>
                 <div className="flex items-center gap-1">
                   <Button
-                    type="button"
-                    size="icon"
-                    variant="ghost"
-                    disabled={qIndex === 0}
+                    type="button" size="icon" variant="ghost" disabled={qIndex === 0}
                     onClick={() => moveQuestion(qIndex, -1)}
-                    title="Move up"
-                  >
-                    <ArrowUp className="h-4 w-4" />
+                    title="Move up">
+                    <ArrowUp className="h-4 w-4"/>
                   </Button>
                   <Button
-                    type="button"
-                    size="icon"
-                    variant="ghost"
-                    disabled={qIndex === questions.length - 1}
+                    type="button" size="icon" variant="ghost" disabled={qIndex === questions.length - 1}
                     onClick={() => moveQuestion(qIndex, 1)}
-                    title="Move down"
-                  >
-                    <ArrowDown className="h-4 w-4" />
+                    title="Move down">
+                    <ArrowDown className="h-4 w-4"/>
                   </Button>
                   <Button
-                    type="button"
-                    size="icon"
-                    variant="ghost"
-                    onClick={() => removeQuestion(qIndex)}
-                    title="Delete question"
-                    className="text-red-500 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
-                  >
-                    <Trash2 className="h-4 w-4" />
+                    type="button" size="icon" variant="ghost" onClick={() => removeQuestion(qIndex)}
+                    title="Delete question" className="text-red-500 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40">
+                    <Trash2 className="h-4 w-4"/>
                   </Button>
                 </div>
               </CardHeader>
@@ -982,8 +906,7 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
                   <Label>Question Stem</Label>
                   <Textarea
                     rows={2}
-                    placeholder="Enter question text..."
-                    value={q.text}
+                    placeholder="Enter question text..." value={q.text}
                     onChange={(e) =>
                       updateQuestion(qIndex, { text: e.target.value })
                     }
@@ -995,10 +918,8 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
                     <Label>Answer Options</Label>
                     {q.options.length < 6 && (
                       <button
-                        type="button"
-                        onClick={() => addOption(qIndex)}
-                        className="text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400 cursor-pointer"
-                      >
+                        type="button" onClick={() => addOption(qIndex)}
+                        className="text-xs font-medium text-primary hover:underline cursor-pointer">
                         + Add Option
                       </button>
                     )}
@@ -1012,23 +933,17 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
                           key={optIdx}
                           className={`flex items-center gap-2 rounded-xl border p-2 transition-colors ${
                             isCorrect
-                              ? "border-emerald-400 bg-emerald-50/70 dark:border-emerald-700 dark:bg-emerald-950/30"
-                              : "border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-950"
-                          }`}
+                              ? "border-emerald-400 bg-emerald-50/70 dark:border-emerald-700 dark:bg-emerald-950/30" : "border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-950"}`}
                         >
                           <button
-                            type="button"
-                            onClick={() =>
+                            type="button" onClick={() =>
                               updateQuestion(qIndex, {
                                 correctOptionIndex: optIdx,
                               })
                             }
-                            title="Mark as correct option"
-                            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                            title="Mark as correct option" className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-xs font-bold transition-colors cursor-pointer ${
                               isCorrect
-                                ? "bg-emerald-600 text-white"
-                                : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
-                            }`}
+                                ? "bg-emerald-600 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"}`}
                           >
                             {OPTION_LETTERS[optIdx] ?? optIdx + 1}
                           </button>
@@ -1038,16 +953,12 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
                             onChange={(e) =>
                               updateOption(qIndex, optIdx, e.target.value)
                             }
-                            className="h-8 border-0 bg-transparent px-1.5 shadow-none focus-visible:ring-0"
-                          />
+                            className="h-8 border-0 bg-transparent px-1.5 shadow-none focus-visible:ring-0"/>
                           {q.options.length > 2 && (
                             <button
-                              type="button"
-                              onClick={() => removeOption(qIndex, optIdx)}
-                              className="rounded p-1 text-slate-400 hover:text-red-500 cursor-pointer"
-                              title="Remove option"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
+                              type="button" onClick={() => removeOption(qIndex, optIdx)}
+                              className="rounded p-1 text-slate-400 hover:text-red-500 cursor-pointer" title="Remove option">
+                              <Trash2 className="h-3.5 w-3.5"/>
                             </button>
                           )}
                         </div>
@@ -1059,8 +970,7 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
                 <div className="space-y-1.5">
                   <Label>Explanation (Optional)</Label>
                   <Input
-                    placeholder="Brief rationale shown in analytics or review..."
-                    value={q.explanation ?? ""}
+                    placeholder="Brief rationale shown in analytics or review..." value={q.explanation ?? ""}
                     onChange={(e) =>
                       updateQuestion(qIndex, { explanation: e.target.value })
                     }
@@ -1079,24 +989,18 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
             </span>
             <div className="flex items-center gap-2">
               <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={safePage <= 1}
+                type="button" variant="outline" size="sm" disabled={safePage <= 1}
                 onClick={() => goToPage(safePage - 1)}
               >
-                <ChevronLeft className="h-3.5 w-3.5" />
+                <ChevronLeft className="h-3.5 w-3.5"/>
                 Previous 25
               </Button>
               <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={safePage >= totalPages}
+                type="button" variant="outline" size="sm" disabled={safePage >= totalPages}
                 onClick={() => goToPage(safePage + 1)}
               >
                 Next 25
-                <ChevronRight className="h-3.5 w-3.5" />
+                <ChevronRight className="h-3.5 w-3.5"/>
               </Button>
             </div>
           </div>
@@ -1107,10 +1011,8 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
       <div className="sticky bottom-[calc(4rem+env(safe-area-inset-bottom,0px))] z-20 space-y-3 rounded-2xl border border-slate-200/90 bg-white/90 p-4 shadow-[0_12px_32px_-12px_rgba(15,23,42,0.18)] glass-chrome dark:border-slate-800/90 dark:bg-slate-900/90 lg:bottom-4">
         {publishError && (
           <div
-            role="alert"
-            className="flex items-start gap-2.5 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:border-rose-900/70 dark:bg-rose-950/60 dark:text-rose-300"
-          >
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            role="alert" className="flex items-start gap-2.5 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700 dark:border-rose-900/70 dark:bg-rose-950/60 dark:text-rose-300">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0"/>
             <span>{publishError}</span>
           </div>
         )}
@@ -1124,29 +1026,26 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
             <Button
-              type="button"
-              variant="outline"
-              disabled={saving || extracting}
+              type="button" variant="outline" disabled={saving || extracting}
               onClick={() => void handleSaveExam("draft")}
             >
               {saving ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <Loader2 className="h-4 w-4 animate-spin"/>
               ) : (
-                <Save className="h-4 w-4" />
+                <Save className="h-4 w-4"/>
               )}
               {saving
                 ? `Saving ${questions.length.toLocaleString()} MCQs...`
                 : "Save as Draft"}
             </Button>
             <Button
-              type="button"
-              disabled={saving || extracting}
+              type="button" disabled={saving || extracting}
               onClick={() => void handleSaveExam("published")}
             >
               {saving ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <Loader2 className="h-4 w-4 animate-spin"/>
               ) : (
-                <Send className="h-4 w-4" />
+                <Send className="h-4 w-4"/>
               )}
               {saving
                 ? `Publishing ${questions.length.toLocaleString()} MCQs...`

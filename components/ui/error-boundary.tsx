@@ -38,7 +38,7 @@ export class ErrorBoundary extends React.Component<
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo): void {
-    console.error("[Online Examination System ErrorBoundary] Caught runtime error:", error, info);
+    console.error("[SentinelExam ErrorBoundary] Caught runtime error:", error, info);
   }
 
   private handleResetView = () => {
@@ -60,47 +60,42 @@ export class ErrorBoundary extends React.Component<
       this.props.title || "Something went wrong — Reload without losing answers";
     const subtitle =
       this.props.subtitle ||
-      "A temporary display error occurred. Your local exam progress and saved answers remain safely stored in your browser.";
+    "A temporary display error occurred. Your local exam progress and saved answers remain safely stored in your browser.";
 
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 px-4 py-10 dark:bg-slate-950">
-        <Card className="w-full max-w-lg border-amber-300/80 shadow-xl dark:border-amber-800/70">
+      <div className="min-h-screen flex items-center justify-center bg-background px-4 py-10 text-foreground">
+        <Card className="w-full max-w-lg border-warning-border shadow-[var(--shadow-floating)]">
           <CardHeader className="text-center space-y-3">
-            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-100 text-amber-600 dark:bg-amber-950/60 dark:text-amber-400">
-              <AlertTriangle className="h-7 w-7" />
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-[14px] border border-warning-border bg-warning-soft text-warning-text">
+              <AlertTriangle className="h-6 w-6"/>
             </div>
-            <CardTitle className="text-xl text-slate-900 dark:text-white">
+            <CardTitle className="text-xl text-foreground">
               {title}
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-4 text-center">
-            <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+            <p className="text-sm leading-relaxed text-muted-foreground">
               {subtitle}
             </p>
             {this.props.preserveHint && (
-              <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300">
+              <p className="rounded-[10px] border border-success-border bg-success-soft px-3 py-2 text-xs font-medium text-success-text">
                 {this.props.preserveHint}
               </p>
             )}
             {this.state.errorMessage && (
-              <p className="rounded-lg bg-slate-100 px-3 py-2 text-xs font-mono text-slate-600 dark:bg-slate-900 dark:text-slate-400 break-words">
+              <p className="rounded-[8px] border border-border bg-muted px-3 py-2 text-xs font-mono text-muted-foreground break-words">
                 {this.state.errorMessage}
               </p>
             )}
             <div className="flex flex-col sm:flex-row gap-2.5 pt-2">
               <Button
-                type="button"
-                className="flex-1 min-h-[44px]"
-                onClick={this.handleSafeReload}
+                type="button" className="flex-1 min-h-[44px]" onClick={this.handleSafeReload}
               >
-                <RefreshCw className="h-4 w-4" />
+                <RefreshCw className="h-4 w-4"/>
                 Reload without losing answers
               </Button>
               <Button
-                type="button"
-                variant="outline"
-                className="flex-1 min-h-[44px]"
-                onClick={this.handleResetView}
+                type="button" variant="outline" className="flex-1 min-h-[44px]" onClick={this.handleResetView}
               >
                 <RotateCcw className="h-4 w-4" />
                 Try Recovering View

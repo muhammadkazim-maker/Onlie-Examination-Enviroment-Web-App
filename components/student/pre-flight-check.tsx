@@ -93,7 +93,7 @@ async function callServerIdentityVerify(
     try {
       const res = await fetch("/api/proctoring/verify-identity", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {"Content-Type": "application/json"},
         body: JSON.stringify({
           compositeImageBase64,
           triggerReason: "Pre-flight exam entry identity verification",
@@ -176,8 +176,7 @@ export function PreFlightCheck({
   const [detectorReady, setDetectorReady] = React.useState(false);
   const [faceModelsReady, setFaceModelsReady] = React.useState(false);
   const [faceModelStatus, setFaceModelStatus] = React.useState(
-    "Preparing fast face scanner..."
-  );
+  "Preparing fast face scanner...");
   const [busyStep, setBusyStep] = React.useState<number | null>(null);
   const [error, setError] = React.useState<string | null>(null);
 
@@ -248,8 +247,7 @@ export function PreFlightCheck({
         stopMediaStream(audioStreamRef.current);
         if (
           audioContextRef.current &&
-          audioContextRef.current.state !== "closed"
-        ) {
+          audioContextRef.current.state !== "closed") {
           void audioContextRef.current.close().catch(() => {});
         }
       }
@@ -315,8 +313,7 @@ export function PreFlightCheck({
       if (!AudioCtx) return;
 
       const ctx =
-        audioContextRef.current && audioContextRef.current.state !== "closed"
-          ? audioContextRef.current
+        audioContextRef.current && audioContextRef.current.state !== "closed" ? audioContextRef.current
           : new AudioCtx();
       audioContextRef.current = ctx;
 
@@ -332,8 +329,7 @@ export function PreFlightCheck({
 
       const timeData = new Uint8Array(analyser.fftSize);
       const floatTimeData =
-        typeof analyser.getFloatTimeDomainData === "function"
-          ? new Float32Array(analyser.fftSize)
+        typeof analyser.getFloatTimeDomainData === "function" ? new Float32Array(analyser.fftSize)
           : null;
       const mobile = isMobileBrowser();
       let lastReactLevelUpdateAt = 0;
@@ -438,8 +434,7 @@ export function PreFlightCheck({
       setError(
         err instanceof Error
           ? `Camera denied: ${err.message}`
-          : "Camera permission is required to proceed."
-      );
+          : "Camera permission is required to proceed.");
     } finally {
       if (mountedRef.current) setBusyStep(null);
     }
@@ -469,8 +464,7 @@ export function PreFlightCheck({
         .filter((t) => t.readyState === "live");
       if (liveAudioTracks.length === 0) {
         throw new Error(
-          "No live microphone track detected. Check your input device and try again."
-        );
+        "No live microphone track detected. Check your input device and try again.");
       }
       liveAudioTracks.forEach((t) => {
         t.enabled = true;
@@ -478,8 +472,7 @@ export function PreFlightCheck({
 
       if (
         audioContextRef.current &&
-        audioContextRef.current.state === "suspended"
-      ) {
+        audioContextRef.current.state === "suspended") {
         await audioContextRef.current.resume().catch(() => {});
       }
 
@@ -490,8 +483,7 @@ export function PreFlightCheck({
       setError(
         err instanceof Error
           ? `Microphone denied: ${err.message}`
-          : "Microphone permission is required and stays active during the exam."
-      );
+          : "Microphone permission is required and stays active during the exam.");
     } finally {
       if (mountedRef.current) setBusyStep(null);
     }
@@ -514,8 +506,7 @@ export function PreFlightCheck({
     if (!enrolledDescriptor && !enrolledPhotoUrl) {
       setFaceFailed(true);
       setError(
-        "No registered Face ID photo or descriptor found. Click 'Re-Register Face' below to complete quick setup."
-      );
+      "No registered Face ID photo or descriptor found. Click 'Re-Register Face' below to complete quick setup.");
       return;
     }
 
@@ -537,9 +528,7 @@ export function PreFlightCheck({
       if (!frameStatus.ready) {
         throw new Error(
           frameStatus.brightness < 22
-            ? "Your camera image looks too dark or black. Uncover the camera, turn on a light, and retry."
-            : "Camera video is still warming up. Wait a moment and tap Retry Verification."
-        );
+            ? "Your camera image looks too dark or black. Uncover the camera, turn on a light, and retry." : "Camera video is still warming up. Wait a moment and tap Retry Verification.");
       }
 
       // 2. Capture up to 3 automatic frontal attempts over ~2.5s
@@ -560,8 +549,7 @@ export function PreFlightCheck({
 
         setFaceStatusMessage(
           attempt === 1
-            ? "Face Detected — Verifying Identity..."
-            : `Adjusting scan (attempt ${attempt} of ${VERIFY_MAX_CAPTURE_ATTEMPTS})...`
+            ? "Face Detected — Verifying Identity..." : `Adjusting scan (attempt ${attempt} of ${VERIFY_MAX_CAPTURE_ATTEMPTS})...`
         );
 
         // Quick MediaPipe crop check if detector ready
@@ -667,8 +655,7 @@ export function PreFlightCheck({
       setFaceFailed(true);
       setError(
         lastFailureReason ||
-          "Could not verify your face. Move to brighter light, look straight at the camera, and tap Retry Verification."
-      );
+        "Could not verify your face. Move to brighter light, look straight at the camera, and tap Retry Verification.");
     } catch (err) {
       if (!mountedRef.current) return;
       verifiedFaceSnapshotRef.current = null;
@@ -678,8 +665,7 @@ export function PreFlightCheck({
       setError(
         err instanceof Error
           ? err.message
-          : "Face verification failed. Look directly at the camera and retry."
-      );
+          : "Face verification failed. Look directly at the camera and retry.");
     } finally {
       window.clearTimeout(timeoutId);
       if (mountedRef.current) setBusyStep(null);
@@ -856,16 +842,14 @@ export function PreFlightCheck({
 
       if (
         unlockedAudioCtx &&
-        unlockedAudioCtx.state === "suspended"
-      ) {
+        unlockedAudioCtx.state === "suspended") {
         await unlockedAudioCtx.resume().catch(() => {});
       }
 
       if (
         fullscreenSupported &&
         !document.fullscreenElement &&
-        typeof document.documentElement.requestFullscreen === "function"
-      ) {
+        typeof document.documentElement.requestFullscreen === "function") {
         await document.documentElement.requestFullscreen().catch(() => {});
       }
 
@@ -885,8 +869,7 @@ export function PreFlightCheck({
     } catch (err) {
       unlockedRef.current = false;
       setError(
-        err instanceof Error ? err.message : "Failed to unlock exam session."
-      );
+        err instanceof Error ? err.message : "Failed to unlock exam session.");
     } finally {
       setBusyStep(null);
     }
@@ -903,7 +886,7 @@ export function PreFlightCheck({
     <div className="mx-auto max-w-4xl space-y-6 px-4 py-6 sm:px-6 lg:py-10">
       <div className="space-y-2 text-center">
         <Badge variant="default" className="px-3 py-1">
-          <ShieldCheck className="h-3.5 w-3.5" />
+          <ShieldCheck className="h-3.5 w-3.5"/>
           4-Step Pre-Flight Security Check
         </Badge>
         <h1 className="text-2xl font-bold text-slate-900 dark:text-white sm:text-3xl">
@@ -930,27 +913,22 @@ export function PreFlightCheck({
       {error && (
         <div className="space-y-3 rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
           <div className="flex items-start gap-2.5">
-            <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" />
+            <AlertCircle className="mt-0.5 h-5 w-5 shrink-0"/>
             <span>{error}</span>
           </div>
           {faceFailed && (
             <div className="flex flex-wrap gap-2 pl-7">
               <Button
-                type="button"
-                size="sm"
-                onClick={verifyFace}
+                type="button" size="sm" onClick={verifyFace}
                 disabled={busyStep === 3 || !cameraGranted || !micGranted}
               >
-                <RefreshCw className="h-3.5 w-3.5" />
+                <RefreshCw className="h-3.5 w-3.5"/>
                 Retry Verification
               </Button>
               <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={openReRegisterModal}
+                type="button" size="sm" variant="outline" onClick={openReRegisterModal}
               >
-                <ScanFace className="h-3.5 w-3.5" />
+                <ScanFace className="h-3.5 w-3.5"/>
                 Re-Register Face
               </Button>
             </div>
@@ -965,19 +943,15 @@ export function PreFlightCheck({
             <CardTitle className="text-base">Live Biometric Preview</CardTitle>
             <CardDescription className="text-xs">
               {faceVerified
-                ? "Identity Verified!"
-                : faceStatusMessage || faceModelStatus}
+                ? "Identity Verified!" : faceStatusMessage || faceModelStatus}
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
             <div
-              className={`relative aspect-[4/3] overflow-hidden rounded-2xl border-2 bg-slate-950 transition-colors duration-200 ${
+              className={`relative aspect-[4/3] overflow-hidden rounded-[14px] border-2 bg-nav transition-colors duration-160 ${
                 faceVerified
-                  ? "border-emerald-500 shadow-[0_0_18px_rgba(16,185,129,0.28)]"
-                  : liveFaceDetected && cameraGranted
-                    ? "border-emerald-400/80"
-                    : "border-slate-200 dark:border-white/10"
-              }`}
+                  ? "border-success" : liveFaceDetected && cameraGranted
+                    ? "border-success/80" : "border-border"}`}
             >
               {cameraGranted ? (
                 <video
@@ -985,78 +959,71 @@ export function PreFlightCheck({
                   autoPlay
                   playsInline
                   muted
-                  className="h-full w-full -scale-x-100 object-cover"
-                />
+                  className="h-full w-full -scale-x-100 object-cover"/>
               ) : freshFaceVerified ? (
-                <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center text-emerald-300">
-                  <CheckCircle2 className="h-10 w-10 text-emerald-400" />
+                <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center text-success">
+                  <CheckCircle2 className="h-10 w-10 text-success"/>
                   <p className="text-sm font-semibold text-white">
                     Identity Verified — Ready to Begin
                   </p>
-                  <p className="text-xs text-slate-300">
+                  <p className="text-xs text-nav-foreground">
                     Camera starts automatically when you tap Enter Exam Now.
                   </p>
                 </div>
               ) : (
-                <div className="flex h-full flex-col items-center justify-center gap-2 text-slate-400">
-                  <Camera className="h-9 w-9" />
+                <div className="flex h-full flex-col items-center justify-center gap-2 text-nav-foreground/75">
+                  <Camera className="h-9 w-9"/>
                   <p className="text-xs">Camera preview inactive</p>
                 </div>
               )}
 
               {/* Live detection pill */}
               {cameraGranted && !faceVerified && (
-                <div className="absolute left-3 top-3 flex items-center gap-1.5 rounded-full bg-slate-950/78 px-2.5 py-1 text-[11px] font-semibold text-white glass-chrome">
+                <div className="absolute left-3 top-3 flex items-center gap-1.5 rounded-full bg-nav/90 px-3 py-1 text-xs font-semibold text-white border border-white/15">
                   <span
                     className={`h-2 w-2 rounded-full ${
                       busyStep === 3
-                        ? "animate-pulse bg-indigo-400"
-                        : liveFaceDetected
-                          ? "bg-emerald-400"
-                          : "bg-amber-400"
-                    }`}
+                        ? "animate-pulse bg-primary" : liveFaceDetected
+                          ? "bg-success" : "bg-accent"}`}
                   />
                   {busyStep === 3
-                    ? "Verifying Identity..."
-                    : liveFaceDetected
-                      ? "Face Detected — Ready"
-                      : "Look straight at camera"}
+                    ? "Verifying Identity..." : liveFaceDetected
+                      ? "Face Detected — Ready" : "Look straight at camera"}
                 </div>
               )}
 
               {faceVerified && (
-                <div className="absolute left-3 top-3 flex items-center gap-1.5 rounded-full bg-emerald-600/95 px-2.5 py-1 text-[11px] font-semibold text-white shadow-sm">
-                  <CheckCircle2 className="h-3.5 w-3.5" />
+                <div className="absolute left-3 top-3 flex items-center gap-1.5 rounded-full bg-success px-3 py-1 text-xs font-semibold text-white">
+                  <CheckCircle2 className="h-3.5 w-3.5"/>
                   Identity Verified!
                 </div>
               )}
 
               {similarityPercent !== null && (
-                <div className="absolute bottom-3 left-3 rounded-full bg-slate-950/80 px-3 py-1 text-xs font-semibold text-white glass-chrome tabular-nums">
+                <div className="absolute bottom-3 left-3 rounded-full bg-nav/90 border border-white/15 px-3 py-1 text-xs font-semibold text-white tabular-nums">
                   Face Similarity: {similarityPercent}%
                 </div>
               )}
             </div>
 
             {micGranted && (
-              <div className="space-y-2 rounded-xl bg-slate-50 p-3 dark:bg-slate-950">
-                <div className="flex items-center justify-between text-xs font-medium text-slate-600 dark:text-slate-300">
+              <div className="space-y-2 rounded-[10px] border border-border bg-muted p-3">
+                <div className="flex items-center justify-between text-xs font-medium text-foreground">
                   <span className="flex items-center gap-1.5">
-                    <Mic className="h-3.5 w-3.5 text-emerald-500" />
+                    <Mic className="h-3.5 w-3.5 text-success"/>
                     Live Microphone RMS Input
                   </span>
                   <span ref={micPercentTextRef} className="font-mono tabular-nums">
                     {micLevel}%
                   </span>
                 </div>
-                <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                <div className="h-2.5 w-full overflow-hidden rounded-full bg-border">
                   <div
                     ref={micBarFillRef}
-                    className="h-full rounded-full bg-emerald-500 transition-[width] duration-75 dark:bg-emerald-400"
-                    style={{ width: `${micLevel}%` }}
+                    className="h-full rounded-full bg-success transition-[width] duration-75" style={{ width: `${micLevel}%` }}
                   />
                 </div>
-                <p className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                <p className="text-xs font-medium text-success-text">
                   Microphone connected &amp; ready — live input verified.
                 </p>
               </div>
@@ -1069,53 +1036,43 @@ export function PreFlightCheck({
           {/* Step 1 */}
           <Card
             className={
-              step1Satisfied
-                ? "border-emerald-300 dark:border-emerald-800"
-                : undefined
+              step1Satisfied ? "border-success-border" : undefined
             }
           >
             <CardContent className="flex items-center justify-between gap-4 p-4">
               <div className="flex items-start gap-3">
                 <div
-                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] ${
                     step1Satisfied
-                      ? "bg-emerald-100 text-emerald-600 dark:bg-emerald-950 dark:text-emerald-400"
-                      : "bg-indigo-50 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-400"
-                  }`}
+                      ? "bg-success-soft text-success-text" : "bg-primary/10 text-primary"}`}
                 >
                   {step1Satisfied ? (
-                    <CheckCircle2 className="h-5 w-5" />
+                    <CheckCircle2 className="h-5 w-5"/>
                   ) : (
-                    <Camera className="h-5 w-5" />
+                    <Camera className="h-5 w-5"/>
                   )}
                 </div>
                 <div>
-                  <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                  <p className="text-sm font-semibold text-foreground">
                     1. Grant Camera Permission
                   </p>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                  <p className="text-xs text-muted-foreground">
                     {freshFaceVerified && !cameraGranted
-                      ? "Camera ready — activates automatically on Enter Exam Now."
-                      : "Continuous AI face, gaze, and object monitoring."}
+                      ? "Camera ready — activates automatically on Enter Exam Now." : "Continuous AI face, gaze, and object monitoring."}
                   </p>
                 </div>
               </div>
               <Button
-                type="button"
-                size="sm"
-                variant={step1Satisfied ? "outline" : "default"}
+                type="button" size="sm" variant={step1Satisfied ? "outline" : "default"}
                 disabled={busyStep === 1 || step1Satisfied}
                 onClick={requestCamera}
               >
                 {busyStep === 1 ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <Loader2 className="h-4 w-4 animate-spin"/>
                 ) : cameraGranted ? (
-                  "Granted"
-                ) : freshFaceVerified ? (
-                  "Ready"
-                ) : (
-                  "Allow Camera"
-                )}
+                "Granted") : freshFaceVerified ? (
+                "Ready") : (
+                "Allow Camera")}
               </Button>
             </CardContent>
           </Card>
@@ -1123,51 +1080,42 @@ export function PreFlightCheck({
           {/* Step 2 */}
           <Card
             className={
-              micGranted
-                ? "border-emerald-300 dark:border-emerald-800"
-                : undefined
+              micGranted ? "border-success-border" : undefined
             }
           >
             <CardContent className="flex items-center justify-between gap-4 p-4">
               <div className="flex items-start gap-3">
                 <div
-                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] ${
                     micGranted
-                      ? "bg-emerald-100 text-emerald-600 dark:bg-emerald-950 dark:text-emerald-400"
-                      : "bg-indigo-50 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-400"
-                  }`}
+                      ? "bg-success-soft text-success-text" : "bg-primary/10 text-primary"}`}
                 >
                   {micGranted ? (
-                    <CheckCircle2 className="h-5 w-5" />
+                    <CheckCircle2 className="h-5 w-5"/>
                   ) : (
-                    <Mic className="h-5 w-5" />
+                    <Mic className="h-5 w-5"/>
                   )}
                 </div>
                 <div>
-                  <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                  <p className="text-sm font-semibold text-foreground">
                     2. Grant Microphone Permission
                   </p>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                  <p className="text-xs text-muted-foreground">
                     {micGranted
-                      ? "Microphone live & ready • Context-Word Audio Guard active."
-                      : "Always-on context-word voice guard & War Room audio."}
+                      ? "Microphone live & ready • Context-Word Audio Guard active." : "Always-on context-word voice guard & War Room audio."}
                   </p>
                 </div>
               </div>
               <Button
-                type="button"
-                size="sm"
-                variant={micGranted ? "outline" : "default"}
+                type="button" size="sm" variant={micGranted ? "outline" : "default"}
                 disabled={!step1Satisfied || busyStep === 2 || micGranted}
                 onClick={requestMicrophone}
               >
                 {busyStep === 2 ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <Loader2 className="h-4 w-4 animate-spin"/>
                 ) : micGranted ? (
-                  "Granted"
-                ) : (
-                  "Allow Mic"
-                )}
+                "Granted") : (
+                "Allow Mic")}
               </Button>
             </CardContent>
           </Card>
@@ -1176,55 +1124,50 @@ export function PreFlightCheck({
           <Card
             className={
               faceVerified
-                ? "border-emerald-300 dark:border-emerald-800"
-                : undefined
+                ? "border-success-border" : faceFailed
+                  ? "border-danger-border" : undefined
             }
           >
             <CardContent className="flex flex-wrap items-center justify-between gap-3 p-4">
               <div className="flex min-w-0 flex-1 items-start gap-3">
                 <div
-                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] ${
                     faceVerified
-                      ? "bg-emerald-100 text-emerald-600 dark:bg-emerald-950 dark:text-emerald-400"
-                      : "bg-indigo-50 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-400"
-                  }`}
+                      ? "bg-success-soft text-success-text" : faceFailed
+                        ? "bg-danger-soft text-danger-text" : "bg-primary/10 text-primary"}`}
                 >
                   {faceVerified ? (
-                    <CheckCircle2 className="h-5 w-5" />
+                    <CheckCircle2 className="h-5 w-5"/>
                   ) : (
-                    <ScanFace className="h-5 w-5" />
+                    <ScanFace className="h-5 w-5"/>
                   )}
                 </div>
                 <div className="min-w-0">
-                  <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                  <p className="text-sm font-semibold text-foreground">
                     3. Facial Identity Verification
                   </p>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                  <p
+                    className={`text-xs ${
+                      faceFailed && !faceVerified
+                        ? "text-danger-text font-medium" : "text-muted-foreground"}`}
+                  >
                     {faceVerified
                       ? freshFaceVerified
-                        ? "Identity Verified — Ready to Begin"
-                        : "Identity Verified! You are cleared for Step 4."
-                      : faceStatusMessage ||
-                        "Matches live webcam against your registered Face ID."}
+                        ? "Identity Verified — Ready to Begin" : "Identity Verified! You are cleared for Step 4." : faceStatusMessage ||
+                      "Matches live webcam against your registered Face ID."}
                   </p>
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-2">
                 {faceFailed && !faceVerified && (
                   <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    onClick={openReRegisterModal}
-                    className="text-xs"
-                  >
+                    type="button" size="sm" variant="ghost" onClick={openReRegisterModal}
+                    className="text-xs">
                     Re-Register Face
                   </Button>
                 )}
                 <Button
-                  type="button"
-                  size="sm"
-                  variant={faceVerified ? "outline" : "default"}
+                  type="button" size="sm" variant={faceVerified ? "outline" : "default"}
                   disabled={
                     !cameraGranted ||
                     !micGranted ||
@@ -1236,16 +1179,13 @@ export function PreFlightCheck({
                 >
                   {busyStep === 3 ? (
                     <>
-                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <Loader2 className="h-4 w-4 animate-spin"/>
                       Verifying...
                     </>
                   ) : faceVerified ? (
-                    "Verified"
-                  ) : faceFailed ? (
-                    "Retry Verification"
-                  ) : (
-                    "Verify Face"
-                  )}
+                  "Verified") : faceFailed ? (
+                  "Retry Verification") : (
+                  "Verify Face")}
                 </Button>
               </div>
             </CardContent>
@@ -1254,69 +1194,58 @@ export function PreFlightCheck({
           {/* Step 4 */}
           <Card
             className={
-              fullscreenReady
-                ? "border-emerald-300 dark:border-emerald-800"
-                : undefined
+              fullscreenReady ? "border-success-border" : undefined
             }
           >
             <CardContent className="flex items-center justify-between gap-4 p-4">
               <div className="flex items-start gap-3">
                 <div
-                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] ${
                     fullscreenReady
-                      ? "bg-emerald-100 text-emerald-600 dark:bg-emerald-950 dark:text-emerald-400"
-                      : "bg-indigo-50 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-400"
-                  }`}
+                      ? "bg-success-soft text-success-text" : "bg-primary/10 text-primary"}`}
                 >
                   {fullscreenReady ? (
-                    <CheckCircle2 className="h-5 w-5" />
+                    <CheckCircle2 className="h-5 w-5"/>
                   ) : (
-                    <Maximize2 className="h-5 w-5" />
+                    <Maximize2 className="h-5 w-5"/>
                   )}
                 </div>
                 <div>
-                  <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                  <p className="text-sm font-semibold text-foreground">
                     4. Enter Mandatory Fullscreen Mode
                   </p>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                  <p className="text-xs text-muted-foreground">
                     Locks browser view and monitors tab switches or exits.
                   </p>
                 </div>
               </div>
               <Button
-                type="button"
-                size="sm"
-                variant={fullscreenReady ? "outline" : "default"}
+                type="button" size="sm" variant={fullscreenReady ? "outline" : "default"}
                 disabled={!faceVerified || busyStep === 4 || fullscreenReady}
                 onClick={enterFullscreen}
               >
                 {busyStep === 4 ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <Loader2 className="h-4 w-4 animate-spin"/>
                 ) : fullscreenReady ? (
-                  fullscreenSupported ? "Fullscreen On" : "Locked Mode"
-                ) : (
-                  "Go Fullscreen"
-                )}
+                  fullscreenSupported ? "Fullscreen On" : "Locked Mode") : (
+                "Go Fullscreen")}
               </Button>
             </CardContent>
           </Card>
 
           <Button
-            type="button"
-            size="lg"
-            variant={completedSteps >= 4 ? "success" : "default"}
-            className="mt-2 min-h-[48px] w-full transition-all duration-200 ease-out"
-            disabled={completedSteps < 4 || busyStep === 5}
+            type="button" size="lg" variant={completedSteps >= 4 ? "success" : "default"}
+            className="mt-2 min-h-[48px] w-full transition-all duration-200 ease-out" disabled={completedSteps < 4 || busyStep === 5}
             onClick={launchExam}
           >
             {busyStep === 5 ? (
               <>
-                <Loader2 className="h-5 w-5 animate-spin" />
+                <Loader2 className="h-5 w-5 animate-spin"/>
                 Starting Secure Exam...
               </>
             ) : (
               <>
-                <ShieldCheck className="h-5 w-5" />
+                <ShieldCheck className="h-5 w-5"/>
                 {completedSteps >= 4 ? "Enter Exam Now" : "Unlock & Start Exam Now"}
               </>
             )}
@@ -1327,25 +1256,18 @@ export function PreFlightCheck({
       {/* Inline Re-Register Face Modal (unmounted when closed for 60fps smoothness) */}
       {reRegisterOpen && (
         <div
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4 glass-chrome"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Re-Register Face ID"
-        >
-          <div className="relative z-[70] max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-3xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-white/15 dark:bg-[#0A0A0E]">
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/55 p-4" role="dialog" aria-modal="true" aria-label="Re-Register Face ID">
+          <div className="relative z-[70] max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-[20px] border border-border bg-card p-5 shadow-[var(--shadow-floating)]">
             <button
-              type="button"
-              onClick={closeReRegisterModal}
-              aria-label="Close re-registration"
-              className="absolute right-3 top-3 flex h-11 w-11 sm:h-9 sm:w-9 sm:right-4 sm:top-4 items-center justify-center rounded-full border border-slate-200 text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:border-white/15 dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer touch-manipulation"
-            >
-              <X className="h-4 w-4" />
+              type="button" onClick={closeReRegisterModal}
+              aria-label="Close re-registration" className="absolute right-3 top-3 flex h-11 w-11 sm:h-9 sm:w-9 sm:right-4 sm:top-4 items-center justify-center rounded-full border border-border text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer touch-manipulation">
+              <X className="h-4 w-4"/>
             </button>
             <div className="mb-4 pr-10">
-              <h2 className="portal-display text-lg font-bold text-slate-900 dark:text-white">
+              <h2 className="portal-display text-lg font-bold text-foreground">
                 Re-Register Face ID
               </h2>
-              <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400">
+              <p className="mt-1 text-xs text-muted-foreground">
                 Complete the quick 3-angle scan to update your reference photo.
               </p>
             </div>

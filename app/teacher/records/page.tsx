@@ -27,10 +27,10 @@ const TONE_STYLES: Record<
   { badge: string; iconBg: string; border: string; ring: string }
 > = {
   indigo: {
-    badge: "bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300",
-    iconBg: "bg-indigo-600 text-white",
-    border: "hover:border-indigo-300 dark:hover:border-indigo-700",
-    ring: "text-indigo-600 dark:text-indigo-400",
+    badge: "bg-primary/10 text-primary ",
+    iconBg: "bg-primary text-white",
+    border: "hover:border-primary/45 ",
+    ring: "text-primary ",
   },
   teal: {
     badge: "bg-teal-50 text-teal-700 dark:bg-teal-950/60 dark:text-teal-300",
@@ -39,10 +39,10 @@ const TONE_STYLES: Record<
     ring: "text-teal-600 dark:text-teal-400",
   },
   violet: {
-    badge: "bg-violet-50 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300",
-    iconBg: "bg-violet-600 text-white",
-    border: "hover:border-violet-300 dark:hover:border-violet-700",
-    ring: "text-violet-600 dark:text-violet-400",
+    badge: "bg-primary/10 text-primary ",
+    iconBg: "bg-primary text-white",
+    border: "hover:border-primary/45 ",
+    ring: "text-primary ",
   },
   blue: {
     badge: "bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300",
@@ -151,16 +151,12 @@ export default function GrandRecordsPage() {
 
   return (
     <TeacherShell
-      title="Grand Records"
-      subtitle="Authorized classes, complete student academic history across all subjects, and finalized analytics."
-      breadcrumbs={[{ label: "Dashboard", href: "/teacher" }, { label: "Grand Records" }]}
+      title="Grand Records" subtitle="Authorized classes, complete student academic history across all subjects, and finalized analytics." breadcrumbs={[{ label: "Dashboard", href: "/teacher"}, { label: "Grand Records"}]}
       actions={
         <Button
-          variant="outline"
-          onClick={() => void refresh()}
+          variant="outline" onClick={() => void refresh()}
           disabled={loading}
-          className="min-h-[44px] lg:h-9 lg:min-h-0 lg:px-3 lg:text-xs gap-1.5"
-        >
+          className="min-h-[44px] lg:h-9 lg:min-h-0 lg:px-3 lg:text-xs gap-1.5">
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
           Refresh
         </Button>
@@ -178,30 +174,26 @@ export default function GrandRecordsPage() {
 
         {loading ? (
           <div className="space-y-4">
-            <div className="h-56 animate-pulse rounded-2xl bg-slate-200/70 dark:bg-slate-800/60" />
+            <div className="h-56 animate-pulse rounded-2xl bg-slate-200/70 dark:bg-slate-800/60"/>
             <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
               {[1, 2, 3, 4].map((n) => (
                 <div
                   key={n}
-                  className="h-24 animate-pulse rounded-2xl bg-slate-200/70 dark:bg-slate-800/60"
-                />
+                  className="h-24 animate-pulse rounded-2xl bg-slate-200/70 dark:bg-slate-800/60"/>
               ))}
             </div>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
               {[1, 2, 3].map((n) => (
                 <div
                   key={n}
-                  className="h-44 animate-pulse rounded-2xl bg-slate-200/70 dark:bg-slate-800/60"
-                />
+                  className="h-44 animate-pulse rounded-2xl bg-slate-200/70 dark:bg-slate-800/60"/>
               ))}
             </div>
           </div>
         ) : (
           <>
             <CohortAnalyticsPanel
-              title="Grand Records Analytics"
-              subtitle="Verified totals across your authorized classes, students, and latest finalized cross-subject evaluations."
-              studentsCount={students.length}
+              title="Grand Records Analytics" subtitle="Verified totals across your authorized classes, students, and latest finalized cross-subject evaluations." studentsCount={students.length}
               exams={exams}
               attempts={attempts}
               subject={selectedSubject}
@@ -210,7 +202,7 @@ export default function GrandRecordsPage() {
 
             {/* Summary Counters */}
             <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
-              <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs dark:border-white/[0.10] dark:bg-background">
                 <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
                   Authorized Classes
                 </p>
@@ -218,7 +210,7 @@ export default function GrandRecordsPage() {
                   {classes.length}
                 </p>
               </div>
-              <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs dark:border-white/[0.10] dark:bg-background">
                 <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
                   Authorized Students
                 </p>
@@ -226,7 +218,7 @@ export default function GrandRecordsPage() {
                   {students.length}
                 </p>
               </div>
-              <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs dark:border-white/[0.10] dark:bg-background">
                 <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
                   Evaluated Examinations
                 </p>
@@ -234,7 +226,7 @@ export default function GrandRecordsPage() {
                   {exams.length}
                 </p>
               </div>
-              <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs dark:border-white/[0.10] dark:bg-background">
                 <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
                   Finalized Results
                 </p>
@@ -245,23 +237,19 @@ export default function GrandRecordsPage() {
             </div>
 
             {/* Search & Filters */}
-            <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs lg:flex-row lg:items-center dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+            <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs lg:flex-row lg:items-center dark:border-white/[0.10] dark:bg-background">
               <div className="relative flex-1">
-                <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400"/>
                 <Input
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search classes, student names, IDs, or email..."
-                  className="pl-9"
-                />
+                  placeholder="Search classes, student names, IDs, or email..." className="pl-9"/>
               </div>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:flex lg:flex-wrap lg:items-center">
                 <select
                   value={selectedClassId}
                   onChange={(e) => setSelectedClassId(e.target.value)}
-                  aria-label="Filter by class"
-                  className="h-11 sm:h-10 w-full lg:w-auto rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-white/[0.12] dark:bg-[#101018] dark:text-slate-200"
-                >
+                  aria-label="Filter by class" className="h-11 sm:h-10 w-full lg:w-auto rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-white/[0.12] dark:bg-card dark:text-slate-200">
                   <option value="all">All Classes</option>
                   {classes.map((c) => (
                     <option key={c.id} value={c.id}>
@@ -272,9 +260,7 @@ export default function GrandRecordsPage() {
                 <select
                   value={selectedSubject}
                   onChange={(e) => setSelectedSubject(e.target.value)}
-                  aria-label="Filter by subject"
-                  className="h-11 sm:h-10 w-full lg:w-auto rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-white/[0.12] dark:bg-[#101018] dark:text-slate-200"
-                >
+                  aria-label="Filter by subject" className="h-11 sm:h-10 w-full lg:w-auto rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-white/[0.12] dark:bg-card dark:text-slate-200">
                   <option value="all">All Subjects</option>
                   {subjects.map((sub) => (
                     <option key={sub} value={sub}>
@@ -285,9 +271,7 @@ export default function GrandRecordsPage() {
                 <select
                   value={selectedYear}
                   onChange={(e) => setSelectedYear(e.target.value)}
-                  aria-label="Filter by academic year"
-                  className="h-11 sm:h-10 w-full lg:w-auto rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-white/[0.12] dark:bg-[#101018] dark:text-slate-200"
-                >
+                  aria-label="Filter by academic year" className="h-11 sm:h-10 w-full lg:w-auto rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-white/[0.12] dark:bg-card dark:text-slate-200">
                   <option value="all">All Years</option>
                   {years.map((yr) => (
                     <option key={yr} value={yr}>
@@ -298,9 +282,7 @@ export default function GrandRecordsPage() {
                 <select
                   value={dateRange}
                   onChange={(e) => setDateRange(e.target.value as DateRangeKey)}
-                  aria-label="Filter analytics by date range"
-                  className="h-11 sm:h-10 w-full lg:w-auto rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-white/[0.12] dark:bg-[#101018] dark:text-slate-200"
-                >
+                  aria-label="Filter analytics by date range" className="h-11 sm:h-10 w-full lg:w-auto rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-white/[0.12] dark:bg-card dark:text-slate-200">
                   <option value="all">All Dates</option>
                   <option value="7d">Last 7 Days</option>
                   <option value="30d">Last 30 Days</option>
@@ -312,7 +294,7 @@ export default function GrandRecordsPage() {
 
             {/* Direct Student Search Matches */}
             {matchingStudents.length > 0 ? (
-              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+              <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-white/[0.10] dark:bg-background">
                 <h2 className="mb-3 text-sm font-semibold text-slate-900 dark:text-white">
                   Matching Students ({matchingStudents.length})
                 </h2>
@@ -322,8 +304,7 @@ export default function GrandRecordsPage() {
                       key={stu.id}
                       href={`/teacher/records/students/${stu.id}`}
                       prefetch={true}
-                      className="flex min-h-[52px] min-w-0 items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2.5 transition-[transform,border-color,background-color] duration-150 hover:border-indigo-300 hover:bg-indigo-50/40 active:scale-[0.985] dark:border-white/[0.08] dark:hover:border-indigo-700 dark:hover:bg-indigo-950/30"
-                    >
+                      className="flex min-h-[52px] min-w-0 items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2.5 transition-[transform,border-color,background-color] duration-150 hover:border-primary/45 hover:bg-primary/10 active:scale-[0.985] dark:border-white/[0.08]">
                       <div className="min-w-0">
                         <p className="truncate text-sm font-semibold text-slate-900 dark:text-white">
                           {stu.name}
@@ -332,7 +313,7 @@ export default function GrandRecordsPage() {
                           {stu.studentCode} · {stu.className}
                         </p>
                       </div>
-                      <ArrowRight className="h-4 w-4 shrink-0 text-slate-400" />
+                      <ArrowRight className="h-4 w-4 shrink-0 text-slate-400"/>
                     </Link>
                   ))}
                 </div>
@@ -341,9 +322,9 @@ export default function GrandRecordsPage() {
 
             {/* Classes Grid */}
             {classes.length === 0 ? (
-              <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center dark:border-white/[0.12] dark:bg-[#0A0A0E]">
-                <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400">
-                  <FolderKanban className="h-6 w-6" />
+              <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-16 text-center dark:border-white/[0.12] dark:bg-background">
+                <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/10 text-primary">
+                  <FolderKanban className="h-6 w-6"/>
                 </div>
                 <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
                   No authorized classes assigned yet
@@ -353,15 +334,12 @@ export default function GrandRecordsPage() {
                 </p>
               </div>
             ) : filteredClasses.length === 0 ? (
-              <div className="rounded-2xl border border-slate-200 bg-white px-6 py-12 text-center dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+              <div className="rounded-2xl border border-slate-200 bg-white px-6 py-12 text-center dark:border-white/[0.10] dark:bg-background">
                 <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
                   No classes match your current search or filters.
                 </p>
                 <Button
-                  variant="outline"
-                  size="sm"
-                  className="mt-3"
-                  onClick={() => {
+                  variant="outline" size="sm" className="mt-3" onClick={() => {
                     setSearchQuery("");
                     setSelectedClassId("all");
                     setSelectedSubject("all");
@@ -405,32 +383,32 @@ export default function GrandRecordsPage() {
                       key={cls.id}
                       href={`/teacher/records/classes/${cls.id}`}
                       prefetch={true}
-                      className={`group flex min-w-0 flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-xs transition-[transform,border-color,box-shadow] duration-150 active:scale-[0.985] ${tone.border} dark:border-white/[0.10] dark:bg-[#0A0A0E]`}
+                      className={`group flex min-w-0 flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-xs transition-[transform,border-color,box-shadow] duration-150 active:scale-[0.985] ${tone.border} dark:border-white/[0.10] dark:bg-background`}
                     >
                       <div>
                         <div className="flex items-start justify-between gap-3">
                           <div
                             className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${tone.iconBg}`}
                           >
-                            <GraduationCap className="h-5 w-5" />
+                            <GraduationCap className="h-5 w-5"/>
                           </div>
                           <span
-                            className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${tone.badge}`}
+                            className={`rounded-md px-2 py-0.5 text-xs font-medium ${tone.badge}`}
                           >
                             {cls.academicYear || "2026–2027"}
                           </span>
                         </div>
 
-                        <h3 className="mt-4 text-lg font-semibold text-slate-900 group-hover:text-indigo-700 dark:text-white dark:group-hover:text-indigo-300">
+                        <h3 className="mt-4 text-lg font-semibold text-slate-900 group-hover:text-primary dark:text-white">
                           {cls.name}
                         </h3>
                         <p className="mt-0.5 text-sm text-slate-500 dark:text-slate-400">
                           {cls.section || "General Curriculum"}
                         </p>
 
-                        <div className="mt-5 grid grid-cols-3 gap-2 rounded-xl border border-slate-100 bg-slate-50/70 p-3 dark:border-white/[0.08] dark:bg-[#101018]">
+                        <div className="mt-5 grid grid-cols-3 gap-2 rounded-xl border border-slate-100 bg-slate-50/70 p-3 dark:border-white/[0.08] dark:bg-card">
                           <div>
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
                               Students
                             </p>
                             <p className="text-base font-bold text-slate-900 tabular-nums dark:text-white">
@@ -438,7 +416,7 @@ export default function GrandRecordsPage() {
                             </p>
                           </div>
                           <div>
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
                               Exams
                             </p>
                             <p className="text-base font-bold text-slate-900 tabular-nums dark:text-white">
@@ -446,11 +424,11 @@ export default function GrandRecordsPage() {
                             </p>
                           </div>
                           <div>
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
                               Final Avg
                             </p>
                             <p className="text-base font-bold text-slate-900 tabular-nums dark:text-white">
-                              {avgPct !== null ? `${avgPct.toFixed(1)}%` : "—"}
+                              {avgPct !== null ? `${avgPct.toFixed(1)}%` : " — "}
                             </p>
                           </div>
                         </div>
@@ -458,7 +436,7 @@ export default function GrandRecordsPage() {
 
                       <div className="mt-4 flex items-center justify-between gap-2 pt-3 text-sm border-t border-slate-100 dark:border-white/[0.08]">
                         <span className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-                          <Users className="h-3.5 w-3.5" />
+                          <Users className="h-3.5 w-3.5"/>
                           {pendingCount > 0
                             ? `${pendingCount} awaiting grading`
                             : "Open class roster"}

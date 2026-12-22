@@ -121,8 +121,7 @@ export function ResultsAnalyticsContent() {
   const selectedExam = exams.find((e) => e.id === selectedExamId);
 
   const completedAttempts = displayedAttempts.filter(
-    (a) => a.status !== "in_progress"
-  );
+    (a) => a.status !== "in_progress");
   const avgScore =
     completedAttempts.length > 0
       ? Math.round(
@@ -149,8 +148,7 @@ export function ResultsAnalyticsContent() {
     } catch (err) {
       setAttemptViolations([]);
       setActionError(
-        err instanceof Error ? err.message : "Failed to load violation log."
-      );
+        err instanceof Error ? err.message : "Failed to load violation log.");
     } finally {
       setLoadingViolations(false);
     }
@@ -160,19 +158,19 @@ export function ResultsAnalyticsContent() {
     if (!selectedExam || displayedAttempts.length === 0) return;
 
     const headers = [
-      "Student Name",
-      "Email",
-      "Student ID",
-      "Attempt ID",
-      "Status",
-      "Score (%)",
-      "Correct Answers",
-      "Total Questions",
-      "Passed",
-      "Strikes",
-      "Started At",
-      "Submitted At",
-      "Termination Reason",
+    "Student Name",
+    "Email",
+    "Student ID",
+    "Attempt ID",
+    "Status",
+    "Score (%)",
+    "Correct Answers",
+    "Total Questions",
+    "Passed",
+    "Strikes",
+    "Started At",
+    "Submitted At",
+    "Termination Reason",
     ];
 
     const rows = displayedAttempts.map((a) => [
@@ -196,12 +194,12 @@ export function ResultsAnalyticsContent() {
       ...rows.map((r) => r.map(csvEscape).join(",")),
     ].join("\r\n");
 
-    const blob = new Blob([csvString], { type: "text/csv;charset=utf-8;" });
+    const blob = new Blob([csvString], { type: "text/csv;charset=utf-8;"});
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     const slug = selectedExam.title
       .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/[^a-z0-9]+/g, " -")
       .replace(/^-|-$/g, "");
     link.href = url;
     link.download = `${slug || "exam"}-results.csv`;
@@ -211,14 +209,12 @@ export function ResultsAnalyticsContent() {
 
   return (
     <TeacherShell
-      title="Results & Integrity Analytics"
-      subtitle="Auto-graded scoreboards, per-question breakdowns, violation logs, and CSV export"
-      actions={
+      title="Results & Integrity Analytics" subtitle="Auto-graded scoreboards, per-question breakdowns, violation logs, and CSV export " actions={
         <div className="flex items-center gap-2">
           <div className="w-44 sm:w-60">
             <Select value={selectedExamId} onValueChange={setSelectedExamId}>
               <SelectTrigger className="h-9 text-xs sm:text-sm">
-                <SelectValue placeholder="Select an exam..." />
+                <SelectValue placeholder="Select an exam..."/>
               </SelectTrigger>
               <SelectContent>
                 {exams.map((exam) => (
@@ -230,13 +226,10 @@ export function ResultsAnalyticsContent() {
             </Select>
           </div>
           <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={displayedAttempts.length === 0}
+            type="button" size="sm" variant="outline" disabled={displayedAttempts.length === 0}
             onClick={handleExportCsv}
           >
-            <Download className="h-4 w-4" />
+            <Download className="h-4 w-4"/>
             <span className="hidden sm:inline">Export CSV</span>
           </Button>
         </div>
@@ -247,10 +240,8 @@ export function ResultsAnalyticsContent() {
         <div className="flex items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300">
           <span>{actionError}</span>
           <button
-            type="button"
-            onClick={() => setActionError(null)}
-            className="font-semibold underline"
-          >
+            type="button" onClick={() => setActionError(null)}
+            className="font-semibold underline">
             Dismiss
           </button>
         </div>
@@ -276,8 +267,8 @@ export function ResultsAnalyticsContent() {
                   {kpi.value}
                 </p>
               </div>
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400">
-                <kpi.icon className="h-5 w-5" />
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/10 text-primary">
+                <kpi.icon className="h-5 w-5"/>
               </div>
             </CardContent>
           </Card>
@@ -298,13 +289,13 @@ export function ResultsAnalyticsContent() {
               proctoring evidence.
             </CardDescription>
           </div>
-          <FileSpreadsheet className="hidden h-5 w-5 text-slate-400 sm:block" />
+          <FileSpreadsheet className="hidden h-5 w-5 text-slate-400 sm:block"/>
         </CardHeader>
 
         <CardContent>
           {effectiveLoading ? (
             <div className="flex items-center justify-center py-12">
-              <Loader2 className="h-7 w-7 animate-spin text-indigo-600" />
+              <Loader2 className="h-7 w-7 animate-spin text-primary"/>
             </div>
           ) : displayedAttempts.length === 0 ? (
             <p className="py-12 text-center text-sm text-slate-500 dark:text-slate-400">
@@ -329,8 +320,7 @@ export function ResultsAnalyticsContent() {
                     {displayedAttempts.map((a) => (
                       <tr
                         key={a.id}
-                        className="hover:bg-slate-50/70 dark:hover:bg-slate-900/50"
-                      >
+                        className="hover:bg-slate-50/70 dark:hover:bg-slate-900/50">
                         <td className="py-3.5 pr-4">
                           <p className="font-semibold text-slate-900 dark:text-white">
                             {a.studentName || a.studentId}
@@ -343,21 +333,12 @@ export function ResultsAnalyticsContent() {
                           <Badge
                             variant={
                               isAttemptTerminated(a.status)
-                                ? "destructive"
-                                : a.status === "in_progress"
-                                  ? "warning"
-                                  : a.passed
-                                    ? "success"
-                                    : "secondary"
-                            }
+                                ? "destructive" : a.status === "in_progress" ? "warning" : a.passed
+                                    ? "success" : "secondary"}
                           >
                             {isAttemptTerminated(a.status)
-                              ? "Terminated"
-                              : a.status === "in_progress"
-                                ? "In Progress"
-                                : a.passed
-                                  ? "Passed"
-                                  : "Submitted"}
+                              ? "Terminated" : a.status === "in_progress" ? "In Progress" : a.passed
+                                  ? "Passed" : "Submitted"}
                           </Badge>
                         </td>
                         <td className="py-3.5 pr-4 font-bold text-slate-900 dark:text-white">
@@ -373,8 +354,7 @@ export function ResultsAnalyticsContent() {
                         <td className="py-3.5 pr-4">
                           <Badge
                             variant={
-                              a.strikeCount > 0 ? "warning" : "secondary"
-                            }
+                              a.strikeCount > 0 ? "warning" : "secondary"}
                           >
                             {a.strikeCount ?? 0}
                           </Badge>
@@ -384,12 +364,9 @@ export function ResultsAnalyticsContent() {
                         </td>
                         <td className="py-3.5 text-right">
                           <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            onClick={() => inspectAttempt(a)}
+                            type="button" size="sm" variant="outline" onClick={() => inspectAttempt(a)}
                           >
-                            <Eye className="h-3.5 w-3.5" />
+                            <Eye className="h-3.5 w-3.5"/>
                             Inspect
                           </Button>
                         </td>
@@ -404,8 +381,7 @@ export function ResultsAnalyticsContent() {
                 {displayedAttempts.map((a) => (
                   <div
                     key={a.id}
-                    className="rounded-xl border border-slate-200 p-4 dark:border-slate-800"
-                  >
+                    className="rounded-xl border border-slate-200 p-4 dark:border-slate-800">
                     <div className="flex items-start justify-between gap-2">
                       <div>
                         <p className="font-semibold text-slate-900 dark:text-white">
@@ -418,11 +394,8 @@ export function ResultsAnalyticsContent() {
                       <Badge
                         variant={
                           isAttemptTerminated(a.status)
-                            ? "destructive"
-                            : a.passed
-                              ? "success"
-                              : "secondary"
-                        }
+                            ? "destructive" : a.passed
+                              ? "success" : "secondary"}
                       >
                         {a.score ?? 0}%
                       </Badge>
@@ -430,12 +403,9 @@ export function ResultsAnalyticsContent() {
                     <div className="mt-3 flex items-center justify-between text-xs text-slate-500">
                       <span>Strikes: {a.strikeCount ?? 0}</span>
                       <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => inspectAttempt(a)}
+                        type="button" size="sm" variant="outline" onClick={() => inspectAttempt(a)}
                       >
-                        <Eye className="h-3.5 w-3.5" />
+                        <Eye className="h-3.5 w-3.5"/>
                         Inspect
                       </Button>
                     </div>
@@ -481,28 +451,25 @@ export function ResultsAnalyticsContent() {
                 return (
                   <div
                     key={q.id}
-                    className="rounded-xl border border-slate-200 p-3.5 text-xs dark:border-slate-800"
-                  >
+                    className="rounded-xl border border-slate-200 p-3.5 text-xs dark:border-slate-800">
                     <div className="flex items-start justify-between gap-2">
                       <p className="font-semibold text-slate-900 dark:text-white">
                         {idx + 1}. {q.text}
                       </p>
                       {isCorrect ? (
-                        <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500"/>
                       ) : (
-                        <XCircle className="h-4 w-4 shrink-0 text-red-500" />
+                        <XCircle className="h-4 w-4 shrink-0 text-red-500"/>
                       )}
                     </div>
                     <p className="mt-2 text-slate-600 dark:text-slate-300">
                       Student Choice:{" "}
                       <strong
                         className={
-                          isCorrect ? "text-emerald-600" : "text-red-500"
-                        }
+                          isCorrect ? "text-emerald-600" : "text-red-500"}
                       >
                         {chosenIdx !== undefined
-                          ? q.options[chosenIdx] ?? "Invalid"
-                          : "Unanswered"}
+                          ? q.options[chosenIdx] ?? "Invalid" : "Unanswered"}
                       </strong>
                     </p>
                     {!isCorrect && (
@@ -512,7 +479,7 @@ export function ResultsAnalyticsContent() {
                       </p>
                     )}
                     {q.explanation && (
-                      <p className="mt-1.5 text-[11px] text-slate-500">
+                      <p className="mt-1.5 text-xs text-slate-500">
                         Note: {q.explanation}
                       </p>
                     )}
@@ -524,7 +491,7 @@ export function ResultsAnalyticsContent() {
             <TabsContent value="violations" className="space-y-3 pt-2">
               {loadingViolations ? (
                 <div className="flex justify-center py-8">
-                  <Loader2 className="h-6 w-6 animate-spin text-indigo-600" />
+                  <Loader2 className="h-6 w-6 animate-spin text-primary"/>
                 </div>
               ) : attemptViolations.length === 0 ? (
                 <p className="py-8 text-center text-sm text-slate-500">
@@ -534,8 +501,7 @@ export function ResultsAnalyticsContent() {
                 attemptViolations.map((v) => (
                   <div
                     key={v.id}
-                    className="flex flex-col gap-3 rounded-xl border border-slate-200 p-3.5 sm:flex-row dark:border-slate-800"
-                  >
+                    className="flex flex-col gap-3 rounded-xl border border-slate-200 p-3.5 sm:flex-row dark:border-slate-800">
                     {v.snapshotUrl && (
                       <Image
                         src={v.snapshotUrl}
@@ -543,17 +509,13 @@ export function ResultsAnalyticsContent() {
                         width={128}
                         height={96}
                         unoptimized
-                        className="h-24 w-32 rounded-lg border border-slate-200 object-cover dark:border-slate-700"
-                      />
+                        className="h-24 w-32 rounded-lg border border-slate-200 object-cover dark:border-slate-700"/>
                     )}
                     <div className="space-y-1 text-xs">
                       <div className="flex flex-wrap items-center gap-2">
                         <Badge
                           variant={
-                            v.severity === "critical" || v.severity === "high"
-                              ? "destructive"
-                              : "warning"
-                          }
+                            v.severity === "critical" || v.severity === "high" ? "destructive" : "warning"}
                         >
                           {VIOLATION_LABELS[v.type] ?? v.type}
                         </Badge>

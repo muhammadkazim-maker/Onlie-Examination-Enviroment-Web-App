@@ -15,24 +15,16 @@ export function ThemeToggle({ className }: { className?: string }) {
 
   return (
     <Button
-      type="button"
-      variant="outline"
-      size="icon"
-      onClick={toggleTheme}
-      aria-label="Toggle color theme"
-      title={
+      type="button" variant="outline" size="icon" onClick={toggleTheme}
+      aria-label="Toggle color theme" title={
         mounted
-          ? theme === "dark"
-            ? "Switch to light mode"
-            : "Switch to dark mode"
-          : "Toggle color theme"
-      }
+          ? theme === "dark" ? "Switch to light mode" : "Switch to dark mode" : "Toggle color theme"}
       className={className}
     >
       {mounted && theme === "dark" ? (
-        <Sun className="h-4 w-4 text-amber-400" />
+        <Sun className="h-4 w-4 text-accent"/>
       ) : (
-        <Moon className="h-4 w-4 text-slate-600" />
+        <Moon className="h-4 w-4 text-foreground" />
       )}
     </Button>
   );

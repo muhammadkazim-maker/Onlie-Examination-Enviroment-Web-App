@@ -106,22 +106,18 @@ export default function StudentAttemptReportPage() {
   const mcqSummary = React.useMemo(() => {
     if (!attempt) return null;
     const correct =
-      typeof attempt.mcqCorrectCount === "number"
-        ? attempt.mcqCorrectCount
+      typeof attempt.mcqCorrectCount === "number" ? attempt.mcqCorrectCount
         : attempt.correctCount ?? 0;
     const incorrect =
-      typeof attempt.mcqIncorrectCount === "number"
-        ? attempt.mcqIncorrectCount
+      typeof attempt.mcqIncorrectCount === "number" ? attempt.mcqIncorrectCount
         : Math.max(0, phase1McqCount - correct);
     const unanswered =
-      typeof attempt.unansweredMcqCount === "number"
-        ? attempt.unansweredMcqCount
+      typeof attempt.unansweredMcqCount === "number" ? attempt.unansweredMcqCount
         : Math.max(0, phase1McqCount - correct - incorrect);
     const mcqScore = attempt.mcqScore ?? 0;
     const mcqMaxMarks = attempt.mcqMaxMarks ?? 0;
     const mcqPercentage =
-      typeof attempt.mcqPercentage === "number"
-        ? attempt.mcqPercentage
+      typeof attempt.mcqPercentage === "number" ? attempt.mcqPercentage
         : mcqMaxMarks > 0
           ? (mcqScore / mcqMaxMarks) * 100
           : 0;
@@ -161,43 +157,32 @@ export default function StudentAttemptReportPage() {
 
   // Ring value & label strictly obey Provisional vs Finalized rules
   const ringPct =
-    finalized && typeof attempt?.finalPercentage === "number"
-      ? attempt.finalPercentage
+    finalized && typeof attempt?.finalPercentage === "number" ? attempt.finalPercentage
       : !finalized && attempt && attempt.mcqMaxMarks > 0
         ? attempt.mcqPercentage
         : null;
   const ringLabel = finalized
-    ? "Final Examination Percentage"
-    : ringPct !== null
-      ? "MCQ Percentage (Provisional)"
-      : "Score Unavailable";
+    ? "Final Examination Percentage" : ringPct !== null
+      ? "MCQ Percentage (Provisional)" : "Score Unavailable";
   const ringTone = finalized
     ? attempt?.finalPassed === false
-      ? "rose"
-      : "emerald"
-    : ringPct !== null
-      ? "indigo"
-      : "amber";
+      ? "rose" : "emerald" : ringPct !== null
+      ? "indigo" : "amber";
 
   return (
     <StudentShell
       title={exam?.title || attempt?.examTitle || "Examination Report"}
-      subtitle="Individual Academic Report · Private Student View"
-      breadcrumbs={[
-        { label: "Dashboard", href: "/student" },
-        { label: "Grand Previous Record", href: "/student/records" },
-        { label: "Examination Report" },
+      subtitle="Individual Academic Report · Private Student View" breadcrumbs={[
+        { label: "Dashboard", href: "/student"},
+        { label: "Grand Previous Record", href: "/student/records"},
+        { label: "Examination Report"},
       ]}
       actions={
         attempt ? (
           <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => window.print()}
-            className="min-h-[40px]"
-          >
-            <Printer className="h-4 w-4" />
+            type="button" variant="outline" size="sm" onClick={() => window.print()}
+            className="min-h-[40px]">
+            <Printer className="h-4 w-4"/>
             Print / Save PDF Report
           </Button>
         ) : undefined
@@ -206,12 +191,12 @@ export default function StudentAttemptReportPage() {
     >
       {dataset.loading ? (
         <div className="flex items-center justify-center py-24">
-          <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
+          <Loader2 className="h-8 w-8 animate-spin text-primary"/>
         </div>
       ) : !attempt ? (
         <Card className="mx-auto max-w-lg text-center">
           <CardContent className="space-y-4 py-12">
-            <AlertCircle className="mx-auto h-10 w-10 text-rose-500" />
+            <AlertCircle className="mx-auto h-10 w-10 text-rose-500"/>
             <div className="space-y-1">
               <p className="text-base font-bold text-slate-900 dark:text-white">
                 Report unavailable or unauthorized
@@ -222,7 +207,7 @@ export default function StudentAttemptReportPage() {
             </div>
             <Button asChild variant="outline" className="min-h-[44px]">
               <Link href="/student/records">
-                <ArrowLeft className="h-4 w-4" />
+                <ArrowLeft className="h-4 w-4"/>
                 Back to Grand Previous Record
               </Link>
             </Button>
@@ -232,17 +217,17 @@ export default function StudentAttemptReportPage() {
         <div className="report-printable space-y-6">
           {/* Report Header Card */}
           <Card className="report-page-break min-w-0">
-            <div className="overflow-hidden rounded-t-[calc(1rem-1px)] bg-gradient-to-r from-[#0f172a] via-[#1e1b4b] to-[#312e81] px-6 py-6 text-white">
+            <div className="overflow-hidden rounded-t-[calc(1rem-1px)] bg-nav px-6 py-6 text-white">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="space-y-1.5 min-w-0">
-                  <p className="text-xs font-medium text-indigo-200">
+                  <p className="text-xs font-medium text-nav-foreground/90">
                     {exam?.subject || "General"}
                     {submittedMs ? ` · ${formatDateTime(submittedMs)}` : ""}
                   </p>
                   <h2 className="portal-display text-2xl font-bold tracking-tight break-words">
                     {exam?.title || attempt.examTitle || "Examination Report"}
                   </h2>
-                  <p className="text-xs text-indigo-100/90">
+                  <p className="text-xs text-nav-foreground">
                     Student: <strong className="text-white">{profile?.name || attempt.studentName || "Student"}</strong>
                     {attempt.finalizedAt && finalized
                       ? ` · Finalized ${formatDateTime(attempt.finalizedAt)}`
@@ -283,26 +268,26 @@ export default function StudentAttemptReportPage() {
                   <div className="rounded-2xl border border-amber-200 bg-amber-50/80 p-4 space-y-3 dark:border-amber-900/60 dark:bg-amber-950/30">
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 tabular-nums">
                       <div className="rounded-xl bg-white p-3 dark:bg-slate-900">
-                        <p className="text-[11px] font-medium text-slate-500">MCQ Result</p>
-                        <p className="mt-0.5 text-lg font-bold text-indigo-700 dark:text-indigo-400">
+                        <p className="text-xs font-medium text-slate-500">MCQ Result</p>
+                        <p className="mt-0.5 text-lg font-bold text-primary">
                           {attempt.mcqMaxMarks > 0
                             ? `${attempt.mcqScore} / ${attempt.mcqMaxMarks}`
-                            : "—"}
+                            : " — "}
                         </p>
-                        <p className="text-[11px] text-slate-500">
+                        <p className="text-xs text-slate-500">
                           {attempt.mcqMaxMarks > 0
                             ? `${Math.round(attempt.mcqPercentage)}% MCQ score`
                             : "No MCQs"}
                         </p>
                       </div>
                       <div className="rounded-xl bg-white p-3 dark:bg-slate-900">
-                        <p className="text-[11px] font-medium text-slate-500">Written Responses</p>
+                        <p className="text-xs font-medium text-slate-500">Written Responses</p>
                         <p className="mt-0.5 text-sm font-bold text-amber-700 dark:text-amber-400">
                           Awaiting Teacher Review
                         </p>
                       </div>
                       <div className="rounded-xl bg-white p-3 dark:bg-slate-900">
-                        <p className="text-[11px] font-medium text-slate-500">
+                        <p className="text-xs font-medium text-slate-500">
                           Final Examination Result
                         </p>
                         <p className="mt-0.5 text-sm font-bold text-amber-700 dark:text-amber-400">
@@ -317,7 +302,7 @@ export default function StudentAttemptReportPage() {
                 ) : (
                   <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 tabular-nums">
                     <div className="rounded-xl bg-slate-50 p-3.5 dark:bg-slate-800/60">
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
                         Total Final Marks
                       </p>
                       <p className="mt-1 text-xl font-bold text-slate-900 dark:text-white">
@@ -327,33 +312,27 @@ export default function StudentAttemptReportPage() {
                       </p>
                     </div>
                     <div className="rounded-xl bg-slate-50 p-3.5 dark:bg-slate-800/60">
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
                         Passing Threshold
                       </p>
                       <p className="mt-1 text-xl font-bold text-slate-900 dark:text-white">
                         {exam?.passingScoreVisible === false
-                          ? "Private"
-                          : `${exam?.passingScorePercent ?? 50}%`}
+                          ? "Private" : `${exam?.passingScorePercent ?? 50}%`}
                       </p>
                     </div>
                     <div className="rounded-xl bg-slate-50 p-3.5 dark:bg-slate-800/60 col-span-2 sm:col-span-1">
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
                         Outcome
                       </p>
                       <p
                         className={`mt-1 text-xl font-bold ${
                           !finalized
-                            ? "text-amber-600 dark:text-amber-400"
-                            : attempt.finalPassed
-                              ? "text-emerald-600 dark:text-emerald-400"
-                              : "text-rose-600 dark:text-rose-400"
-                        }`}
+                            ? "text-amber-600 dark:text-amber-400" : attempt.finalPassed
+                              ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}`}
                       >
                         {!finalized
-                          ? "Pending"
-                          : attempt.finalPassed
-                            ? "Passed"
-                            : "Not Passed"}
+                          ? "Pending" : attempt.finalPassed
+                            ? "Passed" : "Not Passed"}
                       </p>
                     </div>
                   </div>
@@ -362,7 +341,7 @@ export default function StudentAttemptReportPage() {
                 {eligibility && (
                   <div className="print-hide rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-300">
                     {eligibility.canRetake ? (
-                      <p className="font-medium text-indigo-700 dark:text-indigo-300">
+                      <p className="font-medium text-primary">
                         {eligibility.maxAttempts === null
                           ? `Attempt ${attemptNumber} · Retakes are enabled (Unlimited attempts).`
                           : `Attempt ${eligibility.usedAttempts} of ${eligibility.maxAttempts} used · ${eligibility.remainingAttempts} ${eligibility.remainingAttempts === 1 ? "retake" : "retakes"} remaining.`}
@@ -377,27 +356,23 @@ export default function StudentAttemptReportPage() {
 
                 <div className="print-hide flex flex-wrap gap-2">
                   {eligibility?.canRetake && exam && (
-                    <Button asChild className="min-h-[44px] bg-indigo-600 hover:bg-indigo-700 text-white">
+                    <Button asChild className="min-h-[44px] bg-primary hover:bg-primary-hover text-white">
                       <Link href={`/student/exam/${exam.id}?retake=1`}>
-                        <RotateCcw className="h-4 w-4" />
+                        <RotateCcw className="h-4 w-4"/>
                         {eligibility.maxAttempts === null
-                          ? "Retake Exam (Unlimited)"
-                          : `Retake Exam (${eligibility.remainingAttempts} ${eligibility.remainingAttempts === 1 ? "Retake" : "Retakes"} Left)`}
+                          ? "Retake Exam (Unlimited)" : `Retake Exam (${eligibility.remainingAttempts} ${eligibility.remainingAttempts === 1 ? "Retake" : "Retakes"} Left)`}
                       </Link>
                     </Button>
                   )}
                   <Button
-                    type="button"
-                    variant="outline"
-                    className="min-h-[44px] sm:hidden"
-                    onClick={() => window.print()}
+                    type="button" variant="outline" className="min-h-[44px] sm:hidden" onClick={() => window.print()}
                   >
-                    <Printer className="h-4 w-4" />
+                    <Printer className="h-4 w-4"/>
                     Print / Save PDF
                   </Button>
                   <Button asChild variant="outline" className="min-h-[44px]">
                     <Link href="/student/records">
-                      <ArrowLeft className="h-4 w-4" />
+                      <ArrowLeft className="h-4 w-4"/>
                       Back to Grand Previous Record
                     </Link>
                   </Button>
@@ -410,49 +385,33 @@ export default function StudentAttemptReportPage() {
           {mcqSummary && (
             <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6 tabular-nums report-page-break">
               <BreakdownCard
-                label="Correct MCQs"
-                value={String(mcqSummary.mcqCorrectCount)}
-                tone="emerald"
-              />
+                label="Correct MCQs" value={String(mcqSummary.mcqCorrectCount)}
+                tone="emerald"/>
               <BreakdownCard
-                label="Incorrect MCQs"
-                value={String(mcqSummary.mcqIncorrectCount)}
-                tone="rose"
-              />
+                label="Incorrect MCQs" value={String(mcqSummary.mcqIncorrectCount)}
+                tone="rose"/>
               <BreakdownCard
-                label="Unanswered MCQs"
-                value={String(mcqSummary.unansweredMcqCount)}
-                tone="slate"
-              />
+                label="Unanswered MCQs" value={String(mcqSummary.unansweredMcqCount)}
+                tone="slate"/>
               <BreakdownCard
-                label="MCQ Marks"
-                value={
+                label="MCQ Marks" value={
                   mcqSummary.mcqMaxMarks > 0
                     ? `${mcqSummary.mcqScore}/${mcqSummary.mcqMaxMarks}`
-                    : "—"
-                }
-                tone="indigo"
-              />
+                    : " — "}
+                tone="indigo"/>
               <BreakdownCard
-                label="Written Marks"
-                value={
+                label="Written Marks" value={
                   mcqSummary.writtenMaxMarks === 0
-                    ? "—"
-                    : finalized
+                    ? " — " : finalized
                       ? `${mcqSummary.writtenMarksAwarded}/${mcqSummary.writtenMaxMarks}`
-                      : "Pending Review"
-                }
+                      : "Pending Review"}
                 tone={mcqSummary.writtenMaxMarks > 0 && !finalized ? "amber" : "teal"}
               />
               <BreakdownCard
-                label="Written Status"
-                value={
+                label="Written Status" value={
                   mcqSummary.writtenMaxMarks === 0
-                    ? "N/A"
-                    : finalized
-                      ? "Graded"
-                      : "Awaiting Review"
-                }
+                    ? "N/A" : finalized
+                      ? "Graded" : "Awaiting Review"}
                 tone={finalized || mcqSummary.writtenMaxMarks === 0 ? "emerald" : "amber"}
               />
             </section>
@@ -463,7 +422,7 @@ export default function StudentAttemptReportPage() {
             <Card className="report-page-break">
               <CardHeader className="pb-3">
                 <CardTitle className="flex items-center gap-2 text-base">
-                  <ShieldCheck className="h-4 w-4 text-indigo-600" />
+                  <ShieldCheck className="h-4 w-4 text-primary"/>
                   Objective (MCQ) Score Summary
                 </CardTitle>
                 <CardDescription className="text-xs">
@@ -472,19 +431,19 @@ export default function StudentAttemptReportPage() {
               </CardHeader>
               <CardContent>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-4 tabular-nums">
-                  <div className="rounded-xl border border-indigo-100 bg-indigo-50/70 p-3.5 dark:border-indigo-900/50 dark:bg-indigo-950/30">
-                    <p className="text-[11px] font-medium text-indigo-700 dark:text-indigo-300">
+                  <div className="rounded-xl border border-primary/25 bg-primary/10 p-3.5">
+                    <p className="text-xs font-medium text-primary">
                       MCQ Score
                     </p>
-                    <p className="portal-display mt-1 text-xl font-bold text-indigo-900 dark:text-indigo-100">
+                    <p className="portal-display mt-1 text-xl font-bold text-primary">
                       {mcqSummary.mcqScore} / {mcqSummary.mcqMaxMarks}
                     </p>
-                    <p className="text-[11px] text-indigo-700/80 dark:text-indigo-300/80">
+                    <p className="text-xs text-primary">
                       {Math.round(mcqSummary.mcqPercentage)}% objective accuracy
                     </p>
                   </div>
                   <div className="rounded-xl border border-emerald-100 bg-emerald-50/70 p-3.5 dark:border-emerald-900/50 dark:bg-emerald-950/30">
-                    <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                    <p className="text-xs font-medium text-emerald-700 dark:text-emerald-300">
                       Correct
                     </p>
                     <p className="portal-display mt-1 text-xl font-bold text-emerald-900 dark:text-emerald-100">
@@ -492,7 +451,7 @@ export default function StudentAttemptReportPage() {
                     </p>
                   </div>
                   <div className="rounded-xl border border-rose-100 bg-rose-50/70 p-3.5 dark:border-rose-900/50 dark:bg-rose-950/30">
-                    <p className="text-[11px] font-medium text-rose-700 dark:text-rose-300">
+                    <p className="text-xs font-medium text-rose-700 dark:text-rose-300">
                       Incorrect
                     </p>
                     <p className="portal-display mt-1 text-xl font-bold text-rose-900 dark:text-rose-100">
@@ -500,7 +459,7 @@ export default function StudentAttemptReportPage() {
                     </p>
                   </div>
                   <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3.5 dark:border-slate-800 dark:bg-slate-900/50">
-                    <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                    <p className="text-xs font-medium text-slate-600 dark:text-slate-300">
                       Unanswered
                     </p>
                     <p className="portal-display mt-1 text-xl font-bold text-slate-900 dark:text-white">
@@ -517,7 +476,7 @@ export default function StudentAttemptReportPage() {
             <Card className="report-page-break">
               <CardHeader className="pb-3">
                 <CardTitle className="flex items-center gap-2 text-base">
-                  <MessageSquare className="h-4 w-4 text-indigo-600" />
+                  <MessageSquare className="h-4 w-4 text-primary"/>
                   Teacher Feedback
                 </CardTitle>
                 <CardDescription className="text-xs">
@@ -528,9 +487,8 @@ export default function StudentAttemptReportPage() {
                 {releasedFeedbackItems.map((item) => (
                   <div
                     key={item.questionId}
-                    className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-sm dark:border-slate-800 dark:bg-slate-900/50"
-                  >
-                    <p className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">
+                    className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-sm dark:border-slate-800 dark:bg-slate-900/50">
+                    <p className="text-xs font-semibold text-primary">
                       {item.label}
                     </p>
                     <p className="mt-1 text-slate-700 dark:text-slate-200 whitespace-pre-wrap">
@@ -548,9 +506,9 @@ export default function StudentAttemptReportPage() {
               <CardHeader>
                 <CardTitle className="flex items-center gap-2 text-base">
                   {finalized ? (
-                    <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                    <CheckCircle2 className="h-4 w-4 text-emerald-600"/>
                   ) : (
-                    <FileText className="h-4 w-4 text-amber-600" />
+                    <FileText className="h-4 w-4 text-amber-600"/>
                   )}
                   {phase1McqCount > 0 ? "Phase 2 · Written Responses" : "Written Responses"} ({phase2Written.length})
                 </CardTitle>
@@ -572,8 +530,7 @@ export default function StudentAttemptReportPage() {
                   return (
                     <div
                       key={q.id}
-                      className="report-page-break rounded-2xl border border-slate-200 p-4 space-y-3 dark:border-slate-800"
-                    >
+                      className="report-page-break rounded-2xl border border-slate-200 p-4 space-y-3 dark:border-slate-800">
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <p className="text-sm font-semibold text-slate-900 dark:text-white flex-1 min-w-0 break-words">
                           <span className="text-slate-500 mr-1.5">
@@ -592,7 +549,7 @@ export default function StudentAttemptReportPage() {
                       </div>
 
                       <div className="rounded-xl bg-slate-50 p-3 text-xs text-slate-700 dark:bg-slate-900/60 dark:text-slate-200 whitespace-pre-wrap break-words">
-                        <p className="mb-1 text-[11px] font-semibold text-slate-500">
+                        <p className="mb-1 text-xs font-semibold text-slate-500">
                           Your Submitted Response
                         </p>
                         {responseText || (
@@ -601,8 +558,8 @@ export default function StudentAttemptReportPage() {
                       </div>
 
                       {finalized && grade?.feedback?.trim() && (
-                        <div className="rounded-xl bg-indigo-50/70 p-3 text-xs text-indigo-900 dark:bg-indigo-950/30 dark:text-indigo-200">
-                          <p className="mb-1 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
+                        <div className="rounded-xl bg-primary/10 p-3 text-xs text-primary">
+                          <p className="mb-1 text-xs font-semibold text-primary">
                             Teacher Feedback
                           </p>
                           {grade.feedback}
@@ -627,25 +584,15 @@ function BreakdownCard({
 }: {
   label: string;
   value: string;
-  tone: "emerald" | "rose" | "slate" | "indigo" | "amber" | "teal";
+  tone: "emerald"| "rose"| "slate"| "indigo"| "amber"| "teal";
 }) {
   const valueClass =
-    tone === "emerald"
-      ? "text-emerald-700 dark:text-emerald-400"
-      : tone === "rose"
-        ? "text-rose-700 dark:text-rose-400"
-        : tone === "indigo"
-          ? "text-indigo-700 dark:text-indigo-400"
-          : tone === "amber"
-            ? "text-amber-700 dark:text-amber-400"
-            : tone === "teal"
-              ? "text-teal-700 dark:text-teal-400"
-              : "text-slate-700 dark:text-slate-200";
+    tone === "emerald" ? "text-emerald-700 dark:text-emerald-400" : tone === "rose" ? "text-rose-700 dark:text-rose-400" : tone === "indigo" ? "text-primary " : tone === "amber" ? "text-amber-700 dark:text-amber-400" : tone === "teal" ? "text-teal-700 dark:text-teal-400" : "text-slate-700 dark:text-slate-200";
 
   return (
     <Card className="min-w-0">
       <CardContent className="p-3.5 text-center">
-        <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+        <p className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
           {label}
         </p>
         <p className={`portal-display mt-1 text-base font-bold sm:text-lg ${valueClass}`}>

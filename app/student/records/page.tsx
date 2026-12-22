@@ -45,8 +45,7 @@ import { formatDateTime } from "@/lib/utils";
 
 const STATUS_BADGE_VARIANT: Record<
   StudentHistoryStatus,
-  "default" | "secondary" | "success" | "warning" | "destructive"
-> = {
+ "default"| "secondary"| "success"| "warning"| "destructive"> = {
   assigned: "secondary",
   not_attempted: "secondary",
   in_progress: "default",
@@ -63,8 +62,8 @@ export default function StudentGrandRecordsPage() {
   const [subjectFilter, setSubjectFilter] = React.useState("all");
   const [dateRange, setDateRange] = React.useState<DateRangeKey>("all");
   const [historySearch, setHistorySearch] = React.useState("");
-  const [historyStatus, setHistoryStatus] = React.useState<"all" | StudentHistoryStatus>("all");
-  const [historySort, setHistorySort] = React.useState<"date_desc" | "date_asc" | "score_desc">("date_desc");
+  const [historyStatus, setHistoryStatus] = React.useState<"all"| StudentHistoryStatus>("all");
+  const [historySort, setHistorySort] = React.useState<"date_desc"| "date_asc"| "score_desc">("date_desc");
 
   const subjects = React.useMemo(() => {
     const set = new Set<string>();
@@ -121,7 +120,7 @@ export default function StudentGrandRecordsPage() {
         title: exam?.title || att.examTitle || "Examination",
         subject: exam?.subject || "General",
         timestamp: ts,
-        dateLabel: ts > 0 ? formatDateTime(ts) : "—",
+        dateLabel: ts > 0 ? formatDateTime(ts) : " — ",
         status: meta.status,
         statusLabel: meta.label,
         statusDesc: meta.description,
@@ -153,7 +152,7 @@ export default function StudentGrandRecordsPage() {
           title: exam.title,
           subject: exam.subject || "General",
           timestamp: ts,
-          dateLabel: ts > 0 ? formatDateTime(ts) : "—",
+          dateLabel: ts > 0 ? formatDateTime(ts) : " — ",
           status: "not_attempted" as StudentHistoryStatus,
           statusLabel: "Not Attempted",
           statusDesc: "Assigned examination not started yet.",
@@ -182,33 +181,27 @@ export default function StudentGrandRecordsPage() {
           const sb = typeof b.finalPct === "number" ? b.finalPct : -1;
           if (sb !== sa) return sb - sa;
         }
-        return historySort === "date_asc"
-          ? a.timestamp - b.timestamp
+        return historySort === "date_asc" ? a.timestamp - b.timestamp
           : b.timestamp - a.timestamp;
       });
   }, [dataset.attempts, dataset.exams, examMap, subjectFilter, historyStatus, historySearch, historySort]);
 
   const ringTone =
     analytics.overallRing.percentage === null
-      ? "indigo"
-      : analytics.overallRing.percentage >= 75
-        ? "emerald"
-        : analytics.overallRing.percentage >= 50
-          ? "indigo"
-          : "amber";
+      ? "indigo" : analytics.overallRing.percentage >= 75
+        ? "emerald" : analytics.overallRing.percentage >= 50
+          ? "indigo" : "amber";
 
   return (
     <StudentShell
-      title="Grand Previous Record"
-      subtitle="Your academic journey, performance trends, examination history, and achievements."
-      breadcrumbs={[
-        { label: "Dashboard", href: "/student" },
-        { label: "Grand Previous Record" },
+      title="Grand Previous Record" subtitle="Your academic journey, performance trends, examination history, and achievements." breadcrumbs={[
+        { label: "Dashboard", href: "/student"},
+        { label: "Grand Previous Record"},
       ]}
       actions={
         <Button asChild variant="outline" size="sm" className="min-h-[40px]">
           <Link href="/student">
-            <ArrowLeft className="h-4 w-4" />
+            <ArrowLeft className="h-4 w-4"/>
             Back to Dashboard
           </Link>
         </Button>
@@ -230,9 +223,7 @@ export default function StudentGrandRecordsPage() {
           <select
             value={subjectFilter}
             onChange={(e) => setSubjectFilter(e.target.value)}
-            aria-label="Filter analytics by subject"
-            className="min-h-[44px] min-w-0 max-w-full flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 sm:flex-none"
-          >
+            aria-label="Filter analytics by subject" className="min-h-[44px] min-w-0 max-w-full flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-ring dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 sm:flex-none">
             <option value="all">All Subjects</option>
             {subjects.map((subj) => (
               <option key={subj} value={subj}>
@@ -244,9 +235,7 @@ export default function StudentGrandRecordsPage() {
           <select
             value={dateRange}
             onChange={(e) => setDateRange(e.target.value as DateRangeKey)}
-            aria-label="Filter analytics by date range"
-            className="min-h-[44px] min-w-0 max-w-full flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 sm:flex-none"
-          >
+            aria-label="Filter analytics by date range" className="min-h-[44px] min-w-0 max-w-full flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-ring dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 sm:flex-none">
             <option value="all">All Time</option>
             <option value="7d">Last 7 Days</option>
             <option value="30d">Last 30 Days</option>
@@ -261,8 +250,7 @@ export default function StudentGrandRecordsPage() {
           {Array.from({ length: 8 }).map((_, i) => (
             <div
               key={i}
-              className="h-24 animate-pulse rounded-2xl bg-slate-200/70 dark:bg-slate-800/60"
-            />
+              className="h-24 animate-pulse rounded-2xl bg-slate-200/70 dark:bg-slate-800/60"/>
           ))}
         </div>
       ) : (
@@ -271,83 +259,55 @@ export default function StudentGrandRecordsPage() {
           <section className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4 tabular-nums">
             <SummaryStatCard
               icon={BookOpen}
-              tone="indigo"
-              label="Assigned Exams"
-              value={String(analytics.totalAssigned)}
-              hint="Eligible & published"
-            />
+              tone="indigo" label="Assigned Exams" value={String(analytics.totalAssigned)}
+              hint="Eligible & published"/>
             <SummaryStatCard
               icon={FileText}
-              tone="blue"
-              label="Exams Attempted"
-              value={String(analytics.totalAttempted)}
-              hint="Unique exams started"
-            />
+              tone="blue" label="Exams Attempted" value={String(analytics.totalAttempted)}
+              hint="Unique exams started"/>
             <SummaryStatCard
               icon={CheckCircle2}
-              tone="emerald"
-              label="Finalized Results"
-              value={String(analytics.finalizedCount)}
-              hint="Grading fully released"
-            />
+              tone="emerald" label="Finalized Results" value={String(analytics.finalizedCount)}
+              hint="Grading fully released"/>
             <SummaryStatCard
               icon={Clock}
-              tone="amber"
-              label="Awaiting Review"
-              value={String(analytics.awaitingReviewCount)}
-              hint="Excluded from avg"
-            />
+              tone="amber" label="Awaiting Review" value={String(analytics.awaitingReviewCount)}
+              hint="Excluded from avg"/>
             <SummaryStatCard
               icon={Percent}
-              tone="teal"
-              label="Average Finalized"
-              value={
+              tone="teal" label="Average Finalized" value={
                 analytics.averageFinalizedPercent !== null
                   ? `${analytics.averageFinalizedPercent}%`
-                  : "—"
-              }
+                  : " — "}
               hint={
                 analytics.finalizedCount > 0
                   ? `From ${analytics.finalizedCount} finalized`
-                  : "No finalized results"
-              }
+                  : "No finalized results"}
             />
             <SummaryStatCard
               icon={Award}
-              tone="violet"
-              label="Highest Finalized"
-              value={
+              tone="violet" label="Highest Finalized" value={
                 analytics.highestFinalizedPercent !== null
                   ? `${analytics.highestFinalizedPercent}%`
-                  : "—"
-              }
-              hint="Best released score"
-            />
+                  : " — "}
+              hint="Best released score"/>
             <SummaryStatCard
               icon={Target}
-              tone="indigo"
-              label="Finalized Marks"
-              value={
+              tone="indigo" label="Finalized Marks" value={
                 analytics.totalFinalizedMarks
                   ? `${analytics.totalFinalizedMarks.obtained}/${analytics.totalFinalizedMarks.max}`
-                  : "—"
-              }
-              hint="Released marks sum"
-            />
+                  : " — "}
+              hint="Released marks sum"/>
             <SummaryStatCard
               icon={TrendingUp}
-              tone="emerald"
-              label="Participation Rate"
-              value={
+              tone="emerald" label="Participation Rate" value={
                 analytics.participationRatePercent !== null
                   ? `${analytics.participationRatePercent}%`
-                  : "—"
-              }
+                  : " — "}
               hint={
                 analytics.totalAssigned > 0
                   ? `${Math.min(analytics.totalAttempted, analytics.totalAssigned)}/${analytics.totalAssigned} assigned`
-                  : "No exams assigned"
-              }
+                  : "No exams assigned"}
             />
           </section>
 
@@ -365,14 +325,11 @@ export default function StudentGrandRecordsPage() {
                   percentage={analytics.overallRing.percentage}
                   label={
                     analytics.overallRing.percentage !== null
-                      ? "Finalized Average"
-                      : "Score Unavailable"
-                  }
+                      ? "Finalized Average" : "Score Unavailable"}
                   sublabel={
                     analytics.overallRing.percentage !== null
                       ? `${analytics.overallRing.finalizedCount} finalized`
-                      : "Awaiting release"
-                  }
+                      : "Awaiting release"}
                   tone={ringTone}
                   size={184}
                   strokeWidth={15}
@@ -533,25 +490,20 @@ export default function StudentGrandRecordsPage() {
 
         <div className="flex flex-col gap-2.5 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs dark:border-slate-800 dark:bg-slate-900 sm:flex-row sm:items-center">
           <div className="relative flex-1 min-w-0">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"/>
             <Input
               value={historySearch}
               onChange={(e) => setHistorySearch(e.target.value)}
-              placeholder="Search examination history..."
-              className="pl-9 min-h-[44px]"
-              aria-label="Search examination history"
-            />
+              placeholder="Search examination history..." className="pl-9 min-h-[44px]" aria-label="Search examination history"/>
           </div>
 
           <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto sm:shrink-0">
             <select
               value={historyStatus}
               onChange={(e) =>
-                setHistoryStatus(e.target.value as "all" | StudentHistoryStatus)
+                setHistoryStatus(e.target.value as "all"| StudentHistoryStatus)
               }
-              aria-label="Filter history by status"
-              className="min-h-[44px] min-w-0 max-w-full flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 sm:flex-none"
-            >
+              aria-label="Filter history by status" className="min-h-[44px] min-w-0 max-w-full flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-ring dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 sm:flex-none">
               <option value="all">All Statuses</option>
               <option value="finalized">Final Result Released</option>
               <option value="awaiting_grading">Awaiting Teacher Grading</option>
@@ -564,11 +516,9 @@ export default function StudentGrandRecordsPage() {
             <select
               value={historySort}
               onChange={(e) =>
-                setHistorySort(e.target.value as "date_desc" | "date_asc" | "score_desc")
+                setHistorySort(e.target.value as "date_desc"| "date_asc"| "score_desc")
               }
-              aria-label="Sort examination history"
-              className="min-h-[44px] min-w-0 max-w-full flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 sm:flex-none"
-            >
+              aria-label="Sort examination history" className="min-h-[44px] min-w-0 max-w-full flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-ring dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 sm:flex-none">
               <option value="date_desc">Newest First</option>
               <option value="date_asc">Oldest First</option>
               <option value="score_desc">Highest Final %</option>
@@ -592,12 +542,11 @@ export default function StudentGrandRecordsPage() {
             {historyRows.map((row) => (
               <Card
                 key={row.key}
-                className="transition-colors hover:border-indigo-300 dark:hover:border-indigo-700"
-              >
+                className="transition-colors hover:border-primary/45">
                 <CardContent className="flex flex-col gap-4 p-4 sm:p-5 lg:flex-row lg:items-center lg:justify-between">
                   <div className="min-w-0 flex-1 space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">
+                      <span className="text-xs font-semibold text-primary">
                         {row.subject}
                       </span>
                       {row.showAttemptBadge && (
@@ -624,7 +573,7 @@ export default function StudentGrandRecordsPage() {
                     <div className="grid grid-cols-2 gap-3 text-xs tabular-nums sm:flex sm:items-center sm:gap-5">
                       {row.mcqMax !== null && (
                         <div>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
                             MCQ Score
                           </p>
                           <p className="font-bold text-slate-900 dark:text-white">
@@ -634,7 +583,7 @@ export default function StudentGrandRecordsPage() {
                       )}
                       {row.hasWritten && !row.finalized && row.attemptId && (
                         <div>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
                             Written
                           </p>
                           <p className="font-semibold text-amber-700 dark:text-amber-400">
@@ -644,7 +593,7 @@ export default function StudentGrandRecordsPage() {
                       )}
                       {row.finalized && row.finalPct !== null && (
                         <div>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
                             Final Result
                           </p>
                           <p className="font-bold text-emerald-700 dark:text-emerald-400">
@@ -661,26 +610,22 @@ export default function StudentGrandRecordsPage() {
                       <Button
                         asChild
                         variant={row.finalized ? "default" : "outline"}
-                        className="min-h-[44px] w-full sm:w-auto shrink-0"
-                      >
+                        className="min-h-[44px] w-full sm:w-auto shrink-0">
                         <Link
                           href={
-                            row.status === "in_progress"
-                              ? `/student/exam/${row.examId}`
+                            row.status === "in_progress" ? `/student/exam/${row.examId}`
                               : `/student/records/attempts/${row.attemptId}`
                           }
                         >
-                          {row.status === "in_progress"
-                            ? "Continue Exam"
-                            : "View Full Report"}
-                          <ArrowRight className="h-4 w-4" />
+                          {row.status === "in_progress" ? "Continue Exam" : "View Full Report"}
+                          <ArrowRight className="h-4 w-4"/>
                         </Link>
                       </Button>
                     ) : (
                       <Button asChild variant="outline" className="min-h-[44px] w-full sm:w-auto shrink-0">
                         <Link href={`/student/exams/${row.examId}`}>
                           View Details
-                          <ArrowRight className="h-4 w-4" />
+                          <ArrowRight className="h-4 w-4"/>
                         </Link>
                       </Button>
                     )}
@@ -703,35 +648,25 @@ function SummaryStatCard({
   hint,
 }: {
   icon: React.ComponentType<{ className?: string }>;
-  tone: "indigo" | "blue" | "teal" | "emerald" | "violet" | "amber";
+  tone: "indigo"| "blue"| "teal"| "emerald"| "violet"| "amber";
   label: string;
   value: string;
   hint: string;
 }) {
   const toneClass =
-    tone === "emerald"
-      ? "bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400"
-      : tone === "teal"
-        ? "bg-teal-50 text-teal-600 dark:bg-teal-950/40 dark:text-teal-400"
-        : tone === "blue"
-          ? "bg-blue-50 text-blue-600 dark:bg-blue-950/40 dark:text-blue-400"
-          : tone === "violet"
-            ? "bg-violet-50 text-violet-600 dark:bg-violet-950/40 dark:text-violet-400"
-            : tone === "amber"
-              ? "bg-amber-50 text-amber-600 dark:bg-amber-950/40 dark:text-amber-400"
-              : "bg-indigo-50 text-indigo-600 dark:bg-indigo-950/40 dark:text-indigo-400";
+    tone === "emerald" ? "bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400" : tone === "teal" ? "bg-teal-50 text-teal-600 dark:bg-teal-950/40 dark:text-teal-400" : tone === "blue" ? "bg-blue-50 text-blue-600 dark:bg-blue-950/40 dark:text-blue-400" : tone === "violet" ? "bg-primary/10 text-primary " : tone === "amber" ? "bg-amber-50 text-amber-600 dark:bg-amber-950/40 dark:text-amber-400" : "bg-primary/10 text-primary ";
 
   return (
     <Card className="min-w-0">
       <CardContent className="flex items-start justify-between gap-2 p-4">
         <div className="min-w-0">
-          <p className="truncate text-[11px] font-medium text-slate-500 dark:text-slate-400">
+          <p className="truncate text-xs font-medium text-slate-500 dark:text-slate-400">
             {label}
           </p>
           <p className="portal-display mt-1 text-xl font-bold tracking-tight text-slate-900 dark:text-white sm:text-2xl truncate">
             {value}
           </p>
-          <p className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
+          <p className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">
             {hint}
           </p>
         </div>

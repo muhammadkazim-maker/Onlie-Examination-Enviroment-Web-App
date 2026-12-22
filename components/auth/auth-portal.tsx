@@ -88,8 +88,8 @@ export function AuthPortal() {
     refreshProfile,
   } = useAuth();
 
-  const [mode, setMode] = React.useState<"login" | "register">("login");
-  const [regRole, setRegRole] = React.useState<"student" | "teacher">("student");
+  const [mode, setMode] = React.useState<"login"| "register">("login");
+  const [regRole, setRegRole] = React.useState<"student"| "teacher">("student");
   const [studentStep, setStudentStep] = React.useState<1 | 2>(1);
 
   // Shared credentials (preserved across recoverable validation/auth errors)
@@ -119,9 +119,8 @@ export function AuthPortal() {
 
   // Live classes and school subject suggestions from /api/classes (SWR cached)
   const cachedClassesPayload = getSwrEntry<PublicClassesPayload>(
-    "public",
-    "classes-payload"
-  );
+  "public",
+  "classes-payload");
   const [classes, setClasses] = React.useState<ClassPickerOption[]>(
     () => (cachedClassesPayload?.classes as ClassPickerOption[] | undefined) ?? []
   );
@@ -208,7 +207,7 @@ export function AuthPortal() {
     }
   }, [clearLocalSession]);
 
-  const handleModeChange = (next: "login" | "register") => {
+  const handleModeChange = (next: "login"| "register") => {
     setMode(next);
     setStudentStep(1);
     setForgotOpen(false);
@@ -248,8 +247,7 @@ export function AuthPortal() {
       setError(
         err instanceof Error
           ? err.message
-          : "Unable to sign in. Please check your email and password."
-      );
+          : "Unable to sign in. Please check your email and password.");
     } finally {
       setSubmitting(false);
     }
@@ -273,8 +271,7 @@ export function AuthPortal() {
       setError(
         err instanceof Error
           ? err.message
-          : "Unable to send password reset email."
-      );
+          : "Unable to send password reset email.");
     } finally {
       setResetSending(false);
     }
@@ -307,8 +304,7 @@ export function AuthPortal() {
     );
     if (!fatherPhoneCheck.valid) {
       setError(
-        fatherPhoneCheck.error || "Enter a valid Father / Guardian Phone Number."
-      );
+        fatherPhoneCheck.error || "Enter a valid Father / Guardian Phone Number.");
       return;
     }
     if (!classId.trim()) {
@@ -380,8 +376,7 @@ export function AuthPortal() {
       setError(
         err instanceof Error
           ? err.message
-          : "Teacher registration failed. Please check your details."
-      );
+          : "Teacher registration failed. Please check your details.");
     } finally {
       setSubmitting(false);
     }
@@ -464,8 +459,7 @@ export function AuthPortal() {
       setError(
         err instanceof Error
           ? err.message
-          : "Student registration failed. Please try again."
-      );
+          : "Student registration failed. Please try again.");
     } finally {
       setSubmitting(false);
     }
@@ -474,91 +468,86 @@ export function AuthPortal() {
   const todayIso = getLocalTodayIso();
 
   return (
-    <div className="portal-shell min-h-[100dvh] flex flex-col bg-gradient-to-br from-slate-50 via-white to-indigo-50/45 portal-safe-bottom dark:bg-black dark:from-black dark:via-[#020307] dark:to-[#070b17]">
-      {/* Unified Curved Frosted-Glass Floating Pill Top Bar */}
-      <div className="pointer-events-none sticky top-0 z-40 px-3 pt-3 sm:px-6 sm:pt-4 portal-safe-top">
-        <header className="pointer-events-auto floating-nav-glass mx-auto flex min-h-[56px] max-w-4xl items-center justify-between gap-2 rounded-2xl border border-slate-200/80 bg-white/85 px-3.5 py-2 shadow-[0_12px_32px_-14px_rgba(15,23,42,0.16),0_1px_2px_rgba(15,23,42,0.04)] transition-[box-shadow,border-color,background-color] duration-200 sm:min-h-[60px] sm:rounded-full sm:px-5 dark:border-zinc-800 dark:bg-zinc-950/85 dark:shadow-[0_16px_40px_-16px_rgba(0,0,0,0.92),inset_0_1px_0_rgba(255,255,255,0.06)]">
-          <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full border border-slate-200/90 bg-white p-0.5 shadow-xs dark:border-zinc-700/80">
+    <div className="portal-shell min-h-[100dvh] flex flex-col bg-background text-foreground portal-safe-bottom">
+      {/* Slim Sticky Frosted Header */}
+      <header className="sticky top-0 z-40 border-b border-border bg-card/88 sticky-glass portal-safe-top">
+        <div className="mx-auto flex min-h-[60px] max-w-7xl items-center justify-between gap-3 px-4 py-2 sm:px-6 lg:px-8">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-[10px] border border-border bg-white p-0.5">
               <Image
-                src="/assets/exam-logo.jpg"
-                alt="Online Examination System logo"
-                width={36}
+                src="/assets/exam-logo.jpg" alt="SentinelExam logo" width={36}
                 height={36}
                 unoptimized
                 priority
-                className="h-full w-full rounded-full object-contain"
-              />
+                className="h-full w-full rounded-[8px] object-contain"/>
             </div>
-            <span className="portal-display truncate text-sm font-bold tracking-tight text-slate-900 dark:text-white sm:text-base">
-              Online Examination System
+            <span className="portal-display truncate text-base font-bold tracking-[-0.02em] text-foreground">
+              SentinelExam
             </span>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             <HelpSupportButton />
-            <ThemeToggle className="h-10 w-10 min-h-[40px] min-w-[40px] sm:h-9 sm:w-9 sm:min-h-[36px] sm:min-w-[36px] rounded-full" />
+            <ThemeToggle className="h-11 w-11 min-h-[44px] min-w-[44px] sm:h-9 sm:w-9 sm:min-h-[36px] sm:min-w-[36px] rounded-[10px]"/>
           </div>
-        </header>
-      </div>
+        </div>
+      </header>
 
-      <main className="page-enter mx-auto flex w-full min-w-0 max-w-7xl flex-1 flex-col justify-start gap-8 px-4 pt-6 pb-10 sm:px-6 sm:pt-8 lg:grid lg:grid-cols-12 lg:items-center lg:gap-12 lg:px-8 lg:py-10">
-        {/* Left Academic Overview & School Highlights */}
-        <section className="min-w-0 space-y-6 lg:col-span-6">
-          <p className="inline-flex items-center gap-2 text-xs font-semibold tracking-tight text-indigo-700 dark:text-indigo-300">
-            <ShieldCheck className="h-4 w-4 shrink-0" />
-            <span>Institutional Assessment Portal</span>
-          </p>
+      <main className="page-enter mx-auto grid w-full min-w-0 max-w-7xl flex-1 grid-cols-1 gap-8 px-4 py-8 sm:px-6 lg:grid-cols-12 lg:items-stretch lg:gap-10 lg:px-8 lg:py-10">
+        {/* Left Brand Panel (Ink Surface on Desktop, Clean Summary on Mobile) */}
+        <section className="flex min-w-0 flex-col justify-between gap-8 rounded-[20px] border border-nav-border bg-nav p-6 text-nav-foreground sm:p-8 lg:col-span-6 lg:p-10">
+          <div className="space-y-5">
+            <div className="inline-flex items-center gap-2 rounded-[8px] border border-nav-border bg-nav-hover px-3 py-1 text-xs font-semibold text-accent">
+              <ShieldCheck className="h-4 w-4 shrink-0"/>
+              <span>SentinelExam Institutional Portal</span>
+            </div>
 
-          <div className="space-y-3">
-            <h1 className="portal-display text-balance text-3xl font-extrabold tracking-tight text-slate-900 dark:text-white sm:text-4xl lg:text-5xl">
-              Fair, scheduled exams built for{" "}
-              <span className="bg-gradient-to-r from-indigo-600 via-blue-600 to-teal-500 bg-clip-text text-transparent dark:from-indigo-400 dark:via-blue-400 dark:to-teal-300">
-                every classroom.
-              </span>
-            </h1>
-            <p className="max-w-xl text-sm leading-relaxed text-slate-600 dark:text-zinc-400 sm:text-base">
-              Enroll students into verified class cohorts, manage timed exam
-              windows with automatic saving, confirm student identity before
-              entry, and review subject-wise Grand Reports in one place.
-            </p>
+            <div className="space-y-3">
+              <h1 className="portal-display text-balance text-2xl sm:text-[32px] lg:text-4xl font-bold leading-tight tracking-[-0.025em] text-white">
+                Fair, scheduled exams built for focused classrooms.
+              </h1>
+              <p className="max-w-lg text-sm sm:text-base leading-relaxed text-nav-foreground/90">
+                Enroll students into verified class cohorts, deliver timed assessments
+                with automatic saving, confirm identity before entry, and review complete
+                subject records in one calm workspace.
+              </p>
+            </div>
           </div>
 
           <div className="stagger-grid grid grid-cols-1 gap-3.5 sm:grid-cols-2">
             {[
               {
                 icon: BookOpenCheck,
-                title: "Smart Assessment Delivery",
-                desc: "Clear scheduled start and closing windows with continuous answer saving.",
+                title: "Timed Exam Delivery",
+                desc: "Scheduled windows with continuous local and server answer saving.",
               },
               {
                 icon: ScanFace,
-                title: "Verified Student Identity",
-                desc: "Guided five-angle photo enrollment confirms the right student begins each exam.",
+                title: "Identity Verification",
+                desc: "Five-angle baseline photo check confirms the right student enters.",
               },
               {
                 icon: Eye,
-                title: "Fair Proctored Testing",
-                desc: "Quiet examination monitoring keeps remote and classroom assessments fair.",
+                title: "Quiet Proctoring",
+                desc: "Consistent focus monitoring keeps remote and campus exams fair.",
               },
               {
                 icon: BarChart3,
-                title: "Instant Academic Reports",
-                desc: "Complete subject-by-subject scorecards and Grand Records for every class.",
+                title: "Structured Records",
+                desc: "Subject-level analytics and printable Grand Reports per class.",
               },
             ].map((item) => (
               <div
                 key={item.title}
-                className="card-hover-lift flex min-w-0 items-start gap-3 rounded-2xl border border-slate-200/85 bg-white/95 p-4 dark:border-zinc-800 dark:bg-[#0A0D16]"
-              >
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-indigo-200/70 bg-gradient-to-br from-indigo-50 to-teal-50 text-indigo-600 dark:border-indigo-500/30 dark:from-indigo-500/20 dark:to-teal-500/15 dark:text-indigo-300">
-                  <item.icon className="h-4.5 w-4.5" />
+                className="flex min-w-0 items-start gap-3 rounded-[14px] border border-nav-border bg-nav-hover/60 p-4">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-nav-border bg-nav text-accent">
+                  <item.icon className="h-4 w-4"/>
                 </div>
                 <div className="min-w-0">
-                  <h2 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-50">
+                  <h2 className="text-sm font-semibold text-white">
                     {item.title}
                   </h2>
-                  <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-zinc-400">
+                  <p className="mt-1 text-xs leading-relaxed text-nav-muted">
                     {item.desc}
                   </p>
                 </div>
@@ -567,16 +556,16 @@ export function AuthPortal() {
           </div>
         </section>
 
-        {/* Right Unified Sign-In & Role Registration Card */}
-        <section className="min-w-0 lg:col-span-6">
-          <div className="mx-auto w-full max-w-xl space-y-4">
+        {/* Right Sign-In & Registration Form */}
+        <section className="flex min-w-0 flex-col justify-center lg:col-span-6">
+          <div className="mx-auto w-full max-w-lg space-y-4">
             {!isConfigured && <SetupBanner />}
 
             {loading ? (
               <Card>
                 <CardContent className="flex flex-col items-center justify-center py-16">
-                  <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
-                  <p className="mt-3 text-sm text-slate-500 dark:text-zinc-400">
+                  <Loader2 className="h-8 w-8 animate-spin text-primary"/>
+                  <p className="mt-3 text-sm text-muted-foreground">
                     Restoring your session...
                   </p>
                 </CardContent>
@@ -585,21 +574,20 @@ export function AuthPortal() {
               <Card>
                 <CardHeader>
                   <CardTitle className="flex items-center gap-2">
-                    <CheckCircle2 className="h-5 w-5 text-emerald-500" />
+                    <CheckCircle2 className="h-5 w-5 text-success"/>
                     Signed in as {profile.name}
                   </CardTitle>
                   <CardDescription>
-                    Role: <strong className="capitalize">{profile.role}</strong> ·{" "}
+                    Role: <strong className="capitalize text-foreground">{profile.role}</strong> ·{" "}
                     {profile.email}
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="flex flex-col gap-3 sm:flex-row">
                   <Button
-                    className="flex-1"
-                    onClick={() => router.push(getPostAuthDestination(profile))}
+                    className="flex-1" onClick={() => router.push(getPostAuthDestination(profile))}
                   >
                     Continue to Portal
-                    <ArrowRight className="h-4 w-4" />
+                    <ArrowRight className="h-4 w-4"/>
                   </Button>
                   <Button variant="outline" onClick={signOut}>
                     Sign Out
@@ -607,29 +595,28 @@ export function AuthPortal() {
                 </CardContent>
               </Card>
             ) : firebaseUser ? (
-              <Card className="border-amber-200/90 shadow-sm dark:border-amber-500/30 dark:bg-[#0A0D16]">
+              <Card className="border-warning-border">
                 <CardHeader className="space-y-2">
-                  <CardTitle className="text-xl text-slate-900 dark:text-white">
+                  <CardTitle className="text-xl">
                     Unable to Load Account Profile
                   </CardTitle>
                   <CardDescription className="text-sm leading-relaxed">
                     Signed in as{" "}
-                    <span className="font-medium text-slate-900 dark:text-zinc-100">
+                    <span className="font-medium text-foreground">
                       {firebaseUser.email || firebaseUser.uid}
                     </span>
                     . Your stored role and portal permissions could not be loaded automatically.
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
-                  <div className="rounded-xl border border-amber-200 bg-amber-50/90 p-3.5 text-xs leading-relaxed text-amber-900 dark:border-amber-500/30 dark:bg-amber-950/30 dark:text-amber-200">
+                  <div className="rounded-[10px] border border-warning-border bg-warning-soft p-3.5 text-xs leading-relaxed text-warning-text">
                     {profileError ||
-                      "No registered profile record was returned for this account. Retry loading your profile or sign out to switch accounts."}
+                    "No registered profile record was returned for this account. Retry loading your profile or sign out to switch accounts."}
                   </div>
 
                   <div className="flex flex-col gap-2.5 sm:flex-row">
                     <Button
-                      type="button"
-                      disabled={retryingProfile || clearingSession}
+                      type="button" disabled={retryingProfile || clearingSession}
                       onClick={async () => {
                         setRetryingProfile(true);
                         try {
@@ -638,90 +625,69 @@ export function AuthPortal() {
                           setRetryingProfile(false);
                         }
                       }}
-                      className="min-h-[44px] flex-1 whitespace-nowrap"
-                    >
+                      className="min-h-[44px] flex-1 whitespace-nowrap">
                       {retryingProfile ? (
                         <>
-                          <Loader2 className="h-4 w-4 animate-spin" />
+                          <Loader2 className="h-4 w-4 animate-spin"/>
                           Retrying...
                         </>
                       ) : (
                         <>
-                          <RotateCcw className="h-4 w-4" />
+                          <RotateCcw className="h-4 w-4"/>
                           Retry Session
                         </>
                       )}
                     </Button>
                     <Button
-                      type="button"
-                      variant="outline"
-                      disabled={clearingSession || retryingProfile}
+                      type="button" variant="outline" disabled={clearingSession || retryingProfile}
                       onClick={handleResetAll}
-                      className="min-h-[44px] whitespace-nowrap"
-                    >
+                      className="min-h-[44px] whitespace-nowrap">
                       {clearingSession ? "Signing Out..." : "Sign Out"}
                     </Button>
                   </div>
                 </CardContent>
               </Card>
             ) : (
-              <Card className="border-slate-200/90 shadow-[inset_0_1px_0_rgba(255,255,255,0.95),0_20px_50px_-24px_rgba(15,23,42,0.18)] dark:border-white/[0.10] dark:bg-[#0A0D16] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.05),0_24px_60px_-26px_rgba(0,0,0,0.95)]">
+              <Card className="shadow-[var(--shadow-floating)]">
                 <CardHeader className="space-y-4 pb-4">
                   <div className="space-y-1">
-                    <CardTitle className="portal-display text-xl">
-                      {mode === "login"
-                        ? "Sign In to Your Portal"
-                        : "Create Your Account"}
+                    <CardTitle className="text-xl">
+                      {mode === "login" ? "Sign In to SentinelExam" : "Create Your Account"}
                     </CardTitle>
                     <CardDescription>
-                      {mode === "login"
-                        ? "Enter your email and password to open your dashboard"
-                        : "Choose Student Portal or Teacher Portal to register"}
+                      {mode === "login" ? "Enter your email and password to open your dashboard" : "Choose Student Portal or Teacher Portal to register"}
                     </CardDescription>
                   </div>
 
                   {/* Mode Switcher: Sign In vs Create Account */}
-                  <div className="flex rounded-xl border border-slate-200 bg-slate-100/80 p-1 dark:border-white/[0.10] dark:bg-[#121624]">
+                  <div className="flex rounded-[10px] border border-border bg-muted p-1">
                     <button
-                      type="button"
-                      onClick={() => handleModeChange("login")}
-                      className={`min-h-[44px] flex-1 rounded-lg py-2 text-xs font-semibold whitespace-nowrap transition-[transform,background-color,color,box-shadow] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.97] cursor-pointer touch-manipulation ${
-                        mode === "login"
-                          ? "bg-white text-indigo-600 shadow-xs dark:bg-[#1C2236] dark:text-indigo-300 dark:ring-1 dark:ring-white/10"
-                          : "text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-100"
-                      }`}
+                      type="button" onClick={() => handleModeChange("login")}
+                      className={`min-h-[42px] flex-1 rounded-[8px] py-2 text-sm font-semibold whitespace-nowrap transition-[transform,background-color,color,box-shadow] duration-[180ms] active:scale-[0.98] cursor-pointer touch-manipulation ${
+                        mode === "login" ? "bg-card text-foreground shadow-[var(--shadow-resting)]" : "text-muted-foreground hover:text-foreground"}`}
                     >
                       Sign In
                     </button>
                     <button
-                      type="button"
-                      onClick={() => handleModeChange("register")}
-                      className={`min-h-[44px] flex-1 rounded-lg py-2 text-xs font-semibold whitespace-nowrap transition-[transform,background-color,color,box-shadow] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-[0.97] cursor-pointer touch-manipulation ${
-                        mode === "register"
-                          ? "bg-white text-indigo-600 shadow-xs dark:bg-[#1C2236] dark:text-indigo-300 dark:ring-1 dark:ring-white/10"
-                          : "text-slate-600 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-100"
-                      }`}
+                      type="button" onClick={() => handleModeChange("register")}
+                      className={`min-h-[42px] flex-1 rounded-[8px] py-2 text-sm font-semibold whitespace-nowrap transition-[transform,background-color,color,box-shadow] duration-[180ms] active:scale-[0.98] cursor-pointer touch-manipulation ${
+                        mode === "register" ? "bg-card text-foreground shadow-[var(--shadow-resting)]" : "text-muted-foreground hover:text-foreground"}`}
                     >
                       Create Account
                     </button>
                   </div>
 
-                  {/* Portal selector shown ONLY in Create Account (never lists Admin) */}
                   {mode === "register" && (
                     <Tabs value={regRole} onValueChange={handleRoleTabChange}>
                       <TabsList className="grid h-auto w-full grid-cols-2 p-1">
                         <TabsTrigger
-                          value="student"
-                          className="min-h-[44px] gap-1.5 py-2 whitespace-nowrap"
-                        >
-                          <GraduationCap className="h-4 w-4 shrink-0" />
+                          value="student" className="min-h-[42px] gap-1.5 py-2 whitespace-nowrap">
+                          <GraduationCap className="h-4 w-4 shrink-0"/>
                           <span>Student Portal</span>
                         </TabsTrigger>
                         <TabsTrigger
-                          value="teacher"
-                          className="min-h-[44px] gap-1.5 py-2 whitespace-nowrap"
-                        >
-                          <UserCheck className="h-4 w-4 shrink-0" />
+                          value="teacher" className="min-h-[42px] gap-1.5 py-2 whitespace-nowrap">
+                          <UserCheck className="h-4 w-4 shrink-0"/>
                           <span>Teacher Portal</span>
                         </TabsTrigger>
                       </TabsList>
@@ -731,58 +697,50 @@ export function AuthPortal() {
 
                 <CardContent className="space-y-4">
                   {notice && (
-                    <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300">
+                    <div
+                      role="status" className="rounded-[10px] border border-success-border bg-success-soft px-3.5 py-2.5 text-xs font-medium text-success-text">
                       {notice}
                     </div>
                   )}
 
                   {error && (
-                    <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+                    <div
+                      role="alert" className="rounded-[10px] border border-danger-border bg-danger-soft px-3.5 py-2.5 text-xs font-medium text-danger-text">
                       {error}
                     </div>
                   )}
 
-                  {/* UNIFIED SIGN IN FORM (no camera banner, auto-routes by stored DB role) */}
                   {mode === "login" ? (
                     forgotOpen ? (
                       <form key="forgot-form" onSubmit={handleForgotPassword} className="tab-enter space-y-4">
                         <div className="space-y-1.5">
                           <Label htmlFor="reset-email">
-                            Registered Email Address <span className="text-rose-500">*</span>
+                            Registered Email Address <span className="text-danger-text">*</span>
                           </Label>
                           <div className="relative">
-                            <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                            <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"/>
                             <Input
-                              id="reset-email"
-                              type="email"
-                              required
-                              placeholder="you@institute.edu"
-                              value={resetEmail || email}
+                              id="reset-email" type="email" required
+                              placeholder="you@institute.edu" value={resetEmail || email}
                               onChange={(e) => setResetEmail(e.target.value)}
-                              className="pl-9"
-                            />
+                              className="pl-9"/>
                           </div>
                         </div>
 
                         <div className="flex flex-col gap-2 sm:flex-row">
                           <Button
-                            type="submit"
-                            disabled={resetSending}
-                            className="flex-1"
-                          >
+                            type="submit" disabled={resetSending}
+                            className="flex-1">
                             {resetSending ? (
                               <>
-                                <Loader2 className="h-4 w-4 animate-spin" />
+                                <Loader2 className="h-4 w-4 animate-spin"/>
                                 Sending Reset Link...
                               </>
                             ) : (
-                              "Send Password Reset Email"
-                            )}
+                            "Send Password Reset Email")}
                           </Button>
                           <Button
-                            type="button"
-                            variant="outline"
-                            onClick={() => setForgotOpen(false)}
+                            type="button" variant="outline" onClick={() => setForgotOpen(false)}
                           >
                             Back to Sign In
                           </Button>
@@ -792,64 +750,51 @@ export function AuthPortal() {
                       <form key="login-form" onSubmit={handleLoginSubmit} className="tab-enter space-y-4">
                         <div className="space-y-1.5">
                           <Label htmlFor="login-email">
-                            Email Address <span className="text-rose-500">*</span>
+                            Email Address <span className="text-danger-text">*</span>
                           </Label>
                           <div className="relative">
-                            <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                            <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"/>
                             <Input
-                              id="login-email"
-                              type="email"
-                              required
-                              autoComplete="email"
-                              placeholder="you@institute.edu"
-                              value={email}
+                              id="login-email" type="email" required
+                              autoComplete="email" placeholder="you@institute.edu" value={email}
                               onChange={(e) => setEmail(e.target.value)}
-                              className="pl-9"
-                            />
+                              className="pl-9"/>
                           </div>
                         </div>
 
                         <div className="space-y-1.5">
                           <div className="flex items-center justify-between gap-2">
                             <Label htmlFor="login-password">
-                              Password <span className="text-rose-500">*</span>
+                              Password <span className="text-danger-text">*</span>
                             </Label>
                             <button
-                              type="button"
-                              onClick={() => {
+                              type="button" onClick={() => {
                                 setResetEmail(email);
                                 setForgotOpen(true);
                                 setError(null);
                               }}
-                              className="rounded-md px-1.5 py-1 text-xs font-medium text-indigo-600 transition-[transform,colors] duration-150 hover:underline active:scale-[0.97] dark:text-indigo-400 cursor-pointer touch-manipulation"
-                            >
+                              className="rounded-[6px] px-1.5 py-1 text-xs font-semibold text-primary transition-colors hover:underline cursor-pointer touch-manipulation">
                               Forgot password?
                             </button>
                           </div>
                           <PasswordInput
-                            id="login-password"
-                            required
-                            autoComplete="current-password"
-                            placeholder="Enter your password"
-                            value={password}
+                            id="login-password" required
+                            autoComplete="current-password" placeholder="Enter your password" value={password}
                             onChange={(e) => setPassword(e.target.value)}
                           />
                         </div>
 
                         <Button
-                          type="submit"
-                          disabled={submitting}
-                          className="w-full"
-                          size="lg"
-                        >
+                          type="submit" disabled={submitting}
+                          className="w-full" size="lg">
                           {submitting ? (
                             <>
-                              <Loader2 className="h-4 w-4 animate-spin" />
+                              <Loader2 className="h-4 w-4 animate-spin"/>
                               Signing In...
                             </>
                           ) : (
                             <>
-                              <Lock className="h-4 w-4" />
+                              <Lock className="h-4 w-4"/>
                               Sign In
                             </>
                           )}
@@ -857,159 +802,121 @@ export function AuthPortal() {
                       </form>
                     )
                   ) : regRole === "teacher" ? (
-                    /* TEACHER REGISTRATION — EXACT 5-FIELD ORDER */
                     <form key="teacher-reg-form" onSubmit={handleTeacherRegister} className="tab-enter space-y-3.5">
-                      <p className="text-xs leading-relaxed text-slate-600 dark:text-zinc-400">
+                      <p className="text-xs leading-relaxed text-muted-foreground">
                         New faculty accounts await administrator approval before access to exam creation and records is enabled.
                       </p>
 
-                      {/* 1. Teacher Name */}
                       <div className="space-y-1.5">
                         <Label htmlFor="reg-teacher-name">
-                          Teacher Name <span className="text-rose-500">*</span>
+                          Teacher Name <span className="text-danger-text">*</span>
                         </Label>
                         <Input
-                          id="reg-teacher-name"
-                          required
-                          placeholder="Prof. Ayesha Khan"
-                          value={teacherName}
+                          id="reg-teacher-name" required
+                          placeholder="Prof. Ayesha Khan" value={teacherName}
                           onChange={(e) => setTeacherName(e.target.value)}
                         />
                       </div>
 
-                      {/* 2. Phone Number */}
                       <PhoneInputField
-                        id="reg-teacher-phone"
-                        label="Phone Number"
-                        value={teacherPhone}
+                        id="reg-teacher-phone" label="Phone Number" value={teacherPhone}
                         country={teacherPhoneCountry}
                         onValueChange={setTeacherPhone}
                         onCountryChange={setTeacherPhoneCountry}
                       />
 
-                      {/* 3. Subjects */}
                       <SubjectChipInput
-                        id="reg-teacher-subjects"
-                        label="Subjects"
-                        subjects={teacherSubjects}
+                        id="reg-teacher-subjects" label="Subjects" subjects={teacherSubjects}
                         suggestions={schoolSubjects}
                         onChange={setTeacherSubjects}
                       />
 
-                      {/* 4. Email Address */}
                       <div className="space-y-1.5">
                         <Label htmlFor="reg-teacher-email">
-                          Email Address <span className="text-rose-500">*</span>
+                          Email Address <span className="text-danger-text">*</span>
                         </Label>
                         <Input
-                          id="reg-teacher-email"
-                          type="email"
-                          required
-                          autoComplete="email"
-                          placeholder="faculty@institute.edu"
-                          value={email}
+                          id="reg-teacher-email" type="email" required
+                          autoComplete="email" placeholder="faculty@institute.edu" value={email}
                           onChange={(e) => setEmail(e.target.value)}
                         />
                       </div>
 
-                      {/* 5. Password */}
                       <div className="space-y-1.5">
                         <Label htmlFor="reg-teacher-password">
-                          Password <span className="text-rose-500">*</span>
+                          Password <span className="text-danger-text">*</span>
                         </Label>
                         <PasswordInput
-                          id="reg-teacher-password"
-                          required
+                          id="reg-teacher-password" required
                           minLength={6}
-                          autoComplete="new-password"
-                          placeholder="Minimum 6 characters"
-                          value={password}
+                          autoComplete="new-password" placeholder="Minimum 6 characters" value={password}
                           onChange={(e) => setPassword(e.target.value)}
                         />
                       </div>
 
                       <Button
-                        type="submit"
-                        disabled={submitting}
-                        className="w-full"
-                        size="lg"
-                      >
+                        type="submit" disabled={submitting}
+                        className="w-full" size="lg">
                         {submitting ? (
                           <>
-                            <Loader2 className="h-4 w-4 animate-spin" />
+                            <Loader2 className="h-4 w-4 animate-spin"/>
                             Submitting Teacher Application...
                           </>
                         ) : (
                           <>
-                            <UserCheck className="h-4 w-4" />
+                            <UserCheck className="h-4 w-4"/>
                             Submit Teacher Registration
                           </>
                         )}
                       </Button>
                     </form>
                   ) : studentStep === 1 ? (
-                    /* STUDENT REGISTRATION STEP 1 — EXACT 8-FIELD ORDER */
                     <form key="student-step1-form" onSubmit={handleStudentStep1Continue} className="tab-enter space-y-3.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-zinc-400">
-                        <span className="font-semibold text-indigo-600 dark:text-indigo-400">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                        <span className="font-semibold text-primary">
                           Step 1 of 2 · Student Details
                         </span>
                         <span>Next: 5-Angle Photo Setup</span>
                       </div>
 
-                      {/* 1. Student Full Name */}
                       <div className="space-y-1.5">
                         <Label htmlFor="reg-student-name">
-                          Student Full Name <span className="text-rose-500">*</span>
+                          Student Full Name <span className="text-danger-text">*</span>
                         </Label>
                         <Input
-                          id="reg-student-name"
-                          required
-                          placeholder="Muhammad Ali"
-                          value={studentName}
+                          id="reg-student-name" required
+                          placeholder="Muhammad Ali" value={studentName}
                           onChange={(e) => setStudentName(e.target.value)}
                         />
                       </div>
 
-                      {/* 2. Student Phone Number */}
                       <PhoneInputField
-                        id="reg-student-phone"
-                        label="Student Phone Number"
-                        value={studentPhone}
+                        id="reg-student-phone" label="Student Phone Number" value={studentPhone}
                         country={studentPhoneCountry}
                         onValueChange={setStudentPhone}
                         onCountryChange={setStudentPhoneCountry}
                       />
 
-                      {/* 3. Father / Guardian Name */}
                       <div className="space-y-1.5">
                         <Label htmlFor="reg-father-name">
-                          Father / Guardian Name <span className="text-rose-500">*</span>
+                          Father / Guardian Name <span className="text-danger-text">*</span>
                         </Label>
                         <Input
-                          id="reg-father-name"
-                          required
-                          placeholder="Tariq Mahmood"
-                          value={fatherName}
+                          id="reg-father-name" required
+                          placeholder="Tariq Mahmood" value={fatherName}
                           onChange={(e) => setFatherName(e.target.value)}
                         />
                       </div>
 
-                      {/* 4. Father / Guardian Phone Number */}
                       <PhoneInputField
-                        id="reg-father-phone"
-                        label="Father / Guardian Phone Number"
-                        value={fatherPhone}
+                        id="reg-father-phone" label="Father / Guardian Phone Number" value={fatherPhone}
                         country={fatherPhoneCountry}
                         onValueChange={setFatherPhone}
                         onCountryChange={setFatherPhoneCountry}
                       />
 
-                      {/* 5. Student Class (Searchable real class picker) */}
                       <SearchableClassPicker
-                        id="reg-student-class"
-                        label="Student Class"
-                        classes={classes}
+                        id="reg-student-class" label="Student Class" classes={classes}
                         loading={classesLoading}
                         value={classId}
                         onChange={(nextId) => {
@@ -1018,85 +925,66 @@ export function AuthPortal() {
                         }}
                       />
 
-                      {/* 6. Email Address */}
                       <div className="space-y-1.5">
                         <Label htmlFor="reg-student-email">
-                          Email Address <span className="text-rose-500">*</span>
+                          Email Address <span className="text-danger-text">*</span>
                         </Label>
                         <Input
-                          id="reg-student-email"
-                          type="email"
-                          required
-                          autoComplete="email"
-                          placeholder="student@institute.edu"
-                          value={email}
+                          id="reg-student-email" type="email" required
+                          autoComplete="email" placeholder="student@institute.edu" value={email}
                           onChange={(e) => setEmail(e.target.value)}
                         />
                       </div>
 
-                      {/* 7. Date of Birth */}
                       <div className="space-y-1.5">
                         <Label htmlFor="reg-student-dob">
-                          Date of Birth <span className="text-rose-500">*</span>
+                          Date of Birth <span className="text-danger-text">*</span>
                         </Label>
                         <div className="relative">
-                          <Calendar className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                          <Calendar className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"/>
                           <Input
-                            id="reg-student-dob"
-                            type="date"
-                            required
+                            id="reg-student-dob" type="date" required
                             max={todayIso}
                             value={dob}
                             onChange={(e) => setDob(e.target.value)}
-                            className="pl-9 font-mono text-sm tabular-nums"
-                          />
+                            className="pl-9 font-mono text-sm tabular-nums"/>
                         </div>
                       </div>
 
-                      {/* 8. Account Password */}
                       <div className="space-y-1.5">
                         <Label htmlFor="reg-student-password">
-                          Account Password <span className="text-rose-500">*</span>
+                          Account Password <span className="text-danger-text">*</span>
                         </Label>
                         <PasswordInput
-                          id="reg-student-password"
-                          required
+                          id="reg-student-password" required
                           minLength={6}
-                          autoComplete="new-password"
-                          placeholder="Minimum 6 characters"
-                          value={password}
+                          autoComplete="new-password" placeholder="Minimum 6 characters" value={password}
                           onChange={(e) => setPassword(e.target.value)}
                         />
                       </div>
 
                       <Button
-                        type="submit"
-                        disabled={classes.length === 0}
-                        className="w-full"
-                        size="lg"
-                      >
+                        type="submit" disabled={classes.length === 0}
+                        className="w-full" size="lg">
                         Continue to Live Face ID Setup
-                        <ArrowRight className="h-4 w-4" />
+                        <ArrowRight className="h-4 w-4"/>
                       </Button>
                     </form>
                   ) : (
-                    /* STUDENT REGISTRATION STEP 2 — PRESERVED 5-POSE LIVE FACE ENROLLMENT */
                     <form key="student-step2-form" onSubmit={handleStudentRegister} className="tab-enter space-y-4">
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                         <button
-                          type="button"
-                          onClick={() => setStudentStep(1)}
-                          className="inline-flex min-h-[44px] items-center gap-1 rounded-lg px-2 font-medium text-slate-600 transition-[transform,colors] duration-150 hover:text-slate-900 active:scale-[0.97] dark:text-zinc-400 dark:hover:text-white cursor-pointer touch-manipulation"
-                        >
-                          <ArrowLeft className="h-3.5 w-3.5" />
+                          type="button" onClick={() => setStudentStep(1)}
+                          className="inline-flex min-h-[44px] items-center gap-1 rounded-[8px] px-2 font-semibold text-muted-foreground hover:text-foreground cursor-pointer touch-manipulation">
+                          <ArrowLeft className="h-3.5 w-3.5"/>
                           Back to Profile Details
                         </button>
-                        <span className="font-semibold text-indigo-600 dark:text-indigo-400">
+                        <span className="font-semibold text-primary">
                           Step 2 of 2 · Face ID Enrollment
                         </span>
                       </div>
 
-                      <p className="text-xs leading-relaxed text-slate-600 dark:text-zinc-400">
+                      <p className="text-xs leading-relaxed text-muted-foreground">
                         Your verification baseline photo is stored securely for exam-day check-in.
                       </p>
 
@@ -1110,19 +998,16 @@ export function AuthPortal() {
                       />
 
                       <Button
-                        type="submit"
-                        disabled={!capturedFace || submitting}
-                        className="w-full"
-                        size="lg"
-                      >
+                        type="submit" disabled={!capturedFace || submitting}
+                        className="w-full" size="lg">
                         {submitting ? (
                           <>
-                            <Loader2 className="h-4 w-4 animate-spin" />
+                            <Loader2 className="h-4 w-4 animate-spin"/>
                             Creating Student Account...
                           </>
                         ) : (
                           <>
-                            <CheckCircle2 className="h-4 w-4" />
+                            <CheckCircle2 className="h-4 w-4"/>
                             Complete Student Registration
                           </>
                         )}
@@ -1130,19 +1015,14 @@ export function AuthPortal() {
                     </form>
                   )}
 
-                  <div className="border-t border-slate-100 pt-3 dark:border-white/[0.08]">
+                  <div className="border-t border-border pt-3">
                     <Button
-                      type="button"
-                      variant="ghost"
-                      size="default"
-                      disabled={clearingSession}
+                      type="button" variant="ghost" size="default" disabled={clearingSession}
                       onClick={handleResetAll}
-                      className="min-h-[42px] w-full text-xs text-slate-500 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-zinc-100"
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" />
+                      className="min-h-[42px] w-full text-xs text-muted-foreground hover:text-foreground">
+                      <RotateCcw className="h-3.5 w-3.5"/>
                       {clearingSession
-                        ? "Clearing Session & Cache..."
-                        : "Clear Cached Session & Reset Form"}
+                        ? "Clearing Session & Cache..." : "Clear Cached Session & Reset Form"}
                     </Button>
                   </div>
                 </CardContent>

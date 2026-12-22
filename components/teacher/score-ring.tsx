@@ -14,7 +14,7 @@ export const ScoreRingChart = React.memo(function ScoreRingChart({
   percentage: number | null;
   label: string;
   sublabel?: string;
-  tone?: "emerald" | "indigo" | "amber" | "rose";
+  tone?: "emerald"| "indigo"| "amber"| "rose";
   size?: number;
   strokeWidth?: number;
   onDark?: boolean;
@@ -67,56 +67,42 @@ export const ScoreRingChart = React.memo(function ScoreRingChart({
   const dashOffset = circumference - (displayPct / 100) * circumference;
 
   const strokeColor =
-    tone === "emerald"
-      ? "#10b981"
-      : tone === "amber"
-        ? "#d97706"
-        : tone === "rose"
-          ? "#e11d48"
-          : "#6366f1";
+    tone === "emerald" ? "var(--success)" : tone === "amber" ? "var(--accent)" : tone === "rose" ? "var(--danger)" : "var(--primary)";
 
   const formattedDisplay =
     percentage === null
-      ? "—"
-      : displayPct >= targetPct - 0.05
+      ? " — " : displayPct >= targetPct - 0.05
         ? `${Number.isInteger(Math.round(targetPct * 10) / 10) ? Math.round(targetPct) : (Math.round(targetPct * 10) / 10).toFixed(1)}%`
         : `${Math.round(displayPct)}%`;
 
   return (
     <div
-      className="relative inline-flex w-full aspect-square items-center justify-center"
-      style={{ maxWidth: size }}
+      className="relative inline-flex w-full aspect-square items-center justify-center" style={{ maxWidth: size }}
     >
       <svg
         viewBox={`0 0 ${size} ${size}`}
-        role="img"
-        aria-label={
+        role="img" aria-label={
           percentage !== null
             ? `${label}: ${Math.round(targetPct * 10) / 10}%`
             : `${label}: No Finalized Results Yet`
         }
-        className="h-full w-full -rotate-90"
-      >
+        className="h-full w-full -rotate-90">
         <circle
           cx={size / 2}
           cy={size / 2}
           r={radius}
-          fill="none"
-          stroke="currentColor"
-          strokeWidth={strokeWidth}
+          fill="none" stroke="currentColor" strokeWidth={strokeWidth}
           strokeDasharray={percentage === null ? "4 5" : undefined}
-          className={onDark ? "text-white/20" : "text-slate-200 dark:text-white/[0.12]"}
+          className={onDark ? "text-white/20" : "text-border"}
         />
         {percentage !== null && (
           <circle
             cx={size / 2}
             cy={size / 2}
             r={radius}
-            fill="none"
-            stroke={strokeColor}
+            fill="none" stroke={strokeColor}
             strokeWidth={strokeWidth}
-            strokeLinecap="round"
-            strokeDasharray={circumference}
+            strokeLinecap="round" strokeDasharray={circumference}
             strokeDashoffset={dashOffset}
           />
         )}
@@ -124,22 +110,20 @@ export const ScoreRingChart = React.memo(function ScoreRingChart({
       <div className="absolute inset-0 flex flex-col items-center justify-center px-3 text-center">
         <span
           className={`portal-display font-bold tracking-tight tabular-nums ${
-            size <= 126 ? "text-xl sm:text-2xl" : "text-3xl"
-          } ${onDark ? "text-white" : "text-slate-900 dark:text-white"}`}
+            size <= 126 ? "text-xl sm:text-2xl" : "text-3xl"} ${onDark ? "text-white" : "text-foreground"}`}
         >
           {formattedDisplay}
         </span>
         <span
-          className={`mt-0.5 text-[11px] font-semibold leading-tight ${
-            onDark ? "text-indigo-100" : "text-slate-700 dark:text-slate-200"
-          }`}
+          className={`mt-0.5 text-xs font-semibold leading-tight ${
+            onDark ? "text-nav-foreground" : "text-foreground"}`}
         >
           {label}
         </span>
         {sublabel && (
           <span
-            className={`mt-0.5 text-[10px] leading-tight ${
-              onDark ? "text-indigo-200/80" : "text-slate-500 dark:text-slate-400"
+            className={`mt-0.5 text-xs leading-tight ${
+              onDark ? "text-nav-foreground/80" : "text-muted-foreground"
             }`}
           >
             {sublabel}

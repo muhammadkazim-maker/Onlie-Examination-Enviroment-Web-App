@@ -64,8 +64,8 @@ export function RetakePolicyControl({
     <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 space-y-4 dark:border-slate-800 dark:bg-slate-900/50">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-start gap-2.5 min-w-0">
-          <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-100 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
-            <RotateCcw className="h-4 w-4" />
+          <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-primary">
+            <RotateCcw className="h-4 w-4"/>
           </div>
           <div className="min-w-0">
             <p className="text-sm font-semibold text-slate-900 dark:text-white">
@@ -79,11 +79,9 @@ export function RetakePolicyControl({
 
         <label className="inline-flex min-h-[44px] shrink-0 cursor-pointer items-center gap-2.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100">
           <input
-            type="checkbox"
-            checked={policy.allowRetakes}
+            type="checkbox" checked={policy.allowRetakes}
             onChange={(e) => handleToggle(e.target.checked)}
-            className="h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-          />
+            className="h-4 w-4 rounded border-slate-300 text-primary focus:ring-ring"/>
           <span>Allow Exam Retakes?</span>
         </label>
       </div>
@@ -101,8 +99,7 @@ export function RetakePolicyControl({
             return (
               <button
                 key={pick.label}
-                type="button"
-                onClick={() =>
+                type="button" onClick={() =>
                   onChange({
                     allowRetakes: pick.allowRetakes,
                     maxAttempts: pick.maxAttempts,
@@ -110,9 +107,7 @@ export function RetakePolicyControl({
                 }
                 className={`min-h-[44px] rounded-lg border px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
                   isActive
-                    ? "border-indigo-600 bg-indigo-600 text-white shadow-xs"
-                    : "border-slate-200 bg-white text-slate-700 hover:border-indigo-300 hover:bg-indigo-50/50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:border-indigo-700"
-                }`}
+                    ? "border-primary bg-primary text-white shadow-xs" : "border-slate-200 bg-white text-slate-700 hover:border-primary/45 hover:bg-primary/10 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 "}`}
               >
                 {pick.label}
               </button>
@@ -123,27 +118,20 @@ export function RetakePolicyControl({
         {policy.maxAttempts !== null && (
           <div className="flex flex-col gap-1.5 sm:max-w-xs">
             <label
-              htmlFor="allowed-retakes-input"
-              className="text-xs font-medium text-slate-700 dark:text-slate-300"
-            >
+              htmlFor="allowed-retakes-input" className="text-xs font-medium text-slate-700 dark:text-slate-300">
               Allowed Retakes (0 to 20)
             </label>
             <Input
-              id="allowed-retakes-input"
-              type="number"
-              inputMode="numeric"
-              min={0}
+              id="allowed-retakes-input" type="number" inputMode="numeric" min={0}
               max={20}
               step={1}
               value={allowedRetakesInput}
               onChange={(e) => handleRetakeNumberChange(e.target.value)}
-              className="h-11 bg-white dark:bg-slate-950 tabular-nums"
-              placeholder="0"
-            />
+              className="h-11 bg-white dark:bg-slate-950 tabular-nums" placeholder="0"/>
           </div>
         )}
 
-        <div className="rounded-lg border border-indigo-200/80 bg-indigo-50/70 px-3.5 py-2.5 text-xs font-medium text-indigo-900 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-200">
+        <div className="rounded-lg border border-primary/25 bg-primary/10 px-3.5 py-2.5 text-xs font-medium text-primary">
           {policy.summaryText}
         </div>
       </div>

@@ -69,21 +69,18 @@ export const CohortAnalyticsPanel = React.memo(function CohortAnalyticsPanel({
       </div>
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6 tabular-nums">
-        <MetricMini icon={Users} label="Students" value={String(analytics.totalStudents)} tone="indigo" />
-        <MetricMini icon={FileCheck2} label="Exams" value={String(analytics.examsAdministered)} tone="blue" />
-        <MetricMini icon={TrendingUp} label="Attempts" value={String(analytics.totalAttempts)} tone="violet" />
-        <MetricMini icon={CheckCircle2} label="Finalized" value={String(analytics.finalizedCount)} tone="emerald" />
-        <MetricMini icon={Clock} label="Awaiting Grading" value={String(analytics.awaitingGradingCount)} tone="amber" />
+        <MetricMini icon={Users} label="Students" value={String(analytics.totalStudents)} tone="indigo"/>
+        <MetricMini icon={FileCheck2} label="Exams" value={String(analytics.examsAdministered)} tone="blue"/>
+        <MetricMini icon={TrendingUp} label="Attempts" value={String(analytics.totalAttempts)} tone="violet"/>
+        <MetricMini icon={CheckCircle2} label="Finalized" value={String(analytics.finalizedCount)} tone="emerald"/>
+        <MetricMini icon={Clock} label="Awaiting Grading" value={String(analytics.awaitingGradingCount)} tone="amber"/>
         <MetricMini
           icon={TrendingUp}
-          label="Finalized Avg"
-          value={
+          label="Finalized Avg" value={
             analytics.averageFinalizedPercent !== null
               ? `${analytics.averageFinalizedPercent}%`
-              : "—"
-          }
-          tone="teal"
-        />
+              : " — "}
+          tone="teal"/>
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
@@ -109,9 +106,7 @@ export const CohortAnalyticsPanel = React.memo(function CohortAnalyticsPanel({
           <CardContent>
             <AcademicTrendLineChart
               data={analytics.trendPoints}
-              emptyTitle="No finalized cohort trend yet"
-              emptyDescription="Trends appear once examinations are fully graded and finalized."
-            />
+              emptyTitle="No finalized cohort trend yet" emptyDescription="Trends appear once examinations are fully graded and finalized."/>
           </CardContent>
         </Card>
       </div>
@@ -155,12 +150,12 @@ export const ExamAnalyticsPanel = React.memo(function ExamAnalyticsPanel({
   return (
     <section className="space-y-5">
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6 tabular-nums">
-        <MetricMini icon={Users} label="Participation" value={analytics.participationRatePercent !== null ? `${analytics.participationRatePercent}%` : "—"} tone="indigo" />
-        <MetricMini icon={CheckCircle2} label="Finalized" value={String(analytics.finalizedCount)} tone="emerald" />
-        <MetricMini icon={Clock} label="Awaiting Grading" value={String(analytics.awaitingGradingCount)} tone="amber" />
-        <MetricMini icon={FileCheck2} label="Grading Done" value={analytics.gradingCompletionPercent !== null ? `${analytics.gradingCompletionPercent}%` : "—"} tone="teal" />
-        <MetricMini icon={TrendingUp} label="Provisional MCQ Avg" value={analytics.provisionalMcqAverage !== null ? `${analytics.provisionalMcqAverage}%` : "—"} tone="blue" />
-        <MetricMini icon={TrendingUp} label="Finalized Avg" value={analytics.finalizedAverage !== null ? `${analytics.finalizedAverage}%` : "—"} tone="violet" />
+        <MetricMini icon={Users} label="Participation" value={analytics.participationRatePercent !== null ? `${analytics.participationRatePercent}%` : " — "} tone="indigo"/>
+        <MetricMini icon={CheckCircle2} label="Finalized" value={String(analytics.finalizedCount)} tone="emerald"/>
+        <MetricMini icon={Clock} label="Awaiting Grading" value={String(analytics.awaitingGradingCount)} tone="amber"/>
+        <MetricMini icon={FileCheck2} label="Grading Done" value={analytics.gradingCompletionPercent !== null ? `${analytics.gradingCompletionPercent}%` : " — "} tone="teal"/>
+        <MetricMini icon={TrendingUp} label="Provisional MCQ Avg" value={analytics.provisionalMcqAverage !== null ? `${analytics.provisionalMcqAverage}%` : " — "} tone="blue"/>
+        <MetricMini icon={TrendingUp} label="Finalized Avg" value={analytics.finalizedAverage !== null ? `${analytics.finalizedAverage}%` : " — "} tone="violet"/>
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -177,10 +172,7 @@ export const ExamAnalyticsPanel = React.memo(function ExamAnalyticsPanel({
             <ScoreDistributionHistogram
               buckets={analytics.mcqScoreDistribution}
               hasEnoughData={analytics.mcqScoreDistribution.some((b) => b.count > 0)}
-              barColor="#2563eb"
-              emptyTitle="No MCQ submissions yet"
-              emptyDescription="Provisional MCQ score distribution populates as students submit attempts."
-            />
+              barColor="#2563eb" emptyTitle="No MCQ submissions yet" emptyDescription="Provisional MCQ score distribution populates as students submit attempts."/>
           </CardContent>
         </Card>
 
@@ -197,9 +189,7 @@ export const ExamAnalyticsPanel = React.memo(function ExamAnalyticsPanel({
             <ScoreDistributionHistogram
               buckets={analytics.finalScoreDistribution}
               hasEnoughData={analytics.finalizedCount >= 1}
-              emptyTitle="No finalized results yet"
-              emptyDescription="Finalized distribution excludes attempts still awaiting written-response grading."
-            />
+              emptyTitle="No finalized results yet" emptyDescription="Finalized distribution excludes attempts still awaiting written-response grading."/>
           </CardContent>
         </Card>
       </div>
@@ -222,7 +212,7 @@ export const ExamAnalyticsPanel = React.memo(function ExamAnalyticsPanel({
           ) : (
             <div className="overflow-x-auto py-2">
               <table className="w-full text-left text-xs">
-                <thead className="border-y border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-300">
+                <thead className="border-y border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-300">
                   <tr>
                     <th className="px-4 py-2.5">Question</th>
                     <th className="px-4 py-2.5">Type</th>
@@ -236,8 +226,7 @@ export const ExamAnalyticsPanel = React.memo(function ExamAnalyticsPanel({
                   {analytics.questionAccuracy.map((q) => (
                     <tr
                       key={q.questionId}
-                      className="hover:bg-slate-50/70 dark:hover:bg-slate-900/40"
-                    >
+                      className="hover:bg-slate-50/70 dark:hover:bg-slate-900/40">
                       <td className="px-4 py-2.5 max-w-[320px]">
                         <p className="font-semibold text-slate-900 dark:text-white truncate">
                           {q.label}: {q.text}
@@ -252,13 +241,13 @@ export const ExamAnalyticsPanel = React.memo(function ExamAnalyticsPanel({
                         {q.answeredCount}
                       </td>
                       <td className="px-4 py-2.5 text-right font-semibold text-slate-900 dark:text-white">
-                        {q.accuracyPercent !== null ? `${q.accuracyPercent}%` : "—"}
+                        {q.accuracyPercent !== null ? `${q.accuracyPercent}%` : " — "}
                       </td>
                       <td className="px-4 py-2.5 text-right text-slate-600 dark:text-slate-300">
                         {q.averageMarks !== null ? `${q.averageMarks}/${q.maxMarks}` : `—/${q.maxMarks}`}
                       </td>
                       <td className="px-4 py-2.5 text-right text-amber-700 dark:text-amber-400">
-                        {q.pendingCount > 0 ? q.pendingCount : "—"}
+                        {q.pendingCount > 0 ? q.pendingCount : " — "}
                       </td>
                     </tr>
                   ))}
@@ -273,7 +262,7 @@ export const ExamAnalyticsPanel = React.memo(function ExamAnalyticsPanel({
       <Card>
         <CardHeader className="pb-2">
           <CardTitle className="flex items-center gap-2 text-sm font-bold">
-            <ShieldAlert className="h-4 w-4 text-rose-500" />
+            <ShieldAlert className="h-4 w-4 text-rose-500"/>
             Security Event Summary (Teacher View Only)
           </CardTitle>
           <CardDescription className="text-xs">
@@ -291,8 +280,7 @@ export const ExamAnalyticsPanel = React.memo(function ExamAnalyticsPanel({
               {analytics.securityByCategory.map((cat) => (
                 <div
                   key={cat.category}
-                  className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 dark:bg-slate-800/60"
-                >
+                  className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 dark:bg-slate-800/60">
                   <span className="truncate text-slate-700 dark:text-slate-200">
                     {cat.category}
                   </span>
@@ -318,26 +306,16 @@ function MetricMini({
   icon: React.ComponentType<{ className?: string }>;
   label: string;
   value: string;
-  tone: "indigo" | "blue" | "teal" | "emerald" | "violet" | "amber";
+  tone: "indigo"| "blue"| "teal"| "emerald"| "violet"| "amber";
 }) {
   const cls =
-    tone === "emerald"
-      ? "text-emerald-600 bg-emerald-50 dark:bg-emerald-950/40 dark:text-emerald-400"
-      : tone === "teal"
-        ? "text-teal-600 bg-teal-50 dark:bg-teal-950/40 dark:text-teal-400"
-        : tone === "blue"
-          ? "text-blue-600 bg-blue-50 dark:bg-blue-950/40 dark:text-blue-400"
-          : tone === "violet"
-            ? "text-violet-600 bg-violet-50 dark:bg-violet-950/40 dark:text-violet-400"
-            : tone === "amber"
-              ? "text-amber-600 bg-amber-50 dark:bg-amber-950/40 dark:text-amber-400"
-              : "text-indigo-600 bg-indigo-50 dark:bg-indigo-950/40 dark:text-indigo-400";
+    tone === "emerald" ? "text-emerald-600 bg-emerald-50 dark:bg-emerald-950/40 dark:text-emerald-400" : tone === "teal" ? "text-teal-600 bg-teal-50 dark:bg-teal-950/40 dark:text-teal-400" : tone === "blue" ? "text-blue-600 bg-blue-50 dark:bg-blue-950/40 dark:text-blue-400" : tone === "violet" ? "text-primary bg-primary/10 " : tone === "amber" ? "text-amber-600 bg-amber-50 dark:bg-amber-950/40 dark:text-amber-400" : "text-primary bg-primary/10 ";
 
   return (
     <Card className="min-w-0">
       <CardContent className="flex items-center justify-between gap-2 p-3.5">
         <div className="min-w-0">
-          <p className="truncate text-[11px] font-medium text-slate-500 dark:text-slate-400">
+          <p className="truncate text-xs font-medium text-slate-500 dark:text-slate-400">
             {label}
           </p>
           <p className="portal-display mt-0.5 text-lg font-bold text-slate-900 dark:text-white truncate">

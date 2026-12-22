@@ -25,7 +25,7 @@ export default function AdminSettingsPage() {
   } | null>(null);
 
   React.useEffect(() => {
-    fetch("/api/admin/bootstrap", { cache: "no-store" })
+    fetch("/api/admin/bootstrap", { cache: "no-store"})
       .then((r) => r.json())
       .then((d) => setBootstrapStatus(d))
       .catch(() => {});
@@ -33,19 +33,17 @@ export default function AdminSettingsPage() {
 
   return (
     <AdminShell
-      title="Institutional Governance & Security Settings"
-      subtitle="Active security posture, onboarding policies, and verification defaults across the platform."
-      breadcrumbs={[
-        { label: "Overview", href: "/admin" },
-        { label: "Settings" },
+      title="Institutional Governance & Security Settings" subtitle="Active security posture, onboarding policies, and verification defaults across the platform." breadcrumbs={[
+        { label: "Overview", href: "/admin"},
+        { label: "Settings"},
       ]}
     >
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        <Card className="border-slate-200 dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+        <Card className="border-slate-200 dark:border-white/[0.10] dark:bg-background">
           <CardContent className="p-5 space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
-                <UserCheck className="h-5 w-5 text-indigo-600 dark:text-indigo-400" />
+                <UserCheck className="h-5 w-5 text-primary"/>
                 <h2 className="portal-display text-base font-bold text-slate-900 dark:text-white">
                   Teacher Self-Registration Policy
                 </h2>
@@ -65,11 +63,11 @@ export default function AdminSettingsPage() {
           </CardContent>
         </Card>
 
-        <Card className="border-slate-200 dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+        <Card className="border-slate-200 dark:border-white/[0.10] dark:bg-background">
           <CardContent className="p-5 space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
-                <Phone className="h-5 w-5 text-teal-600 dark:text-teal-400" />
+                <Phone className="h-5 w-5 text-teal-600 dark:text-teal-400"/>
                 <h2 className="portal-display text-base font-bold text-slate-900 dark:text-white">
                   International Phone Validation
                 </h2>
@@ -88,11 +86,11 @@ export default function AdminSettingsPage() {
           </CardContent>
         </Card>
 
-        <Card className="border-slate-200 dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+        <Card className="border-slate-200 dark:border-white/[0.10] dark:bg-background">
           <CardContent className="p-5 space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
-                <Lock className="h-5 w-5 text-amber-600 dark:text-amber-400" />
+                <Lock className="h-5 w-5 text-amber-600 dark:text-amber-400"/>
                 <h2 className="portal-display text-base font-bold text-slate-900 dark:text-white">
                   First-Run Admin Bootstrap
                 </h2>
@@ -108,18 +106,18 @@ export default function AdminSettingsPage() {
             </p>
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
               <span className="inline-flex items-center gap-1">
-                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500"/>
                 Signed in as {profile?.email}
               </span>
             </div>
           </CardContent>
         </Card>
 
-        <Card className="border-slate-200 dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+        <Card className="border-slate-200 dark:border-white/[0.10] dark:bg-background">
           <CardContent className="p-5 space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
-                <KeyRound className="h-5 w-5 text-emerald-600 dark:text-emerald-400" />
+                <KeyRound className="h-5 w-5 text-emerald-600 dark:text-emerald-400"/>
                 <h2 className="portal-display text-base font-bold text-slate-900 dark:text-white">
                   Server Authorization &amp; Exam Isolation
                 </h2>

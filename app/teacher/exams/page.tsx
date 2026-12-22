@@ -44,13 +44,13 @@ import { cn } from "@/lib/utils";
 import type { ExamAttempt } from "@/types/exam";
 import type { ExtendedExamStatus, PortalExam, SchoolClass } from "@/types/teacher-portal";
 
-const STATUS_FILTERS: Array<{ value: "all" | ExtendedExamStatus; label: string }> = [
-  { value: "all", label: "All Exams" },
-  { value: "draft", label: "Draft" },
-  { value: "published", label: "Available" },
-  { value: "scheduled", label: "Scheduled" },
-  { value: "completed", label: "Expired" },
-  { value: "archived", label: "Archived" },
+const STATUS_FILTERS: Array<{ value: "all"| ExtendedExamStatus; label: string }> = [
+  { value: "all", label: "All Exams"},
+  { value: "draft", label: "Draft"},
+  { value: "published", label: "Available"},
+  { value: "scheduled", label: "Scheduled"},
+  { value: "completed", label: "Expired"},
+  { value: "archived", label: "Archived"},
 ];
 
 export default function PublishedExamsListPage() {
@@ -73,10 +73,10 @@ export default function PublishedExamsListPage() {
   const [retryKey, setRetryKey] = React.useState(0);
 
   const [search, setSearch] = React.useState("");
-  const [statusFilter, setStatusFilter] = React.useState<"all" | ExtendedExamStatus>("all");
+  const [statusFilter, setStatusFilter] = React.useState<"all"| ExtendedExamStatus>("all");
   const [subjectFilter, setSubjectFilter] = React.useState("all");
   const [classFilter, setClassFilter] = React.useState("all");
-  const [sortBy, setSortBy] = React.useState<"newest" | "title" | "attempted" | "pending">("newest");
+  const [sortBy, setSortBy] = React.useState<"newest"| "title"| "attempted"| "pending">("newest");
   const [mobileFiltersOpen, setMobileFiltersOpen] = React.useState(false);
 
   const [pendingDelete, setPendingDelete] = React.useState<PortalExam | null>(null);
@@ -85,7 +85,7 @@ export default function PublishedExamsListPage() {
   const [deleteDialogError, setDeleteDialogError] = React.useState<string | null>(null);
   const [deleting, setDeleting] = React.useState(false);
   const [toast, setToast] = React.useState<{
-    type: "success" | "error";
+    type: "success"| "error";
     message: string;
   } | null>(null);
 
@@ -93,13 +93,12 @@ export default function PublishedExamsListPage() {
     const raf = window.requestAnimationFrame(() => {
       try {
         const deletedTitle = window.sessionStorage.getItem(
-          "sentinelexam_deleted_exam_toast"
-        );
+        "sentinelexam_deleted_exam_toast");
         if (deletedTitle) {
           window.sessionStorage.removeItem("sentinelexam_deleted_exam_toast");
           setToast({
             type: "success",
-            message: `Deleted "${deletedTitle}" and synced all exam lists.`,
+            message: `Deleted"${deletedTitle}" and synced all exam lists.`,
           });
         }
       } catch {
@@ -132,7 +131,7 @@ export default function PublishedExamsListPage() {
         const [grandSnap, staffClasses] = await Promise.all([
           fetchSwrDeduped<{ classes?: SchoolClass[]; rawAttempts?: ExamAttempt[] }>(
             uidScope,
-            "grand-records",
+          "grand-records",
             async () => {
               const res = await fetch("/api/teacher/grand-records", {
                 headers: { Authorization: `Bearer ${token}` },
@@ -303,7 +302,7 @@ export default function PublishedExamsListPage() {
       setPendingDelete(null);
       setToast({
         type: "success",
-        message: `Deleted "${target.title}" and synced all exam lists.`,
+        message: `Deleted"${target.title}" and synced all exam lists.`,
       });
     } catch (err) {
       const msg =
@@ -319,19 +318,16 @@ export default function PublishedExamsListPage() {
 
   return (
     <TeacherShell
-      title="Published Exams"
-      subtitle="Only examinations authored by or assigned to you appear in this list"
-      breadcrumbs={[
-        { label: "Dashboard", href: "/teacher" },
-        { label: "Published Exams" },
+      title="Published Exams" subtitle="Only examinations authored by or assigned to you appear in this list" breadcrumbs={[
+        { label: "Dashboard", href: "/teacher"},
+        { label: "Published Exams"},
       ]}
       actions={
         <Button
           asChild
-          className="min-h-[44px] w-full sm:w-auto lg:h-9 lg:min-h-0 lg:px-3.5 lg:text-xs bg-indigo-600 hover:bg-indigo-700 text-white whitespace-nowrap"
-        >
+          className="min-h-[44px] w-full sm:w-auto lg:h-9 lg:min-h-0 lg:px-3.5 lg:text-xs bg-primary hover:bg-primary-hover text-white whitespace-nowrap">
           <Link href="/teacher/exams/new">
-            <Plus className="h-4 w-4" />
+            <Plus className="h-4 w-4"/>
             <span>Publish New Exam</span>
           </Link>
         </Button>
@@ -342,36 +338,29 @@ export default function PublishedExamsListPage() {
         <div className="flex flex-col gap-2.5 md:flex-row md:items-center md:justify-between">
           <div className="flex items-center gap-2 flex-1 min-w-0">
             <div className="relative flex-1 min-w-0 md:max-w-md">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"/>
               <input
-                type="search"
-                value={search}
+                type="search" value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search title, subject, or syllabus..."
-                aria-label="Search exams"
-                className="h-11 md:h-10 w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-              />
+                placeholder="Search title, subject, or syllabus..." aria-label="Search exams" className="h-11 md:h-10 w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-primary focus:bg-white focus:outline-none focus:ring-2 focus:ring-ring/25 dark:border-slate-700 dark:bg-slate-950 dark:text-white"/>
             </div>
 
             {/* Mobile Filter Disclosure Button */}
             <button
-              type="button"
-              onClick={() => setMobileFiltersOpen((v) => !v)}
+              type="button" onClick={() => setMobileFiltersOpen((v) => !v)}
               aria-expanded={mobileFiltersOpen}
-              className="flex h-11 shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 md:hidden cursor-pointer"
-            >
-              <SlidersHorizontal className="h-4 w-4" />
+              className="flex h-11 shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 md:hidden cursor-pointer">
+              <SlidersHorizontal className="h-4 w-4"/>
               <span>Filters</span>
               {activeFilterCount > 0 && (
-                <span className="flex h-5 min-w-[20px] items-center justify-center rounded-md bg-indigo-600 px-1 text-[11px] font-bold text-white tabular-nums">
+                <span className="flex h-5 min-w-[20px] items-center justify-center rounded-md bg-primary px-1 text-xs font-bold text-white tabular-nums">
                   {activeFilterCount}
                 </span>
               )}
               <ChevronDown
                 className={cn(
-                  "h-3.5 w-3.5 text-slate-400 transition-transform",
-                  mobileFiltersOpen && "rotate-180"
-                )}
+                "h-3.5 w-3.5 text-slate-400 transition-transform",
+                  mobileFiltersOpen && "rotate-180")}
               />
             </button>
           </div>
@@ -379,16 +368,13 @@ export default function PublishedExamsListPage() {
           {/* Filter & Sort Controls */}
           <div
             className={cn(
-              "grid-cols-1 gap-2 sm:grid-cols-3 md:flex md:flex-wrap md:items-center",
-              mobileFiltersOpen ? "grid" : "hidden md:flex"
-            )}
+            "grid-cols-1 gap-2 sm:grid-cols-3 md:flex md:flex-wrap md:items-center",
+              mobileFiltersOpen ? "grid" : "hidden md:flex")}
           >
             <select
               value={subjectFilter}
               onChange={(e) => setSubjectFilter(e.target.value)}
-              aria-label="Filter by subject"
-              className="h-11 md:h-10 w-full md:w-auto rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
-            >
+              aria-label="Filter by subject" className="h-11 md:h-10 w-full md:w-auto rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-primary focus:outline-none focus:ring-2 focus:ring-ring/25 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200">
               <option value="all">All Subjects</option>
               {subjects.map((sub) => (
                 <option key={sub} value={sub}>
@@ -400,9 +386,7 @@ export default function PublishedExamsListPage() {
             <select
               value={classFilter}
               onChange={(e) => setClassFilter(e.target.value)}
-              aria-label="Filter by class"
-              className="h-11 md:h-10 w-full md:w-auto rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
-            >
+              aria-label="Filter by class" className="h-11 md:h-10 w-full md:w-auto rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-primary focus:outline-none focus:ring-2 focus:ring-ring/25 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200">
               <option value="all">All Classes</option>
               {classes.map((c) => (
                 <option key={c.id} value={c.id}>
@@ -414,11 +398,9 @@ export default function PublishedExamsListPage() {
             <select
               value={sortBy}
               onChange={(e) =>
-                setSortBy(e.target.value as "newest" | "title" | "attempted" | "pending")
+                setSortBy(e.target.value as "newest"| "title"| "attempted"| "pending")
               }
-              aria-label="Sort exams"
-              className="h-11 md:h-10 w-full md:w-auto rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
-            >
+              aria-label="Sort exams" className="h-11 md:h-10 w-full md:w-auto rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-primary focus:outline-none focus:ring-2 focus:ring-ring/25 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200">
               <option value="newest">Sort: Newest</option>
               <option value="title">Sort: Title A–Z</option>
               <option value="attempted">Sort: Most Attempted</option>
@@ -439,14 +421,11 @@ export default function PublishedExamsListPage() {
               return (
                 <button
                   key={f.value}
-                  type="button"
-                  onClick={() => setStatusFilter(f.value)}
+                  type="button" onClick={() => setStatusFilter(f.value)}
                   className={cn(
-                    "min-h-[44px] sm:min-h-[34px] whitespace-nowrap shrink-0 rounded-xl px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer touch-manipulation",
+                  "min-h-[44px] sm:min-h-[34px] whitespace-nowrap shrink-0 rounded-xl px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer touch-manipulation",
                     active
-                      ? "bg-indigo-600 text-white"
-                      : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700"
-                  )}
+                      ? "bg-primary text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700")}
                 >
                   {f.label}
                 </button>
@@ -463,12 +442,9 @@ export default function PublishedExamsListPage() {
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200">
           <span className="break-words min-w-0 flex-1">{error}</span>
           <Button
-            type="button"
-            variant="outline"
-            onClick={() => setRetryKey((k) => k + 1)}
-            className="min-h-[44px] sm:h-9 sm:min-h-0"
-          >
-            <RefreshCw className="h-3.5 w-3.5" />
+            type="button" variant="outline" onClick={() => setRetryKey((k) => k + 1)}
+            className="min-h-[44px] sm:h-9 sm:min-h-0">
+            <RefreshCw className="h-3.5 w-3.5"/>
             Retry
           </Button>
         </div>
@@ -480,30 +456,25 @@ export default function PublishedExamsListPage() {
           {[1, 2, 3].map((n) => (
             <div
               key={n}
-              className="h-64 rounded-2xl border border-slate-200/80 bg-white p-5 animate-pulse dark:border-slate-800 dark:bg-slate-900"
-            />
+              className="h-64 rounded-2xl border border-slate-200/80 bg-white p-5 animate-pulse dark:border-slate-800 dark:bg-slate-900"/>
           ))}
         </div>
       ) : filtered.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 bg-white px-5 py-14 sm:px-6 sm:py-16 text-center dark:border-slate-700 dark:bg-slate-900">
-          <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600 dark:bg-indigo-950/60 dark:text-indigo-400">
-            <BookOpenCheck className="h-7 w-7" />
+          <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10 text-primary">
+            <BookOpenCheck className="h-7 w-7"/>
           </div>
           <h2 className="portal-display mt-4 text-lg font-bold text-slate-900 dark:text-white">
             {exams.length === 0 ? "No examinations yet" : "No exams match your filters"}
           </h2>
           <p className="mt-1.5 max-w-md text-sm text-slate-500 dark:text-slate-400">
             {exams.length === 0
-              ? "Upload an exam PDF or create questions manually using the 4-step exam publisher."
-              : "Try clearing your search term or switching the status, subject, or class filters."}
+              ? "Upload an exam PDF or create questions manually using the 4-step exam publisher." : "Try clearing your search term or switching the status, subject, or class filters."}
           </p>
           <div className="mt-6 flex w-full flex-col sm:w-auto sm:flex-row items-center justify-center gap-2.5">
             {exams.length > 0 && (
               <Button
-                type="button"
-                variant="outline"
-                className="min-h-[44px] w-full sm:w-auto"
-                onClick={() => {
+                type="button" variant="outline" className="min-h-[44px] w-full sm:w-auto" onClick={() => {
                   setSearch("");
                   setStatusFilter("all");
                   setSubjectFilter("all");
@@ -516,10 +487,9 @@ export default function PublishedExamsListPage() {
             )}
             <Button
               asChild
-              className="min-h-[44px] w-full sm:w-auto bg-indigo-600 hover:bg-indigo-700 text-white"
-            >
+              className="min-h-[44px] w-full sm:w-auto bg-primary hover:bg-primary-hover text-white">
               <Link href="/teacher/exams/new">
-                <FilePlus2 className="h-4 w-4" />
+                <FilePlus2 className="h-4 w-4"/>
                 Publish Your First Exam
               </Link>
             </Button>
@@ -556,40 +526,35 @@ export default function PublishedExamsListPage() {
             return (
               <article
                 key={exam.id}
-                className="group relative flex flex-col justify-between rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-5 shadow-xs transition-[transform,box-shadow,border-color] duration-200 ease-out [@media(hover:hover)]:hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-md dark:border-slate-800 dark:bg-slate-900 dark:hover:border-indigo-700"
-              >
+                className="group relative flex flex-col justify-between rounded-2xl border border-slate-200/80 bg-white p-4 sm:p-5 shadow-xs transition-[transform,box-shadow,border-color] duration-200 ease-out [@media(hover:hover)]:hover:-translate-y-0.5 hover:border-primary/45 hover:shadow-md dark:border-slate-800 dark:bg-slate-900">
                 <div className="space-y-3">
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                       <Badge variant={scheduleBadge.variant}>{scheduleBadge.label}</Badge>
                       {exam.publishedOnBehalfOfTeacher && (
                         <Badge variant="default">
-                          <ShieldCheck className="mr-1 h-3 w-3" />
+                          <ShieldCheck className="mr-1 h-3 w-3"/>
                           Published by Admin
                         </Badge>
                       )}
                     </div>
                     <button
-                      type="button"
-                      onClick={(e) => {
+                      type="button" onClick={(e) => {
                         e.stopPropagation();
                         e.preventDefault();
                         void openDeleteDialog(exam);
                       }}
-                      title="Delete exam"
-                      aria-label={`Delete ${exam.title}`}
-                      className="relative z-10 -mr-2 -mt-2 flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-rose-50 hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 dark:hover:bg-rose-950/40 transition-colors cursor-pointer sm:h-9 sm:w-9 sm:-mr-1 sm:-mt-1 touch-manipulation"
-                    >
-                      <Trash2 className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                      title="Delete exam" aria-label={`Delete ${exam.title}`}
+                      className="relative z-10 -mr-2 -mt-2 flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-rose-50 hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 dark:hover:bg-rose-950/40 transition-colors cursor-pointer sm:h-9 sm:w-9 sm:-mr-1 sm:-mt-1 touch-manipulation">
+                      <Trash2 className="h-4 w-4 sm:h-3.5 sm:w-3.5"/>
                     </button>
                   </div>
 
                   <div>
-                    <h3 className="portal-display line-clamp-2 text-base font-bold text-slate-900 group-hover:text-indigo-700 dark:text-white dark:group-hover:text-indigo-300 transition-colors break-words">
+                    <h3 className="portal-display line-clamp-2 text-base font-bold text-slate-900 group-hover:text-primary dark:text-white transition-colors break-words">
                       <Link
                         href={`/teacher/exams/${exam.id}`}
-                        className="focus-visible:outline-none after:absolute after:inset-0 after:z-0 after:rounded-2xl focus-visible:after:ring-2 focus-visible:after:ring-indigo-500"
-                      >
+                        className="focus-visible:outline-none after:absolute after:inset-0 after:z-0 after:rounded-2xl focus-visible:after:ring-2 focus-visible:after:ring-ring">
                         {exam.title}
                       </Link>
                     </h3>
@@ -605,16 +570,16 @@ export default function PublishedExamsListPage() {
                   </div>
 
                   {(exam.scheduledAt || exam.scheduledEndAt) && (
-                    <div className="rounded-xl bg-slate-50 px-2.5 py-2 text-[11px] text-slate-600 dark:bg-slate-950 dark:text-slate-300 space-y-0.5 tabular-nums">
+                    <div className="rounded-xl bg-slate-50 px-2.5 py-2 text-xs text-slate-600 dark:bg-slate-950 dark:text-slate-300 space-y-0.5 tabular-nums">
                       {exam.scheduledAt && (
                         <p className="flex items-center gap-1.5">
-                          <CalendarClock className="h-3 w-3 text-indigo-500 shrink-0" />
+                          <CalendarClock className="h-3 w-3 text-primary shrink-0"/>
                           <span>Opens: {formatPktDateTime(exam.scheduledAt)}</span>
                         </p>
                       )}
                       {exam.scheduledEndAt && (
                         <p className="flex items-center gap-1.5">
-                          <Clock className="h-3 w-3 text-amber-500 shrink-0" />
+                          <Clock className="h-3 w-3 text-amber-500 shrink-0"/>
                           <span>Expires: {formatPktDateTime(exam.scheduledEndAt)}</span>
                         </p>
                       )}
@@ -629,7 +594,7 @@ export default function PublishedExamsListPage() {
 
                   <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pt-1 text-xs text-slate-600 dark:text-slate-300 tabular-nums">
                     <span className="inline-flex items-center gap-1">
-                      <Clock className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                      <Clock className="h-3.5 w-3.5 text-slate-400 shrink-0"/>
                       {formatDurationReadable(exam.durationMinutes)}
                     </span>
                     <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
@@ -641,18 +606,17 @@ export default function PublishedExamsListPage() {
                   </div>
 
                   {/* Participation & Grading Bars */}
-                  <div className="space-y-2.5 border-t border-slate-100 pt-3 dark:border-slate-800/80 text-[11px] tabular-nums">
+                  <div className="space-y-2.5 border-t border-slate-100 pt-3 dark:border-slate-800/80 text-xs tabular-nums">
                     <div>
                       <div className="flex items-center justify-between gap-2 text-slate-600 dark:text-slate-400">
                         <span>Assigned / Attempted</span>
                         <span className="font-semibold text-slate-900 dark:text-white shrink-0">
-                          {stats.attempted} / {assignedCount || "—"}
+                          {stats.attempted} / {assignedCount || " — "}
                         </span>
                       </div>
                       <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
                         <div
-                          className="h-full rounded-full bg-indigo-500 transition-all"
-                          style={{ width: `${participationPct}%` }}
+                          className="h-full rounded-full bg-primary transition-all" style={{ width: `${participationPct}%` }}
                         />
                       </div>
                     </div>
@@ -665,8 +629,7 @@ export default function PublishedExamsListPage() {
                       </div>
                       <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
                         <div
-                          className="h-full rounded-full bg-teal-500 transition-all"
-                          style={{ width: `${gradingPct}%` }}
+                          className="h-full rounded-full bg-teal-500 transition-all" style={{ width: `${gradingPct}%` }}
                         />
                       </div>
                     </div>
@@ -678,11 +641,9 @@ export default function PublishedExamsListPage() {
                     {formatPktDateTime(exam.publishedAt || exam.createdAt)}
                   </span>
                   <span
-                    aria-hidden="true"
-                    className="inline-flex items-center gap-1 font-semibold text-indigo-600 dark:text-indigo-400 group-hover:translate-x-0.5 transition-transform whitespace-nowrap"
-                  >
+                    aria-hidden="true" className="inline-flex items-center gap-1 font-semibold text-primary group-hover:translate-x-0.5 transition-transform whitespace-nowrap">
                     View Details
-                    <ArrowRight className="h-3.5 w-3.5" />
+                    <ArrowRight className="h-3.5 w-3.5"/>
                   </span>
                 </div>
               </article>
@@ -694,16 +655,12 @@ export default function PublishedExamsListPage() {
       {toast && (
         <div
           aria-live={toast.type === "error" ? "assertive" : "polite"}
-          className="pointer-events-none fixed bottom-[calc(5.25rem+env(safe-area-inset-bottom,0px))] left-3 right-3 z-[75] mx-auto flex max-w-md justify-center lg:bottom-6 lg:left-auto lg:right-6"
-        >
+          className="pointer-events-none fixed bottom-[calc(5.25rem+env(safe-area-inset-bottom,0px))] left-3 right-3 z-[75] mx-auto flex max-w-md justify-center lg:bottom-6 lg:left-auto lg:right-6">
           <div
             role={toast.type === "error" ? "alert" : "status"}
             className={cn(
-              "pointer-events-auto w-full rounded-2xl border px-4 py-3 text-sm font-medium shadow-xl",
-              toast.type === "success"
-                ? "border-emerald-300/80 bg-emerald-50 text-emerald-900 dark:border-emerald-500/35 dark:bg-[#0D1A15] dark:text-emerald-200"
-                : "border-rose-300/80 bg-rose-50 text-rose-900 dark:border-rose-500/35 dark:bg-[#1A0D10] dark:text-rose-200"
-            )}
+            "pointer-events-auto w-full rounded-2xl border px-4 py-3 text-sm font-medium shadow-xl",
+              toast.type === "success" ? "border-emerald-300/80 bg-emerald-50 text-emerald-900 dark:border-emerald-500/35 dark:bg-[#0D1A15] dark:text-emerald-200" : "border-rose-300/80 bg-rose-50 text-rose-900 dark:border-rose-500/35 dark:bg-[#1A0D10] dark:text-rose-200")}
           >
             {toast.message}
           </div>

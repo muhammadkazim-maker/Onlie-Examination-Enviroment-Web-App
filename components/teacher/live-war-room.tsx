@@ -84,20 +84,19 @@ function renderViolationTypeIcon(type: ViolationDoc["type"]) {
     type === "mobile_phone_detected" ||
     type === "electronic_device_detected" ||
     type === "phone_detected" ||
-    type === "device_detected"
-  ) {
-    return <Smartphone className="h-3 w-3 shrink-0" />;
+    type === "device_detected") {
+    return <Smartphone className="h-3 w-3 shrink-0"/>;
   }
   if (type === "screenshot_attempt" || type === "shortcut_blocked") {
-    return <Camera className="h-3 w-3 shrink-0" />;
+    return <Camera className="h-3 w-3 shrink-0"/>;
   }
   if (type === "tampering_detected") {
-    return <ShieldAlert className="h-3 w-3 shrink-0" />;
+    return <ShieldAlert className="h-3 w-3 shrink-0"/>;
   }
   if (type === "spoken_question_detected" || type === "voice_detected") {
-    return <Volume2 className="h-3 w-3 shrink-0" />;
+    return <Volume2 className="h-3 w-3 shrink-0"/>;
   }
-  return <AlertTriangle className="h-3 w-3 shrink-0" />;
+  return <AlertTriangle className="h-3 w-3 shrink-0"/>;
 }
 
 function formatViolationBadgeLabel(v: ViolationDoc): string {
@@ -213,35 +212,30 @@ function StudentLiveVideo({
             alt={studentName}
             fill
             unoptimized
-            className="object-cover opacity-45"
-          />
-          <div className="absolute inset-x-2 bottom-2 flex flex-col gap-0.5 rounded-lg border border-slate-700/80 bg-slate-950/85 px-2.5 py-1.5 text-[10px] text-slate-200 glass-chrome">
-            <span className="font-semibold text-amber-300">
+            className="object-cover opacity-45"/>
+          <div className="absolute inset-x-2 bottom-2 flex flex-col gap-0.5 rounded-[8px] border border-white/15 bg-nav/90 px-2.5 py-1.5 text-xs text-nav-foreground">
+            <span className="font-semibold text-accent">
               {livekitConnected
-                ? "Waiting for Student WebRTC Track..."
-                : "Static Snapshot Fallback (LiveKit Offline)"}
+                ? "Waiting for Student WebRTC Track..." : "Static Snapshot Fallback (LiveKit Offline)"}
             </span>
-            <span className="truncate text-slate-400">
+            <span className="truncate text-nav-foreground/80">
               {livekitConnected
                 ? latestSnapshot
-                  ? "Showing latest violation snapshot until student stream arrives"
-                  : "Showing registered ID photo until student stream arrives"
-                : disconnectReason}
+                  ? "Showing latest violation snapshot until student stream arrives" : "Showing registered ID photo until student stream arrives" : disconnectReason}
             </span>
           </div>
         </div>
       )}
 
       {!hasLiveWebRTC && !previewImg && (
-        <div className="flex h-full flex-col items-center justify-center gap-1.5 px-4 text-center text-slate-400">
-          <Camera className="h-7 w-7" />
-          <span className="text-[11px] font-medium text-slate-300">
+        <div className="flex h-full flex-col items-center justify-center gap-1.5 px-4 text-center text-nav-foreground/75">
+          <Camera className="h-7 w-7"/>
+          <span className="text-xs font-medium text-nav-foreground">
             {livekitConnected
-              ? "Waiting for student camera track..."
-              : "LiveKit Disconnected"}
+              ? "Waiting for student camera track..." : "LiveKit Disconnected"}
           </span>
           {!livekitConnected && (
-            <span className="max-w-xs text-[10px] text-slate-400">
+            <span className="max-w-xs text-xs text-nav-foreground/75">
               {disconnectReason}
             </span>
           )}
@@ -309,7 +303,7 @@ function StudentRemoteAudio({
     }
   }, [listening]);
 
-  return <audio ref={audioRef} autoPlay className="hidden" />;
+  return <audio ref={audioRef} autoPlay className="hidden"/>;
 }
 
 function parseParticipantAttemptKeys(participant: RemoteParticipant): string[] {
@@ -369,8 +363,7 @@ export function LiveWarRoomContent() {
   const [attempts, setAttempts] = React.useState<ExamAttempt[]>([]);
   const [violations, setViolations] = React.useState<ViolationDoc[]>([]);
   const [livekitStatus, setLivekitStatus] = React.useState<string>(
-    "Checking LiveKit WebRTC..."
-  );
+  "Checking LiveKit WebRTC...");
   const [livekitConnected, setLivekitConnected] =
     React.useState<boolean>(false);
   const [livekitDisconnectReason, setLivekitDisconnectReason] =
@@ -388,9 +381,11 @@ export function LiveWarRoomContent() {
 
   const [warnTarget, setWarnTarget] = React.useState<ExamAttempt | null>(null);
   const [warnMessage, setWarnMessage] = React.useState(
-    "Please look directly at your screen and keep your hands visible."
-  );
+  "Please look directly at your screen and keep your hands visible.");
   const [sendingWarn, setSendingWarn] = React.useState(false);
+  const [terminateTarget, setTerminateTarget] =
+    React.useState<ExamAttempt | null>(null);
+  const [terminatingAttempt, setTerminatingAttempt] = React.useState(false);
   const [snapshotPreview, setSnapshotPreview] =
     React.useState<ViolationDoc | null>(null);
   const [snapshotCache, setSnapshotCache] = React.useState<
@@ -507,7 +502,7 @@ export function LiveWarRoomContent() {
       try {
         const res = await fetch("/api/livekit/token", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {"Content-Type": "application/json"},
           signal: abortController.signal,
           body: JSON.stringify({
             roomName: `exam-${selectedExamId}`,
@@ -528,7 +523,7 @@ export function LiveWarRoomContent() {
         if (!res.ok || !data.configured || !data.token || !data.url) {
           const reason =
             data.error ||
-            "LiveKit keys (LIVEKIT_API_KEY / LIVEKIT_API_SECRET / NEXT_PUBLIC_LIVEKIT_URL) not configured";
+          "LiveKit keys (LIVEKIT_API_KEY / LIVEKIT_API_SECRET / NEXT_PUBLIC_LIVEKIT_URL) not configured";
           setLivekitConnected(false);
           setLivekitDisconnectReason(reason);
           setLivekitStatus(`LiveKit Offline (${reason})`);
@@ -696,8 +691,7 @@ export function LiveWarRoomContent() {
         setLivekitConnected(true);
         setLivekitDisconnectReason("");
         setLivekitStatus(
-          "LiveKit WebRTC Connected (Page-Scoped 12-Stream Mode)"
-        );
+        "LiveKit WebRTC Connected (Page-Scoped 12-Stream Mode)");
       } catch (err) {
         window.clearTimeout(fetchTimeout);
         const reason =
@@ -805,8 +799,7 @@ export function LiveWarRoomContent() {
         setSnapshotLoadError(
           err instanceof Error
             ? err.message
-            : "Unable to load evidence snapshot right now."
-        );
+            : "Unable to load evidence snapshot right now.");
       } finally {
         setLoadingSnapshotId((curr) =>
           curr === violation.id ? null : curr
@@ -825,40 +818,37 @@ export function LiveWarRoomContent() {
       setWarnTarget(null);
     } catch (err) {
       setActionError(
-        err instanceof Error ? err.message : "Failed to send proctor warning."
-      );
+        err instanceof Error ? err.message : "Failed to send proctor warning.");
     } finally {
       setSendingWarn(false);
     }
   };
 
-  const handleForceTerminate = async (attempt: ExamAttempt) => {
-    if (
-      !window.confirm(
-        `Force submit & terminate exam for ${attempt.studentName || "this student"}?`
-      )
-    ) {
-      return;
-    }
+  const handleForceTerminate = (attempt: ExamAttempt) => {
+    setTerminateTarget(attempt);
+  };
+
+  const confirmForceTerminate = async () => {
+    if (!terminateTarget) return;
+    setTerminatingAttempt(true);
     setActionError(null);
     try {
       await forceTerminateAttempt(
-        attempt,
+        terminateTarget,
         selectedExam,
-        "Terminated remotely by instructor from Live War Room."
-      );
+      "Terminated remotely by instructor from Live War Room.");
+      setTerminateTarget(null);
     } catch (err) {
       setActionError(
-        err instanceof Error ? err.message : "Failed to terminate attempt."
-      );
+        err instanceof Error ? err.message : "Failed to terminate attempt.");
+    } finally {
+      setTerminatingAttempt(false);
     }
   };
 
   return (
     <TeacherShell
-      title="Live Proctoring War Room"
-      subtitle="Monitor live WebRTC video/audio feeds, AI strikes, and send instant commands"
-      actions={
+      title="Live Proctoring War Room" subtitle="Monitor live WebRTC video/audio feeds, AI strikes, and send instant commands" actions={
         <div className="w-48 sm:w-64">
           <Select
             value={selectedExamId}
@@ -868,7 +858,7 @@ export function LiveWarRoomContent() {
             }}
           >
             <SelectTrigger className="h-9 text-xs sm:text-sm">
-              <SelectValue placeholder="Select an exam..." />
+              <SelectValue placeholder="Select an exam..."/>
             </SelectTrigger>
             <SelectContent>
               {exams.map((exam) => (
@@ -886,10 +876,8 @@ export function LiveWarRoomContent() {
         <div className="flex items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300">
           <span>{actionError}</span>
           <button
-            type="button"
-            onClick={() => setActionError(null)}
-            className="font-semibold underline"
-          >
+            type="button" onClick={() => setActionError(null)}
+            className="font-semibold underline">
             Dismiss
           </button>
         </div>
@@ -899,9 +887,7 @@ export function LiveWarRoomContent() {
           <span
             className={`h-2.5 w-2.5 rounded-full ${
               livekitStatus.includes("Connected")
-                ? "bg-emerald-500 animate-pulse"
-                : "bg-amber-500"
-            }`}
+                ? "bg-emerald-500 animate-pulse" : "bg-amber-500"}`}
           />
           <span className="font-medium text-slate-700 dark:text-slate-300">
             {livekitStatus}
@@ -909,11 +895,11 @@ export function LiveWarRoomContent() {
         </div>
         <div className="flex items-center gap-2">
           <Badge variant="default">
-            <Radio className="h-3.5 w-3.5" />
+            <Radio className="h-3.5 w-3.5"/>
             {activeAttempts.length} Active Students
           </Badge>
           <Badge variant={displayedViolations.length > 0 ? "destructive" : "secondary"}>
-            <ShieldAlert className="h-3.5 w-3.5" />
+            <ShieldAlert className="h-3.5 w-3.5"/>
             {displayedViolations.length} Violations
           </Badge>
         </div>
@@ -925,7 +911,7 @@ export function LiveWarRoomContent() {
           {activeAttempts.length === 0 ? (
             <Card>
               <CardContent className="flex flex-col items-center justify-center py-16 text-center">
-                <Radio className="h-10 w-10 text-slate-400" />
+                <Radio className="h-10 w-10 text-slate-400"/>
                 <h2 className="mt-3 text-base font-semibold text-slate-900 dark:text-white">
                   No students currently active in this exam
                 </h2>
@@ -955,29 +941,23 @@ export function LiveWarRoomContent() {
                 </span>
                 <div className="flex items-center gap-2">
                   <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={safePage <= 1}
+                    type="button" size="sm" variant="outline" disabled={safePage <= 1}
                     onClick={() => setCurrentPage(Math.max(1, safePage - 1))}
                   >
-                    <ChevronLeft className="h-3.5 w-3.5" />
+                    <ChevronLeft className="h-3.5 w-3.5"/>
                     Previous
                   </Button>
                   <span className="px-2 font-mono text-xs font-semibold text-slate-700 dark:text-slate-200">
                     Page {safePage} of {totalPages}
                   </span>
                   <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    disabled={safePage >= totalPages}
+                    type="button" size="sm" variant="outline" disabled={safePage >= totalPages}
                     onClick={() =>
                       setCurrentPage(Math.min(totalPages, safePage + 1))
                     }
                   >
                     Next
-                    <ChevronRight className="h-3.5 w-3.5" />
+                    <ChevronRight className="h-3.5 w-3.5"/>
                   </Button>
                 </div>
               </div>
@@ -998,12 +978,7 @@ export function LiveWarRoomContent() {
                   <Card
                     key={attempt.id}
                     className={`overflow-hidden transition-all ${
-                      status === "violation"
-                        ? "border-red-400 ring-1 ring-red-400/50 dark:border-red-700"
-                        : status === "warning"
-                          ? "border-amber-400 dark:border-amber-700"
-                          : ""
-                    }`}
+                      status === "violation" ? "border-red-400 ring-1 ring-red-400/50 dark:border-red-700" : status === "warning" ? "border-amber-400 dark:border-amber-700" : ""}`}
                   >
                     <div className="relative aspect-video w-full bg-slate-950">
                       <StudentLiveVideo
@@ -1013,8 +988,7 @@ export function LiveWarRoomContent() {
                         studentName={attempt.studentName || "Student"}
                         livekitConnected={livekitConnected}
                         disconnectReason={
-                          livekitDisconnectReason || "LiveKit Disconnected"
-                        }
+                          livekitDisconnectReason || "LiveKit Disconnected"}
                       />
                       <StudentRemoteAudio
                         audioTrack={tracks.audioTrack}
@@ -1024,50 +998,30 @@ export function LiveWarRoomContent() {
                       <div className="absolute left-2.5 top-2.5 flex flex-wrap items-center gap-1.5">
                         <Badge
                           variant={
-                            status === "violation"
-                              ? "destructive"
-                              : status === "warning"
-                                ? "warning"
-                                : "success"
-                          }
+                            status === "violation" ? "destructive" : status === "warning" ? "warning" : "success"}
                         >
-                          {status === "violation"
-                            ? "Violation"
-                            : status === "warning"
-                              ? "Warning"
-                              : "Safe"}
+                          {status === "violation" ? "Violation" : status === "warning" ? "Warning" : "Safe"}
                         </Badge>
                         <Badge
                           variant={
                             hasLiveWebRTC
-                              ? "success"
-                              : livekitConnected
-                                ? "warning"
-                                : "destructive"
-                          }
-                          className="gap-1 bg-slate-950/85 text-white"
-                          title={
+                              ? "success" : livekitConnected
+                                ? "warning" : "destructive"}
+                          className="gap-1 bg-slate-950/85 text-white" title={
                             hasLiveWebRTC
-                              ? "Streaming continuous live WebRTC video"
-                              : livekitConnected
-                                ? "LiveKit room connected; awaiting student camera track"
-                                : livekitDisconnectReason
+                              ? "Streaming continuous live WebRTC video" : livekitConnected
+                                ? "LiveKit room connected; awaiting student camera track" : livekitDisconnectReason
                           }
                         >
                           <span
                             className={`h-1.5 w-1.5 rounded-full ${
                               hasLiveWebRTC
-                                ? "bg-emerald-400 animate-pulse"
-                                : livekitConnected
-                                  ? "bg-amber-400 animate-pulse"
-                                  : "bg-red-400"
-                            }`}
+                                ? "bg-emerald-400 animate-pulse" : livekitConnected
+                                  ? "bg-amber-400 animate-pulse" : "bg-red-400"}`}
                           />
                           {hasLiveWebRTC
-                            ? "LIVE • WebRTC"
-                            : livekitConnected
-                              ? "WebRTC Connecting..."
-                              : "LiveKit Disconnected"}
+                            ? "LIVE • WebRTC" : livekitConnected
+                              ? "WebRTC Connecting..." : "LiveKit Disconnected"}
                         </Badge>
                       </div>
 
@@ -1075,11 +1029,8 @@ export function LiveWarRoomContent() {
                         <Badge
                           variant={
                             attempt.strikeCount >= maxStrikes - 1
-                              ? "destructive"
-                              : "secondary"
-                          }
-                          className="bg-slate-950/80 text-white"
-                        >
+                              ? "destructive" : "secondary"}
+                          className="bg-slate-950/80 text-white">
                           Strikes {attempt.strikeCount}/{maxStrikes}
                         </Badge>
                       </div>
@@ -1098,9 +1049,7 @@ export function LiveWarRoomContent() {
                         </div>
 
                         <Button
-                          type="button"
-                          size="sm"
-                          variant={isListening ? "default" : "outline"}
+                          type="button" size="sm" variant={isListening ? "default" : "outline"}
                           onClick={() =>
                             setListeningAttemptId(
                               isListening ? null : attempt.id
@@ -1108,18 +1057,16 @@ export function LiveWarRoomContent() {
                           }
                           title={
                             tracks.audioTrack
-                              ? "Listen to student microphone"
-                              : "Audio stream not yet published"
-                          }
+                              ? "Listen to student microphone" : "Audio stream not yet published"}
                         >
                           {isListening ? (
                             <>
-                              <Volume2 className="h-3.5 w-3.5 animate-pulse" />
+                              <Volume2 className="h-3.5 w-3.5 animate-pulse"/>
                               Listening
                             </>
                           ) : (
                             <>
-                              <VolumeX className="h-3.5 w-3.5" />
+                              <VolumeX className="h-3.5 w-3.5"/>
                               Listen
                             </>
                           )}
@@ -1128,21 +1075,15 @@ export function LiveWarRoomContent() {
 
                       <div className="grid grid-cols-2 gap-2">
                         <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          onClick={() => setWarnTarget(attempt)}
+                          type="button" size="sm" variant="outline" onClick={() => setWarnTarget(attempt)}
                         >
-                          <MessageSquareWarning className="h-3.5 w-3.5 text-amber-500" />
+                          <MessageSquareWarning className="h-3.5 w-3.5 text-amber-500"/>
                           Send Warning
                         </Button>
                         <Button
-                          type="button"
-                          size="sm"
-                          variant="destructive"
-                          onClick={() => handleForceTerminate(attempt)}
+                          type="button" size="sm" variant="destructive" onClick={() => handleForceTerminate(attempt)}
                         >
-                          <OctagonX className="h-3.5 w-3.5" />
+                          <OctagonX className="h-3.5 w-3.5"/>
                           Force Submit
                         </Button>
                       </div>
@@ -1160,7 +1101,7 @@ export function LiveWarRoomContent() {
           <Card className="h-full">
             <CardHeader className="border-b border-slate-100 pb-3 dark:border-slate-800">
               <CardTitle className="flex items-center gap-2 text-base">
-                <AlertTriangle className="h-4.5 w-4.5 text-red-500" />
+                <AlertTriangle className="h-4.5 w-4.5 text-red-500"/>
                 Live Violation Feed
               </CardTitle>
               <CardDescription className="text-xs">
@@ -1170,7 +1111,7 @@ export function LiveWarRoomContent() {
             <CardContent className="max-h-[640px] space-y-3 overflow-y-auto pt-4">
               {displayedViolations.length === 0 ? (
                 <div className="flex flex-col items-center justify-center py-12 text-center text-slate-400">
-                  <CheckCircle2 className="h-8 w-8 text-emerald-500" />
+                  <CheckCircle2 className="h-8 w-8 text-emerald-500"/>
                   <p className="mt-2 text-xs font-medium text-slate-500">
                     All monitored sessions look clean so far.
                   </p>
@@ -1184,25 +1125,20 @@ export function LiveWarRoomContent() {
                   return (
                     <div
                       key={v.id}
-                      className="flex gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/60"
-                    >
+                      className="flex gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-950/60">
                       {cachedSnap && (
                         <button
-                          type="button"
-                          onClick={() => void handleViewSnapshot(v)}
-                          className="relative h-16 w-20 shrink-0 overflow-hidden rounded-lg border border-slate-300 bg-slate-900 cursor-pointer dark:border-slate-700"
-                          title="View snapshot"
-                        >
+                          type="button" onClick={() => void handleViewSnapshot(v)}
+                          className="relative h-16 w-20 shrink-0 overflow-hidden rounded-lg border border-slate-300 bg-slate-900 cursor-pointer dark:border-slate-700" title="View snapshot">
                           <Image
                             src={cachedSnap}
                             alt={v.type}
                             width={80}
                             height={64}
                             unoptimized
-                            className="h-full w-full object-cover"
-                          />
+                            className="h-full w-full object-cover"/>
                           <span className="absolute inset-0 flex items-center justify-center bg-slate-950/30 opacity-0 transition-opacity hover:opacity-100">
-                            <Eye className="h-4 w-4 text-white" />
+                            <Eye className="h-4 w-4 text-white"/>
                           </span>
                         </button>
                       )}
@@ -1211,34 +1147,28 @@ export function LiveWarRoomContent() {
                         <div className="flex flex-wrap items-center justify-between gap-1">
                           <Badge
                             variant={
-                              v.severity === "critical" || v.severity === "high"
-                                ? "destructive"
-                                : "warning"
-                            }
-                            className="inline-flex items-center gap-1 text-[10px]"
-                          >
+                              v.severity === "critical" || v.severity === "high" ? "destructive" : "warning"}
+                            className="inline-flex items-center gap-1">
                             {renderViolationTypeIcon(v.type)}
                             <span>{formatViolationBadgeLabel(v)}</span>
                           </Badge>
-                          <span className="text-[10px] text-slate-400">
+                          <span className="text-xs text-muted-foreground tabular-nums">
                             {formatDateTime(v.timestamp)}
                           </span>
                         </div>
-                        <p className="truncate text-xs font-semibold text-slate-900 dark:text-white">
+                        <p className="truncate text-xs font-semibold text-foreground">
                           {v.studentName || v.studentId}
                         </p>
                         {v.description && (
-                          <p className="line-clamp-2 text-[11px] text-slate-500 dark:text-slate-400">
+                          <p className="line-clamp-2 text-xs text-muted-foreground">
                             {v.description}
                           </p>
                         )}
                         <div className="pt-1">
                           <button
-                            type="button"
-                            onClick={() => void handleViewSnapshot(v)}
-                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[10px] font-medium text-slate-700 transition-colors hover:bg-slate-100 cursor-pointer dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
-                          >
-                            <Camera className="h-3 w-3 text-indigo-500" />
+                            type="button" onClick={() => void handleViewSnapshot(v)}
+                            className="inline-flex min-h-[32px] items-center gap-1.5 rounded-[8px] border border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground transition-colors duration-160 hover:bg-muted cursor-pointer">
+                            <Camera className="h-3.5 w-3.5 text-primary"/>
                             View Snapshot
                           </button>
                         </div>
@@ -1271,21 +1201,18 @@ export function LiveWarRoomContent() {
             <Input
               value={warnMessage}
               onChange={(e) => setWarnMessage(e.target.value)}
-              placeholder="Type your warning message..."
-            />
+              placeholder="Type your warning message..."/>
             <div className="flex flex-wrap gap-1.5">
               {[
-                "Look directly at your camera.",
-                "Remove mobile phones and notes from your desk immediately.",
-                "Do not attempt screenshots or screen captures.",
-                "Maintain silence during exam.",
+              "Look directly at your camera.",
+              "Remove mobile phones and notes from your desk immediately.",
+              "Do not attempt screenshots or screen captures.",
+              "Maintain silence during exam.",
               ].map((preset) => (
                 <button
                   key={preset}
-                  type="button"
-                  onClick={() => setWarnMessage(preset)}
-                  className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 cursor-pointer"
-                >
+                  type="button" onClick={() => setWarnMessage(preset)}
+                  className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 cursor-pointer">
                   {preset}
                 </button>
               ))}
@@ -1325,32 +1252,78 @@ export function LiveWarRoomContent() {
             </DialogDescription>
           </DialogHeader>
           {snapshotPreview && loadingSnapshotId === snapshotPreview.id ? (
-            <div className="flex h-56 flex-col items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-950/60 dark:text-slate-400">
-              <Loader2 className="h-6 w-6 animate-spin text-indigo-500" />
+            <div className="flex h-56 flex-col items-center justify-center gap-2 rounded-[14px] border border-border bg-muted text-xs text-muted-foreground">
+              <Loader2 className="h-6 w-6 animate-spin text-primary"/>
               <span>Loading webcam evidence snapshot...</span>
             </div>
           ) : snapshotLoadError ? (
-            <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300">
+            <div className="rounded-[14px] border border-danger-border bg-danger-soft p-4 text-xs text-danger-text">
               {snapshotLoadError}
             </div>
           ) : snapshotPreview?.snapshotUrl ? (
             <Image
               src={snapshotPreview.snapshotUrl}
-              alt="Violation evidence snapshot"
-              width={480}
+              alt="Violation evidence snapshot" width={480}
               height={360}
               unoptimized
-              className="w-full rounded-xl border border-slate-200 object-contain dark:border-slate-800"
-            />
+              className="w-full rounded-[14px] border border-border object-contain"/>
           ) : (
-            <div className="flex h-40 flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-slate-200 bg-slate-50 text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-950/40 dark:text-slate-400">
-              <Camera className="h-6 w-6 text-slate-400" />
+            <div className="flex h-40 flex-col items-center justify-center gap-1.5 rounded-[14px] border border-dashed border-border bg-muted text-xs text-muted-foreground">
+              <Camera className="h-6 w-6 text-muted-foreground"/>
               <span>No webcam snapshot was attached to this violation.</span>
             </div>
           )}
-          <p className="text-xs text-slate-600 dark:text-slate-300">
+          <p className="text-xs text-foreground">
             {snapshotPreview?.description}
           </p>
+        </DialogContent>
+      </Dialog>
+
+      {/* Force Terminate Confirmation Dialog */}
+      <Dialog
+        open={Boolean(terminateTarget)}
+        onOpenChange={(open) => {
+          if (!open && !terminatingAttempt) setTerminateTarget(null);
+        }}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-danger-text">
+              <OctagonX className="h-5 w-5 shrink-0"/>
+              Force Submit &amp; Terminate Exam
+            </DialogTitle>
+            <DialogDescription>
+              Force submit and terminate the exam for{" "}
+              <span className="font-semibold text-foreground">
+                {terminateTarget?.studentName || "this student"}
+              </span>
+              ? Their current answers will be submitted immediately and they will be locked out of this attempt.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              variant="outline" disabled={terminatingAttempt}
+              onClick={() => setTerminateTarget(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive" disabled={terminatingAttempt}
+              onClick={() => void confirmForceTerminate()}
+            >
+              {terminatingAttempt ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin"/>
+                  Terminating...
+                </>
+              ) : (
+                <>
+                  <OctagonX className="h-4 w-4" />
+                  Terminate Exam
+                </>
+              )}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </TeacherShell>

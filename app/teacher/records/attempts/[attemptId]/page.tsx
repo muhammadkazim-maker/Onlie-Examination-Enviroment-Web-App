@@ -20,15 +20,14 @@ export default function TeacherGrandAttemptReportPage() {
   if (loading) {
     return (
       <TeacherShell
-        title="Attempt Report"
-        breadcrumbs={[
-          { label: "Dashboard", href: "/teacher" },
-          { label: "Grand Records", href: "/teacher/records" },
-          { label: "Attempt Report" },
+        title="Attempt Report" breadcrumbs={[
+          { label: "Dashboard", href: "/teacher"},
+          { label: "Grand Records", href: "/teacher/records"},
+          { label: "Attempt Report"},
         ]}
       >
         <div className="flex items-center justify-center py-24">
-          <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
+          <Loader2 className="h-8 w-8 animate-spin text-primary"/>
         </div>
       </TeacherShell>
     );
@@ -37,18 +36,17 @@ export default function TeacherGrandAttemptReportPage() {
   if (error || !attempt || !exam) {
     return (
       <TeacherShell
-        title="Report Unavailable"
-        breadcrumbs={[
-          { label: "Dashboard", href: "/teacher" },
-          { label: "Grand Records", href: "/teacher/records" },
-          { label: "Unavailable" },
+        title="Report Unavailable" breadcrumbs={[
+          { label: "Dashboard", href: "/teacher"},
+          { label: "Grand Records", href: "/teacher/records"},
+          { label: "Unavailable"},
         ]}
       >
         <div className="rounded-2xl border border-rose-200 bg-rose-50 p-8 text-center text-sm text-rose-800 dark:border-rose-500/30 dark:bg-rose-950/30 dark:text-rose-200 space-y-4">
           <p>{error || "This examination attempt report could not be located."}</p>
           <Button asChild variant="outline">
             <Link href="/teacher/records">
-              <ArrowLeft className="h-4 w-4" />
+              <ArrowLeft className="h-4 w-4"/>
               Back to Grand Records
             </Link>
           </Button>
@@ -66,7 +64,7 @@ export default function TeacherGrandAttemptReportPage() {
       title={`${student?.name || attempt.studentName} — Attempt Report`}
       subtitle={`${exam.title} · ${exam.subject || "General"}`}
       breadcrumbs={[
-        { label: "Dashboard", href: "/teacher" },
+        { label: "Dashboard", href: "/teacher"},
         { label: "Grand Records", href: "/teacher/records" },
         ...(student?.classId
           ? [

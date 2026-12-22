@@ -54,12 +54,12 @@ const TONE_OPTIONS: Array<{
   label: string;
   swatch: string;
 }> = [
-  { value: "indigo", label: "Indigo", swatch: "bg-indigo-500" },
-  { value: "teal", label: "Teal", swatch: "bg-teal-500" },
-  { value: "violet", label: "Violet", swatch: "bg-violet-500" },
-  { value: "blue", label: "Blue", swatch: "bg-blue-500" },
-  { value: "emerald", label: "Emerald", swatch: "bg-emerald-500" },
-  { value: "amber", label: "Amber", swatch: "bg-amber-500" },
+  { value: "indigo", label: "Indigo", swatch: "bg-primary"},
+  { value: "teal", label: "Teal", swatch: "bg-teal-500"},
+  { value: "violet", label: "Violet", swatch: "bg-primary"},
+  { value: "blue", label: "Blue", swatch: "bg-blue-500"},
+  { value: "emerald", label: "Emerald", swatch: "bg-emerald-500"},
+  { value: "amber", label: "Amber", swatch: "bg-amber-500"},
 ];
 
 export default function AdminClassesPage() {
@@ -139,7 +139,7 @@ export default function AdminClassesPage() {
                 headers,
                 cache: "no-store",
               }),
-              fetch("/api/admin/exams", { headers, cache: "no-store" }),
+              fetch("/api/admin/exams", { headers, cache: "no-store"}),
             ]);
 
           const tJson = teachersRes.ok
@@ -289,7 +289,7 @@ export default function AdminClassesPage() {
         {
           method: editingClass ? "PATCH" : "POST",
           headers: {
-            "Content-Type": "application/json",
+          "Content-Type": "application/json",
             Authorization: `Bearer ${token}`,
           },
           body: JSON.stringify(payload),
@@ -308,8 +308,8 @@ export default function AdminClassesPage() {
       setModalOpen(false);
       setToast(
         editingClass
-          ? `Updated class "${name.trim()}".`
-          : `Created class "${name.trim()}".`
+          ? `Updated class"${name.trim()}".`
+          : `Created class"${name.trim()}".`
       );
       await loadData();
     } catch (err) {
@@ -330,7 +330,7 @@ export default function AdminClassesPage() {
       const res = await fetch(`/api/classes/${encodeURIComponent(cls.id)}`, {
         method: "PATCH",
         headers: {
-          "Content-Type": "application/json",
+        "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({ isActive: nextActive }),
@@ -347,8 +347,8 @@ export default function AdminClassesPage() {
       invalidateSwrPrefix("admin-overview");
       setToast(
         nextActive
-          ? `Restored class "${cls.name}".`
-          : `Archived class "${cls.name}".`
+          ? `Restored class"${cls.name}".`
+          : `Archived class"${cls.name}".`
       );
       await loadData();
     } catch (err) {
@@ -383,7 +383,7 @@ export default function AdminClassesPage() {
       invalidateSwrPrefix("staff-classes");
       invalidateSwrPrefix("grand-records");
       invalidateSwrPrefix("admin-overview");
-      setToast(`Deleted class "${confirmDeleteClass.name}".`);
+      setToast(`Deleted class"${confirmDeleteClass.name}".`);
       setConfirmDeleteClass(null);
       await loadData();
     } catch (err) {
@@ -423,33 +423,24 @@ export default function AdminClassesPage() {
 
   return (
     <AdminShell
-      title="Institutional Class Management"
-      subtitle="Create cohorts, inspect student rosters & exam activity, assign approved teachers and subjects, and manage class visibility."
-      breadcrumbs={[
-        { label: "Overview", href: "/admin" },
-        { label: "Classes" },
+      title="Institutional Class Management" subtitle="Create cohorts, inspect student rosters & exam activity, assign approved teachers and subjects, and manage class visibility." breadcrumbs={[
+        { label: "Overview", href: "/admin"},
+        { label: "Classes"},
       ]}
       actions={
         <div className="flex flex-wrap items-center gap-2">
           {archivedCount > 0 && (
             <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => setShowArchived((v) => !v)}
-              className="min-h-[40px]"
-            >
+              type="button" variant="outline" size="sm" onClick={() => setShowArchived((v) => !v)}
+              className="min-h-[40px]">
               {showArchived
-                ? "Hide Archived"
-                : `Show Archived (${archivedCount})`}
+                ? "Hide Archived" : `Show Archived (${archivedCount})`}
             </Button>
           )}
           <Button
-            type="button"
-            onClick={openCreateModal}
-            className="min-h-[38px] rounded-full bg-indigo-600 px-4 text-xs sm:text-sm text-white hover:bg-indigo-700"
-          >
-            <Plus className="h-4 w-4" />
+            type="button" onClick={openCreateModal}
+            className="min-h-[38px] rounded-full bg-primary px-4 text-xs sm:text-sm text-white hover:bg-primary-hover">
+            <Plus className="h-4 w-4"/>
             Create Class
           </Button>
         </div>
@@ -472,14 +463,13 @@ export default function AdminClassesPage() {
           {[1, 2, 3].map((n) => (
             <div
               key={n}
-              className="h-44 animate-pulse rounded-2xl bg-slate-200/70 dark:bg-slate-800/60"
-            />
+              className="h-44 animate-pulse rounded-2xl bg-slate-200/70 dark:bg-slate-800/60"/>
           ))}
         </div>
       ) : visibleClasses.length === 0 ? (
         <Card>
           <CardContent className="py-12 text-center space-y-3">
-            <Layers className="mx-auto h-9 w-9 text-slate-400" />
+            <Layers className="mx-auto h-9 w-9 text-slate-400"/>
             <div className="space-y-1">
               <p className="text-sm font-semibold text-slate-900 dark:text-white">
                 No classes created yet
@@ -489,11 +479,9 @@ export default function AdminClassesPage() {
               </p>
             </div>
             <Button
-              type="button"
-              onClick={openCreateModal}
-              className="bg-indigo-600 text-white hover:bg-indigo-700"
-            >
-              <Plus className="h-4 w-4" />
+              type="button" onClick={openCreateModal}
+              className="bg-primary text-white hover:bg-primary-hover">
+              <Plus className="h-4 w-4"/>
               Create First Class
             </Button>
           </CardContent>
@@ -520,9 +508,8 @@ export default function AdminClassesPage() {
             return (
               <Card
                 key={cls.id}
-                className={`card-hover-lift min-w-0 border-slate-200/90 dark:border-zinc-800 dark:bg-[#0A0A0E] ${
-                  isArchived ? "opacity-75" : ""
-                }`}
+                className={`card-hover-lift min-w-0 border-slate-200/90 dark:border-zinc-800 dark:bg-background ${
+                  isArchived ? "opacity-75" : ""}`}
               >
                 <CardContent className="flex h-full min-w-0 flex-col justify-between gap-4 p-5">
                   <div className="space-y-3">
@@ -549,11 +536,11 @@ export default function AdminClassesPage() {
                     <div className="space-y-1.5 text-xs text-slate-600 dark:text-slate-300">
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
                         <p className="inline-flex items-center gap-1.5 tabular-nums font-medium">
-                          <Users className="h-3.5 w-3.5 text-slate-400" />
+                          <Users className="h-3.5 w-3.5 text-slate-400"/>
                           {enrolledCount} student{enrolledCount === 1 ? "" : "s"}
                         </p>
                         <p className="inline-flex items-center gap-1.5 tabular-nums font-medium">
-                          <GraduationCap className="h-3.5 w-3.5 text-slate-400" />
+                          <GraduationCap className="h-3.5 w-3.5 text-slate-400"/>
                           {classExamsCount} exam{classExamsCount === 1 ? "" : "s"}
                         </p>
                       </div>
@@ -564,7 +551,7 @@ export default function AdminClassesPage() {
                           : "Unassigned"}
                       </p>
                       <p className="inline-flex items-center gap-1.5 truncate">
-                        <BookOpenCheck className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                        <BookOpenCheck className="h-3.5 w-3.5 text-slate-400 shrink-0"/>
                         <span className="truncate">
                           {cls.subjectIds && cls.subjectIds.length > 0
                             ? cls.subjectIds.join(", ")
@@ -576,58 +563,42 @@ export default function AdminClassesPage() {
 
                   <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-3.5 sm:flex-nowrap dark:border-zinc-800/80">
                     <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={isBusy}
+                      type="button" variant="outline" size="sm" disabled={isBusy}
                       onClick={() => setInspectClass(cls)}
-                      className="min-h-[38px] min-w-0 flex-1 rounded-xl px-2.5 text-xs sm:min-h-[34px]"
-                    >
-                      <Eye className="h-3.5 w-3.5 shrink-0" />
+                      className="min-h-[38px] min-w-0 flex-1 rounded-xl px-2.5 text-xs sm:min-h-[34px]">
+                      <Eye className="h-3.5 w-3.5 shrink-0"/>
                       <span className="truncate">Roster &amp; Activity</span>
                     </Button>
                     <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={isBusy}
+                      type="button" variant="outline" size="sm" disabled={isBusy}
                       onClick={() => openEditModal(cls)}
-                      className="min-h-[38px] shrink-0 rounded-xl px-2.5 text-xs sm:min-h-[34px]"
-                    >
-                      <Edit3 className="h-3.5 w-3.5 shrink-0" />
+                      className="min-h-[38px] shrink-0 rounded-xl px-2.5 text-xs sm:min-h-[34px]">
+                      <Edit3 className="h-3.5 w-3.5 shrink-0"/>
                       <span>Edit</span>
                     </Button>
                     <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={isBusy}
+                      type="button" variant="outline" size="sm" disabled={isBusy}
                       onClick={() => void toggleArchive(cls)}
-                      className="min-h-[38px] shrink-0 rounded-xl px-2.5 text-xs sm:min-h-[34px]"
-                    >
+                      className="min-h-[38px] shrink-0 rounded-xl px-2.5 text-xs sm:min-h-[34px]">
                       {isArchived ? (
                         <>
-                          <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+                          <RotateCcw className="h-3.5 w-3.5 shrink-0"/>
                           <span>Restore</span>
                         </>
                       ) : (
                         <>
-                          <Archive className="h-3.5 w-3.5 shrink-0" />
+                          <Archive className="h-3.5 w-3.5 shrink-0"/>
                           <span>Archive</span>
                         </>
                       )}
                     </Button>
                     <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      disabled={isBusy}
+                      type="button" variant="ghost" size="icon" disabled={isBusy}
                       onClick={() => setConfirmDeleteClass(cls)}
-                      className="h-9 w-9 min-h-[36px] min-w-[36px] shrink-0 rounded-xl text-rose-600 hover:bg-rose-50 hover:text-rose-700 sm:h-[34px] sm:w-[34px] sm:min-h-[34px] sm:min-w-[34px] dark:text-rose-400 dark:hover:bg-rose-950/30"
-                      aria-label={`Delete ${cls.name}`}
+                      className="h-9 w-9 min-h-[36px] min-w-[36px] shrink-0 rounded-xl text-rose-600 hover:bg-rose-50 hover:text-rose-700 sm:h-[34px] sm:w-[34px] sm:min-h-[34px] sm:min-w-[34px] dark:text-rose-400 dark:hover:bg-rose-950/30" aria-label={`Delete ${cls.name}`}
                       title={`Delete ${cls.name}`}
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
+                      <Trash2 className="h-3.5 w-3.5"/>
                     </Button>
                   </div>
                 </CardContent>
@@ -640,13 +611,11 @@ export default function AdminClassesPage() {
       {/* Class Roster, Exam Activity & Grand Report Inspector Modal */}
       {inspectClass && (
         <div
-          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-3 sm:p-4"
-          onClick={() => setInspectClass(null)}
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-3 sm:p-4" onClick={() => setInspectClass(null)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="modal-enter flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-white/[0.12] dark:bg-[#0A0A0E]"
-          >
+            className="modal-enter flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-white/[0.12] dark:bg-background">
             <div className="flex shrink-0 items-start justify-between gap-4 border-b border-slate-200 px-5 py-4 dark:border-white/[0.08] sm:px-6">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
@@ -664,34 +633,28 @@ export default function AdminClassesPage() {
                 </p>
               </div>
               <button
-                type="button"
-                aria-label="Close modal"
-                onClick={() => setInspectClass(null)}
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-400 transition-[transform,colors] duration-150 hover:bg-slate-100 hover:text-slate-700 active:scale-90 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
-              >
-                <X className="h-5 w-5" />
+                type="button" aria-label="Close modal" onClick={() => setInspectClass(null)}
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-400 transition-[transform,colors] duration-150 hover:bg-slate-100 hover:text-slate-700 active:scale-90 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer">
+                <X className="h-5 w-5"/>
               </button>
             </div>
 
             <div className="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-y-contain px-5 py-4 sm:px-6">
               <div className="flex flex-wrap items-center gap-2">
-                <Button asChild size="sm" className="bg-indigo-600 text-white hover:bg-indigo-700">
+                <Button asChild size="sm" className="bg-primary text-white hover:bg-primary-hover">
                   <Link href={`/admin/records/classes/${encodeURIComponent(inspectClass.id)}`}>
-                    <ExternalLink className="h-3.5 w-3.5" />
+                    <ExternalLink className="h-3.5 w-3.5"/>
                     Open Class Grand Report
                   </Link>
                 </Button>
                 <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
+                  type="button" variant="outline" size="sm" onClick={() => {
                     const cls = inspectClass;
                     setInspectClass(null);
                     openEditModal(cls);
                   }}
                 >
-                  <Edit3 className="h-3.5 w-3.5" />
+                  <Edit3 className="h-3.5 w-3.5"/>
                   Edit Class Settings
                 </Button>
               </div>
@@ -726,25 +689,23 @@ export default function AdminClassesPage() {
                     {inspectRoster.map((s) => (
                       <div
                         key={s.uid}
-                        className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
-                      >
+                        className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
                         <div className="min-w-0">
                           <p className="truncate font-semibold text-slate-900 dark:text-white">
                             {s.name}{" "}
-                            <span className="font-mono text-[11px] font-normal text-indigo-600 dark:text-indigo-300">
+                            <span className="font-mono text-xs font-normal text-primary">
                               ({s.studentCode || `HES-${s.uid.slice(-5).toUpperCase()}`})
                             </span>
                           </p>
-                          <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                          <p className="truncate text-xs text-slate-500 dark:text-slate-400">
                             {s.email}
                           </p>
                         </div>
                         <Link
                           href={`/admin/records/students/${encodeURIComponent(s.uid)}`}
-                          className="inline-flex shrink-0 items-center gap-1 font-medium text-indigo-600 transition-[transform,opacity] duration-150 hover:underline active:scale-[0.97] dark:text-indigo-400"
-                        >
+                          className="inline-flex shrink-0 items-center gap-1 font-medium text-primary transition-[transform,opacity] duration-150 hover:underline active:scale-[0.97]">
                           Report
-                          <ArrowRight className="h-3 w-3" />
+                          <ArrowRight className="h-3 w-3"/>
                         </Link>
                       </div>
                     ))}
@@ -768,8 +729,7 @@ export default function AdminClassesPage() {
                       return (
                         <div
                           key={ex.id}
-                          className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
-                        >
+                          className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
                           <div className="min-w-0 space-y-0.5">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <span className="truncate font-semibold text-slate-900 dark:text-white">
@@ -777,7 +737,7 @@ export default function AdminClassesPage() {
                               </span>
                               <Badge variant={avail.variant}>{avail.label}</Badge>
                             </div>
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                            <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                               {resolveExamOwnerTeacherName(ex) || "Faculty"}
                               {ex.scheduledAt
                                 ? ` · Starts ${formatPktDateTime(ex.scheduledAt)}`
@@ -789,10 +749,9 @@ export default function AdminClassesPage() {
                           </div>
                           <Link
                             href={`/admin/exams/${ex.id}`}
-                            className="inline-flex shrink-0 items-center gap-1 font-medium text-indigo-600 transition-[transform,opacity] duration-150 hover:underline active:scale-[0.97] dark:text-indigo-400"
-                          >
+                            className="inline-flex shrink-0 items-center gap-1 font-medium text-primary transition-[transform,opacity] duration-150 hover:underline active:scale-[0.97]">
                             Inspect
-                            <ArrowRight className="h-3 w-3" />
+                            <ArrowRight className="h-3 w-3"/>
                           </Link>
                         </div>
                       );
@@ -808,13 +767,11 @@ export default function AdminClassesPage() {
       {/* Create / Edit Class Modal */}
       {modalOpen && (
         <div
-          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-3 sm:p-4"
-          onClick={() => !saving && setModalOpen(false)}
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-3 sm:p-4" onClick={() => !saving && setModalOpen(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="modal-enter flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-white/[0.12] dark:bg-[#0A0A0E]"
-          >
+            className="modal-enter flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-white/[0.12] dark:bg-background">
             <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-white/[0.08] sm:px-6">
               <div className="min-w-0">
                 <h2 className="portal-display text-lg font-bold text-slate-900 dark:text-white">
@@ -825,12 +782,9 @@ export default function AdminClassesPage() {
                 </p>
               </div>
               <button
-                type="button"
-                aria-label="Close modal"
-                onClick={() => setModalOpen(false)}
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-400 transition-[transform,colors] duration-150 hover:bg-slate-100 hover:text-slate-700 active:scale-90 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
-              >
-                <X className="h-5 w-5" />
+                type="button" aria-label="Close modal" onClick={() => setModalOpen(false)}
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-400 transition-[transform,colors] duration-150 hover:bg-slate-100 hover:text-slate-700 active:scale-90 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer">
+                <X className="h-5 w-5"/>
               </button>
             </div>
 
@@ -842,23 +796,19 @@ export default function AdminClassesPage() {
                       Class Name *
                     </Label>
                     <Input
-                      id="cls-name"
-                      required
+                      id="cls-name" required
                       value={name}
                       onChange={(e) => setName(e.target.value)}
-                      placeholder="Grade 10 — Pre-Medical"
-                    />
+                      placeholder="Grade 10 — Pre-Medical"/>
                   </div>
                   <div className="space-y-1.5 min-w-0">
                     <Label htmlFor="cls-section" className="text-xs font-semibold">
                       Section / Stream
                     </Label>
                     <Input
-                      id="cls-section"
-                      value={section}
+                      id="cls-section" value={section}
                       onChange={(e) => setSection(e.target.value)}
-                      placeholder="Section A / Science"
-                    />
+                      placeholder="Section A / Science"/>
                   </div>
                 </div>
 
@@ -868,11 +818,9 @@ export default function AdminClassesPage() {
                       Academic Year
                     </Label>
                     <Input
-                      id="cls-year"
-                      value={academicYear}
+                      id="cls-year" value={academicYear}
                       onChange={(e) => setAcademicYear(e.target.value)}
-                      placeholder="2026-2027"
-                    />
+                      placeholder="2026-2027"/>
                   </div>
                   <div className="space-y-1.5 min-w-0">
                     <Label className="text-xs font-semibold">Color Accent</Label>
@@ -880,13 +828,10 @@ export default function AdminClassesPage() {
                       {TONE_OPTIONS.map((tone) => (
                         <button
                           key={tone.value}
-                          type="button"
-                          onClick={() => setColorTone(tone.value)}
+                          type="button" onClick={() => setColorTone(tone.value)}
                           className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-[transform,colors] duration-150 active:scale-[0.97] cursor-pointer ${
                             colorTone === tone.value
-                              ? "border-indigo-600 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-200"
-                              : "border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-white/10 dark:text-slate-300 dark:hover:bg-white/5"
-                          }`}
+                              ? "border-primary bg-primary/10 text-primary " : "border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-white/10 dark:text-slate-300 dark:hover:bg-white/5"}`}
                         >
                           <span className={`h-2.5 w-2.5 rounded-full ${tone.swatch}`} />
                           {tone.label}
@@ -897,9 +842,7 @@ export default function AdminClassesPage() {
                 </div>
 
                 <SubjectChipInput
-                  id="cls-subjects"
-                  label="Class Subjects (Optional)"
-                  subjects={subjects}
+                  id="cls-subjects" label="Class Subjects (Optional)" subjects={subjects}
                   onChange={setSubjects}
                   required={false}
                 />
@@ -917,11 +860,9 @@ export default function AdminClassesPage() {
                       {teachers.map((t) => (
                         <label
                           key={t.uid}
-                          className="flex min-h-[36px] items-center gap-2 py-1 text-xs text-slate-700 dark:text-slate-200 cursor-pointer"
-                        >
+                          className="flex min-h-[36px] items-center gap-2 py-1 text-xs text-slate-700 dark:text-slate-200 cursor-pointer">
                           <input
-                            type="checkbox"
-                            checked={selectedTeacherIds.includes(t.uid)}
+                            type="checkbox" checked={selectedTeacherIds.includes(t.uid)}
                             onChange={(e) =>
                               setSelectedTeacherIds((prev) =>
                                 e.target.checked
@@ -929,8 +870,7 @@ export default function AdminClassesPage() {
                                   : prev.filter((id) => id !== t.uid)
                               )
                             }
-                            className="h-4 w-4 rounded border-slate-300 text-indigo-600"
-                          />
+                            className="h-4 w-4 rounded border-slate-300 text-primary"/>
                           <span className="truncate">{t.name}</span>
                         </label>
                       ))}
@@ -947,19 +887,15 @@ export default function AdminClassesPage() {
 
               <div className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-slate-200 px-5 py-3.5 dark:border-white/[0.08] sm:px-6">
                 <Button
-                  type="button"
-                  variant="outline"
-                  disabled={saving}
+                  type="button" variant="outline" disabled={saving}
                   onClick={() => setModalOpen(false)}
                 >
                   Cancel
                 </Button>
                 <Button
-                  type="submit"
-                  disabled={saving}
-                  className="bg-indigo-600 text-white hover:bg-indigo-700"
-                >
-                  {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                  type="submit" disabled={saving}
+                  className="bg-primary text-white hover:bg-primary-hover">
+                  {saving ? <Loader2 className="h-4 w-4 animate-spin"/> : null}
                   {editingClass ? "Save Changes" : "Create Class"}
                 </Button>
               </div>
@@ -971,13 +907,11 @@ export default function AdminClassesPage() {
       {/* Hard Delete Confirmation */}
       {confirmDeleteClass && (
         <div
-          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-3 sm:p-4"
-          onClick={() => !busyId && setConfirmDeleteClass(null)}
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-3 sm:p-4" onClick={() => !busyId && setConfirmDeleteClass(null)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="modal-enter max-h-[90dvh] w-full max-w-md space-y-4 overflow-y-auto overscroll-y-contain rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-white/[0.12] dark:bg-[#0A0A0E]"
-          >
+            className="modal-enter max-h-[90dvh] w-full max-w-md space-y-4 overflow-y-auto overscroll-y-contain rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-white/[0.12] dark:bg-background">
             <h2 className="portal-display text-lg font-bold text-slate-900 dark:text-white">
               Permanently Delete Class?
             </h2>
@@ -989,16 +923,12 @@ export default function AdminClassesPage() {
             </p>
             <div className="flex flex-wrap justify-end gap-2 pt-2">
               <Button
-                type="button"
-                variant="outline"
-                onClick={() => setConfirmDeleteClass(null)}
+                type="button" variant="outline" onClick={() => setConfirmDeleteClass(null)}
               >
                 Cancel
               </Button>
               <Button
-                type="button"
-                variant="destructive"
-                disabled={Boolean(busyId)}
+                type="button" variant="destructive" disabled={Boolean(busyId)}
                 onClick={() => void handleHardDelete()}
               >
                 {busyId ? <Loader2 className="h-4 w-4 animate-spin" /> : null}

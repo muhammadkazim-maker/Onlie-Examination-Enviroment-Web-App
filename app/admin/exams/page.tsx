@@ -85,12 +85,12 @@ export default function AdminExamsPage() {
           const headers = { Authorization: `Bearer ${token}` };
 
           const [exRes, staffClasses, tRes] = await Promise.all([
-            fetch("/api/admin/exams", { headers, cache: "no-store" }),
+            fetch("/api/admin/exams", { headers, cache: "no-store"}),
             fetchStaffClassesCached<SchoolClass>(uidScope, token, {
               force,
               ttlMs: 20_000,
             }).catch(() => null),
-            fetch("/api/admin/users?role=teacher", { headers, cache: "no-store" }),
+            fetch("/api/admin/users?role=teacher", { headers, cache: "no-store"}),
           ]);
 
           if (!exRes.ok) {
@@ -136,8 +136,7 @@ export default function AdminExamsPage() {
       .catch((err) => {
         if (!active || cached) return;
         setError(
-          err instanceof Error ? err.message : "Failed to load examinations."
-        );
+          err instanceof Error ? err.message : "Failed to load examinations.");
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -177,7 +176,7 @@ export default function AdminExamsPage() {
         const b = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(b.error || "Failed to delete exam.");
       }
-      setToast(`Deleted exam "${confirmDeleteExam.title}".`);
+      setToast(`Deleted exam"${confirmDeleteExam.title}".`);
       setExams((prev) => {
         const next = prev.filter((e) => e.id !== confirmDeleteExam.id);
         if (uidScope) {
@@ -221,19 +220,16 @@ export default function AdminExamsPage() {
 
   return (
     <AdminShell
-      title="Institutional Examinations"
-      subtitle="Oversee every examination, audit scheduled expiry windows, and create or publish exams on behalf of approved teachers."
-      breadcrumbs={[
-        { label: "Overview", href: "/admin" },
-        { label: "Exams" },
+      title="Institutional Examinations" subtitle="Oversee every examination, audit scheduled expiry windows, and create or publish exams on behalf of approved teachers." breadcrumbs={[
+        { label: "Overview", href: "/admin"},
+        { label: "Exams"},
       ]}
       actions={
         <Button
           asChild
-          className="min-h-[40px] bg-indigo-600 text-white hover:bg-indigo-700"
-        >
+          className="min-h-[40px] bg-primary text-white hover:bg-primary-hover">
           <Link href="/admin/publish">
-            <FilePlus2 className="h-4 w-4" />
+            <FilePlus2 className="h-4 w-4"/>
             Publish Exam for Teacher
           </Link>
         </Button>
@@ -251,23 +247,20 @@ export default function AdminExamsPage() {
         </div>
       )}
 
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-white/[0.10] dark:bg-[#0A0A0E]">
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-white/[0.10] dark:bg-background">
         <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
           <div className="relative md:col-span-6">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"/>
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search exam title, subject, or teacher..."
-              className="pl-9"
-            />
+              placeholder="Search exam title, subject, or teacher..." className="pl-9"/>
           </div>
           <div className="md:col-span-3">
             <select
               value={teacherFilter}
               onChange={(e) => setTeacherFilter(e.target.value)}
-              className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 dark:border-white/[0.12] dark:bg-[#101018] dark:text-white"
-            >
+              className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 dark:border-white/[0.12] dark:bg-card dark:text-white">
               <option value="all">All Teachers</option>
               {teachers.map((t) => (
                 <option key={t.uid} value={t.uid}>
@@ -280,8 +273,7 @@ export default function AdminExamsPage() {
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
-              className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 dark:border-white/[0.12] dark:bg-[#101018] dark:text-white"
-            >
+              className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 dark:border-white/[0.12] dark:bg-card dark:text-white">
               <option value="all">All Schedule States</option>
               <option value="available">Open / Available</option>
               <option value="scheduled">Scheduled (Upcoming)</option>
@@ -297,21 +289,19 @@ export default function AdminExamsPage() {
           {[1, 2, 3].map((n) => (
             <div
               key={n}
-              className="h-24 animate-pulse rounded-2xl bg-slate-200/70 dark:bg-slate-800/60"
-            />
+              className="h-24 animate-pulse rounded-2xl bg-slate-200/70 dark:bg-slate-800/60"/>
           ))}
         </div>
       ) : filtered.length === 0 ? (
         <Card>
           <CardContent className="py-12 text-center space-y-3">
-            <CalendarClock className="mx-auto h-8 w-8 text-slate-400" />
+            <CalendarClock className="mx-auto h-8 w-8 text-slate-400"/>
             <p className="text-sm font-semibold text-slate-800 dark:text-white">
               No exams match these filters
             </p>
             <Button
               asChild
-              className="bg-indigo-600 text-white hover:bg-indigo-700"
-            >
+              className="bg-primary text-white hover:bg-primary-hover">
               <Link href="/admin/publish">Create Delegated Exam</Link>
             </Button>
           </CardContent>
@@ -322,19 +312,12 @@ export default function AdminExamsPage() {
             const win = evaluateExamScheduleWindow(ex);
             const ownerName = resolveExamOwnerTeacherName(ex) || "Faculty";
             const badgeVariant =
-              win.windowState === "available"
-                ? "success"
-                : win.windowState === "scheduled"
-                  ? "warning"
-                  : win.windowState === "expired"
-                    ? "destructive"
-                    : "secondary";
+              win.windowState === "available" ? "success" : win.windowState === "scheduled" ? "warning" : win.windowState === "expired" ? "destructive" : "secondary";
 
             return (
               <Card
                 key={ex.id}
-                className="border-slate-200 dark:border-white/[0.10] dark:bg-[#0A0A0E]"
-              >
+                className="border-slate-200 dark:border-white/[0.10] dark:bg-background">
                 <CardContent className="flex flex-col gap-4 p-4 sm:p-5 lg:flex-row lg:items-center lg:justify-between">
                   <div className="min-w-0 flex-1 space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2">
@@ -349,7 +332,7 @@ export default function AdminExamsPage() {
 
                     <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                       <span className="inline-flex items-center gap-1 font-medium text-slate-700 dark:text-slate-200">
-                        <UserCheck className="h-3.5 w-3.5 text-indigo-500" />
+                        <UserCheck className="h-3.5 w-3.5 text-primary"/>
                         Owner: {ownerName}
                       </span>
                       {" · "}
@@ -380,18 +363,14 @@ export default function AdminExamsPage() {
                     <Button asChild variant="outline" size="sm">
                       <Link href={`/admin/exams/${ex.id}`}>
                         Inspect / Edit
-                        <ArrowRight className="h-3.5 w-3.5" />
+                        <ArrowRight className="h-3.5 w-3.5"/>
                       </Link>
                     </Button>
                     <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setConfirmDeleteExam(ex)}
-                      className="text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/30"
-                      aria-label={`Delete ${ex.title}`}
+                      type="button" variant="ghost" size="sm" onClick={() => setConfirmDeleteExam(ex)}
+                      className="text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/30" aria-label={`Delete ${ex.title}`}
                     >
-                      <Trash2 className="h-4 w-4" />
+                      <Trash2 className="h-4 w-4"/>
                     </Button>
                   </div>
                 </CardContent>
@@ -403,13 +382,11 @@ export default function AdminExamsPage() {
 
       {confirmDeleteExam && (
         <div
-          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-3 sm:p-4"
-          onClick={() => !deletingId && setConfirmDeleteExam(null)}
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-3 sm:p-4" onClick={() => !deletingId && setConfirmDeleteExam(null)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="modal-enter max-h-[90dvh] w-full max-w-md space-y-4 overflow-y-auto overscroll-y-contain rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-white/[0.12] dark:bg-[#0A0A0E]"
-          >
+            className="modal-enter max-h-[90dvh] w-full max-w-md space-y-4 overflow-y-auto overscroll-y-contain rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-white/[0.12] dark:bg-background">
             <h2 className="portal-display text-lg font-bold text-slate-900 dark:text-white">
               Delete Institutional Exam?
             </h2>
@@ -419,16 +396,12 @@ export default function AdminExamsPage() {
             </p>
             <div className="flex flex-wrap justify-end gap-2">
               <Button
-                type="button"
-                variant="outline"
-                onClick={() => setConfirmDeleteExam(null)}
+                type="button" variant="outline" onClick={() => setConfirmDeleteExam(null)}
               >
                 Cancel
               </Button>
               <Button
-                type="button"
-                variant="destructive"
-                disabled={Boolean(deletingId)}
+                type="button" variant="destructive" disabled={Boolean(deletingId)}
                 onClick={() => void handleDelete()}
               >
                 {deletingId ? (
