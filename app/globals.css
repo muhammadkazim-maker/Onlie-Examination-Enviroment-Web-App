@@ -287,6 +287,30 @@ label {
   backdrop-filter: saturate(150%) blur(20px);
 }
 
+/* Mobile GPU compositor smoothing: lightweight blur with identical light/dark surface colors */
+@media (max-width: 768px) {
+  .sticky-glass,
+  .glass-chrome,
+  .floating-nav-glass {
+    -webkit-backdrop-filter: blur(4px);
+    backdrop-filter: blur(4px);
+  }
+}
+
+/* Pause decorative floating/pulse animations while live camera capture is active */
+html[data-camera-active="true"] .animate-pulse-ring,
+html[data-camera-active="true"] .hes-splash-float-1,
+html[data-camera-active="true"] .hes-splash-float-2,
+html[data-camera-active="true"] .hes-splash-float-3,
+html[data-camera-active="true"] .hes-splash-halo {
+  animation-play-state: paused !important;
+}
+
+.list-cv-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }

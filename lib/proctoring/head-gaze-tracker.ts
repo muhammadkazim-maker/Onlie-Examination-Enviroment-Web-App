@@ -219,11 +219,43 @@ export function createInitialHeadPoseEmaState(): HeadPoseEmaState {
   };
 }
 
+function isMobileMediaPipeDevice(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+}
+
+function withInitTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(new Error(message));
+    }, ms);
+    promise.then(
+      (value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+export interface LoadHeadGazeTrackerOptions {
+  preferCpu?: boolean;
+  timeoutMs?: number;
+}
+
 export async function loadHeadGazeTracker(
-  onProgress?: (msg: string) => void
+  onProgress?: (msg: string) => void,
+  options?: LoadHeadGazeTrackerOptions
 ): Promise<FaceLandmarker> {
   if (landmarkerInstance) return landmarkerInstance;
   if (landmarkerPromise) return landmarkerPromise;
+
+  const preferCpu = options?.preferCpu ?? isMobileMediaPipeDevice();
+  const timeoutMs = options?.timeoutMs ?? 15_000;
 
   landmarkerPromise = (async () => {
     if (typeof window === "undefined") {
@@ -232,47 +264,63 @@ export async function loadHeadGazeTracker(
 
     try {
       onProgress?.("Loading MediaPipe FaceLandmarker WASM...");
-      const { FilesetResolver, FaceLandmarker } = await import(
-        "@mediapipe/tasks-vision"
+      const { FilesetResolver, FaceLandmarker } = await withInitTimeout(
+        import("@mediapipe/tasks-vision"),
+        timeoutMs,
+        "Face scanner module load timed out."
       );
 
       let vision;
       try {
-        vision = await FilesetResolver.forVisionTasks(PRIMARY_CDN_WASM_DIR);
+        vision = await withInitTimeout(
+          FilesetResolver.forVisionTasks(PRIMARY_CDN_WASM_DIR),
+          Math.min(timeoutMs, 10_000),
+          "MediaPipe WASM load timed out."
+        );
       } catch {
-        vision = await FilesetResolver.forVisionTasks(FALLBACK_CDN_WASM_DIR);
+        vision = await withInitTimeout(
+          FilesetResolver.forVisionTasks(FALLBACK_CDN_WASM_DIR),
+          timeoutMs,
+          "MediaPipe WASM fallback load timed out."
+        );
       }
 
       const createWithModel = async (
         modelAssetPath: string,
         delegate: "GPU" | "CPU"
       ) =>
-        FaceLandmarker.createFromOptions(vision, {
-          baseOptions: {
-            modelAssetPath,
-            delegate,
-          },
-          runningMode: "VIDEO",
-          numFaces: 3,
-          outputFaceBlendshapes: false,
-          outputFacialTransformationMatrixes: true,
-          minFaceDetectionConfidence: 0.6,
-          minFacePresenceConfidence: 0.6,
-          minTrackingConfidence: 0.6,
-        });
+        withInitTimeout(
+          FaceLandmarker.createFromOptions(vision, {
+            baseOptions: {
+              modelAssetPath,
+              delegate,
+            },
+            runningMode: "VIDEO",
+            numFaces: 3,
+            outputFaceBlendshapes: false,
+            outputFacialTransformationMatrixes: true,
+            minFaceDetectionConfidence: 0.6,
+            minFacePresenceConfidence: 0.6,
+            minTrackingConfidence: 0.6,
+          }),
+          timeoutMs,
+          `FaceLandmarker (${delegate}) initialization timed out.`
+        );
 
       onProgress?.("Initializing FaceLandmarker model...");
       const errors: string[] = [];
-      for (const [asset, delegate] of [
-        [CDN_MODEL_ASSET, "GPU"],
-        [CDN_MODEL_ASSET, "CPU"],
-      ] as const) {
+      // Mobile Android GPUs frequently freeze or drop WebGL contexts under MediaPipe GPU delegate.
+      // Use CPU (WASM) directly on mobile; keep GPU -> CPU fallback on desktop.
+      const delegates: ReadonlyArray<"GPU" | "CPU"> = preferCpu
+        ? ["CPU"]
+        : ["GPU", "CPU"];
+      for (const delegate of delegates) {
         try {
-          landmarkerInstance = await createWithModel(asset, delegate);
+          landmarkerInstance = await createWithModel(CDN_MODEL_ASSET, delegate);
           return landmarkerInstance;
         } catch (err) {
           errors.push(
-            `${asset} (${delegate}): ${err instanceof Error ? err.message : String(err)}`
+            `${CDN_MODEL_ASSET} (${delegate}): ${err instanceof Error ? err.message : String(err)}`
           );
         }
       }

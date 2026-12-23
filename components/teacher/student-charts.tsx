@@ -187,7 +187,7 @@ export const PerformanceTrendChart = React.memo(function PerformanceTrendChart({
                   cx={p.x}
                   cy={p.y}
                   r={isActive ? 7.5 : 5}
-                  className="transition-all duration-150 motion-reduce:transition-none" fill={passed ? "var(--primary)" : "var(--danger)"}
+                  className="transition-[r,transform,opacity,fill,stroke] duration-150 motion-reduce:transition-none" fill={passed ? "var(--primary)" : "var(--danger)"}
                   stroke="var(--card)" strokeWidth="2"/>
                 {showXLabel && (
                   <text
@@ -288,7 +288,7 @@ export const SubjectPerformanceChart = React.memo(function SubjectPerformanceCha
               aria-label={`${item.subject} average ${pct.toFixed(1)} percent`}
             >
               <div
-                className={`h-full rounded-full transition-all duration-500 ease-out motion-reduce:transition-none ${color}`}
+                className={`h-full rounded-full transition-[width,transform,opacity,background-color,border-color] duration-500 ease-out motion-reduce:transition-none ${color}`}
                 style={{ width: `${pct}%` }}
               />
             </div>
@@ -352,19 +352,19 @@ export const ScoreDistributionChart = React.memo(function ScoreDistributionChart
         <div className="flex h-4 w-full overflow-hidden rounded-full bg-muted">
           {breakdown.mcqCorrect > 0 ? (
             <div
-              className="h-full bg-success transition-all duration-500 motion-reduce:transition-none" style={{ width: `${(breakdown.mcqCorrect / mcqTotal) * 100}%` }}
+              className="h-full bg-success transition-[width,transform,opacity,background-color,border-color] duration-500 motion-reduce:transition-none" style={{ width: `${(breakdown.mcqCorrect / mcqTotal) * 100}%` }}
               title={`Correct MCQs: ${breakdown.mcqCorrect}`}
             />
           ) : null}
           {breakdown.mcqIncorrect > 0 ? (
             <div
-              className="h-full bg-danger transition-all duration-500 motion-reduce:transition-none" style={{ width: `${(breakdown.mcqIncorrect / mcqTotal) * 100}%` }}
+              className="h-full bg-danger transition-[width,transform,opacity,background-color,border-color] duration-500 motion-reduce:transition-none" style={{ width: `${(breakdown.mcqIncorrect / mcqTotal) * 100}%` }}
               title={`Incorrect MCQs: ${breakdown.mcqIncorrect}`}
             />
           ) : null}
           {breakdown.unanswered > 0 ? (
             <div
-              className="h-full bg-muted-foreground/50 transition-all duration-500 motion-reduce:transition-none" style={{ width: `${(breakdown.unanswered / mcqTotal) * 100}%` }}
+              className="h-full bg-muted-foreground/50 transition-[width,transform,opacity,background-color,border-color] duration-500 motion-reduce:transition-none" style={{ width: `${(breakdown.unanswered / mcqTotal) * 100}%` }}
               title={`Unanswered MCQs: ${breakdown.unanswered}`}
             />
           ) : null}
@@ -400,7 +400,7 @@ export const ScoreDistributionChart = React.memo(function ScoreDistributionChart
           </div>
           <div className="mt-2 h-2.5 w-full overflow-hidden rounded-full bg-primary/15">
             <div
-              className="h-full rounded-full bg-primary transition-all duration-500 motion-reduce:transition-none" style={{ width: `${writtenPct}%` }}
+              className="h-full rounded-full bg-primary transition-[width,transform,opacity,background-color,border-color] duration-500 motion-reduce:transition-none" style={{ width: `${writtenPct}%` }}
             />
           </div>
         </div>
@@ -464,7 +464,7 @@ export const ExamParticipationChart = React.memo(function ExamParticipationChart
                 strokeWidth={stroke}
                 strokeDasharray={`${dash} ${circumference}`}
                 strokeDashoffset={-currentOffset}
-                className="transition-all duration-500 motion-reduce:transition-none">
+                className="transition-[stroke-dasharray,stroke-dashoffset,opacity] duration-500 motion-reduce:transition-none">
                 <title>{`${seg.label}: ${seg.value} (${Math.round((seg.value / total) * 100)}%)`}</title>
               </circle>
             );

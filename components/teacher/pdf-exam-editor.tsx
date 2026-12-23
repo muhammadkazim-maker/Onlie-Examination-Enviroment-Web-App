@@ -587,7 +587,7 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
               if (file && !extracting) void handlePdfUpload(file);
             }}
             onClick={() => !extracting && fileInputRef.current?.click()}
-            className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-6 text-center transition-all sm:p-8 ${
+            className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-6 text-center transition-[transform,opacity,background-color,border-color] sm:p-8 ${
               extracting
                 ? "border-primary/45 bg-slate-50/90 dark:bg-slate-950/70" : dragging
                   ? "border-primary bg-primary/10 cursor-pointer " : "border-slate-300 bg-slate-50/70 hover:border-primary/45 cursor-pointer dark:border-slate-700 dark:bg-slate-950/50"}`}

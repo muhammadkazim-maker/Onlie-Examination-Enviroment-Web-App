@@ -1,5 +1,6 @@
 import type { FaceLandmarker, NormalizedLandmark } from "@mediapipe/tasks-vision";
 import {
+  closeHeadGazeTracker,
   computeBlendedFaceTurnRatio,
   extractEulerAnglesFromMatrix,
   loadHeadGazeTracker,
@@ -13,6 +14,10 @@ import {
 
 export const FAST_FRAME_MAX_WIDTH = 320;
 export const FAST_FRAME_MAX_HEIGHT = 240;
+export const FAST_MOBILE_FRAME_MAX_WIDTH = 240;
+export const FAST_MOBILE_FRAME_MAX_HEIGHT = 180;
+export const FAST_MODEL_INIT_TIMEOUT_MS = 15_000;
+export const FAST_FRAME_INFERENCE_TIMEOUT_MS = 2_000;
 export const FAST_MIN_BRIGHTNESS = 22;
 export const FAST_SLOW_INFERENCE_MS = 400;
 export const FAST_SLOW_TICK_WINDOW = 3;
@@ -59,9 +64,9 @@ export function stepIdToPoseKey(stepId: RegistrationStepId): RegisteredPoseKey {
 
 // Wall-clock hold & grace windows tuned for ~3 FPS mobile sequential inference
 export const REGISTRATION_STEP_TARGET_MS = 450;
-export const REGISTRATION_PAUSE_GRACE_MS = 350;
-export const REGISTRATION_DECAY_DELAY_MS = 350;
-export const REGISTRATION_DECAY_PCT_PER_SEC = 18; // gentle decay only after >350ms grace window
+export const REGISTRATION_PAUSE_GRACE_MS = 400;
+export const REGISTRATION_DECAY_DELAY_MS = 400;
+export const REGISTRATION_DECAY_PCT_PER_SEC = 18; // gentle decay only after >400ms grace window
 export const REGISTRATION_CALIBRATION_FRAMES = 4;
 export const REGISTRATION_MAX_NEUTRAL_CLAMP_DEG = 16;
 export const REGISTRATION_MAX_NEUTRAL_RATIO_CLAMP = 0.18;
@@ -412,11 +417,27 @@ export async function requestFastCameraStream(): Promise<MediaStream> {
 
 let sharedWorkCanvas: HTMLCanvasElement | null = null;
 let sharedMetricCanvas: HTMLCanvasElement | null = null;
+let workCanvasContextLostBound = false;
+
+function attachWebglContextLostHandler(canvas: HTMLCanvasElement): void {
+  if (workCanvasContextLostBound) return;
+  workCanvasContextLostBound = true;
+  canvas.addEventListener(
+    "webglcontextlost",
+    (event) => {
+      event.preventDefault();
+      void switchFastDetectorToCpu();
+    },
+    false
+  );
+}
 
 function getWorkCanvas(width: number, height: number): HTMLCanvasElement | null {
   if (typeof document === "undefined") return null;
   if (!sharedWorkCanvas) {
     sharedWorkCanvas = document.createElement("canvas");
+    workCanvasContextLostBound = false;
+    attachWebglContextLostHandler(sharedWorkCanvas);
   }
   if (sharedWorkCanvas.width !== width) sharedWorkCanvas.width = width;
   if (sharedWorkCanvas.height !== height) sharedWorkCanvas.height = height;
@@ -435,8 +456,8 @@ function getMetricCanvas(width: number, height: number): HTMLCanvasElement | nul
 
 export function drawVideoToOffscreenCanvas(
   video: HTMLVideoElement,
-  maxWidth = FAST_FRAME_MAX_WIDTH,
-  maxHeight = FAST_FRAME_MAX_HEIGHT
+  maxWidth = isMobileFaceDevice() ? FAST_MOBILE_FRAME_MAX_WIDTH : FAST_FRAME_MAX_WIDTH,
+  maxHeight = isMobileFaceDevice() ? FAST_MOBILE_FRAME_MAX_HEIGHT : FAST_FRAME_MAX_HEIGHT
 ): HTMLCanvasElement | null {
   if (!video || video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
     return null;
@@ -597,11 +618,29 @@ const detectorState: DetectorState = {
   recentInferenceMs: [],
 };
 
+function raceWithTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(new Error(message));
+    }, ms);
+    promise.then(
+      (value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 export function computeAdaptiveLoopDelay(inferenceMs: number): number {
   const safeMs = Number.isFinite(inferenceMs) && inferenceMs > 0 ? inferenceMs : 40;
   if (isMobileFaceDevice()) {
-    // Enforce a mandatory 250ms–350ms breathing gap on mobile so UI controls stay responsive.
-    return Math.max(250, Math.min(350, Math.round(Math.max(250, safeMs * 1.4))));
+    // Enforce a mandatory 220ms–300ms breathing gap on mobile so UI controls respond instantly.
+    return Math.max(220, Math.min(300, Math.round(Math.max(220, safeMs * 1.35))));
   }
   return Math.max(150, Math.min(260, Math.round(safeMs * 1.35)));
 }
@@ -612,18 +651,47 @@ export async function getFastFaceDetector(
   if (detectorState.instance) return detectorState.instance;
   if (detectorState.loadingPromise) return detectorState.loadingPromise;
 
-  detectorState.loadingPromise = (async () => {
-    try {
-      const detector = await loadHeadGazeTracker(onProgress);
-      detectorState.instance = detector;
-      return detector;
-    } catch (err) {
-      detectorState.loadingPromise = null;
-      throw err;
-    }
-  })();
+  const preferCpu = isMobileFaceDevice();
+  if (preferCpu) {
+    detectorState.cpuFallbackUsed = true;
+  }
+
+  detectorState.loadingPromise = raceWithTimeout(
+    (async () => {
+      try {
+        const detector = await loadHeadGazeTracker(onProgress, {
+          preferCpu,
+          timeoutMs: FAST_MODEL_INIT_TIMEOUT_MS,
+        });
+        detectorState.instance = detector;
+        return detector;
+      } catch (err) {
+        detectorState.loadingPromise = null;
+        throw err;
+      }
+    })(),
+    FAST_MODEL_INIT_TIMEOUT_MS,
+    "Face scanner initialization timed out. Please retry."
+  ).catch((err) => {
+    detectorState.loadingPromise = null;
+    throw err;
+  });
 
   return detectorState.loadingPromise;
+}
+
+/**
+ * Releases the MediaPipe FaceLandmarker instance and resets cached state so
+ * 100% of WASM/GPU memory is freed before starting TF.js / face-api extraction.
+ */
+export function closeFastFaceDetector(): void {
+  closeHeadGazeTracker();
+  detectorState.instance = null;
+  detectorState.loadingPromise = null;
+  detectorState.cpuReloadPromise = null;
+  detectorState.recentInferenceMs = [];
+  detectorState.cpuFallbackUsed = false;
+  releaseSharedFaceCanvases();
 }
 
 export async function switchFastDetectorToCpu(): Promise<FaceLandmarker | null> {
@@ -692,10 +760,13 @@ export async function detectFacesFast(
   const startedAt = performance.now();
 
   try {
-    // Use detectForVideo on the downscaled canvas (accepted in MediaPipe browser runtime)
-    const raw = detector.detectForVideo(
-      input as unknown as HTMLVideoElement,
-      startedAt
+    // Wrap every single frame inference in a hard 2000ms Promise.race timeout
+    const raw = await raceWithTimeout(
+      Promise.resolve().then(() =>
+        detector.detectForVideo(input as unknown as HTMLVideoElement, startedAt)
+      ),
+      FAST_FRAME_INFERENCE_TIMEOUT_MS,
+      "Frame face inference timed out."
     );
     const inferenceMs = Math.max(1, performance.now() - startedAt);
     if (recordDetectorInferenceTime(inferenceMs)) {
@@ -708,13 +779,20 @@ export async function detectFacesFast(
     };
   } catch {
     if (!detectorState.cpuFallbackUsed) {
-      const cpu = await switchFastDetectorToCpu();
+      const cpu = await raceWithTimeout(
+        switchFastDetectorToCpu(),
+        FAST_MODEL_INIT_TIMEOUT_MS,
+        "CPU fallback init timed out."
+      ).catch(() => null);
       if (cpu) {
         try {
           const retryStart = performance.now();
-          const raw = cpu.detectForVideo(
-            input as unknown as HTMLVideoElement,
-            retryStart
+          const raw = await raceWithTimeout(
+            Promise.resolve().then(() =>
+              cpu.detectForVideo(input as unknown as HTMLVideoElement, retryStart)
+            ),
+            FAST_FRAME_INFERENCE_TIMEOUT_MS,
+            "CPU fallback inference timed out."
           );
           return {
             faceLandmarks: raw.faceLandmarks ?? [],
@@ -735,6 +813,7 @@ export function releaseSharedFaceCanvases(): void {
     sharedWorkCanvas.width = 0;
     sharedWorkCanvas.height = 0;
     sharedWorkCanvas = null;
+    workCanvasContextLostBound = false;
   }
   if (sharedMetricCanvas) {
     sharedMetricCanvas.width = 0;
@@ -765,18 +844,20 @@ export function startAdaptiveFaceLoop(
   const runOnce = async () => {
     if (stopped) return;
     if (lockRef.current) {
-      schedule(isMobileFaceDevice() ? 250 : 150);
+      schedule(isMobileFaceDevice() ? 240 : 150);
       return;
     }
     lockRef.current = true;
-    let nextDelay = isMobileFaceDevice() ? Math.max(250, initialDelayMs) : Math.max(150, initialDelayMs);
+    let nextDelay = isMobileFaceDevice()
+      ? Math.max(220, Math.min(300, initialDelayMs))
+      : Math.max(150, initialDelayMs);
     try {
       const res = await tick();
       if (typeof res === "number" && Number.isFinite(res)) {
         nextDelay = computeAdaptiveLoopDelay(res);
       }
     } catch {
-      nextDelay = isMobileFaceDevice() ? 320 : 180;
+      nextDelay = isMobileFaceDevice() ? 280 : 180;
     } finally {
       lockRef.current = false;
       // Yield a macrotask so button taps/scrolls are always processed between frames.
@@ -786,7 +867,7 @@ export function startAdaptiveFaceLoop(
     }
   };
 
-  schedule(isMobileFaceDevice() ? Math.max(180, initialDelayMs) : Math.min(120, initialDelayMs));
+  schedule(isMobileFaceDevice() ? Math.max(220, Math.min(300, initialDelayMs)) : Math.min(120, initialDelayMs));
 
   return () => {
     stopped = true;
@@ -1452,6 +1533,7 @@ export interface CapturedFrontalCandidate {
   sharpness: number;
   centeredScore: number;
   qualityScore: number;
+  canvas?: HTMLCanvasElement;
 }
 
 /**
@@ -1540,6 +1622,7 @@ export function captureBestFrontalFrame(
     sharpness,
     centeredScore: Number(centeredScore.toFixed(3)),
     qualityScore,
+    canvas,
   };
 }
 

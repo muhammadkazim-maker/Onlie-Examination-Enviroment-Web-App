@@ -14,6 +14,7 @@ const TFJS_WASM_CDN_URI =
   "https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-backend-wasm@4.22.0/dist/";
 
 let activeTfBackend: string | null = null;
+let forceCpuBackend = false;
 
 function isMobileBrowser(): boolean {
   if (typeof navigator === "undefined") return false;
@@ -55,11 +56,17 @@ async function initTfBackendWithFallback(
   onProgress?: (status: string) => void
 ): Promise<string> {
   const isMobile = isMobileBrowser();
-  const candidates: Array<{ name: "webgl" | "wasm" | "cpu"; timeoutMs: number }> = [
-    { name: "webgl", timeoutMs: isMobile ? 4000 : 5500 },
-    { name: "wasm", timeoutMs: 5000 },
-    { name: "cpu", timeoutMs: 4000 },
-  ];
+  const candidates: Array<{ name: "webgl" | "wasm" | "cpu"; timeoutMs: number }> =
+    isMobile || forceCpuBackend
+      ? [
+          { name: "wasm", timeoutMs: 5000 },
+          { name: "cpu", timeoutMs: 4000 },
+        ]
+      : [
+          { name: "webgl", timeoutMs: 5500 },
+          { name: "wasm", timeoutMs: 5000 },
+          { name: "cpu", timeoutMs: 4000 },
+        ];
 
   for (const candidate of candidates) {
     try {
@@ -127,8 +134,7 @@ export async function loadFaceApiModels(
   if (modelsLoaded) return;
   if (modelsLoadingPromise) return modelsLoadingPromise;
 
-  const isMobile = isMobileBrowser();
-  const loadTimeoutMs = isMobile ? 10_000 : 15_000;
+  const loadTimeoutMs = 15_000;
 
   modelsLoadingPromise = (async () => {
     try {
@@ -338,6 +344,53 @@ async function extractDescriptorFromInput(
   };
 }
 
+let verifyCanvasContextLostBound = false;
+
+function ensureVerifyCanvas(): HTMLCanvasElement | null {
+  if (typeof document === "undefined") return null;
+  if (!fastVerifyCanvas) {
+    fastVerifyCanvas = document.createElement("canvas");
+    verifyCanvasContextLostBound = false;
+  }
+  if (!verifyCanvasContextLostBound) {
+    verifyCanvasContextLostBound = true;
+    fastVerifyCanvas.addEventListener(
+      "webglcontextlost",
+      (event) => {
+        event.preventDefault();
+        forceCpuBackend = true;
+        void switchFaceRecognitionToCpuFallback();
+      },
+      false
+    );
+  }
+  return fastVerifyCanvas;
+}
+
+async function switchFaceRecognitionToCpuFallback(): Promise<void> {
+  try {
+    const tf = await import("@tensorflow/tfjs");
+    for (const backend of ["wasm", "cpu"] as const) {
+      try {
+        if (tf.getBackend() !== backend) {
+          await withTimeout(
+            tf.setBackend(backend),
+            4000,
+            `TF.js ${backend} fallback timed out.`
+          );
+        }
+        await withTimeout(tf.ready(), 4000, `TF.js ${backend} ready timed out.`);
+        activeTfBackend = tf.getBackend() || backend;
+        return;
+      } catch {
+        // Try next backend
+      }
+    }
+  } catch {
+    // Ignore fallback switch errors
+  }
+}
+
 function drawVideoToReusableVerifyCanvas(
   video: HTMLVideoElement,
   maxWidth = 320
@@ -345,18 +398,17 @@ function drawVideoToReusableVerifyCanvas(
   if (typeof document === "undefined" || video.readyState < 2 || video.videoWidth <= 0) {
     return null;
   }
-  if (!fastVerifyCanvas) {
-    fastVerifyCanvas = document.createElement("canvas");
-  }
+  const canvas = ensureVerifyCanvas();
+  if (!canvas) return null;
   const scale = Math.min(1, maxWidth / (video.videoWidth || 640));
   const targetW = Math.max(128, Math.round((video.videoWidth || 640) * scale));
   const targetH = Math.max(96, Math.round((video.videoHeight || 480) * scale));
-  if (fastVerifyCanvas.width !== targetW) fastVerifyCanvas.width = targetW;
-  if (fastVerifyCanvas.height !== targetH) fastVerifyCanvas.height = targetH;
-  const ctx = fastVerifyCanvas.getContext("2d");
+  if (canvas.width !== targetW) canvas.width = targetW;
+  if (canvas.height !== targetH) canvas.height = targetH;
+  const ctx = canvas.getContext("2d");
   if (!ctx) return null;
   ctx.drawImage(video, 0, 0, targetW, targetH);
-  return fastVerifyCanvas;
+  return canvas;
 }
 
 export async function extractSingleFaceDescriptor(
@@ -431,6 +483,76 @@ export async function extractSingleFaceDescriptorFromFile(
   }
   const canvas = await fileToScaledCanvas(file, 720);
   return extractDescriptorFromInput(canvas, canvas.width, canvas.height);
+}
+
+/**
+ * Extracts a single 128-D descriptor ONCE from a pre-captured static 224x224 frontal
+ * canvas after MediaPipe and camera tracks have been fully stopped and closed.
+ * Falls back cleanly to WASM/CPU if WebGL stalls or drops context.
+ */
+export async function extractSingleFaceDescriptorFromCanvas(
+  canvas: HTMLCanvasElement,
+  options?: { inferenceTimeoutMs?: number }
+): Promise<number[] | null> {
+  if (typeof window === "undefined" || !canvas || canvas.width <= 0 || canvas.height <= 0) {
+    return null;
+  }
+
+  const inferenceTimeoutMs = options?.inferenceTimeoutMs ?? 4500;
+  let contextLost = false;
+  const onContextLost = (event: Event) => {
+    event.preventDefault();
+    contextLost = true;
+    forceCpuBackend = true;
+  };
+  canvas.addEventListener("webglcontextlost", onContextLost, false);
+
+  const runOnce = async (inputSize: number, scoreThreshold: number): Promise<number[] | null> => {
+    const faceapi = await getFaceApi();
+    const opts = new faceapi.TinyFaceDetectorOptions({
+      inputSize,
+      scoreThreshold,
+    });
+    const detection = await withTimeout(
+      faceapi
+        .detectSingleFace(canvas, opts)
+        .withFaceLandmarks()
+        .withFaceDescriptor()
+        .run(),
+      inferenceTimeoutMs,
+      "Descriptor extraction timed out."
+    );
+    if (detection?.descriptor?.length === 128) {
+      return Array.from(detection.descriptor);
+    }
+    return null;
+  };
+
+  try {
+    await loadFaceApiModels();
+    const inputSize = isLowMemoryMobileBrowser() ? 160 : 224;
+    try {
+      const desc = await runOnce(inputSize, 0.35);
+      if (desc) return desc;
+    } catch {
+      forceCpuBackend = true;
+      await switchFaceRecognitionToCpuFallback();
+    }
+
+    if (contextLost || activeTfBackend === "webgl") {
+      await switchFaceRecognitionToCpuFallback();
+    }
+
+    try {
+      return await runOnce(160, 0.25);
+    } catch {
+      return null;
+    }
+  } catch {
+    return null;
+  } finally {
+    canvas.removeEventListener("webglcontextlost", onContextLost, false);
+  }
 }
 
 export function compareFaceDescriptors(
@@ -556,6 +678,7 @@ export function disposeFaceVerifyCanvas(): void {
     fastVerifyCanvas.width = 0;
     fastVerifyCanvas.height = 0;
     fastVerifyCanvas = null;
+    verifyCanvasContextLostBound = false;
   }
 }
 

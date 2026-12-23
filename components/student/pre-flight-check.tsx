@@ -197,6 +197,7 @@ export function PreFlightCheck({
     let active = true;
     mountedRef.current = true;
 
+    const mobileDevice = isMobileBrowser();
     getFastFaceDetector((msg) => {
       if (active) setFaceModelStatus(msg);
     })
@@ -205,24 +206,26 @@ export function PreFlightCheck({
           setDetectorReady(true);
           setFaceModelStatus("Face scanner ready");
         }
+        // On mobile, never initialize TF.js/face-api concurrently with MediaPipe
+        if (!mobileDevice && active) {
+          loadFaceApiModels((msg) => {
+            if (active) setFaceModelStatus(msg);
+          })
+            .then(() => {
+              if (active) {
+                setFaceModelsReady(true);
+                setFaceModelStatus("Face ID models ready");
+              }
+            })
+            .catch((err) => {
+              if (active) {
+                console.warn("[PreFlightCheck] face-api preload warning:", err);
+              }
+            });
+        }
       })
       .catch(() => {
         // Non-fatal: face-api or server photo check can still run
-      });
-
-    loadFaceApiModels((msg) => {
-      if (active && !detectorReady) setFaceModelStatus(msg);
-    })
-      .then(() => {
-        if (active) {
-          setFaceModelsReady(true);
-          setFaceModelStatus("Face ID models ready");
-        }
-      })
-      .catch((err) => {
-        if (active) {
-          console.warn("[PreFlightCheck] face-api preload warning:", err);
-        }
       });
 
     const resumePreFlightVideo = () => {
@@ -252,7 +255,6 @@ export function PreFlightCheck({
         }
       }
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Re-attach video preview whenever stream is granted
@@ -1235,7 +1237,7 @@ export function PreFlightCheck({
 
           <Button
             type="button" size="lg" variant={completedSteps >= 4 ? "success" : "default"}
-            className="mt-2 min-h-[48px] w-full transition-all duration-200 ease-out" disabled={completedSteps < 4 || busyStep === 5}
+            className="mt-2 min-h-[48px] w-full transition-[transform,opacity,background-color,border-color] duration-200 ease-out" disabled={completedSteps < 4 || busyStep === 5}
             onClick={launchExam}
           >
             {busyStep === 5 ? (

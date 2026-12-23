@@ -1668,7 +1668,7 @@ const QuestionPaletteCard = React.memo(function QuestionPaletteCard({
         <Button
           type="button"
           variant="success"
-          className="min-h-[44px] w-full transition-all duration-200 ease-out"
+          className="min-h-[44px] w-full transition-[transform,opacity,background-color,border-color] duration-200 ease-out"
           disabled={submitting}
           onClick={onRequestSubmit}
         >
@@ -3279,7 +3279,7 @@ export function SecureExamRoom({
       finalResult.terminatedCategoryTitle === EXIT_TERMINATION_REASON_CODE ||
       finalResult.reason === EXIT_TERMINATED_MESSAGE;
     return (
-      <div className="min-h-[100dvh] overflow-x-hidden flex items-center justify-center bg-slate-50 px-4 py-10 dark:bg-black transition-all duration-200 ease-out">
+      <div className="min-h-[100dvh] overflow-x-hidden flex items-center justify-center bg-slate-50 px-4 py-10 dark:bg-black transition-[transform,opacity,background-color,border-color] duration-200 ease-out">
         {/* Keep centered square ViolationOverlayCard open on Strike 3/3 or Exit Strike 2/2 until dismissed */}
         {(exitViolationCard || proctoring.activeViolationCard) && !terminatedCardDismissed && (
           <ViolationOverlayCard
@@ -3629,7 +3629,7 @@ export function SecureExamRoom({
                 type="button"
                 size="lg"
                 onClick={proctoring.dismissBrowserOverlay}
-                className="min-h-[44px] w-full bg-primary text-white hover:bg-primary/100 transition-all duration-200"
+                className="min-h-[44px] w-full bg-primary text-white hover:bg-primary/100 transition-[transform,opacity,background-color,border-color] duration-200"
               >
                 {proctoring.browserOverlay.requiresFullscreenRestore ? (
                   <>
@@ -4025,7 +4025,7 @@ export function SecureExamRoom({
 
       {/* Main Responsive Split Grid (cleared above fixed bottom nav bar) */}
       <main
-        className={`mx-auto grid w-full max-w-7xl flex-1 grid-cols-1 gap-6 px-3 pt-4 pb-28 sm:px-6 sm:pt-6 sm:pb-32 lg:grid-cols-12 transition-all duration-200 ease-out ${
+        className={`mx-auto grid w-full max-w-7xl flex-1 grid-cols-1 gap-6 px-3 pt-4 pb-28 sm:px-6 sm:pt-6 sm:pb-32 lg:grid-cols-12 transition-[transform,opacity,background-color,border-color] duration-200 ease-out ${
           proctoring.isBlurred ? "blur-xl pointer-events-none select-none" : ""
         }`}
       >
@@ -4133,7 +4133,7 @@ export function SecureExamRoom({
                           key={q.id}
                           type="button"
                           onClick={() => goToQuestion(idx)}
-                          className={`min-h-[44px] rounded-xl text-xs font-bold transition-all duration-200 ease-out flex items-center justify-center gap-0.5 tabular-nums touch-manipulation ${
+                          className={`min-h-[44px] rounded-xl text-xs font-bold transition-[transform,opacity,background-color,border-color] duration-200 ease-out flex items-center justify-center gap-0.5 tabular-nums touch-manipulation ${
                             isCurrent
                               ? "bg-primary text-white"
                               : isLocked
@@ -4176,7 +4176,7 @@ export function SecureExamRoom({
                           key={q.id}
                           type="button"
                           onClick={() => goToQuestion(idx)}
-                          className={`min-h-[44px] rounded-xl text-xs font-bold transition-all duration-200 ease-out flex items-center justify-center gap-0.5 tabular-nums touch-manipulation ${
+                          className={`min-h-[44px] rounded-xl text-xs font-bold transition-[transform,opacity,background-color,border-color] duration-200 ease-out flex items-center justify-center gap-0.5 tabular-nums touch-manipulation ${
                             isCurrent
                               ? "bg-primary text-white"
                               : isLocked
@@ -4200,7 +4200,7 @@ export function SecureExamRoom({
             <Button
               type="button"
               variant="success"
-              className="mt-4 min-h-[44px] w-full transition-all duration-200 ease-out"
+              className="mt-4 min-h-[44px] w-full transition-[transform,opacity,background-color,border-color] duration-200 ease-out"
               disabled={submitting}
               onClick={handleRequestSubmit}
             >

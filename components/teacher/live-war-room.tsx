@@ -977,7 +977,7 @@ export function LiveWarRoomContent() {
                 return (
                   <Card
                     key={attempt.id}
-                    className={`overflow-hidden transition-all ${
+                    className={`overflow-hidden transition-[transform,opacity,background-color,border-color] ${
                       status === "violation" ? "border-red-400 ring-1 ring-red-400/50 dark:border-red-700" : status === "warning" ? "border-amber-400 dark:border-amber-700" : ""}`}
                   >
                     <div className="relative aspect-video w-full bg-slate-950">
