@@ -21,23 +21,22 @@ const TYPE_STEP_MS = 36;
 const HOLD_AFTER_COMPLETE_MS = 2000;
 const EXIT_DURATION_MS = 450;
 
-function markSplashDone() {
+function markSplashSkip() {
   try {
     window.sessionStorage.setItem(SPLASH_SESSION_KEY, "1");
   } catch {
     // Ignore restricted storage contexts
   }
   if (typeof document !== "undefined") {
-    document.documentElement.dataset.hesSplash = "done";
-    document.documentElement.style.backgroundColor = "";
+    document.documentElement.dataset.hesSplash = "skip";
   }
 }
 
 export function AppSplashScreen() {
-  // Always render the overlay on SSR and initial hydration so frame 1 paints
-  // Midnight Navy (#061024) immediately with zero white or underlying UI flash.
-  // The synchronous <head> script sets html[data-hes-splash="active" | "done"]
-  // before first paint so repeat sessions and /student/exams/* hide it at 0ms.
+  // Always rendered in the initial server HTML at opacity: 1 with critical inline
+  // positioning and #061024 gradient styles so byte 1 on mobile is already dark navy.
+  // Repeat sessions and /student/exams/* are hidden synchronously at 0ms by the
+  // inline <head> style/script setting html[data-hes-splash="skip"].
   const [unmounted, setUnmounted] = React.useState(false);
   const [exiting, setExiting] = React.useState(false);
   const [typedCount, setTypedCount] = React.useState(0);
@@ -68,10 +67,16 @@ export function AppSplashScreen() {
   const triggerExit = React.useCallback(() => {
     if (exitedRef.current) return;
     exitedRef.current = true;
+
+    // Restore the normal Light/Dark theme background right before the fade starts
+    // so the portal underneath emerges smoothly with zero white/navy edge snap.
+    if (typeof document !== "undefined") {
+      document.documentElement.dataset.hesSplash = "exiting";
+    }
     setExiting(true);
 
     scheduleTimeout(() => {
-      markSplashDone();
+      markSplashSkip();
       setUnmounted(true);
     }, EXIT_DURATION_MS);
   }, [scheduleTimeout]);
@@ -88,9 +93,12 @@ export function AppSplashScreen() {
       alreadyShown = false;
     }
 
-    const attrState = document.documentElement.dataset.hesSplash;
-    if (isActiveExamRoute || alreadyShown || attrState === "done") {
-      markSplashDone();
+    if (
+      isActiveExamRoute ||
+      alreadyShown ||
+      document.documentElement.dataset.hesSplash === "skip"
+    ) {
+      document.documentElement.dataset.hesSplash = "skip";
       scheduleTimeout(() => {
         setUnmounted(true);
       }, 0);
@@ -98,10 +106,6 @@ export function AppSplashScreen() {
         clearAllTimers();
       };
     }
-
-    // Ensure root attribute stays locked active while sequence plays
-    document.documentElement.dataset.hesSplash = "active";
-    document.documentElement.style.backgroundColor = "#061024";
 
     const prefersReduced =
       typeof window.matchMedia === "function" &&
@@ -113,7 +117,6 @@ export function AppSplashScreen() {
         setTypedCount(TOTAL_CHARS);
         setTypingDone(true);
 
-        // Hold full static splash cleanly for exactly 2000ms before fading out
         scheduleTimeout(() => {
           triggerExit();
         }, HOLD_AFTER_COMPLETE_MS);
@@ -124,10 +127,10 @@ export function AppSplashScreen() {
       };
     }
 
-    // 1. Wait for crest entrance (~350ms), then type all 3 lines sequentially (~1.94s)
-    // 2. Immediately reveal footer + hide blinking cursor on completion
-    // 3. Hold for exactly 2000ms (2 full seconds) with ambient shimmer alive
-    // 4. Exit smoothly over 450ms and unmount completely
+    // 1. Crest entrance (~350ms), then type all 3 lines sequentially (~1.94s)
+    // 2. Hide blinking cursor & reveal "by HES Development Team"
+    // 3. Mandatory 2000ms (2 full seconds) hold with ambient shimmer active
+    // 4. Restore theme bg, fade out over 450ms, persist session flag, unmount
     let count = 0;
     scheduleTimeout(() => {
       const intervalId = window.setInterval(() => {
@@ -171,56 +174,108 @@ export function AppSplashScreen() {
 
   return (
     <div
+      id="hes-app-splash"
       role="status"
       aria-live="off"
       aria-label="Hadi Education System Exam Environment launch screen"
       data-exiting={exiting ? "true" : "false"}
-      className={`hes-splash-root fixed inset-0 z-[99999] flex min-h-[100dvh] w-full select-none flex-col items-center justify-between overflow-hidden px-6 pt-[calc(env(safe-area-inset-top,0px)+1.5rem)] pb-[calc(env(safe-area-inset-bottom,0px)+1.5rem)] transition-[opacity,transform] duration-[450ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
-        exiting ? "pointer-events-none opacity-0 scale-[1.02]" : "opacity-100 scale-100"
-      }`}
+      className="fixed inset-0 z-[99999] flex min-h-[100dvh] w-full select-none flex-col items-center justify-between overflow-hidden px-6 pt-[calc(env(safe-area-inset-top,0px)+1.5rem)] pb-[calc(env(safe-area-inset-bottom,0px)+1.5rem)]"
       style={{
-        background:
+        position: "fixed",
+        inset: 0,
+        zIndex: 99999,
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "center",
+        justifyContent: "space-between",
+        minHeight: "100dvh",
+        width: "100%",
+        overflow: "hidden",
+        backgroundColor: "#061024",
+        backgroundImage:
           "linear-gradient(155deg, #061024 0%, #0B1F44 50%, #0F2B5B 100%)",
+        opacity: exiting ? 0 : 1,
+        transform: exiting ? "scale(1.02)" : "scale(1)",
+        pointerEvents: exiting ? "none" : "auto",
+        transition:
+          "opacity 450ms cubic-bezier(0.22, 1, 0.36, 1), transform 450ms cubic-bezier(0.22, 1, 0.36, 1)",
       }}
     >
       {/* Subtle geometric dot-grid motif */}
       <div
         aria-hidden="true"
         className="hes-splash-grid pointer-events-none absolute inset-0"
+        style={{ position: "absolute", inset: 0, pointerEvents: "none" }}
       />
 
       {/* Ambient Sky Cyan & Warm Gold radial glow behind the center emblem */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute left-1/2 top-[43%] h-[360px] w-[360px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#38BDF8]/18 blur-[90px] sm:h-[460px] sm:w-[460px]"
+        style={{ position: "absolute", pointerEvents: "none" }}
       />
       <div
         aria-hidden="true"
         className="pointer-events-none absolute left-1/2 top-[41%] h-[220px] w-[220px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#F59E0B]/15 blur-[70px] sm:h-[280px] sm:w-[280px]"
+        style={{ position: "absolute", pointerEvents: "none" }}
       />
 
       {/* Faint drifting academic & exam vector silhouettes (6%–10% opacity) */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 overflow-hidden"
+        style={{
+          position: "absolute",
+          inset: 0,
+          overflow: "hidden",
+          pointerEvents: "none",
+          opacity: 0.09,
+        }}
       >
-        <BookOpen className="hes-splash-float-1 absolute left-[8%] top-[16%] h-12 w-12 text-sky-300/[0.08] sm:h-16 sm:w-16" />
-        <GraduationCap className="hes-splash-float-2 absolute right-[9%] top-[14%] h-14 w-14 text-amber-300/[0.09] sm:h-20 sm:w-20" />
-        <ShieldCheck className="hes-splash-float-3 absolute left-[11%] bottom-[22%] h-12 w-12 text-blue-300/[0.08] sm:h-16 sm:w-16" />
-        <PenTool className="hes-splash-float-2 absolute right-[12%] bottom-[26%] h-10 w-10 text-sky-300/[0.08] sm:h-14 sm:w-14" />
-        <Award className="hes-splash-float-1 absolute right-[24%] top-[38%] hidden h-11 w-11 text-amber-200/[0.06] sm:block" />
+        <BookOpen className="hes-splash-float-1 absolute left-[8%] top-[16%] h-12 w-12 text-sky-300 sm:h-16 sm:w-16" style={{ position: "absolute" }} />
+        <GraduationCap className="hes-splash-float-2 absolute right-[9%] top-[14%] h-14 w-14 text-amber-300 sm:h-20 sm:w-20" style={{ position: "absolute" }} />
+        <ShieldCheck className="hes-splash-float-3 absolute left-[11%] bottom-[22%] h-12 w-12 text-blue-300 sm:h-16 sm:w-16" style={{ position: "absolute" }} />
+        <PenTool className="hes-splash-float-2 absolute right-[12%] bottom-[26%] h-10 w-10 text-sky-300 sm:h-14 sm:w-14" style={{ position: "absolute" }} />
+        <Award className="hes-splash-float-1 absolute right-[24%] top-[38%] hidden h-11 w-11 text-amber-200 sm:block" style={{ position: "absolute" }} />
       </div>
 
-      {/* Top safe spacer to keep emblem centered symmetrically (no Skip button) */}
-      <div aria-hidden="true" className="h-4 w-full" />
+      {/* Top safe spacer to keep emblem centered symmetrically */}
+      <div aria-hidden="true" className="h-4 w-full" style={{ height: 16 }} />
 
       {/* Center HES Pure-White Circular Crest + Sequential Typewriter Stack */}
-      <div className="relative z-10 flex w-full max-w-xl flex-col items-center justify-center text-center">
-        <div className="hes-splash-crest relative mb-7 flex h-28 w-28 items-center justify-center sm:mb-8 sm:h-32 sm:w-32">
+      <div
+        className="relative z-10 flex w-full max-w-xl flex-col items-center justify-center text-center"
+        style={{
+          position: "relative",
+          zIndex: 10,
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          justifyContent: "center",
+          textAlign: "center",
+          width: "100%",
+        }}
+      >
+        <div
+          className="hes-splash-crest relative mb-7 flex h-28 w-28 items-center justify-center sm:mb-8 sm:h-32 sm:w-32"
+          style={{
+            position: "relative",
+            width: 116,
+            height: 116,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
           <div
             aria-hidden="true"
             className="hes-splash-halo absolute -inset-2.5 rounded-full p-[2.5px] opacity-90"
             style={{
+              position: "absolute",
+              inset: -10,
+              borderRadius: "9999px",
+              padding: 2.5,
+              opacity: 0.9,
               background:
                 "conic-gradient(from 0deg, #38BDF8, #2563EB, #F59E0B, #FCD34D, #38BDF8)",
               WebkitMask:
@@ -229,7 +284,20 @@ export function AppSplashScreen() {
               maskComposite: "exclude",
             }}
           />
-          <div className="relative flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-white p-2.5 shadow-2xl shadow-blue-500/30 ring-2 ring-amber-400/50 sm:p-3">
+          <div
+            className="relative flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-white p-2.5 shadow-2xl shadow-blue-500/30 ring-2 ring-amber-400/50 sm:p-3"
+            style={{
+              width: "100%",
+              height: "100%",
+              borderRadius: "9999px",
+              backgroundColor: "#FFFFFF",
+              overflow: "hidden",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: 10,
+            }}
+          >
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src="/assets/exam-logo.jpg"
@@ -237,6 +305,12 @@ export function AppSplashScreen() {
               width={112}
               height={112}
               className="h-full w-full rounded-full object-contain"
+              style={{
+                width: "100%",
+                height: "100%",
+                objectFit: "contain",
+                borderRadius: "9999px",
+              }}
             />
           </div>
         </div>
