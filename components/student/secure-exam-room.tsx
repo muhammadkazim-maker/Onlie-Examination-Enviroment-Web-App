@@ -237,71 +237,6 @@ function clearLocalBackup(primaryKey: string, legacyKey?: string): void {
   }
 }
 
-/**
- * Updates live audio level bar & pulse dot directly in the DOM so audio telemetry
- * never causes parent React component re-renders.
- */
-const HeaderMicStatusDot = React.memo(function HeaderMicStatusDot({
-  subscribeMicLevel,
-  active,
-}: {
-  subscribeMicLevel: (cb: (level: number) => void) => () => void;
-  active: boolean;
-}) {
-  const dotRef = React.useRef<HTMLSpanElement | null>(null);
-
-  React.useEffect(() => {
-    if (!active) return;
-    return subscribeMicLevel((level) => {
-      const el = dotRef.current;
-      if (!el) return;
-      if (level > 15) {
-        el.classList.add("animate-ping", "bg-emerald-300");
-        el.classList.remove("bg-emerald-400");
-      } else {
-        el.classList.remove("animate-ping", "bg-emerald-300");
-        el.classList.add("bg-emerald-400");
-      }
-    });
-  }, [active, subscribeMicLevel]);
-
-  return (
-    <span
-      ref={dotRef}
-      className={`h-2 w-2 rounded-full ${active ? "bg-emerald-400" : "bg-red-400"}`}
-    />
-  );
-});
-
-const HeaderMicLevelBar = React.memo(function HeaderMicLevelBar({
-  subscribeMicLevel,
-}: {
-  subscribeMicLevel: (cb: (level: number) => void) => () => void;
-}) {
-  const barRef = React.useRef<HTMLSpanElement | null>(null);
-
-  React.useEffect(() => {
-    return subscribeMicLevel((level) => {
-      if (barRef.current) {
-        barRef.current.style.width = `${Math.min(100, Math.max(0, level))}%`;
-      }
-    });
-  }, [subscribeMicLevel]);
-
-  return (
-    <span
-      aria-hidden="true"
-      className="hidden h-1.5 w-6 overflow-hidden rounded-full bg-emerald-950/30 sm:inline-block"
-    >
-      <span
-        ref={barRef}
-        className="block h-full rounded-full bg-emerald-400 transition-[width] duration-100"
-        style={{ width: "0%" }}
-      />
-    </span>
-  );
-});
-
 const SidebarMicMeter = React.memo(function SidebarMicMeter({
   subscribeMicLevel,
 }: {
@@ -937,7 +872,6 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
   hasScreenShieldAlert,
   identityGuardStatus,
   subscribeGazeTelemetry,
-  subscribeMicLevel,
   subscribeIdentityMatch,
   startedAtMs,
   durationMinutes,
@@ -960,7 +894,6 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
   hasScreenShieldAlert: boolean;
   identityGuardStatus: "verified" | "multiple_people" | "mismatch" | "unverified";
   subscribeGazeTelemetry: (cb: (telemetry: GazeTelemetry) => void) => () => void;
-  subscribeMicLevel: (cb: (level: number) => void) => () => void;
   subscribeIdentityMatch: (cb: (pct: number) => void) => () => void;
   startedAtMs: number;
   durationMinutes: number;
@@ -1039,34 +972,57 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
 
       <Badge
         variant={
-          micStatus !== "active" || hasSpokenAlert
-            ? "destructive"
-            : voiceStrikes >= 2
+          speechGuardStatus === "unsupported"
+            ? "secondary"
+            : speechGuardStatus === "permission_denied" ||
+                micStatus !== "active" ||
+                hasSpokenAlert
               ? "destructive"
-              : voiceStrikes > 0 || speechGuardStatus === "error"
-                ? "warning"
-                : "success"
+              : voiceStrikes >= 2
+                ? "destructive"
+                : voiceStrikes > 0 || speechGuardStatus === "error"
+                  ? "warning"
+                  : speechGuardStatus === "listening"
+                    ? "success"
+                    : "secondary"
         }
-        onClick={onReArmAudioGuard}
-        className="shrink-0 cursor-pointer gap-1.5 whitespace-nowrap"
-        title={`Tap to ensure microphone & speech guard remain active (${contextKeywordCount} active question keywords)`}
+        onClick={
+          speechGuardStatus === "unsupported" ? undefined : onReArmAudioGuard
+        }
+        className={`shrink-0 gap-1.5 whitespace-nowrap ${
+          speechGuardStatus === "unsupported" ? "" : "cursor-pointer"
+        }`}
+        title={
+          speechGuardStatus === "unsupported"
+            ? "Question Voice Guard is unavailable in this browser."
+            : speechGuardStatus === "permission_denied"
+              ? "Tap to grant microphone access for Question Voice Guard."
+              : `Question Voice Guard listening (${contextKeywordCount} active question/option terms)`
+        }
       >
-        <HeaderMicStatusDot
-          subscribeMicLevel={subscribeMicLevel}
-          active={micStatus === "active"}
-        />
-        {micStatus !== "active" ? (
-          <span className="inline-flex items-center gap-1.5">
-            <span>Mic Blocked / Inactive</span>
-            <span className="rounded bg-white/20 px-1.5 py-0.5 text-xs font-bold uppercase tracking-wide text-white">
-              Enable Mic
-            </span>
+        {speechGuardStatus === "listening" ? (
+          <span className="h-2 w-2 rounded-full bg-success animate-pulse" />
+        ) : speechGuardStatus === "unsupported" ? (
+          <span className="h-2 w-2 rounded-full bg-muted-foreground/60" />
+        ) : speechGuardStatus === "permission_denied" || micStatus !== "active" ? (
+          <span className="h-2 w-2 rounded-full bg-white" />
+        ) : (
+          <Loader2 className="h-3 w-3 animate-spin" />
+        )}
+        {speechGuardStatus === "unsupported" ? (
+          <span>Voice Guard Unavailable</span>
+        ) : speechGuardStatus === "permission_denied" || micStatus !== "active" ? (
+          <span>Mic Permission Required</span>
+        ) : speechGuardStatus === "listening" ? (
+          <span>
+            <span className="hidden sm:inline">Question Voice Guard: Active | </span>
+            <span className="sm:hidden">Q-Voice | </span>
+            {voiceStrikes}/{CATEGORY_STRIKE_LIMIT}
           </span>
         ) : (
-          <span className="inline-flex items-center gap-1.5">
-            <span className="hidden sm:inline">Mic Active |</span>
-            Voice: {voiceStrikes}/{CATEGORY_STRIKE_LIMIT}
-            <HeaderMicLevelBar subscribeMicLevel={subscribeMicLevel} />
+          <span>
+            <span className="hidden sm:inline">Question Voice Guard: </span>
+            {speechGuardStatus === "paused" ? "Paused" : "Starting..."}
           </span>
         )}
       </Badge>
@@ -3878,7 +3834,6 @@ export function SecureExamRoom({
             hasScreenShieldAlert={Boolean(proctoring.screenShieldAlert)}
             identityGuardStatus={proctoring.identityGuardStatus}
             subscribeGazeTelemetry={proctoring.subscribeGazeTelemetry}
-            subscribeMicLevel={proctoring.subscribeMicLevel}
             subscribeIdentityMatch={proctoring.subscribeIdentityMatch}
             startedAtMs={startedAtMs}
             durationMinutes={exam.durationMinutes}
@@ -3894,26 +3849,46 @@ export function SecureExamRoom({
         </div>
       </header>
 
-      {/* Immediate Microphone Unavailable / Muted Warning Banner */}
-      {proctoring.micStatus !== "active" && !proctoring.isBlurred && (
+      {/* Immediate Microphone Permission Banner (only when SpeechRecognition needs permission) */}
+      {proctoring.speechGuardStatus === "permission_denied" &&
+        !proctoring.isBlurred && (
+          <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500 bg-rose-600/95 px-4 py-2.5 text-xs font-bold text-white shadow-md sm:text-sm">
+              <span className="flex items-center gap-2.5">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                <span>
+                  {proctoring.micWarning ||
+                    "Mic Permission Required — allow microphone access so Question Voice Guard can monitor spoken exam content."}
+                </span>
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={proctoring.reArmAudioGuardFromGesture}
+                className="min-h-[44px] sm:min-h-[34px] bg-white text-rose-700 hover:bg-rose-50"
+              >
+                Enable Mic
+              </Button>
+            </div>
+          </div>
+        )}
+
+      {/* Spoken Question / Option Match Warning Toast */}
+      {proctoring.spokenAlert && !proctoring.isBlurred && (
         <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500 bg-rose-600/95 px-4 py-2.5 text-xs font-bold text-white shadow-md sm:text-sm">
             <span className="flex items-center gap-2.5">
               <AlertTriangle className="h-4 w-4 shrink-0" />
-              <span>
-                {proctoring.micWarning ||
-                  "Microphone is muted, revoked, or disconnected. Re-enable your microphone so voice proctoring stays active."}
-              </span>
+              <span>{proctoring.spokenAlert.message}</span>
             </span>
-            <Button
+            <button
               type="button"
-              size="sm"
-              variant="secondary"
-              onClick={proctoring.reArmAudioGuardFromGesture}
-              className="min-h-[44px] sm:min-h-[34px] bg-white text-rose-700 hover:bg-rose-50"
+              onClick={proctoring.dismissSpokenAlert}
+              className="rounded-md bg-white/20 px-2.5 py-1 text-xs font-semibold text-white hover:bg-white/30"
             >
-              Re-enable Mic
-            </Button>
+              Dismiss
+            </button>
           </div>
         </div>
       )}

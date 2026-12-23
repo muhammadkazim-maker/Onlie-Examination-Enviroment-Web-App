@@ -8,6 +8,8 @@ import {
   RoomEvent,
   Track,
 } from "livekit-client";
+import { isMobileBrowser } from "@/lib/proctoring/media";
+import { isQuestionSpeechRecognitionSupported } from "@/lib/proctoring/question-speech-guard";
 
 interface UseLiveKitPublisherOptions {
   enabled: boolean;
@@ -123,7 +125,13 @@ export function useLiveKitPublisher(options: UseLiveKitPublisherOptions) {
           });
         }
 
-        if (sourceAudioTrack && sourceAudioTrack.readyState === "live") {
+        const skipAudioForSpeechRec =
+          isMobileBrowser() && isQuestionSpeechRecognitionSupported();
+        if (
+          !skipAudioForSpeechRec &&
+          sourceAudioTrack &&
+          sourceAudioTrack.readyState === "live"
+        ) {
           clonedAudioTrack = sourceAudioTrack.clone();
           clonedAudioTrack.enabled = true;
           localAudioTrack = new LocalAudioTrack(

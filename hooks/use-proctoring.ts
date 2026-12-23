@@ -14,10 +14,6 @@ import {
   type ExamSecuritySettings,
 } from "@/types/teacher-portal";
 import {
-  AUDIO_CLIP_NON_VIOLATION_GAP_MS,
-  captureSpeechTriggeredBurstClip,
-  shouldSendWhisperClip,
-  startVoiceActivityMonitor,
   type AudioMonitorController,
   type MicStreamStatus,
 } from "@/lib/proctoring/audio-monitor";
@@ -168,14 +164,15 @@ import {
   requestMicrophoneStream,
 } from "@/lib/proctoring/media";
 import {
-  isSpeechRecognitionSupported,
-  precomputeActiveQuestionDictionary,
-  startQuestionAwareSpeechMonitor,
-  type SpeechGuardStatus,
-  type SpeechMatchReason,
-  type SpeechMatchResult,
-  type SpeechMonitorController,
-} from "@/lib/proctoring/speech-monitor";
+  buildQuestionSpeechIndex,
+  isQuestionSpeechRecognitionSupported,
+  QUESTION_SPEECH_COOLDOWN_MS,
+  startQuestionSpeechGuard,
+  type QuestionSpeechGuardController,
+  type QuestionSpeechGuardStatus,
+  type QuestionSpeechMatchResult,
+} from "@/lib/proctoring/question-speech-guard";
+import { type SpeechMatchReason } from "@/lib/proctoring/speech-monitor";
 import {
   buildMultiViewCompositeSnapshotAsync,
   closeObjectDetector,
@@ -429,7 +426,7 @@ const TAB_SWITCH_GRACE_MS = 2000; // 2.0s grace period before logging tab_switch
 const WINDOW_BLUR_GRACE_MS = 3500; // 3.5s grace period before logging lost_focus on window.blur
 const PER_VIOLATION_STRIKE_COOLDOWN_MS = 4_500; // 4.5s default per-violation-type cooldown
 const SCREEN_SHIELD_COOLDOWN_MS = 10_000; // 10s cooldown for screenshot / print / tampering strikes
-const AUDIO_STRIKE_COOLDOWN_MS = 4_500; // 4.5-second post-violation cooldown between voice strikes
+const AUDIO_STRIKE_COOLDOWN_MS = QUESTION_SPEECH_COOLDOWN_MS; // 4.0-second post-violation cooldown per speech violation
 const SPOKEN_STARTUP_GRACE_MS = 1500; // Brief 1.5s startup settle for speech recognition
 const CONSECUTIVE_OK_RESET_FRAMES = 1; // Immediate reset when student returns to normal posture
 const CONTINUE_COOLDOWN_MS = 3000; // 3.0s settle grace after clicking Acknowledge & Resume Exam
@@ -528,28 +525,18 @@ export function useProctoring(options: UseProctoringOptions) {
   // Mic status (high-frequency level goes through ref + pub-sub listeners -> zero React re-renders)
   const [micStatus, setMicStatus] = React.useState<MicStreamStatus>("active");
   const [micWarning, setMicWarning] = React.useState<string | null>(null);
-  const [audioCalibrating, setAudioCalibrating] = React.useState(true);
+  const [audioCalibrating] = React.useState(false);
   const [micEpoch, setMicEpoch] = React.useState(0);
   const [speechGuardStatus, setSpeechGuardStatus] =
-    React.useState<SpeechGuardStatus>(() => {
+    React.useState<QuestionSpeechGuardStatus>(() => {
       if (typeof window === "undefined") return "starting";
-      if (isMobileBrowser() || !isSpeechRecognitionSupported()) {
-        return "mic_active_fallback";
-      }
-      return "starting";
+      return isQuestionSpeechRecognitionSupported() ? "starting" : "unsupported";
     });
-  const isAiAudioFallbackActiveRef = React.useRef<boolean>(
-    typeof window !== "undefined"
-      ? isMobileBrowser() || !isSpeechRecognitionSupported()
-      : false
-  );
   const [spokenAlert, setSpokenAlert] =
     React.useState<SpokenViolationAlertState | null>(null);
   const spokenAlertTimerRef = React.useRef<number | null>(null);
   const lastSpokenStrikeAtRef = React.useRef<number>(0);
-  const lastNonViolationClipCompletedAtRef = React.useRef<number>(0);
   const activeQuestionRef = React.useRef(activeQuestion);
-  const micLevelRef = React.useRef(0);
   const micLevelListenersRef = React.useRef<Set<(level: number) => void>>(
     new Set()
   );
@@ -862,7 +849,7 @@ export function useProctoring(options: UseProctoringOptions) {
   const landmarkerRef = React.useRef<FaceLandmarker | null>(null);
   const objectDetectorRef = React.useRef<ObjectDetector | null>(null);
   const audioControllerRef = React.useRef<AudioMonitorController | null>(null);
-  const speechControllerRef = React.useRef<SpeechMonitorController | null>(null);
+  const speechControllerRef = React.useRef<QuestionSpeechGuardController | null>(null);
   const stopUnifiedWatchersRef = React.useRef<(() => void) | null>(null);
   const unifiedRafIdRef = React.useRef<number>(0);
 
@@ -1062,7 +1049,7 @@ export function useProctoring(options: UseProctoringOptions) {
   const subscribeMicLevel = React.useCallback(
     (listener: (level: number) => void) => {
       micLevelListenersRef.current.add(listener);
-      listener(micLevelRef.current);
+      listener(0);
       return () => {
         micLevelListenersRef.current.delete(listener);
       };
@@ -1944,96 +1931,9 @@ export function useProctoring(options: UseProctoringOptions) {
     recordFaceOutOfFrameStrikeRef.current = recordFaceOutOfFrameStrike;
   }, [recordFaceOutOfFrameStrike]);
 
-  // Category 5: Voice Context Violation (voice_context: 0/3 -> 1/3 -> 2/3 -> 3/3)
-  const recordAudioViolationStrike = React.useCallback(
-    async (match: SpeechMatchResult & { transcript: string }) => {
-      if (
-        !enabled ||
-        !securitySettingsRef.current.enableVoiceDetection ||
-        maxStrikeTriggeredRef.current ||
-        hasAnyOverlayOpen()
-      ) {
-        return;
-      }
-
-      const now = Date.now();
-      if (now - lastSpokenStrikeAtRef.current < AUDIO_STRIKE_COOLDOWN_MS) {
-        return;
-      }
-      lastSpokenStrikeAtRef.current = now;
-
-      const reason: SpeechMatchReason = match.reason ?? "question";
-      const matchedTerm = (
-        match.matchedWord ||
-        match.matchedWords.join(" ") ||
-        match.matchedSnippet ||
-        match.transcript
-      ).trim();
-      const heardToken = (match.spokenToken || match.transcript).trim();
-      const shortSnippet = (match.transcript || heardToken).slice(0, 120).trim();
-
-      const currentQ = activeQuestionRef.current;
-      const currentQSignature = currentQ
-        ? `${currentQ.text}\u0000${currentQ.options.join("\u0001")}`
-        : "";
-
-      const nextVoiceCount = Math.min(
-        CATEGORY_STRIKE_LIMIT,
-        (categoryStrikesRef.current.voice_context ?? 0) + 1
-      );
-
-      const reasonLabel =
-        reason === "asking_for_help"
-          ? "Help-seeking phrase detected"
-          : reason === "external_voice_answering"
-            ? "External voice providing answer detected"
-            : "Detected spoken word";
-      const displayTerm = matchedTerm || shortSnippet;
-      const overlayDetail = `${reasonLabel}: "${displayTerm}"`;
-
-      console.info("[VoiceGuard] Violation fired", {
-        strike: nextVoiceCount,
-        matchedTerms: match.matchedWords,
-        matchedTerm: displayTerm,
-        snippet: shortSnippet,
-      });
-
-      setSpokenAlert({
-        message: overlayDetail,
-        matchedPhrase: displayTerm,
-        spokenToken: heardToken,
-        matchLayer: match.matchLayer ?? null,
-        matchedWords: match.matchedWords,
-        reason,
-        strikeNumber: nextVoiceCount,
-        timestamp: now,
-        questionSignature: currentQSignature,
-      });
-      if (spokenAlertTimerRef.current !== null) {
-        window.clearTimeout(spokenAlertTimerRef.current);
-      }
-      spokenAlertTimerRef.current = window.setTimeout(() => {
-        spokenAlertTimerRef.current = null;
-        setSpokenAlert(null);
-      }, 10000);
-
-      await commitCategoryStrike({
-        category: "voice_context",
-        violationType: "spoken_question_detected",
-        detail: overlayDetail,
-        logTypeLabel: "SPOKEN_QUESTION_DETECTED",
-      });
-    },
-    [commitCategoryStrike, enabled, hasAnyOverlayOpen]
-  );
-
-  // Direct local vocal-band (300Hz-3400Hz) speech detection strike (~0.26s, zero cloud delay)
-  const recordDirectVoiceStrike = React.useCallback(
-    async (metrics: {
-      vocalBandAvg?: number;
-      speechDurationMs?: number;
-      noiseFloorByte?: number;
-    }) => {
+  // Question/Option Speech Match Violation (triggers ONLY when active question/option word or phrase is spoken)
+  const recordQuestionSpeechMatch = React.useCallback(
+    async (match: QuestionSpeechMatchResult) => {
       if (
         !enabled ||
         !securitySettingsRef.current.enableVoiceDetection ||
@@ -2059,14 +1959,15 @@ export function useProctoring(options: UseProctoringOptions) {
         CATEGORY_STRIKE_LIMIT,
         (categoryStrikesRef.current.voice_context ?? 0) + 1
       );
-      const durationMs = Math.round(metrics.speechDurationMs ?? 260);
-      const detail = `Voice / speech detected in microphone (${durationMs}ms sustained in 300Hz–3400Hz band)`;
+      const displayTerm = (match.matchedTerm || match.spokenToken || "").trim();
+      const detail = `Spoken question/option match: "${displayTerm}"`;
 
-      console.info("[VoiceGuard] Direct local VOICE_DETECTED fired", {
+      console.info("[QuestionSpeechGuard] Violation fired", {
         strike: nextVoiceCount,
-        vocalBandAvg: metrics.vocalBandAvg,
-        noiseFloorByte: metrics.noiseFloorByte,
-        durationMs,
+        matchedTerm: displayTerm,
+        spokenToken: match.spokenToken,
+        source: match.source,
+        kind: match.kind,
       });
 
       const currentQ = activeQuestionRef.current;
@@ -2076,11 +1977,11 @@ export function useProctoring(options: UseProctoringOptions) {
 
       setSpokenAlert({
         message: detail,
-        matchedPhrase: "Voice detected",
-        spokenToken: "",
-        matchLayer: "local_vocal_band",
-        matchedWords: [],
-        reason: "question",
+        matchedPhrase: displayTerm,
+        spokenToken: match.spokenToken,
+        matchLayer: match.kind ?? null,
+        matchedWords: displayTerm ? [displayTerm] : [],
+        reason: match.source === "option" ? "option" : "question",
         strikeNumber: nextVoiceCount,
         timestamp: now,
         questionSignature: currentQSignature,
@@ -2091,22 +1992,22 @@ export function useProctoring(options: UseProctoringOptions) {
       spokenAlertTimerRef.current = window.setTimeout(() => {
         spokenAlertTimerRef.current = null;
         setSpokenAlert(null);
-      }, 6000);
+      }, 6500);
 
       await commitCategoryStrike({
         category: "voice_context",
-        violationType: "voice_detected",
+        violationType: "spoken_question_detected",
         detail,
-        logTypeLabel: "VOICE_DETECTED",
+        logTypeLabel: "QUESTION_SPEECH_DETECTED",
       });
     },
     [commitCategoryStrike, enabled, hasAnyOverlayOpen]
   );
 
-  const recordDirectVoiceStrikeRef = React.useRef(recordDirectVoiceStrike);
+  const recordQuestionSpeechMatchRef = React.useRef(recordQuestionSpeechMatch);
   React.useEffect(() => {
-    recordDirectVoiceStrikeRef.current = recordDirectVoiceStrike;
-  }, [recordDirectVoiceStrike]);
+    recordQuestionSpeechMatchRef.current = recordQuestionSpeechMatch;
+  }, [recordQuestionSpeechMatch]);
 
   const logBrowserEventRef = React.useRef(logBrowserEvent);
   React.useEffect(() => {
@@ -2383,22 +2284,19 @@ export function useProctoring(options: UseProctoringOptions) {
     : "";
   const contextKeywordCount = React.useMemo(() => {
     if (!activeQuestion) return 0;
-    return precomputeActiveQuestionDictionary(
-      activeQuestion.text,
-      activeQuestion.options ?? []
-    ).keywordCount;
+    return buildQuestionSpeechIndex(activeQuestion).keywordCount;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeQuestionSignature]);
 
   // Always keep activeQuestionRef synchronously fresh before paint so SpeechRecognition
-  // and /api/proctoring/check-speech never read a stale question immediately after navigation.
+  // never reads a stale question immediately after navigation.
   React.useLayoutEffect(() => {
     activeQuestionRef.current = activeQuestion;
   });
 
   React.useEffect(() => {
     activeQuestionRef.current = activeQuestion;
-    // Reset audio cooldown (both desktop & mobile) and clear any pending alert timer on question change
+    // Reset speech cooldown and clear any stale alert timer on question change
     lastSpokenStrikeAtRef.current = 0;
     lastMobileAudioClipAtRef.current = 0;
     if (spokenAlertTimerRef.current !== null) {
@@ -2406,451 +2304,83 @@ export function useProctoring(options: UseProctoringOptions) {
       spokenAlertTimerRef.current = null;
     }
     speechControllerRef.current?.updateActiveQuestion(activeQuestion);
-    // Precompute dictionary & reset processed speech segments whenever displayed question/options change
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeQuestionSignature]);
 
-  // Auto-dismiss red context-voice alert banner when student navigates to a different question
+  // Auto-dismiss context-voice alert banner when student navigates to a different question
   const visibleSpokenAlert =
     spokenAlert && spokenAlert.questionSignature === activeQuestionSignature
       ? spokenAlert
       : null;
 
-  // Always keep latest spoken violation callback in a ref so SpeechRecognition.onresult never holds a stale closure
-  const recordAudioViolationStrikeRef = React.useRef(recordAudioViolationStrike);
-  React.useEffect(() => {
-    recordAudioViolationStrikeRef.current = recordAudioViolationStrike;
-  }, [recordAudioViolationStrike]);
-
   const [speechSupported] = React.useState(() =>
-    typeof window !== "undefined"
-      ? isMobileBrowser() || isSpeechRecognitionSupported()
-      : true
+    typeof window !== "undefined" ? isQuestionSpeechRecognitionSupported() : true
   );
 
-  // 2A. Web Audio AnalyserNode Mic Level Bar (Dedicated 100ms Timer) + Whisper Vocal-Band Gate (>=100ms sustained -> 3.2s clip -> /api/proctoring/check-speech)
-  // Fires on Mobile, when SpeechRecognition is unsupported/blocked, OR when VAD detects soft voice
-  // that SpeechRecognition fails to transcribe within 2.5s.
-  const lastSpeechTranscriptAtRef = React.useRef<number>(0);
-  const softVoiceFallbackTimerRef = React.useRef<number | null>(null);
-
+  // 2A. Volume-only / AnalyserNode voice violations are DISABLED completely.
+  // Release redundant hardware audio tracks on mobile browsers when SpeechRecognition is
+  // supported so Android Chrome never hits `audio-capture` / `aborted` mic contention.
+  // Video/camera tracks and LiveKit video remain 100% untouched.
   React.useEffect(() => {
-    if (!enabled || !stream || !resolvedSecurity.enableVoiceDetection) {
-      return;
-    }
-    let cancelled = false;
-    let activeClipPeakRms = 0;
-
-    // Ensure AudioContext resumes cleanly on exam start + first user tap
-    if (audioContext && audioContext.state === "suspended") {
-      void audioContext.resume().catch(() => {});
-    }
-    const handleFirstTapResume = () => {
-      audioControllerRef.current?.resumeContext();
-      if (audioContext && audioContext.state === "suspended") {
-        void audioContext.resume().catch(() => {});
-      }
-    };
-    document.addEventListener("pointerdown", handleFirstTapResume, {
-      once: true,
-      passive: true,
-    });
-
-    const submitWhisperClipToApi = async (entry: {
-      clip: { audioBase64: string; mimeType: string; blobSizeBytes: number };
-      peakRms: number;
-      ctxState: AudioContextState | "unavailable";
-      question: { text: string; options: string[] };
-      isBoosted: boolean;
-      forceParallelCheck: boolean;
-    }) => {
-      if (cancelled || hasAnyOverlayOpen() || maxStrikeTriggeredRef.current) {
-        return;
-      }
-      isAudioCheckInFlightRef.current = true;
-      const abortCtrl = new AbortController();
-      mobileAudioAbortRef.current = abortCtrl;
-      const timeoutId = window.setTimeout(() => {
+    if (!enabled || !resolvedSecurity.enableVoiceDetection) return;
+    if (!stream) return;
+    if (isMobileBrowser() && isQuestionSpeechRecognitionSupported()) {
+      for (const track of stream.getAudioTracks()) {
         try {
-          abortCtrl.abort();
+          track.stop();
+          stream.removeTrack(track);
         } catch {
-          // Ignore abort error
-        }
-      }, 9000);
-
-      try {
-        console.info("[VoiceGuard] API clip sent", {
-          mimeType: entry.clip.mimeType,
-          blobSizeBytes: entry.clip.blobSizeBytes,
-          peakRms: Number(entry.peakRms.toFixed(5)),
-          boostedStream: entry.isBoosted,
-          audioCtxState: entry.ctxState,
-          parallelFallback: entry.forceParallelCheck,
-        });
-
-        const response = await fetch("/api/proctoring/check-speech", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            audioBase64: entry.clip.audioBase64,
-            mimeType: entry.clip.mimeType,
-            questionText: entry.question.text,
-            options: entry.question.options ?? [],
-          }),
-          signal: abortCtrl.signal,
-        });
-
-        if (!response.ok) {
-          let errBody = "";
-          try {
-            errBody = await response.text();
-          } catch {
-            errBody = response.statusText;
-          }
-          console.warn("[VoiceGuard] check-speech failed:", response.status, errBody);
-          return;
-        }
-
-        const data = (await response.json()) as {
-          isViolation?: boolean;
-          reason?: string;
-          matchedContent?: string[];
-          violationReason?:
-            | "spoken_exam_content"
-            | "asking_for_help"
-            | "external_voice_answering"
-            | "none";
-          matchedTerms?: string[];
-          hasQuestionWordMatch?: boolean;
-          matchedWord?: string;
-          transcript?: string;
-          confidence?: number;
-        };
-
-        const normalizedConfidence =
-          typeof data.confidence === "number"
-            ? data.confidence > 1
-              ? data.confidence / 100
-              : data.confidence
-            : 0;
-        const resolvedMatchedTerms =
-          Array.isArray(data.matchedContent) && data.matchedContent.length > 0
-            ? data.matchedContent
-            : Array.isArray(data.matchedTerms) && data.matchedTerms.length > 0
-              ? data.matchedTerms
-              : [];
-
-        console.info("[VoiceGuard] API clip result", {
-          peakRms: Number(entry.peakRms.toFixed(5)),
-          transcript: data.transcript ?? "",
-          matchedTerms: resolvedMatchedTerms,
-          confidence: Number(normalizedConfidence.toFixed(3)),
-          isViolation: data.isViolation === true,
-        });
-
-        const isConfirmedViolation =
-          data.isViolation === true &&
-          (typeof data.confidence !== "number" || normalizedConfidence >= 0.45);
-
-        if (
-          isConfirmedViolation &&
-          !cancelled &&
-          !hasAnyOverlayOpen() &&
-          !maxStrikeTriggeredRef.current
-        ) {
-          const matchedTerms =
-            resolvedMatchedTerms.length > 0
-              ? resolvedMatchedTerms
-              : [
-                  (data.matchedWord || "").trim() ||
-                    (data.transcript || "").trim().slice(0, 60) ||
-                    "question term",
-                ];
-          const matchedWord = matchedTerms.join(", ");
-          const transcript = (data.transcript || matchedWord).trim();
-
-          await recordAudioViolationStrikeRef.current({
-            matched: true,
-            reason:
-              data.violationReason === "asking_for_help"
-                ? "asking_for_help"
-                : "question",
-            matchedWord,
-            spokenToken: matchedWord,
-            matchedWords: matchedTerms,
-            matchedSnippet: transcript,
-            matchType: "exact_word",
-            matchLayer: "Layer 1 (Exact Word)",
-            transcript,
-          });
-        }
-      } catch (err) {
-        if (err instanceof DOMException && err.name === "AbortError") {
-          console.debug("[VoiceGuard] Audio check aborted.");
-        } else {
-          console.warn(
-            "[VoiceGuard] check-speech failed:",
-            err instanceof Error ? err.message : String(err)
-          );
-        }
-      } finally {
-        window.clearTimeout(timeoutId);
-        lastNonViolationClipCompletedAtRef.current = Date.now();
-        if (mobileAudioAbortRef.current === abortCtrl) {
-          mobileAudioAbortRef.current = null;
-        }
-        isAudioCheckInFlightRef.current = false;
-
-        // Flush the 1-clip latest whisper queue so a whisper spoken during an in-flight API call is NEVER dropped
-        const queued = pendingAudioBlobRef.current;
-        pendingAudioBlobRef.current = null;
-        if (
-          queued &&
-          !cancelled &&
-          !hasAnyOverlayOpen() &&
-          !maxStrikeTriggeredRef.current &&
-          (lastSpokenStrikeAtRef.current === 0 ||
-            Date.now() - lastSpokenStrikeAtRef.current >= AUDIO_STRIKE_COOLDOWN_MS)
-        ) {
-          void submitWhisperClipToApi(queued);
+          // Ignore track release errors
         }
       }
-    };
-
-    const triggerAiAudioSpeechCheck = async (
-      forceParallelCheck = false,
-      audioCtxUnavailableOrSuspended = false,
-      initialTimeRms = 0
-    ) => {
-      if (cancelled) return;
-      if (!forceParallelCheck && !isAiAudioFallbackActiveRef.current) return;
-      const now = Date.now();
-      if (now - examStartedAtRef.current < SPOKEN_STARTUP_GRACE_MS) return;
-      if (now < continueCooldownUntilRef.current) return;
-      if (hasAnyOverlayOpen() || maxStrikeTriggeredRef.current) return;
-      if (isRecordingClipRef.current) return;
-      // 5.0-second cooldown applies ONLY AFTER a violation actually fired (never blocks the 1st!)
-      if (
-        lastSpokenStrikeAtRef.current > 0 &&
-        now - lastSpokenStrikeAtRef.current < AUDIO_STRIKE_COOLDOWN_MS
-      ) {
-        return;
+      if (audioContext && audioContext.state !== "closed") {
+        void audioContext.close().catch(() => {});
       }
-      if (
-        !isAudioCheckInFlightRef.current &&
-        now - lastNonViolationClipCompletedAtRef.current <
-          AUDIO_CLIP_NON_VIOLATION_GAP_MS
-      ) {
-        return;
-      }
-      const q = activeQuestionRef.current;
-      if (!q || (!q.text && (!q.options || q.options.length === 0))) {
-        return;
-      }
+    }
+    return undefined;
+  }, [audioContext, enabled, micEpoch, resolvedSecurity.enableVoiceDetection, stream]);
 
-      isRecordingClipRef.current = true;
-      lastMobileAudioClipAtRef.current = now;
-      activeClipPeakRms = Math.max(0, initialTimeRms);
-
-      const streamPick = audioControllerRef.current?.getBoostedStream() ?? {
-        stream,
-        isBoosted: false,
-      };
-      const recordAbort = new AbortController();
-      try {
-        const ctxState =
-          audioControllerRef.current?.getAudioContextState() ??
-          (audioContext ? audioContext.state : "unavailable");
-        const isSuspendedOrUnavailable =
-          audioCtxUnavailableOrSuspended ||
-          ctxState === "suspended" ||
-          ctxState === "unavailable";
-
-        const clip = await captureSpeechTriggeredBurstClip(streamPick.stream, {
-          signal: recordAbort.signal,
-          cloneTracks: !streamPick.isBoosted,
-          initialBoostedRms: initialTimeRms,
-          getBoostedRms: () =>
-            audioControllerRef.current?.getRawTimeRms() ?? 0,
-          isSuspendedOrUnavailable,
-        });
-        if (!clip || cancelled || hasAnyOverlayOpen() || maxStrikeTriggeredRef.current) {
-          return;
-        }
-        if (clip.peakBoostedRms > activeClipPeakRms) {
-          activeClipPeakRms = clip.peakBoostedRms;
-        }
-
-        if (!shouldSendWhisperClip(activeClipPeakRms, isSuspendedOrUnavailable, clip.blobSizeBytes)) {
-          console.info("[VoiceGuard] Burst clip skipped (below whisper gate)", {
-            peakRms: Number(activeClipPeakRms.toFixed(5)),
-            blobSizeBytes: clip.blobSizeBytes,
-            durationMs: clip.durationMs,
-            stopReason: clip.stopReason,
-            boostedStream: streamPick.isBoosted,
-            audioCtxState: ctxState,
-          });
-          return;
-        }
-
-        const payload = {
-          clip,
-          peakRms: activeClipPeakRms,
-          ctxState,
-          question: activeQuestionRef.current ?? q,
-          isBoosted: streamPick.isBoosted,
-          forceParallelCheck,
-        };
-
-        if (isAudioCheckInFlightRef.current) {
-          // Keep strictly the latest queued clip while previous API call finishes
-          pendingAudioBlobRef.current = payload;
-          console.info("[VoiceGuard] Queued latest whisper burst clip", {
-            peakRms: Number(activeClipPeakRms.toFixed(5)),
-            blobSizeBytes: clip.blobSizeBytes,
-            durationMs: clip.durationMs,
-          });
-          return;
-        }
-
-        void submitWhisperClipToApi(payload);
-      } finally {
-        isRecordingClipRef.current = false;
-      }
-    };
-
-    const controller = startVoiceActivityMonitor({
-      stream,
-      existingAudioContext: audioContext,
-      useExternalScheduler: false,
-      onVolumeChange: (level) => {
-        const latestRms = audioControllerRef.current?.getRawTimeRms() ?? 0;
-        if (latestRms > activeClipPeakRms) {
-          activeClipPeakRms = latestRms;
-        }
-        if (micLevelRef.current !== level) {
-          micLevelRef.current = level;
-          micLevelListenersRef.current.forEach((cb) => cb(level));
-        }
-      },
-      onCalibrationChange: (cal) => setAudioCalibrating(cal),
-      onMicStatusChange: (status, reason) => {
-        setMicStatus(status);
-        setMicWarning(
-          status === "active" ? null : (reason ?? "Microphone unavailable.")
-        );
-        if (status !== "active") {
-          const nowLog = Date.now();
-          if (nowLog - lastMicUnavailableLogAtRef.current >= 15_000) {
-            lastMicUnavailableLogAtRef.current = nowLog;
-            const label =
-              status === "muted"
-                ? "AUDIO_BLOCKED"
-                : "MIC_UNAVAILABLE";
-            void logBrowserEventRef.current({
-              type: "voice_detected",
-              severity: "low",
-              description: `${label}: ${reason ?? "Microphone stream inactive or revoked."}`,
-              cooldownMs: 15_000,
-            });
-          }
-        }
-      },
-      onSustainedVocalActivity: (metrics) => {
-        const isCtxSuspended = Boolean(metrics.audioContextUnavailableOrSuspended);
-        if (metrics.timeRms > activeClipPeakRms) {
-          activeClipPeakRms = metrics.timeRms;
-        }
-        // Direct local 300-3400Hz speech detection fires VOICE_DETECTED immediately (~0.26s)
-        // without waiting on the slow cloud speech-check API.
-        if (metrics.directLocalSpeech && !isCtxSuspended) {
-          void recordDirectVoiceStrikeRef.current(metrics);
-          return;
-        }
-        // Suspended/unavailable AudioContext fallback (restricted mobile WebView)
-        if (isCtxSuspended) {
-          void triggerAiAudioSpeechCheck(false, true, metrics.timeRms);
-        }
-      },
-    });
-    audioControllerRef.current = controller;
-    controller.setPaused(hasAnyOverlayOpen());
-    console.info("[VoiceGuard] Startup complete", {
-      mode: isAiAudioFallbackActiveRef.current ? "ai_audio_clip" : "dual_path",
-      micTrackLabel: stream.getAudioTracks()[0]?.label || "microphone",
-      audioCtxState: controller.getAudioContextState(),
-      questionLoaded: Boolean(activeQuestionRef.current?.text?.length),
-    });
-
-    return () => {
-      cancelled = true;
-      document.removeEventListener("pointerdown", handleFirstTapResume);
-      if (softVoiceFallbackTimerRef.current !== null) {
-        window.clearTimeout(softVoiceFallbackTimerRef.current);
-        softVoiceFallbackTimerRef.current = null;
-      }
-      audioControllerRef.current = null;
-      controller.stop(false);
-    };
-  }, [
-    audioContext,
-    enabled,
-    hasAnyOverlayOpen,
-    micEpoch,
-    resolvedSecurity.enableVoiceDetection,
-    stream,
-  ]);
-
-  // 2B. Continuous Exam-Content Voice Guard (Web Speech API, maxAlternatives=10, 250ms auto-restart)
-  // - On Desktop: Always active + paired with parallel 3.2s MediaRecorder fallback on silent VAD hits.
-  // - On Mobile: Uses AI Audio directly so mobile hardware mic never conflicts.
+  // 2B. Real-Time Question & Option Speech Matcher (Web Speech API, interimResults=true, maxAlternatives=3)
+  // Fires ONLY when a distinctive word, academic short token, or consecutive 2-3 word phrase
+  // from the currently displayed exam question or its options is spoken.
+  // Completely ignores unrelated voices, background chatter, stop words, coughing, and room noise.
   React.useEffect(() => {
     if (!enabled || !resolvedSecurity.enableVoiceDetection) {
       return;
     }
 
-    if (isMobileBrowser()) {
-      isAiAudioFallbackActiveRef.current = true;
-      return;
-    }
-
-    const speechCtrl = startQuestionAwareSpeechMonitor({
+    const speechCtrl = startQuestionSpeechGuard({
       lang: "en-US",
+      cooldownMs: AUDIO_STRIKE_COOLDOWN_MS,
       getActiveQuestion: () => activeQuestionRef.current,
-      onTranscriptHeard: () => {
-        lastSpeechTranscriptAtRef.current = Date.now();
-      },
-      onStatusChange: (status) => {
-        if (status === "listening") {
-          isAiAudioFallbackActiveRef.current = false;
-        } else if (
-          status === "mic_active_fallback" ||
-          status === "unsupported"
-        ) {
-          isAiAudioFallbackActiveRef.current = true;
-        }
+      onStatusChange: (status, detail) => {
         setSpeechGuardStatus(status);
+        if (status === "listening" || status === "unsupported") {
+          setMicStatus("active");
+          setMicWarning(null);
+        } else if (status === "permission_denied") {
+          setMicStatus("missing");
+          setMicWarning(
+            detail ??
+              "Mic Permission Required — enable microphone access for Question Voice Guard."
+          );
+          const nowLog = Date.now();
+          if (nowLog - lastMicUnavailableLogAtRef.current >= 15_000) {
+            lastMicUnavailableLogAtRef.current = nowLog;
+            void logBrowserEventRef.current({
+              type: "voice_detected",
+              severity: "low",
+              description: `MIC_UNAVAILABLE: ${detail ?? "Microphone permission denied for Question Voice Guard."}`,
+              cooldownMs: 15_000,
+            });
+          }
+        }
       },
-      onFallbackToAiAudio: (reason) => {
-        console.debug(
-          "[VoiceGuard] Activating self-healing AI Audio fallback on laptop:",
-          reason
-        );
-        isAiAudioFallbackActiveRef.current = true;
-        setSpeechGuardStatus("mic_active_fallback");
-      },
-      onQuestionReadAloud: (match) => {
-        const now = Date.now();
-        if (now - examStartedAtRef.current < SPOKEN_STARTUP_GRACE_MS) return;
-        if (now < continueCooldownUntilRef.current) return;
-        if (hasAnyOverlayOpen() || maxStrikeTriggeredRef.current) return;
-        void recordAudioViolationStrikeRef.current(match);
+      onMatch: (match) => {
+        void recordQuestionSpeechMatchRef.current(match);
       },
     });
     speechControllerRef.current = speechCtrl;
-    if (!speechCtrl.supported) {
-      isAiAudioFallbackActiveRef.current = true;
-    }
     if (hasAnyOverlayOpen()) {
       speechCtrl.pause();
     }
@@ -2859,7 +2389,7 @@ export function useProctoring(options: UseProctoringOptions) {
       speechControllerRef.current = null;
       speechCtrl.stop();
     };
-  }, [enabled, hasAnyOverlayOpen, resolvedSecurity.enableVoiceDetection]);
+  }, [enabled, hasAnyOverlayOpen, micEpoch, resolvedSecurity.enableVoiceDetection]);
 
   // 3. SINGLE UNIFIED NON-OVERLAPPING 60FPS PROCTORING ENGINE:
   // - One coordinated sequential `setTimeout` tick loop (`isTickRunningRef` guard, base 250ms interval, paused when document.hidden === true)
@@ -3892,10 +3422,8 @@ export function useProctoring(options: UseProctoringOptions) {
           deviceDetectorStatusRef.current === "active" && activeDetector
         );
         const audioGuardMode = isMobileDevice
-          ? "mobile_ai_audio"
-          : isAiAudioFallbackActiveRef.current
-            ? "ai_audio_fallback"
-            : "desktop_speech";
+          ? "mobile_question_speech_guard"
+          : "desktop_question_speech_guard";
         const videoSize =
           video && video.videoWidth > 0 && video.videoHeight > 0
             ? `${video.videoWidth}x${video.videoHeight}`
@@ -5566,7 +5094,7 @@ export function useProctoring(options: UseProctoringOptions) {
     postContinueFastVerifyUntilRef.current = now + 8000;
     lastIdentityCheckAtRef.current = 0;
     continueCooldownUntilRef.current = now + CONTINUE_COOLDOWN_MS;
-    speechControllerRef.current?.clearBuffer();
+    speechControllerRef.current?.clearDeduplication();
     speechControllerRef.current?.resume();
   }, []);
 
@@ -5711,17 +5239,17 @@ export function useProctoring(options: UseProctoringOptions) {
 
   const reArmAudioGuardFromGesture = React.useCallback(() => {
     try {
-      audioControllerRef.current?.resumeContext();
-      if (micStatus !== "active") {
-        void reEnableMicrophone();
-      }
-      if (!isMobileBrowser()) {
+      if (isQuestionSpeechRecognitionSupported()) {
+        setMicStatus("active");
+        setMicWarning(null);
         speechControllerRef.current?.reArmFromUserGesture();
+      } else {
+        setSpeechGuardStatus("unsupported");
       }
     } catch {
       // Ignore gesture re-arm errors
     }
-  }, [micStatus, reEnableMicrophone]);
+  }, []);
 
   return {
     visionStatus,
