@@ -37,7 +37,6 @@ import {
 } from "@/lib/fast-face-engine";
 import {
   disposeFaceVerifyCanvas,
-  extractFastFaceDescriptor,
   extractSingleFaceDescriptorFromFile,
   loadFaceApiModels,
 } from "@/lib/proctoring/face-recognition";
@@ -684,29 +683,10 @@ export function FaceCaptureCard({
             return isMobile ? 280 : 160;
           }
 
-          // Strict sequential mutex: if a pose just completed, extract its 128-D descriptor
-          // inside the SAME loop tick so TF.js and MediaPipe NEVER run concurrently on mobile!
-          const queuedPose = pendingDescriptorQueueRef.current.shift();
-          if (queuedPose && !poseDescriptorsRef.current[queuedPose]) {
-            armWatchdog("Camera/verification took too long during face encoding. Please retry.");
-            const extractStart = performance.now();
-            const desc = await extractFastFaceDescriptor(liveVideo).catch(() => null);
-            clearWatchdog();
-            if (!active || completed || hasCompletedRegistrationRef.current) {
-              return isMobile ? 280 : 150;
-            }
-            if (desc && desc.length === 128) {
-              poseDescriptorsRef.current[queuedPose] = desc;
-              if (queuedPose === "straight") {
-                frontalDescriptorRef.current = desc;
-              }
-            }
-            await yieldToMainThread();
-            return Math.max(isMobile ? 250 : 150, performance.now() - extractStart);
-          }
-
           const now = performance.now();
-          const elapsedMs = Math.max(16, Math.min(250, now - lastLoopTimeRef.current));
+          const rawDelta = now - lastLoopTimeRef.current;
+          // Accept real mobile 3 FPS wall-clock deltas (300–650ms), ignore long background-tab spikes
+          const elapsedMs = rawDelta > 1500 ? 180 : Math.max(16, Math.min(650, rawDelta));
           lastLoopTimeRef.current = now;
 
           armWatchdog("Camera/verification took too long. Please retry verification.");
@@ -724,7 +704,8 @@ export function FaceCaptureCard({
                 primary,
                 detection.facialTransformationMatrixes?.[0]?.data ?? null,
                 liveVideo.videoWidth,
-                liveVideo.videoHeight
+                liveVideo.videoHeight,
+                { isMirrored: true }
               )
             : null;
 
@@ -758,16 +739,9 @@ export function FaceCaptureCard({
             }
           }
 
-          // Queue completed pose key for sequential descriptor extraction (NEVER concurrent!)
-          if (result.justCompletedStep) {
-            const completedKey = stepIdToPoseKey(result.justCompletedStep);
-            if (
-              !poseDescriptorsRef.current[completedKey] &&
-              !pendingDescriptorQueueRef.current.includes(completedKey)
-            ) {
-              pendingDescriptorQueueRef.current.push(completedKey);
-            }
-          }
+          // NOTE: Descriptor extraction is intentionally deferred to finalizeEnrollment()
+          // (using the sharpest saved Step 1 frontal photo) so Steps 2–5 never stall at 20%
+          // on mobile browsers.
 
           // Mandatory yield before React state updates so buttons stay 100% responsive
           await yieldToMainThread();

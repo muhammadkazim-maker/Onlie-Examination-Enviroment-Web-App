@@ -57,32 +57,33 @@ export function stepIdToPoseKey(stepId: RegistrationStepId): RegisteredPoseKey {
   return stepId === "center" ? "straight" : stepId;
 }
 
-export const REGISTRATION_STEP_TARGET_MS = 750;
-export const REGISTRATION_PAUSE_GRACE_MS = 650;
-export const REGISTRATION_DECAY_DELAY_MS = 900;
-export const REGISTRATION_DECAY_PCT_PER_SEC = 15; // gentle -15%/sec after >900ms away
+// Wall-clock hold & grace windows tuned for ~3 FPS mobile sequential inference
+export const REGISTRATION_STEP_TARGET_MS = 450;
+export const REGISTRATION_PAUSE_GRACE_MS = 350;
+export const REGISTRATION_DECAY_DELAY_MS = 350;
+export const REGISTRATION_DECAY_PCT_PER_SEC = 18; // gentle decay only after >350ms grace window
 export const REGISTRATION_CALIBRATION_FRAMES = 4;
-export const REGISTRATION_MAX_NEUTRAL_CLAMP_DEG = 12;
-export const REGISTRATION_MAX_NEUTRAL_RATIO_CLAMP = 0.14;
+export const REGISTRATION_MAX_NEUTRAL_CLAMP_DEG = 16;
+export const REGISTRATION_MAX_NEUTRAL_RATIO_CLAMP = 0.18;
 export const REGISTRATION_DEFAULT_VERTICAL_RATIO = 0.38;
 
-// Forgiving mirror-aware tolerances
+// Forgiving mirror-aware tolerances (screen-space: left < 0, right > 0)
 export const STRAIGHT_MAX_YAW_DEG = 18;
-export const STRAIGHT_MAX_PITCH_DEG = 20;
+export const STRAIGHT_MAX_PITCH_DEG = 22;
 export const STRAIGHT_MAX_RATIO_DELTA = 0.16;
 export const STRAIGHT_MIN_FACE_WIDTH = 0.14;
-export const TURN_MIN_YAW_DEG = 10;
-export const TURN_MAX_YAW_DEG = 45;
-export const TURN_MIN_RATIO_DELTA = 0.095;
-export const TURN_MAX_RATIO_DELTA = 0.58;
+export const TURN_MIN_YAW_DEG = 11;
+export const TURN_MAX_YAW_DEG = 58; // Accept wide turns up to 55°+ without rejecting
+export const TURN_MIN_RATIO_DELTA = 0.08;
+export const TURN_MAX_RATIO_DELTA = 0.72;
 
 // Forgiving vertical tilt tolerances (Up/Down registration only; active exam Head Posture untouched)
-export const TILT_UP_MIN_PITCH_DEG = 9;
-export const TILT_UP_MAX_PITCH_DEG = 38;
-export const TILT_UP_MIN_VERTICAL_DELTA = 0.055; // negative delta (nose closer to eye line)
-export const TILT_DOWN_MIN_PITCH_DEG = 9;
-export const TILT_DOWN_MAX_PITCH_DEG = 40;
-export const TILT_DOWN_MIN_VERTICAL_DELTA = 0.065; // positive delta (nose closer to chin)
+export const TILT_UP_MIN_PITCH_DEG = 8;
+export const TILT_UP_MAX_PITCH_DEG = 55;
+export const TILT_UP_MIN_VERTICAL_DELTA = 0.045; // negative delta (nose closer to eye line)
+export const TILT_DOWN_MIN_PITCH_DEG = 8;
+export const TILT_DOWN_MAX_PITCH_DEG = 55;
+export const TILT_DOWN_MIN_VERTICAL_DELTA = 0.05; // positive delta (nose closer to chin)
 
 export const ENROLLED_FACE_STORAGE_PREFIX = "sentinelexam_enrolled_face_v1:";
 
@@ -812,9 +813,11 @@ export interface FaceBoxNormalized {
 }
 
 export interface PoseReading {
-  yawDeg: number; // physical: negative = left, positive = right
+  yawDeg: number; // mirrored screen-space: negative = ← Left, positive = → Right
   pitchDeg: number; // positive = up, negative = down
-  faceTurnRatio: number; // physical: negative = left, positive = right
+  faceTurnRatio: number; // mirrored screen-space: negative = ← Left, positive = → Right
+  screenYawOffset?: number; // explicit screenX offset (nose vs face mid) ÷ faceWidth: < 0 Left, > 0 Right
+  isMirrored?: boolean;
   verticalRatio?: number; // (nose.y - eyeMid.y) / (chin.y - eyeMid.y); lower = looking UP, higher = looking DOWN
   used3DMatrix: boolean;
   box: FaceBoxNormalized;
@@ -860,19 +863,81 @@ export function computeFaceBox(landmarks: NormalizedLandmark[]): FaceBoxNormaliz
 }
 
 /**
- * Pure 2D nose-to-cheek symmetry ratio fallback when 3D matrix is unavailable.
- * Sign convention matches `head-gaze-tracker.ts`: negative = physical left, positive = physical right.
+ * Explicit screen-space horizontal offset matching the mirrored selfie preview:
+ *   screenX(lm) = isMirrored ? 1 - lm.x : lm.x
+ *   • Turning toward ← Turn Left  (nose moves LEFT on screen)  -> NEGATIVE (< 0)
+ *   • Turning toward → Turn Right (nose moves RIGHT on screen) -> POSITIVE (> 0)
  */
-export function compute2DSymmetryYawRatio(landmarks: NormalizedLandmark[]): number {
+export function computeScreenSpaceYawOffset(
+  landmarks: NormalizedLandmark[],
+  isMirrored = true
+): number {
   const nose = landmarks[1];
-  const leftCheekRaw = landmarks[234]; // viewer left in raw frame
-  const rightCheekRaw = landmarks[454]; // viewer right in raw frame
-  if (!nose || !leftCheekRaw || !rightCheekRaw) return 0;
+  const cheekA = landmarks[234];
+  const cheekB = landmarks[454];
+  const eyeA = landmarks[33];
+  const eyeB = landmarks[263];
+  if (!nose || (!cheekA && !eyeA) || (!cheekB && !eyeB)) return 0;
 
-  const dLeft = Math.hypot(nose.x - leftCheekRaw.x, nose.y - leftCheekRaw.y);
-  const dRight = Math.hypot(nose.x - rightCheekRaw.x, nose.y - rightCheekRaw.y);
-  const denom = Math.max(1e-4, dLeft + dRight);
-  return Number(((dRight - dLeft) / denom).toFixed(4));
+  const toScreenX = (x: number) => (isMirrored ? 1 - x : x);
+  const noseX = toScreenX(nose.x);
+
+  const cheekSpan =
+    cheekA && cheekB ? Math.abs(toScreenX(cheekA.x) - toScreenX(cheekB.x)) : 0;
+  const eyeSpan =
+    eyeA && eyeB ? Math.abs(toScreenX(eyeA.x) - toScreenX(eyeB.x)) : 0;
+  const faceWidth = Math.max(cheekSpan, eyeSpan * 1.6, 0.08);
+
+  let cheekOffset = 0;
+  let cheekWeight = 0;
+  if (cheekA && cheekB) {
+    const cheekMidX = (toScreenX(cheekA.x) + toScreenX(cheekB.x)) * 0.5;
+    cheekOffset = (noseX - cheekMidX) / faceWidth;
+    cheekWeight = 0.6;
+  }
+
+  let eyeOffset = 0;
+  let eyeWeight = 0;
+  if (eyeA && eyeB) {
+    const eyeMidX = (toScreenX(eyeA.x) + toScreenX(eyeB.x)) * 0.5;
+    eyeOffset = (noseX - eyeMidX) / faceWidth;
+    eyeWeight = 0.4;
+  }
+
+  const totalWeight = cheekWeight + eyeWeight;
+  if (totalWeight <= 0) return 0;
+  return Number(((cheekOffset * cheekWeight + eyeOffset * eyeWeight) / totalWeight).toFixed(4));
+}
+
+/**
+ * Pure 2D nose-to-cheek symmetry ratio fallback normalized to screen-space.
+ * Sign convention: negative (< 0) = ← Left on preview, positive (> 0) = → Right on preview.
+ */
+export function compute2DSymmetryYawRatio(
+  landmarks: NormalizedLandmark[],
+  isMirrored = true
+): number {
+  const nose = landmarks[1];
+  const rawA = landmarks[234];
+  const rawB = landmarks[454];
+  if (!nose || !rawA || !rawB) return 0;
+
+  const toScreenX = (x: number) => (isMirrored ? 1 - x : x);
+  const noseX = toScreenX(nose.x);
+  const ax = toScreenX(rawA.x);
+  const bx = toScreenX(rawB.x);
+
+  // Assign whichever cheek is actually on the viewer-LEFT / viewer-RIGHT side of screen
+  const screenLeftX = ax <= bx ? ax : bx;
+  const screenLeftY = ax <= bx ? rawA.y : rawB.y;
+  const screenRightX = ax <= bx ? bx : ax;
+  const screenRightY = ax <= bx ? rawB.y : rawA.y;
+
+  const dToScreenLeft = Math.hypot(noseX - screenLeftX, nose.y - screenLeftY);
+  const dToScreenRight = Math.hypot(noseX - screenRightX, nose.y - screenRightY);
+  const denom = Math.max(1e-4, dToScreenLeft + dToScreenRight);
+  // Closer to screen-left edge -> dToScreenLeft < dToScreenRight -> NEGATIVE (< 0)
+  return Number(((dToScreenLeft - dToScreenRight) / denom).toFixed(4));
 }
 
 /**
@@ -911,13 +976,26 @@ export function computePoseFromLandmarks(
   landmarks: NormalizedLandmark[],
   matrixData?: number[] | Float32Array | null,
   videoWidth = 320,
-  videoHeight = 240
+  videoHeight = 240,
+  options?: { isMirrored?: boolean }
 ): PoseReading {
+  const isMirrored = options?.isMirrored ?? true;
   const box = computeFaceBox(landmarks);
+  const screenYawOffset = computeScreenSpaceYawOffset(landmarks, isMirrored);
+  const ratioFallback = compute2DSymmetryYawRatio(landmarks, isMirrored);
   const blended = computeBlendedFaceTurnRatio(landmarks, videoWidth, videoHeight);
-  const ratioFallback = compute2DSymmetryYawRatio(landmarks);
-  const faceTurnRatio =
+
+  // Align blended ratio sign strictly to mirrored screen-space coordinates
+  let faceTurnRatio =
     Math.abs(blended.faceTurnRatio) > 0.001 ? blended.faceTurnRatio : ratioFallback;
+  if (
+    Math.abs(screenYawOffset) >= 0.035 &&
+    Math.abs(faceTurnRatio) >= 0.025 &&
+    Math.sign(faceTurnRatio) !== Math.sign(screenYawOffset)
+  ) {
+    faceTurnRatio = -faceTurnRatio;
+  }
+
   const verticalRatio = compute2DVerticalRatio(landmarks);
 
   const euler = extractEulerAnglesFromMatrix(
@@ -928,20 +1006,38 @@ export function computePoseFromLandmarks(
   );
 
   if (euler) {
+    let yawDeg = euler.yawDeg;
+    // Guarantee 3D yaw sign always agrees with what the user sees on the mirrored preview
+    if (
+      Math.abs(screenYawOffset) >= 0.035 &&
+      Math.abs(yawDeg) >= 3 &&
+      Math.sign(yawDeg) !== Math.sign(screenYawOffset)
+    ) {
+      yawDeg = -yawDeg;
+    }
     return {
-      yawDeg: euler.yawDeg,
+      yawDeg: Number(yawDeg.toFixed(2)),
       pitchDeg: euler.pitchDeg,
       faceTurnRatio,
+      screenYawOffset,
+      isMirrored,
       verticalRatio,
       used3DMatrix: true,
       box,
     };
   }
 
+  const derivedYawDeg =
+    Math.abs(screenYawOffset) >= 0.001
+      ? screenYawOffset * 135
+      : faceTurnRatio * 88;
+
   return {
-    yawDeg: Number((faceTurnRatio * 88).toFixed(1)),
+    yawDeg: Number(clamp(derivedYawDeg, -85, 85).toFixed(1)),
     pitchDeg: compute2DPitchDegFallback(landmarks),
     faceTurnRatio,
+    screenYawOffset,
+    isMirrored,
     verticalRatio,
     used3DMatrix: false,
     box,
@@ -960,10 +1056,12 @@ export interface RegistrationProgressState {
   neutralYawSamples: number[];
   neutralPitchSamples: number[];
   neutralRatioSamples: number[];
+  neutralScreenYawSamples: number[];
   neutralVerticalRatioSamples: number[];
   neutralYawDeg: number;
   neutralPitchDeg: number;
   neutralRatio: number;
+  neutralScreenYawOffset: number;
   neutralVerticalRatio: number;
   calibrated: boolean;
   stepCompleted: boolean;
@@ -980,10 +1078,12 @@ export function createRegistrationState(): RegistrationProgressState {
     neutralYawSamples: [],
     neutralPitchSamples: [],
     neutralRatioSamples: [],
+    neutralScreenYawSamples: [],
     neutralVerticalRatioSamples: [],
     neutralYawDeg: 0,
     neutralPitchDeg: 0,
     neutralRatio: 0,
+    neutralScreenYawOffset: 0,
     neutralVerticalRatio: REGISTRATION_DEFAULT_VERTICAL_RATIO,
     calibrated: false,
     stepCompleted: false,
@@ -1014,10 +1114,10 @@ export interface StepRegistrationResult {
 
 /**
  * Pure, deterministic 5-step registration progress engine (Straight -> Left -> Right -> Up -> Down):
- * - Advances smoothly while in forgiving target zone (`750ms` per step, ~3.75s total).
- * - Holds steady (no drop!) on brief blinks/wobbles (`< 650ms`).
- * - Gently decays (`-15%/sec`) ONLY after `> 900ms` away or wrong direction.
- * - Never hard-resets to `< 2%` or `18%` on a single missed frame.
+ * - Wall-clock duration (`450ms` per step) safe at ~3 FPS mobile inference.
+ * - `350ms` grace buffer prevents a single noisy/missed frame from resetting progress.
+ * - Locks relative baseline yaw/pitch/screen-offset at Step 1 (Center) completion.
+ * - Accepts wide head turns up to `55°+` with OR-based yaw/screen-offset matching.
  */
 export function stepRegistrationProgress(
   prev: RegistrationProgressState,
@@ -1025,12 +1125,14 @@ export function stepRegistrationProgress(
   elapsedMsRaw: number,
   options?: { multipleFaces?: boolean }
 ): StepRegistrationResult {
-  const dt = clamp(Number.isFinite(elapsedMsRaw) ? elapsedMsRaw : 100, 16, 250);
+  // Allow full mobile 3 FPS frame intervals (300–650ms) without truncating wall-clock hold time
+  const dt = clamp(Number.isFinite(elapsedMsRaw) ? elapsedMsRaw : 180, 16, 650);
   const next: RegistrationProgressState = {
     ...prev,
     neutralYawSamples: prev.neutralYawSamples.slice(),
     neutralPitchSamples: prev.neutralPitchSamples.slice(),
     neutralRatioSamples: prev.neutralRatioSamples.slice(),
+    neutralScreenYawSamples: prev.neutralScreenYawSamples.slice(),
     neutralVerticalRatioSamples: prev.neutralVerticalRatioSamples.slice(),
     stepCompleted: false,
   };
@@ -1059,9 +1161,10 @@ export function stepRegistrationProgress(
     next.absentMs += dt;
     next.coachHint = hint;
 
-    // Gentle decay only when away/wrong direction > 900ms; hold steady under 650ms!
-    if (next.absentMs > REGISTRATION_DECAY_DELAY_MS && next.capturedMs > 0) {
-      const decayMs = (REGISTRATION_DECAY_PCT_PER_SEC / 100) * REGISTRATION_STEP_TARGET_MS * (dt / 1000);
+    // 350ms grace window: never drop progress on a single noisy/missed frame on mobile
+    if (next.absentMs > REGISTRATION_PAUSE_GRACE_MS && next.capturedMs > 0) {
+      const decayMs =
+        (REGISTRATION_DECAY_PCT_PER_SEC / 100) * REGISTRATION_STEP_TARGET_MS * (dt / 1000);
       next.capturedMs = Math.max(0, next.capturedMs - decayMs);
     }
 
@@ -1094,19 +1197,15 @@ export function stepRegistrationProgress(
     typeof reading.verticalRatio === "number" && Number.isFinite(reading.verticalRatio)
       ? reading.verticalRatio
       : REGISTRATION_DEFAULT_VERTICAL_RATIO;
+  const liveScreenYawOffset =
+    typeof reading.screenYawOffset === "number" && Number.isFinite(reading.screenYawOffset)
+      ? reading.screenYawOffset
+      : 0;
 
-  // Auto-calibrate neutral center during first 4 detected frames of Step 1 (clamped ±12°)
-  if (
-    next.stepIndex === 0 &&
-    !next.calibrated &&
-    Math.abs(reading.yawDeg) <= 22 &&
-    Math.abs(reading.pitchDeg) <= 24
-  ) {
-    next.neutralYawSamples.push(reading.yawDeg);
-    next.neutralPitchSamples.push(reading.pitchDeg);
-    next.neutralRatioSamples.push(reading.faceTurnRatio);
-    next.neutralVerticalRatioSamples.push(liveVerticalRatio);
-    if (next.neutralYawSamples.length >= REGISTRATION_CALIBRATION_FRAMES) {
+  // Continuously collect neutral samples while centered in Step 1 so the baseline
+  // locked when Step 1 succeeds reflects the user's true resting head pose.
+  const commitNeutralBaseline = () => {
+    if (next.neutralYawSamples.length > 0) {
       next.neutralYawDeg = clamp(
         mean(next.neutralYawSamples),
         -REGISTRATION_MAX_NEUTRAL_CLAMP_DEG,
@@ -1122,6 +1221,11 @@ export function stepRegistrationProgress(
         -REGISTRATION_MAX_NEUTRAL_RATIO_CLAMP,
         REGISTRATION_MAX_NEUTRAL_RATIO_CLAMP
       );
+      next.neutralScreenYawOffset = clamp(
+        mean(next.neutralScreenYawSamples),
+        -0.18,
+        0.18
+      );
       next.neutralVerticalRatio = clamp(
         mean(next.neutralVerticalRatioSamples),
         0.18,
@@ -1129,30 +1233,46 @@ export function stepRegistrationProgress(
       );
       next.calibrated = true;
     }
-  }
+  };
 
   const yawDelta = reading.yawDeg - next.neutralYawDeg;
   const pitchDelta = reading.pitchDeg - next.neutralPitchDeg; // positive = UP, negative = DOWN
   const ratioDelta = reading.faceTurnRatio - next.neutralRatio;
+  const screenOffsetDelta = liveScreenYawOffset - next.neutralScreenYawOffset;
   const verticalDelta = liveVerticalRatio - next.neutralVerticalRatio; // negative = UP, positive = DOWN
 
   let inTargetZone = false;
   let hint = "";
 
   if (currentStep.id === "center") {
-    const yawOk = reading.used3DMatrix
-      ? Math.abs(yawDelta) <= STRAIGHT_MAX_YAW_DEG
-      : Math.abs(ratioDelta) <= STRAIGHT_MAX_RATIO_DELTA;
+    const yawOk =
+      Math.abs(yawDelta) <= STRAIGHT_MAX_YAW_DEG &&
+      Math.abs(screenOffsetDelta) <= STRAIGHT_MAX_RATIO_DELTA;
     const pitchOk = Math.abs(pitchDelta) <= STRAIGHT_MAX_PITCH_DEG;
     const centeredOk =
-      reading.box.centerX >= 0.22 &&
-      reading.box.centerX <= 0.78 &&
-      reading.box.centerY >= 0.16 &&
-      reading.box.centerY <= 0.84;
+      reading.box.centerX >= 0.18 &&
+      reading.box.centerX <= 0.82 &&
+      reading.box.centerY >= 0.14 &&
+      reading.box.centerY <= 0.86;
 
     if (yawOk && pitchOk && centeredOk) {
       inTargetZone = true;
       hint = "Hold still — capturing straight view";
+      next.neutralYawSamples.push(reading.yawDeg);
+      next.neutralPitchSamples.push(reading.pitchDeg);
+      next.neutralRatioSamples.push(reading.faceTurnRatio);
+      next.neutralScreenYawSamples.push(liveScreenYawOffset);
+      next.neutralVerticalRatioSamples.push(liveVerticalRatio);
+      if (next.neutralYawSamples.length > 8) {
+        next.neutralYawSamples.shift();
+        next.neutralPitchSamples.shift();
+        next.neutralRatioSamples.shift();
+        next.neutralScreenYawSamples.shift();
+        next.neutralVerticalRatioSamples.shift();
+      }
+      if (!next.calibrated && next.neutralYawSamples.length >= REGISTRATION_CALIBRATION_FRAMES) {
+        commitNeutralBaseline();
+      }
     } else if (!centeredOk) {
       hint = "Center your face inside the circle";
     } else if (!yawOk) {
@@ -1161,86 +1281,89 @@ export function stepRegistrationProgress(
       hint = pitchDelta > 0 ? "Lower your chin slightly" : "Lift your chin slightly";
     }
   } else if (currentStep.id === "left") {
-    // Physical LEFT = negative yawDelta / negative ratioDelta
-    const mag = reading.used3DMatrix ? -yawDelta : -ratioDelta;
-    const min = reading.used3DMatrix ? TURN_MIN_YAW_DEG : TURN_MIN_RATIO_DELTA;
-    const max = reading.used3DMatrix ? TURN_MAX_YAW_DEG : TURN_MAX_RATIO_DELTA;
-    if (mag >= min && mag <= max) {
+    // Mirrored screen-space LEFT = NEGATIVE delta (nose moves toward left edge of preview)
+    const turnedLeftByYaw = reading.used3DMatrix && -yawDelta >= TURN_MIN_YAW_DEG;
+    const turnedLeftByOffset = -screenOffsetDelta >= TURN_MIN_RATIO_DELTA;
+    const turnedLeftByRatio = -ratioDelta >= TURN_MIN_RATIO_DELTA;
+    const turnedRightStrong =
+      (reading.used3DMatrix && yawDelta >= TURN_MIN_YAW_DEG) ||
+      screenOffsetDelta >= TURN_MIN_RATIO_DELTA;
+
+    if (
+      (turnedLeftByYaw || turnedLeftByOffset || turnedLeftByRatio) &&
+      !turnedRightStrong
+    ) {
       inTargetZone = true;
-      hint = "Great — hold left briefly";
-    } else if (mag > max) {
-      hint = "Turn back slightly toward the camera";
-    } else if (mag < -min) {
-      hint = "Turn the other way — slightly to your left";
+      hint = "Great — holding left...";
+    } else if (turnedRightStrong) {
+      hint = "Turn the other way →";
     } else {
-      hint = "Slowly turn slightly to your left";
+      hint = "← Slowly turn slightly left";
     }
   } else if (currentStep.id === "right") {
-    // Physical RIGHT = positive yawDelta / positive ratioDelta
-    const mag = reading.used3DMatrix ? yawDelta : ratioDelta;
-    const min = reading.used3DMatrix ? TURN_MIN_YAW_DEG : TURN_MIN_RATIO_DELTA;
-    const max = reading.used3DMatrix ? TURN_MAX_YAW_DEG : TURN_MAX_RATIO_DELTA;
-    if (mag >= min && mag <= max) {
+    // Mirrored screen-space RIGHT = POSITIVE delta (nose moves toward right edge of preview)
+    const turnedRightByYaw = reading.used3DMatrix && yawDelta >= TURN_MIN_YAW_DEG;
+    const turnedRightByOffset = screenOffsetDelta >= TURN_MIN_RATIO_DELTA;
+    const turnedRightByRatio = ratioDelta >= TURN_MIN_RATIO_DELTA;
+    const turnedLeftStrong =
+      (reading.used3DMatrix && -yawDelta >= TURN_MIN_YAW_DEG) ||
+      -screenOffsetDelta >= TURN_MIN_RATIO_DELTA;
+
+    if (
+      (turnedRightByYaw || turnedRightByOffset || turnedRightByRatio) &&
+      !turnedLeftStrong
+    ) {
       inTargetZone = true;
-      hint = "Great — hold right briefly";
-    } else if (mag > max) {
-      hint = "Turn back slightly toward the camera";
-    } else if (mag < -min) {
-      hint = "Turn the other way — slightly to your right";
+      hint = "Great — holding right...";
+    } else if (turnedLeftStrong) {
+      hint = "← Turn the other way";
     } else {
-      hint = "Slowly turn slightly to your right";
+      hint = "Slowly turn slightly right →";
     }
   } else if (currentStep.id === "up") {
-    // Looking UP: verticalDelta <= -0.055 OR 3D pitchDelta >= +9° (up to +38°)
+    // Looking UP: verticalDelta <= -0.045 OR 3D pitchDelta >= +8° (accept wide tilts up to 55°+)
     const upByRatio =
       typeof reading.verticalRatio === "number" &&
       verticalDelta <= -TILT_UP_MIN_VERTICAL_DELTA &&
-      verticalDelta >= -0.35;
+      verticalDelta >= -0.45;
     const upBy3D =
       reading.used3DMatrix &&
       pitchDelta >= TILT_UP_MIN_PITCH_DEG &&
-      pitchDelta <= TILT_UP_MAX_PITCH_DEG;
-    const tooFarUp = reading.used3DMatrix && pitchDelta > TILT_UP_MAX_PITCH_DEG;
+      pitchDelta <= TILT_UP_MAX_PITCH_DEG + 15;
+    const lookingDown =
+      (reading.used3DMatrix && pitchDelta <= -TILT_DOWN_MIN_PITCH_DEG) ||
+      verticalDelta >= TILT_DOWN_MIN_VERTICAL_DELTA;
 
-    if (!tooFarUp && (upByRatio || upBy3D)) {
+    if ((upByRatio || upBy3D) && !lookingDown) {
       inTargetZone = true;
-      hint = "Great — hold looking up briefly";
-    } else if (tooFarUp) {
-      hint = "Lower your chin slightly toward the screen";
-    } else if (
-      pitchDelta <= -TILT_DOWN_MIN_PITCH_DEG ||
-      verticalDelta >= TILT_DOWN_MIN_VERTICAL_DELTA
-    ) {
-      hint = "Tilt upward instead — gently raise your chin";
+      hint = "Great — holding up...";
+    } else if (lookingDown) {
+      hint = "Tilt upward instead ↑";
     } else {
-      hint = "Gently tilt your chin slightly upward";
+      hint = "↑ Gently tilt your chin upward";
     }
   } else {
-    // Looking DOWN: verticalDelta >= +0.065 OR 3D -pitchDelta >= +9° (down to -40°)
+    // Looking DOWN: verticalDelta >= +0.05 OR 3D -pitchDelta >= +8° (accept wide tilts up to 55°+)
     const downByRatio =
       typeof reading.verticalRatio === "number" &&
       verticalDelta >= TILT_DOWN_MIN_VERTICAL_DELTA &&
-      verticalDelta <= 0.42;
+      verticalDelta <= 0.5;
     const downPitchMag = -pitchDelta;
     const downBy3D =
       reading.used3DMatrix &&
       downPitchMag >= TILT_DOWN_MIN_PITCH_DEG &&
-      downPitchMag <= TILT_DOWN_MAX_PITCH_DEG;
-    const tooFarDown =
-      reading.used3DMatrix && downPitchMag > TILT_DOWN_MAX_PITCH_DEG;
+      downPitchMag <= TILT_DOWN_MAX_PITCH_DEG + 15;
+    const lookingUp =
+      (reading.used3DMatrix && pitchDelta >= TILT_UP_MIN_PITCH_DEG) ||
+      verticalDelta <= -TILT_UP_MIN_VERTICAL_DELTA;
 
-    if (!tooFarDown && (downByRatio || downBy3D)) {
+    if ((downByRatio || downBy3D) && !lookingUp) {
       inTargetZone = true;
-      hint = "Great — hold looking down briefly";
-    } else if (tooFarDown) {
-      hint = "Lift your chin slightly toward the camera";
-    } else if (
-      pitchDelta >= TILT_UP_MIN_PITCH_DEG ||
-      verticalDelta <= -TILT_UP_MIN_VERTICAL_DELTA
-    ) {
-      hint = "Tilt downward instead — gently lower your chin";
+      hint = "Great — holding down...";
+    } else if (lookingUp) {
+      hint = "Tilt downward instead ↓";
     } else {
-      hint = "Gently tilt your chin slightly downward";
+      hint = "↓ Gently tilt your chin downward";
     }
   }
 
@@ -1253,13 +1376,19 @@ export function stepRegistrationProgress(
   next.capturedMs = Math.min(REGISTRATION_STEP_TARGET_MS, next.capturedMs + dt);
   next.coachHint = hint;
 
-  const shouldCapturePoseCandidate = next.capturedMs >= 140;
+  const shouldCapturePoseCandidate = next.capturedMs >= 60;
   const shouldCaptureFrontalCandidate =
     currentStep.id === "center" && shouldCapturePoseCandidate;
 
   if (next.capturedMs >= REGISTRATION_STEP_TARGET_MS) {
     const completedId = currentStep.id;
     next.stepCompleted = true;
+
+    // Lock the exact neutral resting baseline when Step 1 (Center) succeeds
+    if (completedId === "center") {
+      commitNeutralBaseline();
+    }
+
     const maxStepIndex = REGISTRATION_STEPS.length - 1;
     if (next.stepIndex < maxStepIndex) {
       next.stepIndex = (next.stepIndex + 1) as 0 | 1 | 2 | 3 | 4;
@@ -1269,12 +1398,12 @@ export function stepRegistrationProgress(
       const nextId = REGISTRATION_STEPS[next.stepIndex].id;
       next.coachHint =
         nextId === "left"
-          ? "Now slowly turn slightly left"
+          ? "← Slowly turn slightly left"
           : nextId === "right"
-            ? "Now slowly turn slightly right"
+            ? "Slowly turn slightly right →"
             : nextId === "up"
-              ? "Now gently look slightly upward"
-              : "Now gently look slightly downward";
+              ? "↑ Gently tilt your chin upward"
+              : "↓ Gently tilt your chin downward";
       return {
         state: next,
         stepProgress: 0,
