@@ -120,8 +120,8 @@ export async function createOrResumeGestureAudioContext(
 }
 
 /**
- * Requests microphone access with whisper-grade capture settings on ALL platforms:
- * `{ autoGainControl: true, echoCancellation: true, noiseSuppression: false }`
+ * Requests microphone access with clean vocal capture settings on ALL platforms:
+ * `{ echoCancellation: true, noiseSuppression: true, autoGainControl: true }`
  * with automatic fallback to `{ audio: true }` if OverconstrainedError occurs.
  */
 export async function requestMicrophoneStream(
@@ -147,16 +147,16 @@ export async function requestMicrophoneStream(
   const attempts: MediaStreamConstraints[] = [
     {
       audio: {
-        autoGainControl: true,
         echoCancellation: true,
-        noiseSuppression: false,
+        noiseSuppression: true,
+        autoGainControl: true,
       },
       video: false,
     },
     {
       audio: {
+        echoCancellation: true,
         autoGainControl: true,
-        noiseSuppression: false,
       },
       video: false,
     },

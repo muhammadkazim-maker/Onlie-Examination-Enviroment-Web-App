@@ -20,26 +20,26 @@ export type Step1ViolationCode = "FACE_MISSING" | "HEAD_TURNED";
 export type HeadPoseDirection = "left" | "right" | "up" | "down" | null;
 
 // Fast Adaptive Cadence & Ultra-Fast Confirmation Constants
-export const FACE_DESKTOP_INTERVAL_MS = 75; // ~13.3 FPS ultra-fast desktop cadence (< 0.5s detection)
-export const FACE_MOBILE_INTERVAL_MS = 85; // ~11.8 FPS ultra-fast mobile cadence (< 0.5s detection)
+export const FACE_DESKTOP_INTERVAL_MS = 90; // ~11 FPS desktop cadence (0.26s detection)
+export const FACE_MOBILE_INTERVAL_MS = 110; // ~9 FPS mobile cadence (0.26s-0.30s detection)
 export const FACE_MOBILE_SLOW_INTERVAL_MS = 160; // Step up only if inference > 35ms on slow CPU device
 export const FACE_INFERENCE_SLOW_THRESHOLD_MS = 35;
-export const FACE_VIOLATION_CONSECUTIVE_TICKS = 3; // 3 consecutive ticks for Slight Yaw, Up/Down Pitch & Multiple People
-export const HEAD_POSE_YAW_CLEAR_TICKS = 2; // Direct 3D Yaw (|yawDelta| >= 11.5°): 2 consecutive ticks AND >= 140ms
-export const HEAD_POSE_YAW_CLEAR_HOLD_MS = 140;
-export const HEAD_POSE_YAW_SLIGHT_TICKS = 2; // Fallback landmark ratio (|turnRatioDelta| >= 0.13): 2 ticks AND >= 150ms
-export const HEAD_POSE_YAW_SLIGHT_HOLD_MS = 150;
+export const FACE_VIOLATION_CONSECUTIVE_TICKS = 3; // 3 consecutive ticks for Up/Down Pitch
+export const HEAD_POSE_YAW_CLEAR_TICKS = 2; // Direct 3D Yaw (|yawDelta| >= 16.5°): 2 consecutive ticks AND >= 260ms
+export const HEAD_POSE_YAW_CLEAR_HOLD_MS = 260;
+export const HEAD_POSE_YAW_SLIGHT_TICKS = 2; // Fallback landmark ratio (|turnRatioDelta| >= 0.14): 2 ticks AND >= 260ms
+export const HEAD_POSE_YAW_SLIGHT_HOLD_MS = 260;
 export const HEAD_POSE_YAW_HOLD_MS = HEAD_POSE_YAW_CLEAR_HOLD_MS;
 export const HEAD_POSE_PITCH_HOLD_MS = 320; // Up/Down violation: 3 consecutive ticks AND >= 320ms elapsed (UNTOUCHED)
 export const HEAD_POSE_HOLD_MS = HEAD_POSE_YAW_HOLD_MS;
 
-// Neutral Straight-Ahead Median Calibration (First 10 Clean Frontal Frames) & 2-Frame Micro-Filter
+// Neutral Straight-Ahead Median Calibration (First 10 Clean Frontal Frames) & Smoothed EMA
 export const HEAD_POSE_CALIBRATION_FRAMES = 10;
 export const MAX_CAMERA_PITCH_OFFSET_DEG = 12; // baselinePitch clamped to ±12° (UNTOUCHED)
 export const MAX_CAMERA_YAW_OFFSET_DEG = 12; // baselineCameraYaw clamped cleanly to ±12° for true zero-bias calibration
 export const MAX_CHEEK_BALANCE_OFFSET = 0.12; // baselineTurnRatio clamped cleanly to ±0.12 max
 export const MAX_TURN_RATIO_OFFSET = MAX_CHEEK_BALANCE_OFFSET;
-export const HEAD_POSE_YAW_EMA_ALPHA = 0.85; // Symmetric 2-frame micro-filter (0.85 * current + 0.15 * prev)
+export const HEAD_POSE_YAW_EMA_ALPHA = 0.65; // Smooth jitter-free filter (0.65 * current + 0.35 * prev)
 export const HEAD_POSE_PITCH_EMA_ALPHA = 0.68; // Pitch EMA smoothing (alpha = 0.68 — UNTOUCHED)
 export const HEAD_POSE_EMA_ALPHA = HEAD_POSE_YAW_EMA_ALPHA;
 
@@ -48,29 +48,29 @@ export const FACE_TURN_CHEEK_WEIGHT = 0.55;
 export const FACE_TURN_EYE_WEIGHT = 0.45;
 
 // Strictly Mirror-Symmetric Left/Right Thresholds (Shadow-Immune Direct 3D Yaw) + Untouched Up/Down Pitch
-export const HEAD_YAW_SAFE_ZONE_DEG = 9.0; // Safe straight zone: |yawDelta| < 9.0° -> resets streak to 0
+export const HEAD_YAW_SAFE_ZONE_DEG = 12.0; // Safe straight zone: |yawDelta| < 12.0° -> resets streak to 0
 export const HEAD_RATIO_SAFE_ZONE = 0.1; // Fallback safe straight zone when 3D matrix missing
-export const HEAD_YAW_HYSTERESIS_EXIT_DEG = 9.0; // Hold streak on 9.0° <= |yawDelta| < 11.5°; reset below 9.0°
-export const HEAD_YAW_CLEAR_FAST_DEG = 11.5; // Direct symmetric 3D yaw trigger (|yawDelta| >= 11.5°, 2 ticks + >= 140ms)
-export const HEAD_YAW_DIRECT_TURN_DEG = 11.5; // Primary symmetric 3D yaw trigger (shadow-immune)
-export const HEAD_YAW_CHEEK_COMBO_DEG = 11.5; // Alias kept equal for diagnostics/backward compatibility
-export const HEAD_CHEEK_DELTA_THRESHOLD = 0.13; // Fallback landmark trigger ONLY when 3D matrix is unavailable
+export const HEAD_YAW_HYSTERESIS_EXIT_DEG = 12.0; // Hold streak on 12.0° <= |yawDelta| < 16.5°; reset below 12.0°
+export const HEAD_YAW_CLEAR_FAST_DEG = 16.5; // Direct symmetric 3D yaw trigger (|yawDelta| >= 16.5°, 2 ticks + >= 260ms)
+export const HEAD_YAW_DIRECT_TURN_DEG = 16.5; // Primary symmetric 3D yaw trigger (shadow-immune, reading-safe)
+export const HEAD_YAW_CHEEK_COMBO_DEG = 16.5; // Alias kept equal for diagnostics/backward compatibility
+export const HEAD_CHEEK_DELTA_THRESHOLD = 0.14; // Fallback landmark trigger ONLY when 3D matrix is unavailable
 export const HEAD_CHEEK_ASYMMETRY_THRESHOLD = HEAD_CHEEK_DELTA_THRESHOLD;
 export const HEAD_YAW_MAX_MOTION_JUMP = 0.16; // Ignore corrupted/unstable frames (single-frame face-center teleport > 16%)
 export const HEAD_PITCH_UP_THRESHOLD_DEG = 30.0; // Relaxed UPWARD relief: smoothedPitchUp >= 30° (UNTOUCHED)
 export const HEAD_PITCH_DOWN_THRESHOLD_DEG = 33.0; // Relaxed DOWNWARD relief: smoothedPitchDown >= 33° (UNTOUCHED)
 
-// Clean Frontal Gate for AI Identity Verification ONLY (|yaw| <= 26°, |pitch| <= 24°, |roll| <= 18°, motion < 0.055; Head Posture untouched)
-export const IDENTITY_GATE_MAX_YAW_DEG = 26.0;
-export const IDENTITY_GATE_MAX_PITCH_UP_DEG = 24.0;
-export const IDENTITY_GATE_MAX_PITCH_DOWN_DEG = 24.0;
+// Clean Frontal Gate for AI Identity Verification ONLY (|yaw| <= 24°, |pitch| <= 22°, |roll| <= 18°, motion < 0.055)
+export const IDENTITY_GATE_MAX_YAW_DEG = 24.0;
+export const IDENTITY_GATE_MAX_PITCH_UP_DEG = 22.0;
+export const IDENTITY_GATE_MAX_PITCH_DOWN_DEG = 22.0;
 export const IDENTITY_GATE_MAX_ROLL_DEG = 18.0;
 export const IDENTITY_GATE_MAX_CENTER_MOTION = 0.055;
 
 // Multi-Person Real-Human Face Filter Constants
 export const MULTI_FACE_DUPLICATE_IOU_THRESHOLD = 0.45; // Duplicate-box IoU > 0.45 rejection
-export const MULTI_FACE_MIN_AREA_RATIO = 0.025; // Accept secondary faces >= 2.5% of primary face area
-export const MULTI_FACE_MIN_WIDTH_RATIO = 0.04; // Or width >= 4% of frame width (catches background/shoulder peekers)
+export const MULTI_FACE_MIN_AREA_RATIO = 0.15; // Accept secondary faces >= 15% of primary face area (blocks posters/photos)
+export const MULTI_FACE_MIN_WIDTH_RATIO = 0.04; // Legacy export kept for compatibility (bypass removed in filterDistinctValidFaces)
 
 export interface HeadPoseBaseline {
   cameraYawOffsetDeg: number;
@@ -253,7 +253,7 @@ export async function loadHeadGazeTracker(
             delegate,
           },
           runningMode: "VIDEO",
-          numFaces: 4,
+          numFaces: 3,
           outputFaceBlendshapes: false,
           outputFacialTransformationMatrixes: true,
           minFaceDetectionConfidence: 0.6,
@@ -315,7 +315,7 @@ export async function reloadHeadGazeTrackerCpuFallback(): Promise<FaceLandmarker
           delegate: "CPU",
         },
         runningMode: "VIDEO",
-        numFaces: 4,
+        numFaces: 3,
         outputFaceBlendshapes: false,
         outputFacialTransformationMatrixes: true,
         minFaceDetectionConfidence: 0.6,
@@ -936,12 +936,22 @@ export function evaluateLandmarksForFrame(
     emaState
   );
 
+  const faceCenterOutOfSafeBounds =
+    poseGate.faceCenterX < 0.08 ||
+    poseGate.faceCenterX > 0.92 ||
+    poseGate.faceCenterY < 0.08 ||
+    poseGate.faceCenterY > 0.92;
   const noseOutHorizontally = noseTip.x < 0.06 || noseTip.x > 0.94;
   const noseOutVertically = noseTip.y < 0.05 || noseTip.y > 0.95;
   const bothEyesCutOff =
     isNearFrameBorder(leftEye) && isNearFrameBorder(rightEye);
 
-  if (noseOutHorizontally || noseOutVertically || bothEyesCutOff) {
+  if (
+    faceCenterOutOfSafeBounds ||
+    noseOutHorizontally ||
+    noseOutVertically ||
+    bothEyesCutOff
+  ) {
     return {
       faceCount: 1,
       status: "no_face",
@@ -1798,7 +1808,7 @@ export interface ValidFaceCandidate {
 /**
  * Filters detected human face boxes into distinct valid faces:
  * - Rejects zero/negative-size boxes (`width > 0 && height > 0`).
- * - Accepts secondary faces whose area >= 2.5% of primary face area OR width >= 4% of frame width.
+ * - Accepts secondary faces strictly when area >= 15% of primary face area (blocks wall posters/photos).
  * - Rejects duplicate overlapping boxes with IoU > 0.45.
  */
 export function filterDistinctValidFaces<T extends ValidFaceCandidate>(
@@ -1819,10 +1829,8 @@ export function filterDistinctValidFaces<T extends ValidFaceCandidate>(
   const distinct: T[] = [primary];
   for (let i = 1; i < sorted.length; i += 1) {
     const candidate = sorted[i]!;
-    const width = candidate.box.maxX - candidate.box.minX;
     const meetsArea = candidate.box.area >= primaryArea * MULTI_FACE_MIN_AREA_RATIO;
-    const meetsWidth = width >= MULTI_FACE_MIN_WIDTH_RATIO;
-    if (!meetsArea && !meetsWidth) {
+    if (!meetsArea) {
       continue;
     }
     const isDuplicate = distinct.some(
@@ -1837,6 +1845,9 @@ export function filterDistinctValidFaces<T extends ValidFaceCandidate>(
   }
   return distinct;
 }
+
+let reusableDetectCanvas: HTMLCanvasElement | null = null;
+const MAX_DETECT_WIDTH_PX = 320;
 
 export function analyzeHeadAndGaze(
   landmarker: FaceLandmarker,
@@ -1864,9 +1875,38 @@ export function analyzeHeadAndGaze(
     };
   }
 
+  // Downscale larger video frames onto a reusable <=320px offscreen canvas so mobile stays fast
+  let sourceFrame: HTMLVideoElement | HTMLCanvasElement = video;
+  let frameW = video.videoWidth;
+  let frameH = video.videoHeight;
+  if (
+    typeof document !== "undefined" &&
+    video.videoWidth > MAX_DETECT_WIDTH_PX
+  ) {
+    const scale = MAX_DETECT_WIDTH_PX / video.videoWidth;
+    const targetW = MAX_DETECT_WIDTH_PX;
+    const targetH = Math.max(120, Math.round(video.videoHeight * scale));
+    if (!reusableDetectCanvas) {
+      reusableDetectCanvas = document.createElement("canvas");
+    }
+    if (reusableDetectCanvas.width !== targetW) {
+      reusableDetectCanvas.width = targetW;
+    }
+    if (reusableDetectCanvas.height !== targetH) {
+      reusableDetectCanvas.height = targetH;
+    }
+    const ctx = reusableDetectCanvas.getContext("2d");
+    if (ctx) {
+      ctx.drawImage(video, 0, 0, targetW, targetH);
+      sourceFrame = reusableDetectCanvas;
+      frameW = targetW;
+      frameH = targetH;
+    }
+  }
+
   const inferStart =
     typeof performance !== "undefined" ? performance.now() : Date.now();
-  const result = landmarker.detectForVideo(video, timestampMs);
+  const result = landmarker.detectForVideo(sourceFrame, timestampMs);
   const inferEnd =
     typeof performance !== "undefined" ? performance.now() : Date.now();
   const inferenceDurationMs = Math.max(0, Math.round(inferEnd - inferStart));
@@ -1939,8 +1979,8 @@ export function analyzeHeadAndGaze(
   return {
     ...evaluateLandmarksForFrame(
       primary.landmarks,
-      video.videoWidth,
-      video.videoHeight,
+      frameW,
+      frameH,
       primary.matrixData,
       baseline,
       prevFaceCenter,

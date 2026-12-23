@@ -4,8 +4,8 @@ import {
 } from "@/lib/proctoring/speech-monitor";
 
 export const FACE_OUT_OF_FRAME_MIN_TICKS = 3;
-export const FACE_OUT_OF_FRAME_MIN_MS = 240;
-export const FACE_OUT_OF_FRAME_COOLDOWN_MS = 4000;
+export const FACE_OUT_OF_FRAME_MIN_MS = 260;
+export const FACE_OUT_OF_FRAME_COOLDOWN_MS = 4500;
 export const FACE_ABSENCE_STARTUP_GRACE_MS = 1500;
 export const FACE_ABSENCE_RESUME_GRACE_MS = 800;
 export const FACE_FRAME_BLACK_LUMA_THRESHOLD = 10;

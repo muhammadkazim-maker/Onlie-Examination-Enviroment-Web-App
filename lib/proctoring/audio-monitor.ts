@@ -2,25 +2,36 @@ import { isMobileBrowser } from "@/lib/proctoring/media";
 
 export type MicStreamStatus = "active" | "muted" | "ended" | "missing";
 
-export const AUDIO_SAMPLE_INTERVAL_MS = 40; // 40ms RMS polling for sub-0.5s speech-triggered burst capture
+export const AUDIO_SAMPLE_INTERVAL_MS = 50; // 50ms AnalyserNode polling (fftSize=1024, smoothingTimeConstant=0.35)
 export const AUDIO_CALIBRATION_DURATION_MS = 1500; // 1.5s ambient vocal-band noise floor calibration
-export const AUDIO_AMBIENT_FLOOR_MAX = 0.015; // Clamp ambient calibration low so whispers are never masked
-export const VOCAL_GATE_MIN_RMS = 0.0025; // Ultra-sensitive speech-band RMS for whisper VAD wake
+export const AUDIO_AMBIENT_FLOOR_MAX = 0.015; // Clamp ambient calibration low so soft speech is never masked
+export const VOCAL_BAND_LOW_HZ = 300; // Human speech formants lower bound (ignores <250Hz fan/AC rumble)
+export const VOCAL_BAND_HIGH_HZ = 3400; // Human speech formants upper bound (ignores >4000Hz keyboard clicks)
+export const RUMBLE_BAND_HIGH_HZ = 250; // Low-frequency ambient rumble cutoff
+export const CLICK_BAND_LOW_HZ = 4000; // High-frequency click/tap cutoff
+export const VOCAL_MIN_SPEECH_FLOOR = 12; // 0-255 byte FFT minimum speech energy floor
+export const VOCAL_FLOOR_MULTIPLIER = 1.45; // Must exceed noiseFloor * 1.45 + 6
+export const VOCAL_FLOOR_MARGIN = 6; // Additive byte-scale safety margin above noise floor
+export const VOCAL_NOISE_EMA_ALPHA = 0.02; // Slow ambient adaptation during quiet intervals only
+export const VOCAL_ENERGY_RATIO_MIN = 0.36; // Speech band share of total energy (rejects broadband clicks/static)
+export const VOCAL_SUSTAIN_MS = 260; // 250-300ms sustained speech trigger (5-6 polls at 50ms)
+export const VOCAL_DROPOUT_BRIDGE_MS = 100; // Bridge brief syllable gaps without resetting sustain timer
+export const VOCAL_GATE_MIN_RMS = 0.0025; // Ultra-sensitive speech-band RMS for legacy VAD helper
 export const BOOSTED_CLIP_MIN_RMS = 0.006; // Boosted AnalyserNode RMS gate for triggering/sending clips
-export const VOCAL_GATE_FLOOR_MULTIPLIER = 1.35; // Must exceed 1.35x calibrated ambient noise floor
-export const MOBILE_VOCAL_GATE_SUSTAINED_MS = 80; // >= 80ms sustained vocal energy above threshold triggers speech gate
+export const VOCAL_GATE_FLOOR_MULTIPLIER = 1.45; // Must exceed 1.45x calibrated ambient noise floor
+export const MOBILE_VOCAL_GATE_SUSTAINED_MS = 260; // >= 260ms sustained vocal energy triggers speech event
 export const MOBILE_WHISPER_CLIP_DURATION_MS = 2000; // Legacy compatibility constant for 2.0-second clip helper
 export const BURST_MIN_SPEECH_MS = 650; // Stop & dispatch burst clip 650ms after speechDetectedAt
 export const BURST_SILENCE_STOP_MS = 220; // Or stop early after 220ms of silence following a short word
 export const BURST_MAX_CLIP_MS = 1100; // Hard cap for speech-triggered burst clip
 export const BURST_AUDIO_BITS_PER_SECOND = 16_000; // Compact 16 kbps opus/mp4 for fastest upload
 export const BURST_SUSPENDED_CLIP_MS = 1200; // 1.2s fallback clip when AudioContext is suspended
-export const MOBILE_AUDIO_CLIP_COOLDOWN_MS = 5000; // 5.0-second post-violation cooldown between voice strikes
+export const MOBILE_AUDIO_CLIP_COOLDOWN_MS = 4500; // 4.5-second post-violation cooldown between voice strikes
 export const AUDIO_CLIP_NON_VIOLATION_GAP_MS = 200; // Brief non-overlapping gap after silent/non-violation clips
 export const AUDIO_SUSPENDED_FALLBACK_INTERVAL_MS = 1200; // 1.2s fallback capture interval when AudioContext is suspended/unavailable
 export const AUDIO_SUSPENDED_MIN_BLOB_BYTES = 1200; // Minimum blob size to send when AudioContext cannot measure RMS
-export const WHISPER_HIGHPASS_HZ = 100;
-export const WHISPER_LOWPASS_HZ = 4500;
+export const WHISPER_HIGHPASS_HZ = 300;
+export const WHISPER_LOWPASS_HZ = 3400;
 export const WHISPER_COMPRESSOR_THRESHOLD = -42;
 export const WHISPER_COMPRESSOR_KNEE = 18;
 export const WHISPER_COMPRESSOR_RATIO = 8;
@@ -51,8 +62,14 @@ export interface AudioSampleMetrics {
   voiceEnergy: number; // 0..1 RMS energy in 300Hz-3400Hz human vocal band
   timeRms: number; // 0..1 time-domain RMS energy
   levelPercent: number; // 0..100 UI visualizer percentage
+  vocalBandAvg?: number; // 0..255 byte FFT average in 300Hz-3400Hz vocal band
+  vocalBandRatio?: number; // Fraction of total FFT energy inside 300Hz-3400Hz
+  noiseFloorByte?: number; // Adaptive 0..255 ambient noise floor in vocal band
+  speechThresholdByte?: number; // Dynamic byte threshold used for speech detection
   ambientSpeechFloor?: number;
   audioContextUnavailableOrSuspended?: boolean;
+  directLocalSpeech?: boolean; // True when sustained 300-3400Hz local speech detector fired
+  speechDurationMs?: number;
 }
 
 /**
@@ -677,8 +694,8 @@ export function startVoiceActivityMonitor(params: {
     void audioCtx.resume().catch(() => {});
   }
 
-  // Lightweight one-time pointerdown listener ensures Chrome/Safari unlock a suspended AudioContext
-  const handleOneTimeUnlock = () => {
+  // Persistent pointerdown + keydown gesture listeners so Android/iOS always unlock a suspended AudioContext
+  const handleGestureUnlock = () => {
     try {
       if (audioCtx && audioCtx.state === "suspended") {
         void audioCtx.resume().catch(() => {});
@@ -687,10 +704,8 @@ export function startVoiceActivityMonitor(params: {
       // Ignore resume errors
     }
   };
-  document.addEventListener("pointerdown", handleOneTimeUnlock, {
-    once: true,
-    passive: true,
-  });
+  document.addEventListener("pointerdown", handleGestureUnlock, { passive: true });
+  document.addEventListener("keydown", handleGestureUnlock, { passive: true });
 
   console.info("[VoiceGuard] Audio monitor initialized", {
     audioCtxState: audioCtx?.state ?? "unavailable",
@@ -754,7 +769,8 @@ export function startVoiceActivityMonitor(params: {
       stop: () => {
         stoppedFallback = true;
         if (fallbackIntervalId !== null) window.clearInterval(fallbackIntervalId);
-        document.removeEventListener("pointerdown", handleOneTimeUnlock);
+        document.removeEventListener("pointerdown", handleGestureUnlock);
+        document.removeEventListener("keydown", handleGestureUnlock);
       },
       tick: fallbackTick,
       getLevel: () => 0,
@@ -770,7 +786,23 @@ export function startVoiceActivityMonitor(params: {
     };
   }
 
-  const source = audioCtx.createMediaStreamSource(params.stream);
+  // Clone the active audio track so LiveKit/MediaRecorder can never mute or block local PCM monitoring
+  const primaryOriginalTrack = audioTracks[0];
+  let clonedMonitorTrack: MediaStreamTrack | null = null;
+  let monitorStream: MediaStream = params.stream;
+  if (primaryOriginalTrack && typeof primaryOriginalTrack.clone === "function") {
+    try {
+      const cloned = primaryOriginalTrack.clone();
+      cloned.enabled = true;
+      clonedMonitorTrack = cloned;
+      monitorStream = new MediaStream([cloned]);
+    } catch {
+      clonedMonitorTrack = null;
+      monitorStream = params.stream;
+    }
+  }
+
+  const source = audioCtx.createMediaStreamSource(monitorStream);
   const highpass =
     typeof audioCtx.createBiquadFilter === "function"
       ? audioCtx.createBiquadFilter()
@@ -797,10 +829,14 @@ export function startVoiceActivityMonitor(params: {
       destination = null;
     }
   }
+
+  // Dedicated unfiltered analyser gives exact 300-3400Hz vs <250Hz rumble vs >4000Hz click FFT bins
   const analyser = audioCtx.createAnalyser();
   analyser.fftSize = 1024;
-  analyser.smoothingTimeConstant = 0.7;
+  analyser.smoothingTimeConstant = 0.35;
+  source.connect(analyser);
 
+  // Boosted destination branch kept for any auxiliary clip helper consumers
   if (highpass && lowpass && gainNode) {
     highpass.type = "highpass";
     highpass.frequency.value = WHISPER_HIGHPASS_HZ;
@@ -827,7 +863,6 @@ export function startVoiceActivityMonitor(params: {
       lowpass.connect(gainNode);
     }
 
-    gainNode.connect(analyser);
     if (destination) {
       try {
         gainNode.connect(destination);
@@ -835,23 +870,22 @@ export function startVoiceActivityMonitor(params: {
         destination = null;
       }
     }
-  } else {
-    source.connect(analyser);
-    if (destination) {
-      try {
-        source.connect(destination);
-      } catch {
-        destination = null;
-      }
+  } else if (destination) {
+    try {
+      source.connect(destination);
+    } catch {
+      destination = null;
     }
   }
 
-  console.info("[VoiceGuard] Whisper boost chain ready", {
-    highpassHz: WHISPER_HIGHPASS_HZ,
-    lowpassHz: WHISPER_LOWPASS_HZ,
-    compressor: Boolean(compressor),
-    gain: WHISPER_GAIN_FACTOR,
-    boostedDestination: Boolean(destination),
+  console.info("[VoiceGuard] Direct vocal-band speech engine ready", {
+    vocalBandHz: `${VOCAL_BAND_LOW_HZ}-${VOCAL_BAND_HIGH_HZ}`,
+    fftSize: analyser.fftSize,
+    smoothing: analyser.smoothingTimeConstant,
+    pollIntervalMs: AUDIO_SAMPLE_INTERVAL_MS,
+    sustainMs: VOCAL_SUSTAIN_MS,
+    dropoutBridgeMs: VOCAL_DROPOUT_BRIDGE_MS,
+    clonedTrack: Boolean(clonedMonitorTrack),
   });
 
   const freqData = new Uint8Array(analyser.frequencyBinCount);
@@ -864,10 +898,18 @@ export function startVoiceActivityMonitor(params: {
   const binHz = sampleRate / analyser.fftSize;
   const mobile = isMobileBrowser();
 
-  const speechLowBin = Math.max(1, Math.floor(WHISPER_HIGHPASS_HZ / binHz));
+  const speechLowBin = Math.max(1, Math.floor(VOCAL_BAND_LOW_HZ / binHz));
   const speechHighBin = Math.min(
     freqData.length - 1,
-    Math.ceil(WHISPER_LOWPASS_HZ / binHz)
+    Math.ceil(VOCAL_BAND_HIGH_HZ / binHz)
+  );
+  const rumbleHighBin = Math.min(
+    Math.max(1, speechLowBin - 1),
+    Math.ceil(RUMBLE_BAND_HIGH_HZ / binHz)
+  );
+  const clickLowBin = Math.min(
+    freqData.length - 1,
+    Math.max(speechHighBin + 1, Math.floor(CLICK_BAND_LOW_HZ / binHz))
   );
 
   let currentPercent = 0;
@@ -880,10 +922,11 @@ export function startVoiceActivityMonitor(params: {
   let isCalibrating = true;
   const calibrationSamples: number[] = [];
   let ambientSpeechFloor = 0.002;
-  let sustainedVocalMs = 0;
+  let noiseFloorByte = 4;
+  let speechStartedAtMs: number | null = null;
+  let lastSpeechFrameAtMs: number | null = null;
   let speechGateOpen = false;
   let lastSpeechGateActiveAtMs = 0;
-  let lastTickAtMs = calibrationStartedAtMs;
   let lastVoiceDebugAtMs = 0;
   let lastSuspendedTriggerAtMs = 0;
 
@@ -901,14 +944,15 @@ export function startVoiceActivityMonitor(params: {
       return false;
     }
     const primary = tracks[0];
-    if (primary.readyState === "ended") {
+    const monitorTrack = clonedMonitorTrack ?? primary;
+    if (primary.readyState !== "live" || monitorTrack.readyState !== "live") {
       reportTrackStatus(
         "ended",
-        "Microphone was disconnected. Re-enable your microphone to continue."
+        "Microphone was disconnected or revoked. Re-enable your microphone to continue."
       );
       return false;
     }
-    if (!primary.enabled || primary.muted) {
+    if (!primary.enabled || primary.muted || !monitorTrack.enabled || monitorTrack.muted) {
       reportTrackStatus(
         "muted",
         "Microphone is muted. Unmute your microphone so audio proctoring stays active."
@@ -922,7 +966,10 @@ export function startVoiceActivityMonitor(params: {
   inspectTracks();
 
   const cleanupListeners: Array<() => void> = [];
-  for (const track of audioTracks) {
+  const watchedTracks: MediaStreamTrack[] = clonedMonitorTrack
+    ? [...audioTracks, clonedMonitorTrack]
+    : [...audioTracks];
+  for (const track of watchedTracks) {
     const onEnded = () => {
       if (!stopped) inspectTracks();
     };
@@ -956,9 +1003,6 @@ export function startVoiceActivityMonitor(params: {
       if (stopped || paused) return;
       if (typeof document !== "undefined" && document.hidden) return;
 
-      const dtMs = Math.min(250, Math.max(40, nowMs - lastTickAtMs));
-      lastTickAtMs = nowMs;
-
       if (audioCtx.state === "suspended") {
         void audioCtx.resume().catch(() => {});
       }
@@ -967,15 +1011,13 @@ export function startVoiceActivityMonitor(params: {
       if (!trackOk) {
         currentPercent = 0;
         currentRawTimeRms = 0;
-        sustainedVocalMs = 0;
+        speechStartedAtMs = null;
+        lastSpeechFrameAtMs = null;
         setGateState(false);
         params.onVolumeChange?.(0);
         return;
       }
 
-      // If AudioContext stays suspended (common on mobile Safari/Chrome before gesture unlock),
-      // analyser buffers read all zeros. Still emit fallback vocal triggers so standalone burst
-      // clips record and send whenever blob.size > 1200 bytes.
       if (audioCtx.state === "suspended") {
         if (isCalibrating && nowMs - calibrationStartedAtMs >= AUDIO_CALIBRATION_DURATION_MS) {
           isCalibrating = false;
@@ -1008,69 +1050,145 @@ export function startVoiceActivityMonitor(params: {
         floatTimeData,
         mobile
       );
-      currentPercent = metrics.levelPercent;
+
+      // Compute 300-3400Hz speech band vs <250Hz rumble vs >4000Hz click averages on 0..255 byte FFT
+      let vocalSum = 0;
+      const vocalCount = Math.max(1, speechHighBin - speechLowBin + 1);
+      for (let i = speechLowBin; i <= speechHighBin; i += 1) {
+        vocalSum += freqData[i] ?? 0;
+      }
+      const vocalAvg = vocalSum / vocalCount;
+
+      let totalSum = 0;
+      for (let i = 1; i < freqData.length; i += 1) {
+        totalSum += freqData[i] ?? 0;
+      }
+      const vocalBandRatio = vocalSum / Math.max(1, totalSum);
+
+      let rumbleSum = 0;
+      let rumbleCount = 0;
+      for (let i = 1; i <= rumbleHighBin; i += 1) {
+        rumbleSum += freqData[i] ?? 0;
+        rumbleCount += 1;
+      }
+      const rumbleAvg = rumbleCount > 0 ? rumbleSum / rumbleCount : 0;
+
+      let clickSum = 0;
+      let clickCount = 0;
+      for (let i = clickLowBin; i < freqData.length; i += 1) {
+        clickSum += freqData[i] ?? 0;
+        clickCount += 1;
+      }
+      const clickAvg = clickCount > 0 ? clickSum / clickCount : 0;
+
+      // Live meter reflects vocal-band sensitivity cleanly
+      const vocalMeterPct = Math.min(100, Math.round((vocalAvg / 90) * 100));
+      currentPercent = Math.max(metrics.levelPercent, vocalMeterPct);
       currentRawTimeRms = metrics.timeRms;
       params.onVolumeChange?.(currentPercent);
 
+      // Phase 1: 1.5s adaptive ambient room noise floor calibration
       if (isCalibrating) {
-        calibrationSamples.push(metrics.voiceEnergy);
+        calibrationSamples.push(vocalAvg);
         if (nowMs - calibrationStartedAtMs >= AUDIO_CALIBRATION_DURATION_MS) {
           if (calibrationSamples.length > 0) {
             const sorted = [...calibrationSamples].sort((a, b) => a - b);
             const medianIdx = Math.floor(sorted.length * 0.5);
-            const medianFloor = sorted[medianIdx] ?? 0.002;
+            const medianByte = sorted[medianIdx] ?? 4;
+            noiseFloorByte = Math.min(28, Math.max(1, medianByte));
             ambientSpeechFloor = Math.min(
               AUDIO_AMBIENT_FLOOR_MAX,
-              Math.max(0.001, medianFloor)
+              Math.max(0.001, noiseFloorByte / 255)
             );
           }
           isCalibrating = false;
           console.debug("[VoiceGuard] Ambient noise floor calibrated", {
-            ambientSpeechFloor: Number(ambientSpeechFloor.toFixed(5)),
-            threshold: Number(
+            noiseFloorByte: Number(noiseFloorByte.toFixed(2)),
+            thresholdByte: Number(
               Math.max(
-                VOCAL_GATE_MIN_RMS,
-                ambientSpeechFloor * VOCAL_GATE_FLOOR_MULTIPLIER
-              ).toFixed(5)
+                noiseFloorByte * VOCAL_FLOOR_MULTIPLIER + VOCAL_FLOOR_MARGIN,
+                VOCAL_MIN_SPEECH_FLOOR
+              ).toFixed(2)
             ),
-            sustainedMs: MOBILE_VOCAL_GATE_SUSTAINED_MS,
+            sustainMs: VOCAL_SUSTAIN_MS,
+            dropoutBridgeMs: VOCAL_DROPOUT_BRIDGE_MS,
           });
           params.onCalibrationChange?.(false);
         }
         return;
       }
 
-      const gate = evaluateSpeechBandGate(
-        metrics.voiceEnergy,
-        ambientSpeechFloor
+      const speechThresholdByte = Math.max(
+        noiseFloorByte * VOCAL_FLOOR_MULTIPLIER + VOCAL_FLOOR_MARGIN,
+        VOCAL_MIN_SPEECH_FLOOR
       );
 
-      if (gate.isActive) {
-        sustainedVocalMs += dtMs;
-        if (sustainedVocalMs >= MOBILE_VOCAL_GATE_SUSTAINED_MS) {
+      // Reject pure high-frequency clicks (>4kHz) and low-frequency fan/AC rumble (<250Hz)
+      const isNotClick = vocalAvg >= clickAvg * 1.25 || clickAvg < 10;
+      const isNotPureRumble = vocalAvg >= rumbleAvg * 0.72 || vocalAvg >= speechThresholdByte * 1.5;
+      const hasSpeechRatio = vocalBandRatio >= VOCAL_ENERGY_RATIO_MIN;
+      const isSpeechFrame =
+        vocalAvg > speechThresholdByte &&
+        hasSpeechRatio &&
+        isNotClick &&
+        isNotPureRumble;
+
+      if (isSpeechFrame) {
+        if (speechStartedAtMs === null) {
+          speechStartedAtMs = nowMs;
+        }
+        lastSpeechFrameAtMs = nowMs;
+        const speechDurationMs = Math.max(0, nowMs - speechStartedAtMs);
+
+        if (speechDurationMs >= VOCAL_SUSTAIN_MS) {
           lastSpeechGateActiveAtMs = nowMs;
           setGateState(true);
-          sustainedVocalMs = 0;
+          speechStartedAtMs = null;
+          lastSpeechFrameAtMs = null;
           if (nowMs - lastVoiceDebugAtMs > 1200) {
             lastVoiceDebugAtMs = nowMs;
-            console.debug("[VoiceGuard] Whisper VAD gate triggered", {
-              speechRms: Number(metrics.voiceEnergy.toFixed(5)),
-              threshold: Number(gate.threshold.toFixed(5)),
-              ambientFloor: Number(ambientSpeechFloor.toFixed(5)),
+            console.debug("[VoiceGuard] Direct local speech detected", {
+              vocalAvg: Number(vocalAvg.toFixed(1)),
+              thresholdByte: Number(speechThresholdByte.toFixed(1)),
+              noiseFloorByte: Number(noiseFloorByte.toFixed(1)),
+              vocalBandRatio: Number(vocalBandRatio.toFixed(2)),
+              speechDurationMs,
             });
           }
           params.onSustainedVocalActivity?.({
             ...metrics,
+            vocalBandAvg: Number(vocalAvg.toFixed(1)),
+            vocalBandRatio: Number(vocalBandRatio.toFixed(3)),
+            noiseFloorByte: Number(noiseFloorByte.toFixed(1)),
+            speechThresholdByte: Number(speechThresholdByte.toFixed(1)),
             ambientSpeechFloor,
+            directLocalSpeech: true,
+            speechDurationMs,
           });
         }
       } else {
-        sustainedVocalMs = Math.max(0, sustainedVocalMs - dtMs * 0.5);
-        ambientSpeechFloor = updateAmbientSpeechFloorDownward(
-          ambientSpeechFloor,
-          metrics.voiceEnergy
-        );
-        if (speechGateOpen && nowMs - lastSpeechGateActiveAtMs > 1600) {
+        // Bridge natural short pauses (<= 100ms) inside spoken syllables/words
+        const withinBridge =
+          lastSpeechFrameAtMs !== null &&
+          nowMs - lastSpeechFrameAtMs <= VOCAL_DROPOUT_BRIDGE_MS;
+        if (!withinBridge) {
+          speechStartedAtMs = null;
+          lastSpeechFrameAtMs = null;
+          // Slow adaptive EMA (alpha = 0.02) during quiet intervals only
+          noiseFloorByte = Math.min(
+            28,
+            Math.max(
+              1,
+              noiseFloorByte * (1 - VOCAL_NOISE_EMA_ALPHA) +
+                Math.min(vocalAvg, noiseFloorByte * 1.4 + 4) * VOCAL_NOISE_EMA_ALPHA
+            )
+          );
+          ambientSpeechFloor = updateAmbientSpeechFloorDownward(
+            ambientSpeechFloor,
+            metrics.voiceEnergy
+          );
+        }
+        if (speechGateOpen && nowMs - lastSpeechGateActiveAtMs > 1400) {
           setGateState(false);
         }
       }
@@ -1092,7 +1210,8 @@ export function startVoiceActivityMonitor(params: {
         window.clearInterval(intervalId);
       }
       for (const unsub of cleanupListeners) unsub();
-      document.removeEventListener("pointerdown", handleOneTimeUnlock);
+      document.removeEventListener("pointerdown", handleGestureUnlock);
+      document.removeEventListener("keydown", handleGestureUnlock);
       setGateState(false);
       try {
         source.disconnect();
@@ -1111,6 +1230,14 @@ export function startVoiceActivityMonitor(params: {
             }
           }
           destination = null;
+        }
+        if (clonedMonitorTrack) {
+          try {
+            clonedMonitorTrack.stop();
+          } catch {
+            // Ignore cloned track stop errors
+          }
+          clonedMonitorTrack = null;
         }
         if (closeAudioContext && audioCtx.state !== "closed") {
           void audioCtx.close().catch(() => {});
@@ -1152,7 +1279,8 @@ export function startVoiceActivityMonitor(params: {
       paused = nextPaused;
       if (paused) {
         currentPercent = 0;
-        sustainedVocalMs = 0;
+        speechStartedAtMs = null;
+        lastSpeechFrameAtMs = null;
         setGateState(false);
         params.onVolumeChange?.(0);
       }

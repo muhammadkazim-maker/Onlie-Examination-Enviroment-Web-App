@@ -74,7 +74,6 @@ import {
   shouldLockQuestionOnLeave,
   writeStoredExitAttemptStrikes,
 } from "@/lib/proctoring/exam-session-guards";
-import { isMobileBrowser } from "@/lib/proctoring/media";
 import { extractProctoringQuestionContext } from "@/lib/proctoring/voice-guard-utils";
 import type { GazeTelemetry } from "@/lib/proctoring/head-gaze-tracker";
 import {
@@ -931,7 +930,6 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
   visionStatus,
   categoryStrikes,
   micStatus,
-  speechSupported,
   speechGuardStatus,
   contextKeywordCount,
   hasSpokenAlert,
@@ -1059,21 +1057,14 @@ const ProctoringStatusBar = React.memo(function ProctoringStatusBar({
         />
         {micStatus !== "active" ? (
           <span className="inline-flex items-center gap-1.5">
-            <span>Audio Guard: Mic Blocked / Inactive</span>
+            <span>Mic Blocked / Inactive</span>
             <span className="rounded bg-white/20 px-1.5 py-0.5 text-xs font-bold uppercase tracking-wide text-white">
               Enable Mic
             </span>
           </span>
         ) : (
           <span className="inline-flex items-center gap-1.5">
-            <span className="hidden sm:inline">
-              {isMobileBrowser() ||
-              !speechSupported ||
-              speechGuardStatus === "unsupported" ||
-              speechGuardStatus === "mic_active_fallback"
-                ? "AI Audio |"
-                : "Live Speech |"}
-            </span>
+            <span className="hidden sm:inline">Mic Active |</span>
             Voice: {voiceStrikes}/{CATEGORY_STRIKE_LIMIT}
             <HeaderMicLevelBar subscribeMicLevel={subscribeMicLevel} />
           </span>
@@ -3902,6 +3893,30 @@ export function SecureExamRoom({
           </div>
         </div>
       </header>
+
+      {/* Immediate Microphone Unavailable / Muted Warning Banner */}
+      {proctoring.micStatus !== "active" && !proctoring.isBlurred && (
+        <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500 bg-rose-600/95 px-4 py-2.5 text-xs font-bold text-white shadow-md sm:text-sm">
+            <span className="flex items-center gap-2.5">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>
+                {proctoring.micWarning ||
+                  "Microphone is muted, revoked, or disconnected. Re-enable your microphone so voice proctoring stays active."}
+              </span>
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              onClick={proctoring.reArmAudioGuardFromGesture}
+              className="min-h-[44px] sm:min-h-[34px] bg-white text-rose-700 hover:bg-rose-50"
+            >
+              Re-enable Mic
+            </Button>
+          </div>
+        </div>
+      )}
 
       {/* Desktop Fullscreen Return Prompt Banner */}
       {proctoring.isFullscreenExited && !proctoring.isBlurred && (

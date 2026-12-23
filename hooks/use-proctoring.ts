@@ -16,7 +16,6 @@ import {
 import {
   AUDIO_CLIP_NON_VIOLATION_GAP_MS,
   captureSpeechTriggeredBurstClip,
-  MOBILE_AUDIO_CLIP_COOLDOWN_MS,
   shouldSendWhisperClip,
   startVoiceActivityMonitor,
   type AudioMonitorController,
@@ -403,13 +402,15 @@ export interface PreWarningAlertState {
   message: string;
 }
 
-const GAZE_STRIKE_COOLDOWN_MS = 6_000; // 6-second cooldown for gaze_away strikes
-const MULTI_PERSON_CONSECUTIVE_TICKS = 2; // 2 consecutive valid ticks + >= 140ms -> instant multiple_faces strike
-const MULTI_PERSON_HOLD_MIN_MS = 140;
-const MULTI_PERSON_STRIKE_COOLDOWN_MS = 8_000; // 8-second cooldown for multiple_faces strikes
-const IDENTITY_CHECK_INTERVAL_MS = 320; // Fast non-overlapping local 128-D multi-angle descriptor check
+const GAZE_STRIKE_COOLDOWN_MS = 4_500; // 4.5-second cooldown for head_pose strikes
+const MULTI_PERSON_CONSECUTIVE_TICKS = 2; // 2 consecutive valid ticks + >= 250ms -> multiple_faces strike
+const MULTI_PERSON_HOLD_MIN_MS = 250;
+const MULTI_PERSON_STRIKE_COOLDOWN_MS = 4_500; // 4.5-second cooldown for multiple_faces strikes
+const IDENTITY_CHECK_INTERVAL_MS = 500; // Fast 500ms desktop local 128-D descriptor check
+const IDENTITY_MOBILE_CHECK_INTERVAL_MS = 750; // Mobile-friendly 750ms local 128-D descriptor check
+const IDENTITY_LOCAL_RECHECK_DELAY_MS = 100; // Single rapid 100ms confirmation check on mismatch
 const IDENTITY_ENROLLMENT_FRAMES_REQUIRED = 6; // 6 clean frontal frames for local 3D geometry anomaly baseline
-const IDENTITY_STRIKE_COOLDOWN_MS = 8_000; // 8-second cooldown for face_mismatch strikes (3 chances)
+const IDENTITY_STRIKE_COOLDOWN_MS = 4_500; // 4.5-second cooldown for unauthorized_person strikes (3 chances)
 const IDENTITY_MISMATCH_DISTANCE_THRESHOLD = 0.56; // Adaptive baseline tolerance for glasses/lighting shifts
 const IDENTITY_COSINE_MIN_THRESHOLD = 0.69; // Adaptive cosine threshold for warm/cool room lighting
 const IDENTITY_VERIFY_COOLDOWN_MS = 1_800; // Fast 1.8-second passive cooldown between /api/proctoring/verify-identity calls
@@ -420,15 +421,15 @@ const IDENTITY_SAFETY_SWEEP_INTERVAL_MS = 1_800; // Continuous 1.8-second safety
 const IDENTITY_ABSENCE_REENTRY_THRESHOLD_MS = 120; // >= 120ms face absence triggers immediate AI verify on re-entry
 const IDENTITY_EXAM_START_CHECK_DELAY_MS = 500; // 500ms exam-start check when pre-enrolled/Pre-Flight photo is locked
 const IDENTITY_FACE_JUMP_WINDOW_MS = 900; // 900ms window to detect sudden seat/face box swap jumps
-const IDENTITY_FACE_JUMP_CENTER_THRESHOLD = 0.12; // > 12% frame center shift within 900ms
+const IDENTITY_FACE_JUMP_CENTER_THRESHOLD = 0.18; // > 18% frame center shift within 900ms
 const IDENTITY_FACE_JUMP_SIZE_THRESHOLD = 0.18; // > 18% width/height jump within 900ms
 const IDENTITY_LOCAL_ANOMALY_HOLD_MS = 900; // >= 900ms continuous sharp 3D landmark divergence triggers AI verification
 const IDENTITY_LOCAL_ANOMALY_DISTANCE_THRESHOLD = 0.088; // Normalized 3D landmark divergence threshold for quiet anomaly hint
 const TAB_SWITCH_GRACE_MS = 2000; // 2.0s grace period before logging tab_switch
 const WINDOW_BLUR_GRACE_MS = 3500; // 3.5s grace period before logging lost_focus on window.blur
-const PER_VIOLATION_STRIKE_COOLDOWN_MS = 10_000; // 10s default per-violation-type cooldown
+const PER_VIOLATION_STRIKE_COOLDOWN_MS = 4_500; // 4.5s default per-violation-type cooldown
 const SCREEN_SHIELD_COOLDOWN_MS = 10_000; // 10s cooldown for screenshot / print / tampering strikes
-const AUDIO_STRIKE_COOLDOWN_MS = MOBILE_AUDIO_CLIP_COOLDOWN_MS; // 5.0-second post-violation cooldown (only AFTER a violation fires)
+const AUDIO_STRIKE_COOLDOWN_MS = 4_500; // 4.5-second post-violation cooldown between voice strikes
 const SPOKEN_STARTUP_GRACE_MS = 1500; // Brief 1.5s startup settle for speech recognition
 const CONSECUTIVE_OK_RESET_FRAMES = 1; // Immediate reset when student returns to normal posture
 const CONTINUE_COOLDOWN_MS = 3000; // 3.0s settle grace after clicking Acknowledge & Resume Exam
@@ -770,6 +771,9 @@ export function useProctoring(options: UseProctoringOptions) {
   const enrolledPoseDescriptorsRef = React.useRef<number[][]>([]);
   const localMultiAngleMismatchStreakRef = React.useRef<number>(0);
   const localMultiAngleMismatchStartPerfRef = React.useRef<number | null>(null);
+  const localMultiAngleRecheckTimerRef = React.useRef<number | null>(null);
+  const lastMicUnavailableLogAtRef = React.useRef<number>(0);
+  const lastObservedFaceCountRef = React.useRef<number>(0);
   const pendingBorderlineVerifyRef = React.useRef<boolean>(false);
   const faceApiFallbackMultiBusyRef = React.useRef<boolean>(false);
   const lastFaceApiFallbackMultiAtRef = React.useRef<number>(0);
@@ -1372,6 +1376,11 @@ export function useProctoring(options: UseProctoringOptions) {
       pendingReEntryVerifyRef.current = false;
       pendingPostMultiPersonVerifyRef.current = false;
       localIdentityAnomalyStartPerfRef.current = null;
+      if (localMultiAngleRecheckTimerRef.current !== null) {
+        window.clearTimeout(localMultiAngleRecheckTimerRef.current);
+        localMultiAngleRecheckTimerRef.current = null;
+      }
+      lastObservedFaceCountRef.current = 0;
       prevFaceCenterRef.current = null;
       faceAnalysisInFlightRef.current = false;
       isTickRunningRef.current = false;
@@ -1487,11 +1496,11 @@ export function useProctoring(options: UseProctoringOptions) {
       if (!snapshotCanvasRef.current) {
         snapshotCanvasRef.current = document.createElement("canvas");
       }
-      // Compressed evidence snapshot: max 320px width, JPEG quality 0.5 (~10-20 KB)
+      // Compressed evidence snapshot: max 320px width, JPEG quality 0.55 (~10-15 KB)
       return captureVideoFrameDataUrl(
         videoRef.current,
         320,
-        0.5,
+        0.55,
         snapshotCanvasRef.current
       );
     }
@@ -1508,11 +1517,11 @@ export function useProctoring(options: UseProctoringOptions) {
       if (!snapshotCanvasRef.current) {
         snapshotCanvasRef.current = document.createElement("canvas");
       }
-      // Async canvas.toBlob evidence snapshot: max 320px width, JPEG quality 0.5 (~10-20 KB)
+      // Async canvas.toBlob evidence snapshot: max 320px width, JPEG quality 0.55 (~10-15 KB)
       return captureVideoFrameBlobDataUrl(
         videoRef.current,
         320,
-        0.5,
+        0.55,
         snapshotCanvasRef.current
       );
     }
@@ -2017,6 +2026,92 @@ export function useProctoring(options: UseProctoringOptions) {
     },
     [commitCategoryStrike, enabled, hasAnyOverlayOpen]
   );
+
+  // Direct local vocal-band (300Hz-3400Hz) speech detection strike (~0.26s, zero cloud delay)
+  const recordDirectVoiceStrike = React.useCallback(
+    async (metrics: {
+      vocalBandAvg?: number;
+      speechDurationMs?: number;
+      noiseFloorByte?: number;
+    }) => {
+      if (
+        !enabled ||
+        !securitySettingsRef.current.enableVoiceDetection ||
+        maxStrikeTriggeredRef.current ||
+        hasAnyOverlayOpen()
+      ) {
+        return;
+      }
+
+      const now = Date.now();
+      if (now - examStartedAtRef.current < SPOKEN_STARTUP_GRACE_MS) {
+        return;
+      }
+      if (now < continueCooldownUntilRef.current) {
+        return;
+      }
+      if (now - lastSpokenStrikeAtRef.current < AUDIO_STRIKE_COOLDOWN_MS) {
+        return;
+      }
+      lastSpokenStrikeAtRef.current = now;
+
+      const nextVoiceCount = Math.min(
+        CATEGORY_STRIKE_LIMIT,
+        (categoryStrikesRef.current.voice_context ?? 0) + 1
+      );
+      const durationMs = Math.round(metrics.speechDurationMs ?? 260);
+      const detail = `Voice / speech detected in microphone (${durationMs}ms sustained in 300Hz–3400Hz band)`;
+
+      console.info("[VoiceGuard] Direct local VOICE_DETECTED fired", {
+        strike: nextVoiceCount,
+        vocalBandAvg: metrics.vocalBandAvg,
+        noiseFloorByte: metrics.noiseFloorByte,
+        durationMs,
+      });
+
+      const currentQ = activeQuestionRef.current;
+      const currentQSignature = currentQ
+        ? `${currentQ.text}\u0000${currentQ.options.join("\u0001")}`
+        : "";
+
+      setSpokenAlert({
+        message: detail,
+        matchedPhrase: "Voice detected",
+        spokenToken: "",
+        matchLayer: "local_vocal_band",
+        matchedWords: [],
+        reason: "question",
+        strikeNumber: nextVoiceCount,
+        timestamp: now,
+        questionSignature: currentQSignature,
+      });
+      if (spokenAlertTimerRef.current !== null) {
+        window.clearTimeout(spokenAlertTimerRef.current);
+      }
+      spokenAlertTimerRef.current = window.setTimeout(() => {
+        spokenAlertTimerRef.current = null;
+        setSpokenAlert(null);
+      }, 6000);
+
+      await commitCategoryStrike({
+        category: "voice_context",
+        violationType: "voice_detected",
+        detail,
+        logTypeLabel: "VOICE_DETECTED",
+      });
+    },
+    [commitCategoryStrike, enabled, hasAnyOverlayOpen]
+  );
+
+  const recordDirectVoiceStrikeRef = React.useRef(recordDirectVoiceStrike);
+  React.useEffect(() => {
+    recordDirectVoiceStrikeRef.current = recordDirectVoiceStrike;
+  }, [recordDirectVoiceStrike]);
+
+  const logBrowserEventRef = React.useRef(logBrowserEvent);
+  React.useEffect(() => {
+    logBrowserEventRef.current = logBrowserEvent;
+  }, [logBrowserEvent]);
 
   // Category 6 (screen_security) & Category 7 (electronic_device): Strictly Separated 3/3 Categories
   const recordScreenShieldViolation = React.useCallback(
@@ -2644,19 +2739,38 @@ export function useProctoring(options: UseProctoringOptions) {
         setMicWarning(
           status === "active" ? null : (reason ?? "Microphone unavailable.")
         );
+        if (status !== "active") {
+          const nowLog = Date.now();
+          if (nowLog - lastMicUnavailableLogAtRef.current >= 15_000) {
+            lastMicUnavailableLogAtRef.current = nowLog;
+            const label =
+              status === "muted"
+                ? "AUDIO_BLOCKED"
+                : "MIC_UNAVAILABLE";
+            void logBrowserEventRef.current({
+              type: "voice_detected",
+              severity: "low",
+              description: `${label}: ${reason ?? "Microphone stream inactive or revoked."}`,
+              cooldownMs: 15_000,
+            });
+          }
+        }
       },
       onSustainedVocalActivity: (metrics) => {
         const isCtxSuspended = Boolean(metrics.audioContextUnavailableOrSuspended);
         if (metrics.timeRms > activeClipPeakRms) {
           activeClipPeakRms = metrics.timeRms;
         }
-        if (isAiAudioFallbackActiveRef.current) {
-          void triggerAiAudioSpeechCheck(false, isCtxSuspended, metrics.timeRms);
+        // Direct local 300-3400Hz speech detection fires VOICE_DETECTED immediately (~0.26s)
+        // without waiting on the slow cloud speech-check API.
+        if (metrics.directLocalSpeech && !isCtxSuspended) {
+          void recordDirectVoiceStrikeRef.current(metrics);
           return;
         }
-        // Start speech-triggered burst capture immediately in parallel with interim
-        // SpeechRecognition (removed legacy 650ms desktop startup delay!).
-        void triggerAiAudioSpeechCheck(true, isCtxSuspended, metrics.timeRms);
+        // Suspended/unavailable AudioContext fallback (restricted mobile WebView)
+        if (isCtxSuspended) {
+          void triggerAiAudioSpeechCheck(false, true, metrics.timeRms);
+        }
       },
     });
     audioControllerRef.current = controller;
@@ -3443,11 +3557,13 @@ export function useProctoring(options: UseProctoringOptions) {
       video: HTMLVideoElement,
       nowMs: number
     ) => {
+      const checkIntervalMs = isMobileBrowser()
+        ? IDENTITY_MOBILE_CHECK_INTERVAL_MS
+        : IDENTITY_CHECK_INTERVAL_MS;
       if (
         faceApiCheckInFlightRef.current ||
         (!forceImmediateIdentityCheckRef.current &&
-          nowMs - lastIdentityCheckAtRef.current <
-            IDENTITY_CHECK_INTERVAL_MS - 80)
+          nowMs - lastIdentityCheckAtRef.current < checkIntervalMs)
       ) {
         return;
       }
@@ -3569,6 +3685,10 @@ export function useProctoring(options: UseProctoringOptions) {
               checkNowPerf - localMultiAngleMismatchStartPerfRef.current
             );
             if (localMultiAngleMismatchStreakRef.current >= 2) {
+              if (localMultiAngleRecheckTimerRef.current !== null) {
+                window.clearTimeout(localMultiAngleRecheckTimerRef.current);
+                localMultiAngleRecheckTimerRef.current = null;
+              }
               localMultiAngleMismatchStreakRef.current = 0;
               localMultiAngleMismatchStartPerfRef.current = null;
               pendingBorderlineVerifyRef.current = false;
@@ -3589,16 +3709,39 @@ export function useProctoring(options: UseProctoringOptions) {
                 "Unauthorized Person Detected — Candidate does not match registered student"
               );
             } else {
+              // Schedule 1 rapid confirmation re-check 100ms later (< 0.28s total swap detection)
+              if (localMultiAngleRecheckTimerRef.current !== null) {
+                window.clearTimeout(localMultiAngleRecheckTimerRef.current);
+              }
+              localMultiAngleRecheckTimerRef.current = window.setTimeout(() => {
+                localMultiAngleRecheckTimerRef.current = null;
+                if (
+                  cancelled ||
+                  maxStrikeTriggeredRef.current ||
+                  hasAnyOverlayOpen()
+                ) {
+                  return;
+                }
+                const liveVideo = videoRef.current;
+                if (liveVideo && liveVideo.readyState >= 2) {
+                  forceImmediateIdentityCheckRef.current = true;
+                  triggerBackgroundFaceDescriptorSync(liveVideo, Date.now());
+                }
+              }, IDENTITY_LOCAL_RECHECK_DELAY_MS);
               console.debug("[IdentityGuard]", {
                 source: "local_multi_angle",
                 minDist: multiMatch.minDist,
                 isSamePerson: false,
                 confidence: null,
                 elapsedMs: localElapsedMs,
-                action: "streak_1",
+                action: "streak_1_recheck_100ms",
               });
             }
           } else if (multiMatch.action === "borderline" && canEnforce) {
+            if (localMultiAngleRecheckTimerRef.current !== null) {
+              window.clearTimeout(localMultiAngleRecheckTimerRef.current);
+              localMultiAngleRecheckTimerRef.current = null;
+            }
             localMultiAngleMismatchStreakRef.current = 0;
             localMultiAngleMismatchStartPerfRef.current = null;
             pendingBorderlineVerifyRef.current = true;
@@ -3611,6 +3754,10 @@ export function useProctoring(options: UseProctoringOptions) {
               action: "borderline_ai_verify",
             });
           } else {
+            if (localMultiAngleRecheckTimerRef.current !== null) {
+              window.clearTimeout(localMultiAngleRecheckTimerRef.current);
+              localMultiAngleRecheckTimerRef.current = null;
+            }
             localMultiAngleMismatchStreakRef.current = 0;
             localMultiAngleMismatchStartPerfRef.current = null;
             if (multiMatch.action === "match") {
@@ -4017,8 +4164,16 @@ export function useProctoring(options: UseProctoringOptions) {
                 pendingReEntryVerifyRef.current = true;
               }
             } else {
+              // Immediate 0ms identity re-check trigger on 0 -> 1 face transition
+              if (
+                lastObservedFaceCountRef.current === 0 &&
+                telemetry.faceCount === 1
+              ) {
+                forceImmediateIdentityCheckRef.current = true;
+                pendingReEntryVerifyRef.current = true;
+              }
               faceAbsenceStartedPerfRef.current = null;
-              // Track Trigger 4: Sudden face position (>16% frame shift) or scale (>20% w/h jump) within 800ms
+              // Track Trigger 4: Sudden face position (>18% frame shift) or scale (>18% w/h jump) within 900ms
               if (telemetry.faceCount === 1 && detectedFaceBox) {
                 const cx = (detectedFaceBox.minX + detectedFaceBox.maxX) * 0.5;
                 const cy = (detectedFaceBox.minY + detectedFaceBox.maxY) * 0.5;
@@ -4048,6 +4203,7 @@ export function useProctoring(options: UseProctoringOptions) {
                 }
                 if (jumped) {
                   pendingFaceJumpVerifyRef.current = true;
+                  forceImmediateIdentityCheckRef.current = true;
                   faceBoxHistoryRef.current = [{ cx, cy, w, h, ts: nowMs }];
                 } else {
                   history.push({ cx, cy, w, h, ts: nowMs });
@@ -4056,6 +4212,10 @@ export function useProctoring(options: UseProctoringOptions) {
                 faceBoxHistoryRef.current = [];
               }
             }
+            lastObservedFaceCountRef.current =
+              telemetry.status === "no_face" || isFrameBlackOrCovered
+                ? 0
+                : telemetry.faceCount;
 
             // Neutral Straight-Ahead Median Calibration (First 10 Clean Frontal Frames: yaw ±12° max, turnRatio ±0.12 max, pitch ±12° max UNTOUCHED)
             if (
@@ -5389,6 +5549,10 @@ export function useProctoring(options: UseProctoringOptions) {
     deviceTrackerRef.current = createDeviceConsecutiveTracker();
     multiPersonConsecutiveTicksRef.current = 0;
     multiPersonStartPerfRef.current = null;
+    if (localMultiAngleRecheckTimerRef.current !== null) {
+      window.clearTimeout(localMultiAngleRecheckTimerRef.current);
+      localMultiAngleRecheckTimerRef.current = null;
+    }
     localMultiAngleMismatchStreakRef.current = 0;
     localMultiAngleMismatchStartPerfRef.current = null;
     pendingBorderlineVerifyRef.current = false;
