@@ -363,10 +363,10 @@ export function PortalShellChrome({
         )}
 
       {/* Main Column */}
-      <div className={cn("flex min-w-0 flex-1 flex-col lg:pb-0", bottomPaddingClass)}>
+      <div className={cn("flex min-w-0 flex-1 flex-col pt-3 sm:pt-4 lg:pb-0", bottomPaddingClass)}>
         {/* Curved Frosted Floating Pill Navbar */}
-        <header className="print-hide pointer-events-none sticky top-0 z-40 px-3 pt-2.5 sm:px-6 sm:pt-3 lg:px-8 portal-safe-top">
-          <div className="pointer-events-auto mx-auto flex min-h-[58px] max-w-7xl items-center justify-between gap-2 rounded-2xl border border-slate-200/80 bg-white/85 px-3.5 py-2 shadow-[var(--shadow-floating)] floating-nav-glass dark:border-slate-800/80 dark:bg-[#0A101D]/85 sm:min-h-[62px] sm:gap-3 sm:px-5">
+        <header className="print-hide pointer-events-none sticky top-[calc(env(safe-area-inset-top,0px)+0.75rem)] sm:top-[calc(env(safe-area-inset-top,0px)+1rem)] z-40 px-3 sm:px-6 lg:px-8 before:pointer-events-none before:absolute before:inset-x-0 before:top-[calc(-1*(env(safe-area-inset-top,0px)+1.5rem))] before:bottom-1/2 before:bg-gradient-to-b before:from-background before:via-background/92 before:to-transparent">
+          <div className="pointer-events-auto relative mx-auto flex min-h-[58px] max-w-7xl items-center justify-between gap-2 rounded-2xl border border-slate-200/80 bg-white/85 px-3.5 py-2 shadow-[var(--shadow-floating)] floating-nav-glass dark:border-slate-800/80 dark:bg-[#0A101D]/85 sm:min-h-[62px] sm:gap-3 sm:px-5">
             <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
               <button
                 ref={menuButtonRef}

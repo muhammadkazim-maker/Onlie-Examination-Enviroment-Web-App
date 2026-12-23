@@ -25,6 +25,8 @@ import {
   createRegistrationState,
   detectFacesFast,
   getFastFaceDetector,
+  isMobileFaceDevice,
+  releaseSharedFaceCanvases,
   requestFastCameraStream,
   saveLocalEnrolledFace,
   startAdaptiveFaceLoop,
@@ -34,6 +36,7 @@ import {
   waitForVideoFrameReady,
 } from "@/lib/fast-face-engine";
 import {
+  disposeFaceVerifyCanvas,
   extractFastFaceDescriptor,
   extractSingleFaceDescriptorFromFile,
   loadFaceApiModels,
@@ -242,9 +245,20 @@ export function FaceCaptureCard({
     Partial<Record<RegisteredPoseKey, Promise<number[] | null>>>
   >({});
   const poseDescriptorsRef = React.useRef<Partial<Record<RegisteredPoseKey, number[]>>>({});
+  const pendingDescriptorQueueRef = React.useRef<RegisteredPoseKey[]>([]);
   const frontalDescriptorPromiseRef = React.useRef<Promise<number[] | null> | null>(null);
   const frontalDescriptorRef = React.useRef<number[] | null>(null);
+  const isInferringRef = React.useRef(false);
+  const watchdogTimerRef = React.useRef<number | null>(null);
   const lastLoopTimeRef = React.useRef<number>(0);
+  const [stalledTimeout, setStalledTimeout] = React.useState(false);
+
+  const clearWatchdog = React.useCallback(() => {
+    if (watchdogTimerRef.current !== null) {
+      window.clearTimeout(watchdogTimerRef.current);
+      watchdogTimerRef.current = null;
+    }
+  }, []);
 
   // Lock ref immediately when parent explicitly passes a preview (never downgrade completed -> intro)
   React.useEffect(() => {
@@ -312,22 +326,32 @@ export function FaceCaptureCard({
 
     return () => {
       active = false;
+      clearWatchdog();
       if (permStatusObj) {
         permStatusObj.onchange = null;
       }
+      isInferringRef.current = false;
+      pendingDescriptorQueueRef.current = [];
       stopMediaStream(streamRef.current);
       streamRef.current = null;
+      releaseSharedFaceCanvases();
+      disposeFaceVerifyCanvas();
     };
-  }, []);
+  }, [clearWatchdog]);
 
   const stopCamera = React.useCallback(() => {
+    clearWatchdog();
+    isInferringRef.current = false;
+    pendingDescriptorQueueRef.current = [];
     stopMediaStream(streamRef.current);
     streamRef.current = null;
     if (videoRef.current) {
       videoRef.current.srcObject = null;
     }
+    releaseSharedFaceCanvases();
+    disposeFaceVerifyCanvas();
     setCameraReady(false);
-  }, []);
+  }, [clearWatchdog]);
 
   // Re-attach live stream to video element whenever cameraReady flips true
   React.useEffect(() => {
@@ -338,9 +362,18 @@ export function FaceCaptureCard({
     }
   }, [cameraReady]);
 
-  // Smooth 60fps decoupled SVG progress ring animation via requestAnimationFrame
+  // Update SVG ring directly via CSS transition on mobile (zero competing rAF work)
+  // and smooth requestAnimationFrame interpolation on desktop.
   React.useEffect(() => {
     if (phase !== "capturing" || !cameraReady) return;
+    if (isMobileFaceDevice()) {
+      if (progressCircleRef.current) {
+        const offset =
+          ringCircumference * (1 - Math.max(0, Math.min(100, displayPercent)) / 100);
+        progressCircleRef.current.style.strokeDashoffset = String(offset);
+      }
+      return;
+    }
     let rafId = 0;
 
     const animate = () => {
@@ -362,9 +395,12 @@ export function FaceCaptureCard({
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
     };
-  }, [cameraReady, phase, ringCircumference]);
+  }, [cameraReady, displayPercent, phase, ringCircumference]);
 
   const resetEnrollmentBuffers = React.useCallback(() => {
+    clearWatchdog();
+    isInferringRef.current = false;
+    pendingDescriptorQueueRef.current = [];
     hasCompletedRegistrationRef.current = false;
     continuingClickRef.current = false;
     regStateRef.current = createRegistrationState();
@@ -377,13 +413,14 @@ export function FaceCaptureCard({
     targetPctRef.current = 0;
     renderedPctRef.current = 0;
     lastLoopTimeRef.current = 0;
+    setStalledTimeout(false);
     setStepIndex(0);
     setDisplayPercent(0);
     setInTargetZone(false);
     setCoachHint("Center your face inside the circle");
     setLocalContinuing(false);
     setError(null);
-  }, []);
+  }, [clearWatchdog]);
 
   const handleStartCamera = async () => {
     resetEnrollmentBuffers();
@@ -434,11 +471,34 @@ export function FaceCaptureCard({
     let active = true;
     let cancelLoop: (() => void) | null = null;
     let completed = false;
+    const isMobile = isMobileFaceDevice();
+    const STALL_WATCHDOG_MS = 10_000;
+
+    const triggerStallAbort = (msg: string) => {
+      if (!active || completed || hasCompletedRegistrationRef.current) return;
+      active = false;
+      cancelLoop?.();
+      cancelLoop = null;
+      stopCamera();
+      if (mountedRef.current) {
+        setStalledTimeout(true);
+        setError(msg);
+        setCoachHint("Camera/verification took too long");
+      }
+    };
+
+    const armWatchdog = (msg: string) => {
+      clearWatchdog();
+      watchdogTimerRef.current = window.setTimeout(() => {
+        triggerStallAbort(msg);
+      }, STALL_WATCHDOG_MS);
+    };
 
     const finalizeEnrollment = async () => {
       if (completed || hasCompletedRegistrationRef.current) return;
       completed = true;
       hasCompletedRegistrationRef.current = true;
+      clearWatchdog();
       cancelLoop?.();
       cancelLoop = null;
       targetPctRef.current = 100;
@@ -460,13 +520,14 @@ export function FaceCaptureCard({
         verticalRatio: Number(regStateRef.current.neutralVerticalRatio.toFixed(4)),
       };
 
-      // Stop camera cleanly NOW — phase stays locked on"saving" ->"completed"!
+      // Stop camera cleanly NOW — phase stays locked on "saving" -> "completed"!
       stopCamera();
 
       try {
         if (!bestPhoto?.dataUrl) {
           throw new Error(
-          "Could not capture a clear front-facing photo. Please retry in better lighting.");
+            "Could not capture a clear front-facing photo. Please retry in better lighting."
+          );
         }
 
         // Wait for background Step 1 descriptor (or extract from the sharp frontal JPEG)
@@ -571,7 +632,8 @@ export function FaceCaptureCard({
           setError(
             err instanceof Error
               ? err.message
-              : "Could not complete registration. Please try again.");
+              : "Could not complete registration. Please try again."
+          );
           setPhase((prev) =>
             transitionRegistrationPhase(prev, "save_failed", true)
           );
@@ -579,124 +641,167 @@ export function FaceCaptureCard({
       }
     };
 
+    const yieldToMainThread = () =>
+      new Promise<void>((resolve) => {
+        window.setTimeout(resolve, 0);
+      });
+
     (async () => {
       const video = videoRef.current;
       if (!video) return;
 
+      armWatchdog("Camera/verification took too long while starting the camera. Please retry.");
       await waitForVideoFrameReady(video, {
         timeoutMs: 4500,
         requireNonBlack: false,
       });
-      if (!active || hasCompletedRegistrationRef.current) return;
+      if (!active || hasCompletedRegistrationRef.current) {
+        clearWatchdog();
+        return;
+      }
 
+      armWatchdog("Camera/verification took too long while loading the face scanner. Please retry.");
       const detector = await getFastFaceDetector().catch(() => null);
-      if (!active || !detector || hasCompletedRegistrationRef.current) return;
+      clearWatchdog();
+      if (!active || hasCompletedRegistrationRef.current) return;
+      if (!detector) {
+        triggerStallAbort(
+          "Camera/verification took too long while preparing the scanner. Tap Retry Verification or upload a selfie."
+        );
+        return;
+      }
       setDetectorReady(true);
 
       lastLoopTimeRef.current = performance.now();
 
-      cancelLoop = startAdaptiveFaceLoop(async () => {
-        if (!active || completed || hasCompletedRegistrationRef.current) return 120;
-        const liveVideo = videoRef.current;
-        if (!liveVideo || liveVideo.readyState < 2 || liveVideo.videoWidth <= 0) {
-          return 120;
-        }
+      cancelLoop = startAdaptiveFaceLoop(
+        async () => {
+          if (!active || completed || hasCompletedRegistrationRef.current) {
+            return isMobile ? 280 : 150;
+          }
+          const liveVideo = videoRef.current;
+          if (!liveVideo || liveVideo.readyState < 2 || liveVideo.videoWidth <= 0) {
+            return isMobile ? 280 : 160;
+          }
 
-        const now = performance.now();
-        const elapsedMs = Math.max(16, Math.min(250, now - lastLoopTimeRef.current));
-        lastLoopTimeRef.current = now;
-
-        const detection = await detectFacesFast(liveVideo, detector);
-        if (!active || completed || hasCompletedRegistrationRef.current || !detection) {
-          return 140;
-        }
-
-        const faces = detection.faceLandmarks;
-        const multipleFaces = faces.length > 1;
-        const primary = faces[0];
-        const poseReading = primary
-          ? computePoseFromLandmarks(
-              primary,
-              detection.facialTransformationMatrixes?.[0]?.data ?? null,
-              liveVideo.videoWidth,
-              liveVideo.videoHeight
-            )
-          : null;
-
-        const result = stepRegistrationProgress(
-          regStateRef.current,
-          poseReading,
-          elapsedMs,
-          { multipleFaces }
-        );
-        regStateRef.current = result.state;
-
-        // Smoothly drive 60fps ring ref + throttled React text state
-        targetPctRef.current = result.overallPercent;
-        setDisplayPercent(result.overallPercent);
-        setStepIndex(result.state.stepIndex);
-        setInTargetZone(result.inTargetZone);
-        if (result.state.coachHint) {
-          setCoachHint(result.state.coachHint);
-        }
-
-        // Keep sharpest, brightest 224x224 JPEG (0.78) crop with 45% padding for ALL 5 steps
-        if (result.shouldCapturePoseCandidate && poseReading) {
-          const poseKey = stepIdToPoseKey(result.activeStepId);
-          const candidate = captureBestFrontalFrame(liveVideo, poseReading.box, {
-            size: 224,
-            quality: 0.78,
-          });
-          if (candidate) {
-            const existing = bestPoseFramesRef.current[poseKey];
-            if (!existing || candidate.qualityScore > existing.qualityScore) {
-              bestPoseFramesRef.current[poseKey] = candidate;
+          // Strict sequential mutex: if a pose just completed, extract its 128-D descriptor
+          // inside the SAME loop tick so TF.js and MediaPipe NEVER run concurrently on mobile!
+          const queuedPose = pendingDescriptorQueueRef.current.shift();
+          if (queuedPose && !poseDescriptorsRef.current[queuedPose]) {
+            armWatchdog("Camera/verification took too long during face encoding. Please retry.");
+            const extractStart = performance.now();
+            const desc = await extractFastFaceDescriptor(liveVideo).catch(() => null);
+            clearWatchdog();
+            if (!active || completed || hasCompletedRegistrationRef.current) {
+              return isMobile ? 280 : 150;
             }
+            if (desc && desc.length === 128) {
+              poseDescriptorsRef.current[queuedPose] = desc;
+              if (queuedPose === "straight") {
+                frontalDescriptorRef.current = desc;
+              }
+            }
+            await yieldToMainThread();
+            return Math.max(isMobile ? 250 : 150, performance.now() - extractStart);
+          }
+
+          const now = performance.now();
+          const elapsedMs = Math.max(16, Math.min(250, now - lastLoopTimeRef.current));
+          lastLoopTimeRef.current = now;
+
+          armWatchdog("Camera/verification took too long. Please retry verification.");
+          const detection = await detectFacesFast(liveVideo, detector);
+          clearWatchdog();
+          if (!active || completed || hasCompletedRegistrationRef.current || !detection) {
+            return isMobile ? 280 : 160;
+          }
+
+          const faces = detection.faceLandmarks;
+          const multipleFaces = faces.length > 1;
+          const primary = faces[0];
+          const poseReading = primary
+            ? computePoseFromLandmarks(
+                primary,
+                detection.facialTransformationMatrixes?.[0]?.data ?? null,
+                liveVideo.videoWidth,
+                liveVideo.videoHeight
+              )
+            : null;
+
+          const result = stepRegistrationProgress(
+            regStateRef.current,
+            poseReading,
+            elapsedMs,
+            { multipleFaces }
+          );
+          regStateRef.current = result.state;
+
+          // Keep sharpest, brightest 224x224 JPEG (0.78) crop with 45% padding for ALL 5 steps
+          if (result.shouldCapturePoseCandidate && poseReading) {
+            const poseKey = stepIdToPoseKey(result.activeStepId);
+            const candidate = captureBestFrontalFrame(liveVideo, poseReading.box, {
+              size: 224,
+              quality: 0.78,
+            });
+            if (candidate) {
+              const existing = bestPoseFramesRef.current[poseKey];
+              if (!existing || candidate.qualityScore > existing.qualityScore) {
+                bestPoseFramesRef.current[poseKey] = candidate;
+              }
+              if (
+                poseKey === "straight" &&
+                (!bestFrontalRef.current ||
+                  candidate.qualityScore > bestFrontalRef.current.qualityScore)
+              ) {
+                bestFrontalRef.current = candidate;
+              }
+            }
+          }
+
+          // Queue completed pose key for sequential descriptor extraction (NEVER concurrent!)
+          if (result.justCompletedStep) {
+            const completedKey = stepIdToPoseKey(result.justCompletedStep);
             if (
-              poseKey === "straight" &&
-              (!bestFrontalRef.current ||
-                candidate.qualityScore > bestFrontalRef.current.qualityScore)
+              !poseDescriptorsRef.current[completedKey] &&
+              !pendingDescriptorQueueRef.current.includes(completedKey)
             ) {
-              bestFrontalRef.current = candidate;
+              pendingDescriptorQueueRef.current.push(completedKey);
             }
           }
-        }
 
-        // Fire non-blocking 128-D descriptor extraction the moment each of the 5 poses finishes
-        if (result.justCompletedStep) {
-          const completedKey = stepIdToPoseKey(result.justCompletedStep);
-          if (!poseDescriptorPromisesRef.current[completedKey]) {
-            const promise = extractFastFaceDescriptor(liveVideo)
-              .then((desc) => {
-                if (desc && desc.length === 128) {
-                  poseDescriptorsRef.current[completedKey] = desc;
-                  if (completedKey === "straight") {
-                    frontalDescriptorRef.current = desc;
-                  }
-                }
-                return desc;
-              })
-              .catch(() => null);
-            poseDescriptorPromisesRef.current[completedKey] = promise;
-            if (completedKey === "straight") {
-              frontalDescriptorPromiseRef.current = promise;
-            }
+          // Mandatory yield before React state updates so buttons stay 100% responsive
+          await yieldToMainThread();
+          if (!active || completed || hasCompletedRegistrationRef.current) {
+            return isMobile ? 280 : 150;
           }
-        }
 
-        if (result.state.allCompleted) {
-          void finalizeEnrollment();
-        }
+          targetPctRef.current = result.overallPercent;
+          setDisplayPercent(result.overallPercent);
+          setStepIndex(result.state.stepIndex);
+          setInTargetZone(result.inTargetZone);
+          if (result.state.coachHint) {
+            setCoachHint(result.state.coachHint);
+          }
 
-        return detection.inferenceMs;
-      }, 75);
+          if (result.state.allCompleted) {
+            void finalizeEnrollment();
+          }
+
+          return detection.inferenceMs;
+        },
+        isMobile ? 260 : 150,
+        { isInferringRef }
+      );
     })();
 
     return () => {
       active = false;
+      clearWatchdog();
       cancelLoop?.();
+      cancelLoop = null;
+      isInferringRef.current = false;
     };
-  }, [cameraReady, phase, stopCamera]);
+  }, [cameraReady, clearWatchdog, phase, stopCamera]);
 
   const handleSelfieFileChange = async (
     e: React.ChangeEvent<HTMLInputElement>
@@ -1036,9 +1141,9 @@ export function FaceCaptureCard({
               <circle
                 ref={progressCircleRef}
                 cx="150" cy="150" r={ringRadius}
-                fill="none" className={
+                fill="none" className={`transition-[stroke-dashoffset,stroke] duration-150 ease-out ${
                   inTargetZone || displayPercent >= 100
-                    ? "stroke-success" : "stroke-primary"}
+                    ? "stroke-success" : "stroke-primary"}`}
                 strokeWidth="8" strokeLinecap="round" strokeDasharray={ringCircumference}
                 strokeDashoffset={ringCircumference}
               />
@@ -1080,9 +1185,22 @@ export function FaceCaptureCard({
           </div>
 
           {error && (
-            <div className="flex items-start gap-2 rounded-[10px] border border-danger-border bg-danger-soft px-3.5 py-2.5 text-xs text-danger-text">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0"/>
-              <span>{error}</span>
+            <div className="space-y-2.5 rounded-[10px] border border-danger-border bg-danger-soft px-3.5 py-3 text-xs text-danger-text">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span className="leading-relaxed">{error}</span>
+              </div>
+              {stalledTimeout && (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => void handleStartCamera()}
+                  className="min-h-[38px] w-full"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Retry Verification
+                </Button>
+              )}
             </div>
           )}
 

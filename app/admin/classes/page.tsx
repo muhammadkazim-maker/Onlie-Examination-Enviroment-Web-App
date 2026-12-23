@@ -14,6 +14,7 @@ import {
   Loader2,
   Plus,
   RotateCcw,
+  Sparkles,
   Trash2,
   Users,
   X,
@@ -56,11 +57,147 @@ const TONE_OPTIONS: Array<{
 }> = [
   { value: "indigo", label: "Royal Blue", swatch: "bg-blue-600" },
   { value: "teal", label: "Sky Cyan", swatch: "bg-sky-500" },
-  { value: "violet", label: "Deep Navy", swatch: "bg-slate-800" },
-  { value: "blue", label: "Azure", swatch: "bg-sky-600" },
-  { value: "emerald", label: "Emerald", swatch: "bg-emerald-500" },
-  { value: "amber", label: "Amber", swatch: "bg-amber-500" },
+  { value: "violet", label: "Slate Navy", swatch: "bg-slate-700" },
+  { value: "blue", label: "Cobalt Azure", swatch: "bg-blue-700" },
+  { value: "emerald", label: "Ocean Teal", swatch: "bg-teal-600" },
+  { value: "amber", label: "Cerulean", swatch: "bg-sky-400" },
 ];
+
+interface HesClassPalette {
+  key: string;
+  label: string;
+  stripClass: string;
+  surfaceClass: string;
+  hoverBorderClass: string;
+  iconBgClass: string;
+  swatchClass: string;
+  badgeTextClass: string;
+}
+
+const HES_BLUE_PALETTES: HesClassPalette[] = [
+  {
+    key: "grade 6th",
+    label: "Royal Blue",
+    stripClass: "bg-[#2563EB]",
+    surfaceClass:
+      "bg-gradient-to-br from-[#EFF6FF] via-white to-white dark:from-[#2563EB]/16 dark:via-[#0A101D] dark:to-[#0A101D]",
+    hoverBorderClass: "hover:border-[#2563EB]/55 dark:hover:border-[#3B82F6]/60",
+    iconBgClass:
+      "bg-[#2563EB]/12 text-[#1D4ED8] border-[#2563EB]/25 dark:bg-[#2563EB]/20 dark:text-[#60A5FA] dark:border-[#3B82F6]/35",
+    swatchClass: "bg-[#2563EB]",
+    badgeTextClass: "text-[#1D4ED8] dark:text-[#60A5FA]",
+  },
+  {
+    key: "grade 7th",
+    label: "Sky Cyan",
+    stripClass: "bg-[#0284C7]",
+    surfaceClass:
+      "bg-gradient-to-br from-[#F0F9FF] via-white to-white dark:from-[#0284C7]/16 dark:via-[#0A101D] dark:to-[#0A101D]",
+    hoverBorderClass: "hover:border-[#0284C7]/55 dark:hover:border-[#38BDF8]/60",
+    iconBgClass:
+      "bg-[#0284C7]/12 text-[#0369A1] border-[#0284C7]/25 dark:bg-[#0284C7]/20 dark:text-[#38BDF8] dark:border-[#38BDF8]/35",
+    swatchClass: "bg-[#0284C7]",
+    badgeTextClass: "text-[#0369A1] dark:text-[#38BDF8]",
+  },
+  {
+    key: "pre 9th",
+    label: "Ocean Teal",
+    stripClass: "bg-[#0D9488]",
+    surfaceClass:
+      "bg-gradient-to-br from-[#F0FDFA] via-white to-white dark:from-[#0D9488]/16 dark:via-[#0A101D] dark:to-[#0A101D]",
+    hoverBorderClass: "hover:border-[#0D9488]/55 dark:hover:border-[#2DD4BF]/60",
+    iconBgClass:
+      "bg-[#0D9488]/12 text-[#0F766E] border-[#0D9488]/25 dark:bg-[#0D9488]/20 dark:text-[#2DD4BF] dark:border-[#2DD4BF]/35",
+    swatchClass: "bg-[#0D9488]",
+    badgeTextClass: "text-[#0F766E] dark:text-[#2DD4BF]",
+  },
+  {
+    key: "9th a",
+    label: "Cobalt Sapphire",
+    stripClass: "bg-[#1D4ED8]",
+    surfaceClass:
+      "bg-gradient-to-br from-[#EEF2FF] via-white to-white dark:from-[#1D4ED8]/18 dark:via-[#0A101D] dark:to-[#0A101D]",
+    hoverBorderClass: "hover:border-[#1D4ED8]/55 dark:hover:border-[#60A5FA]/60",
+    iconBgClass:
+      "bg-[#1D4ED8]/12 text-[#1E40AF] border-[#1D4ED8]/25 dark:bg-[#1D4ED8]/22 dark:text-[#93C5FD] dark:border-[#60A5FA]/35",
+    swatchClass: "bg-[#1D4ED8]",
+    badgeTextClass: "text-[#1E40AF] dark:text-[#93C5FD]",
+  },
+  {
+    key: "9th b",
+    label: "Cerulean Breeze",
+    stripClass: "bg-[#0EA5E9]",
+    surfaceClass:
+      "bg-gradient-to-br from-[#ECFEFF] via-white to-white dark:from-[#0EA5E9]/16 dark:via-[#0A101D] dark:to-[#0A101D]",
+    hoverBorderClass: "hover:border-[#0EA5E9]/55 dark:hover:border-[#38BDF8]/60",
+    iconBgClass:
+      "bg-[#0EA5E9]/12 text-[#0284C7] border-[#0EA5E9]/25 dark:bg-[#0EA5E9]/20 dark:text-[#7DD3FC] dark:border-[#38BDF8]/35",
+    swatchClass: "bg-[#0EA5E9]",
+    badgeTextClass: "text-[#0284C7] dark:text-[#7DD3FC]",
+  },
+  {
+    key: "10th",
+    label: "Deep Marine",
+    stripClass: "bg-[#0369A1]",
+    surfaceClass:
+      "bg-gradient-to-br from-[#E0F2FE] via-white to-white dark:from-[#0369A1]/18 dark:via-[#0A101D] dark:to-[#0A101D]",
+    hoverBorderClass: "hover:border-[#0369A1]/55 dark:hover:border-[#38BDF8]/55",
+    iconBgClass:
+      "bg-[#0369A1]/12 text-[#075985] border-[#0369A1]/25 dark:bg-[#0369A1]/24 dark:text-[#38BDF8] dark:border-[#0EA5E9]/35",
+    swatchClass: "bg-[#0369A1]",
+    badgeTextClass: "text-[#075985] dark:text-[#38BDF8]",
+  },
+  {
+    key: "11th",
+    label: "Steel Azure",
+    stripClass: "bg-[#3B82F6]",
+    surfaceClass:
+      "bg-gradient-to-br from-[#EFF6FF] via-white to-white dark:from-[#3B82F6]/16 dark:via-[#0A101D] dark:to-[#0A101D]",
+    hoverBorderClass: "hover:border-[#3B82F6]/55 dark:hover:border-[#60A5FA]/60",
+    iconBgClass:
+      "bg-[#3B82F6]/12 text-[#2563EB] border-[#3B82F6]/25 dark:bg-[#3B82F6]/20 dark:text-[#93C5FD] dark:border-[#60A5FA]/35",
+    swatchClass: "bg-[#3B82F6]",
+    badgeTextClass: "text-[#2563EB] dark:text-[#93C5FD]",
+  },
+  {
+    key: "12th",
+    label: "Slate Navy",
+    stripClass: "bg-[#1E40AF]",
+    surfaceClass:
+      "bg-gradient-to-br from-[#F1F5F9] via-white to-white dark:from-[#334155]/30 dark:via-[#0A101D] dark:to-[#0A101D]",
+    hoverBorderClass: "hover:border-[#1E40AF]/55 dark:hover:border-[#60A5FA]/50",
+    iconBgClass:
+      "bg-[#334155]/12 text-[#1E3A8A] border-[#334155]/25 dark:bg-[#334155]/35 dark:text-[#CBD5E1] dark:border-[#64748B]/40",
+    swatchClass: "bg-[#334155]",
+    badgeTextClass: "text-[#1E3A8A] dark:text-[#CBD5E1]",
+  },
+];
+
+const STANDARD_HES_CLASSES: Array<{
+  name: string;
+  colorTone: NonNullable<SchoolClass["colorTone"]>;
+}> = [
+  { name: "Grade 6th", colorTone: "indigo" },
+  { name: "Grade 7th", colorTone: "teal" },
+  { name: "Pre 9th", colorTone: "emerald" },
+  { name: "9th A", colorTone: "blue" },
+  { name: "9th B", colorTone: "teal" },
+  { name: "10th", colorTone: "blue" },
+  { name: "11th", colorTone: "indigo" },
+  { name: "12th", colorTone: "violet" },
+];
+
+function getClassBluePalette(cls: SchoolClass, fallbackIndex: number): HesClassPalette {
+  const normalized = cls.name.trim().toLowerCase().replace(/\s+/g, " ");
+  const direct = HES_BLUE_PALETTES.find((p) => p.key === normalized);
+  if (direct) return direct;
+
+  let hash = fallbackIndex;
+  for (let i = 0; i < normalized.length; i += 1) {
+    hash = (hash * 31 + normalized.charCodeAt(i)) >>> 0;
+  }
+  return HES_BLUE_PALETTES[hash % HES_BLUE_PALETTES.length];
+}
 
 export default function AdminClassesPage() {
   const { profile, getIdToken } = useAuth();
@@ -107,8 +244,9 @@ export default function AdminClassesPage() {
   const [saving, setSaving] = React.useState(false);
   const [formError, setFormError] = React.useState<string | null>(null);
 
-  // Delete / Archive busy state
+  // Delete / Archive / Quick-Add busy state
   const [busyId, setBusyId] = React.useState<string | null>(null);
+  const [quickAdding, setQuickAdding] = React.useState(false);
   const [confirmDeleteClass, setConfirmDeleteClass] =
     React.useState<SchoolClass | null>(null);
 
@@ -393,6 +531,75 @@ export default function AdminClassesPage() {
     }
   };
 
+  const handleQuickAddStandardClasses = async () => {
+    if (quickAdding) return;
+    setQuickAdding(true);
+    setError(null);
+    setFormError(null);
+    try {
+      const token = await getIdToken();
+      if (!token) throw new Error("Session expired.");
+
+      const existingNames = new Set(
+        classes.map((c) => c.name.trim().toLowerCase().replace(/\s+/g, " "))
+      );
+
+      let addedCount = 0;
+      let skippedCount = 0;
+      for (const spec of STANDARD_HES_CLASSES) {
+        const key = spec.name.trim().toLowerCase().replace(/\s+/g, " ");
+        if (existingNames.has(key)) {
+          skippedCount += 1;
+          continue;
+        }
+        const res = await fetch("/api/classes", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            name: spec.name,
+            section: "",
+            academicYear: "2026–2027",
+            colorTone: spec.colorTone,
+            teacherIds: [],
+            subjectIds: [],
+          }),
+        });
+        if (!res.ok) {
+          const body = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(body.error || `Failed to create "${spec.name}".`);
+        }
+        existingNames.add(key);
+        addedCount += 1;
+      }
+
+      invalidateSwrPrefix("classes-payload");
+      invalidateSwrPrefix("staff-classes");
+      invalidateSwrPrefix("grand-records");
+      invalidateSwrPrefix("admin-overview");
+      await loadData();
+      setModalOpen(false);
+      if (addedCount === 0) {
+        setToast(`All ${STANDARD_HES_CLASSES.length} standard HES classes already exist.`);
+      } else {
+        setToast(
+          `Added ${addedCount} HES class${addedCount === 1 ? "" : "es"}${
+            skippedCount > 0 ? ` (${skippedCount} already existed and preserved).` : "."
+          }`
+        );
+      }
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Failed to quick-add standard classes.";
+      setError(message);
+      setFormError(message);
+    } finally {
+      setQuickAdding(false);
+    }
+  };
+
   const visibleClasses = React.useMemo(
     () =>
       classes.filter((c) =>
@@ -438,6 +645,21 @@ export default function AdminClassesPage() {
             </Button>
           )}
           <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={quickAdding}
+            onClick={() => void handleQuickAddStandardClasses()}
+            className="min-h-[38px] rounded-full border-blue-200 bg-blue-50/70 px-3.5 text-xs text-blue-700 hover:bg-blue-100 dark:border-blue-500/35 dark:bg-blue-950/35 dark:text-sky-300 dark:hover:bg-blue-900/45"
+          >
+            {quickAdding ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5" />
+            )}
+            <span className="whitespace-nowrap">Quick Add Standard Classes</span>
+          </Button>
+          <Button
             type="button" onClick={openCreateModal}
             className="min-h-[38px] rounded-full bg-primary px-4 text-xs sm:text-sm text-white hover:bg-primary-hover">
             <Plus className="h-4 w-4"/>
@@ -478,17 +700,33 @@ export default function AdminClassesPage() {
                 Create classes first so students can select their class during signup and teachers can target exams.
               </p>
             </div>
-            <Button
-              type="button" onClick={openCreateModal}
-              className="bg-primary text-white hover:bg-primary-hover">
-              <Plus className="h-4 w-4"/>
-              Create First Class
-            </Button>
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={quickAdding}
+                onClick={() => void handleQuickAddStandardClasses()}
+                className="border-blue-200 bg-blue-50/70 text-blue-700 hover:bg-blue-100 dark:border-blue-500/35 dark:bg-blue-950/35 dark:text-sky-300"
+              >
+                {quickAdding ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Sparkles className="h-4 w-4" />
+                )}
+                Quick Add Standard Classes
+              </Button>
+              <Button
+                type="button" onClick={openCreateModal}
+                className="bg-primary text-white hover:bg-primary-hover">
+                <Plus className="h-4 w-4"/>
+                Create First Class
+              </Button>
+            </div>
           </CardContent>
         </Card>
       ) : (
         <div className="stagger-grid grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
-          {visibleClasses.map((cls) => {
+          {visibleClasses.map((cls, idx) => {
             const isArchived = cls.isActive === false;
             const assignedTeachers = (cls.teacherIds ?? [])
               .map((id) => teacherNameMap.get(id) || id)
@@ -500,47 +738,57 @@ export default function AdminClassesPage() {
             const classExamsCount = exams.filter((ex) =>
               (ex.assignedClassIds ?? []).includes(cls.id)
             ).length;
-            const toneObj =
-              TONE_OPTIONS.find((t) => t.value === cls.colorTone) ??
-              TONE_OPTIONS[0];
+            const palette = getClassBluePalette(cls, idx);
             const isBusy = busyId === cls.id;
 
             return (
               <Card
                 key={cls.id}
-                className={`card-hover-lift min-w-0 border-slate-200/90 dark:border-zinc-800 dark:bg-background ${
+                className={`card-hover-lift group relative min-w-0 overflow-hidden border border-slate-200/90 transition-[transform,border-color,box-shadow] duration-200 dark:border-slate-800/80 ${palette.surfaceClass} ${palette.hoverBorderClass} ${
                   isArchived ? "opacity-75" : ""}`}
               >
+                {/* Distinct 4px Blue-Graded Top Accent Strip */}
+                <div
+                  aria-hidden="true"
+                  className={`h-1 w-full ${palette.stripClass}`}
+                />
                 <CardContent className="flex h-full min-w-0 flex-col justify-between gap-4 p-5">
                   <div className="space-y-3">
                     <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={`h-2.5 w-2.5 rounded-full shrink-0 ${toneObj.swatch}`}
-                          />
-                          <h3 className="text-base font-bold text-slate-900 dark:text-white truncate">
-                            {cls.name}
-                          </h3>
+                      <div className="flex min-w-0 flex-1 items-start gap-3">
+                        <div
+                          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border ${palette.iconBgClass}`}
+                        >
+                          <GraduationCap className="h-4 w-4" />
                         </div>
-                        <p className="text-xs text-slate-500 dark:text-slate-400">
-                          {cls.section ? `Section ${cls.section} · ` : ""}
-                          {cls.academicYear || "Active Term"}
-                        </p>
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`h-2 w-2 rounded-full shrink-0 ${palette.swatchClass}`}
+                            />
+                            <h3 className="text-base font-bold text-slate-900 dark:text-white truncate">
+                              {cls.name}
+                            </h3>
+                          </div>
+                          <p className="text-xs text-slate-600 dark:text-slate-400">
+                            {cls.section ? `Section ${cls.section} · ` : ""}
+                            {cls.academicYear || "2026–2027"}
+                          </p>
+                        </div>
                       </div>
                       <Badge variant={isArchived ? "secondary" : "success"}>
                         {isArchived ? "Archived" : "Active"}
                       </Badge>
                     </div>
 
-                    <div className="space-y-1.5 text-xs text-slate-600 dark:text-slate-300">
+                    <div className="space-y-1.5 text-xs text-slate-700 dark:text-slate-300">
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
                         <p className="inline-flex items-center gap-1.5 tabular-nums font-medium">
-                          <Users className="h-3.5 w-3.5 text-slate-400"/>
+                          <Users className={`h-3.5 w-3.5 ${palette.badgeTextClass}`} />
                           {enrolledCount} student{enrolledCount === 1 ? "" : "s"}
                         </p>
                         <p className="inline-flex items-center gap-1.5 tabular-nums font-medium">
-                          <GraduationCap className="h-3.5 w-3.5 text-slate-400"/>
+                          <GraduationCap className={`h-3.5 w-3.5 ${palette.badgeTextClass}`} />
                           {classExamsCount} exam{classExamsCount === 1 ? "" : "s"}
                         </p>
                       </div>
@@ -551,7 +799,7 @@ export default function AdminClassesPage() {
                           : "Unassigned"}
                       </p>
                       <p className="inline-flex items-center gap-1.5 truncate">
-                        <BookOpenCheck className="h-3.5 w-3.5 text-slate-400 shrink-0"/>
+                        <BookOpenCheck className={`h-3.5 w-3.5 shrink-0 ${palette.badgeTextClass}`} />
                         <span className="truncate">
                           {cls.subjectIds && cls.subjectIds.length > 0
                             ? cls.subjectIds.join(", ")
@@ -561,45 +809,64 @@ export default function AdminClassesPage() {
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-3.5 sm:flex-nowrap dark:border-zinc-800/80">
+                  {/* Balanced Action Bar — zero text truncation on Roster & Activity */}
+                  <div className="flex flex-wrap items-center gap-2 border-t border-slate-200/70 pt-3.5 dark:border-slate-800/80">
                     <Button
-                      type="button" variant="outline" size="sm" disabled={isBusy}
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={isBusy}
                       onClick={() => setInspectClass(cls)}
-                      className="min-h-[38px] min-w-0 flex-1 rounded-xl px-2.5 text-xs sm:min-h-[34px]">
-                      <Eye className="h-3.5 w-3.5 shrink-0"/>
-                      <span className="truncate">Roster &amp; Activity</span>
-                    </Button>
-                    <Button
-                      type="button" variant="outline" size="sm" disabled={isBusy}
-                      onClick={() => openEditModal(cls)}
-                      className="min-h-[38px] shrink-0 rounded-xl px-2.5 text-xs sm:min-h-[34px]">
-                      <Edit3 className="h-3.5 w-3.5 shrink-0"/>
-                      <span>Edit</span>
-                    </Button>
-                    <Button
-                      type="button" variant="outline" size="sm" disabled={isBusy}
-                      onClick={() => void toggleArchive(cls)}
-                      className="min-h-[38px] shrink-0 rounded-xl px-2.5 text-xs sm:min-h-[34px]">
-                      {isArchived ? (
-                        <>
-                          <RotateCcw className="h-3.5 w-3.5 shrink-0"/>
-                          <span>Restore</span>
-                        </>
-                      ) : (
-                        <>
-                          <Archive className="h-3.5 w-3.5 shrink-0"/>
-                          <span>Archive</span>
-                        </>
-                      )}
-                    </Button>
-                    <Button
-                      type="button" variant="ghost" size="icon" disabled={isBusy}
-                      onClick={() => setConfirmDeleteClass(cls)}
-                      className="h-9 w-9 min-h-[36px] min-w-[36px] shrink-0 rounded-xl text-rose-600 hover:bg-rose-50 hover:text-rose-700 sm:h-[34px] sm:w-[34px] sm:min-h-[34px] sm:min-w-[34px] dark:text-rose-400 dark:hover:bg-rose-950/30" aria-label={`Delete ${cls.name}`}
-                      title={`Delete ${cls.name}`}
+                      className="min-h-[36px] shrink-0 whitespace-nowrap rounded-xl border-slate-200/90 bg-white/80 px-3 text-xs font-medium hover:bg-white dark:border-slate-700/80 dark:bg-slate-900/60 dark:hover:bg-slate-800/80"
                     >
-                      <Trash2 className="h-3.5 w-3.5"/>
+                      <Eye className="h-3.5 w-3.5 shrink-0" />
+                      <span>Roster &amp; Activity</span>
                     </Button>
+                    <div className="flex flex-1 items-center justify-end gap-1.5">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={isBusy}
+                        onClick={() => openEditModal(cls)}
+                        className="min-h-[36px] shrink-0 whitespace-nowrap rounded-xl border-slate-200/90 bg-white/80 px-2.5 text-xs hover:bg-white dark:border-slate-700/80 dark:bg-slate-900/60 dark:hover:bg-slate-800/80"
+                      >
+                        <Edit3 className="h-3.5 w-3.5 shrink-0" />
+                        <span>Edit</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={isBusy}
+                        onClick={() => void toggleArchive(cls)}
+                        className="min-h-[36px] shrink-0 whitespace-nowrap rounded-xl border-slate-200/90 bg-white/80 px-2.5 text-xs hover:bg-white dark:border-slate-700/80 dark:bg-slate-900/60 dark:hover:bg-slate-800/80"
+                      >
+                        {isArchived ? (
+                          <>
+                            <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+                            <span>Restore</span>
+                          </>
+                        ) : (
+                          <>
+                            <Archive className="h-3.5 w-3.5 shrink-0" />
+                            <span>Archive</span>
+                          </>
+                        )}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        disabled={isBusy}
+                        onClick={() => setConfirmDeleteClass(cls)}
+                        className="h-9 w-9 min-h-[36px] min-w-[36px] shrink-0 rounded-xl text-rose-600 hover:bg-rose-50 hover:text-rose-700 dark:text-rose-400 dark:hover:bg-rose-950/35"
+                        aria-label={`Delete ${cls.name}`}
+                        title={`Delete ${cls.name}`}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
                   </div>
                 </CardContent>
               </Card>
@@ -790,6 +1057,33 @@ export default function AdminClassesPage() {
 
             <form onSubmit={handleSave} className="flex min-h-0 flex-1 flex-col">
               <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-y-contain px-5 py-4 sm:px-6">
+                {!editingClass && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200/80 bg-blue-50/70 px-3.5 py-2.5 dark:border-blue-500/30 dark:bg-blue-950/30">
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-blue-900 dark:text-sky-200">
+                        Setup all 8 standard HES classes
+                      </p>
+                      <p className="text-xs text-blue-700/90 dark:text-sky-300/80">
+                        Grade 6th, Grade 7th, Pre 9th, 9th A, 9th B, 10th, 11th &amp; 12th — skips duplicates safely.
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={quickAdding || saving}
+                      onClick={() => void handleQuickAddStandardClasses()}
+                      className="shrink-0 border-blue-300 bg-white text-xs text-blue-700 hover:bg-blue-100 dark:border-blue-500/40 dark:bg-slate-900/70 dark:text-sky-300"
+                    >
+                      {quickAdding ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="h-3.5 w-3.5" />
+                      )}
+                      Quick Add Standard Classes
+                    </Button>
+                  </div>
+                )}
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div className="space-y-1.5 min-w-0">
                     <Label htmlFor="cls-name" className="text-xs font-semibold">

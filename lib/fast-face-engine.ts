@@ -337,8 +337,24 @@ export function stopMediaStream(stream: MediaStream | null | undefined): void {
 }
 
 /**
+ * Lightweight mobile / low-memory device detection helpers for safe inference throttling.
+ */
+export function isMobileFaceDevice(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+}
+
+export function isLowMemoryMobileDevice(): boolean {
+  if (!isMobileFaceDevice()) return false;
+  const nav = navigator as Navigator & { deviceMemory?: number; hardwareConcurrency?: number };
+  if (typeof nav.deviceMemory === "number" && nav.deviceMemory <= 4) return true;
+  if (typeof nav.hardwareConcurrency === "number" && nav.hardwareConcurrency <= 4) return true;
+  return false;
+}
+
+/**
  * Lightweight, older-device-safe front camera stream with automatic fallback:
- * 480x360 ideal / 640x480 max / 24-30fps -> { facingMode: "user" } -> { video: true }.
+ * 480x360 ideal / 640x480 max / 15-24fps (mobile-safe) -> { facingMode: "user" } -> { video: true }.
  */
 export async function requestFastCameraStream(): Promise<MediaStream> {
   if (typeof window !== "undefined" && !window.isSecureContext) {
@@ -362,7 +378,7 @@ export async function requestFastCameraStream(): Promise<MediaStream> {
         facingMode: "user",
         width: { ideal: 480, max: 640 },
         height: { ideal: 360, max: 480 },
-        frameRate: { ideal: 24, max: 30 },
+        frameRate: { ideal: 15, max: 24 },
       },
       audio: false,
     },
@@ -582,7 +598,11 @@ const detectorState: DetectorState = {
 
 export function computeAdaptiveLoopDelay(inferenceMs: number): number {
   const safeMs = Number.isFinite(inferenceMs) && inferenceMs > 0 ? inferenceMs : 40;
-  return Math.max(65, Math.min(220, Math.round(safeMs * 1.35)));
+  if (isMobileFaceDevice()) {
+    // Enforce a mandatory 250ms–350ms breathing gap on mobile so UI controls stay responsive.
+    return Math.max(250, Math.min(350, Math.round(Math.max(250, safeMs * 1.4))));
+  }
+  return Math.max(150, Math.min(260, Math.round(safeMs * 1.35)));
 }
 
 export async function getFastFaceDetector(
@@ -709,16 +729,32 @@ export async function detectFacesFast(
   }
 }
 
+export function releaseSharedFaceCanvases(): void {
+  if (sharedWorkCanvas) {
+    sharedWorkCanvas.width = 0;
+    sharedWorkCanvas.height = 0;
+    sharedWorkCanvas = null;
+  }
+  if (sharedMetricCanvas) {
+    sharedMetricCanvas.width = 0;
+    sharedMetricCanvas.height = 0;
+    sharedMetricCanvas = null;
+  }
+}
+
 /**
- * Non-overlapping adaptive `setTimeout` runner wrapped in `try/finally`.
- * Guarantees zero frame stacking or UI starvation on slow hardware.
+ * Non-overlapping adaptive `setTimeout` runner wrapped in `try/finally` with an
+ * explicit inference mutex lock so two vision passes never overlap on mobile.
  */
 export function startAdaptiveFaceLoop(
   tick: () => Promise<number | void> | number | void,
-  initialDelayMs = 80
+  initialDelayMs = 150,
+  options?: { isInferringRef?: { current: boolean } }
 ): () => void {
   let stopped = false;
   let timerId: number | null = null;
+  const fallbackLock = { current: false };
+  const lockRef = options?.isInferringRef ?? fallbackLock;
 
   const schedule = (delay: number) => {
     if (stopped) return;
@@ -727,20 +763,29 @@ export function startAdaptiveFaceLoop(
 
   const runOnce = async () => {
     if (stopped) return;
-    let nextDelay = initialDelayMs;
+    if (lockRef.current) {
+      schedule(isMobileFaceDevice() ? 250 : 150);
+      return;
+    }
+    lockRef.current = true;
+    let nextDelay = isMobileFaceDevice() ? Math.max(250, initialDelayMs) : Math.max(150, initialDelayMs);
     try {
       const res = await tick();
       if (typeof res === "number" && Number.isFinite(res)) {
         nextDelay = computeAdaptiveLoopDelay(res);
       }
     } catch {
-      nextDelay = 160;
+      nextDelay = isMobileFaceDevice() ? 320 : 180;
     } finally {
-      schedule(nextDelay);
+      lockRef.current = false;
+      // Yield a macrotask so button taps/scrolls are always processed between frames.
+      if (!stopped) {
+        schedule(nextDelay);
+      }
     }
   };
 
-  schedule(Math.min(40, initialDelayMs));
+  schedule(isMobileFaceDevice() ? Math.max(180, initialDelayMs) : Math.min(120, initialDelayMs));
 
   return () => {
     stopped = true;

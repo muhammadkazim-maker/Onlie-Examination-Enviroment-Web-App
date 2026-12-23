@@ -13,39 +13,109 @@ const FALLBACK_CDN_MODEL_URI =
 const TFJS_WASM_CDN_URI =
   "https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-backend-wasm@4.22.0/dist/";
 
-async function getFaceApi(): Promise<FaceApiModule> {
+let activeTfBackend: string | null = null;
+
+function isMobileBrowser(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+}
+
+function isLowMemoryMobileBrowser(): boolean {
+  if (!isMobileBrowser()) return false;
+  const nav = navigator as Navigator & { deviceMemory?: number; hardwareConcurrency?: number };
+  if (typeof nav.deviceMemory === "number" && nav.deviceMemory <= 4) return true;
+  if (typeof nav.hardwareConcurrency === "number" && nav.hardwareConcurrency <= 4) return true;
+  return false;
+}
+
+function withTimeout<T>(promise: PromiseLike<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(message));
+    }, ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+export function getActiveFaceBackend(): string | null {
+  return activeTfBackend;
+}
+
+async function initTfBackendWithFallback(
+  tf: typeof import("@tensorflow/tfjs"),
+  onProgress?: (status: string) => void
+): Promise<string> {
+  const isMobile = isMobileBrowser();
+  const candidates: Array<{ name: "webgl" | "wasm" | "cpu"; timeoutMs: number }> = [
+    { name: "webgl", timeoutMs: isMobile ? 4000 : 5500 },
+    { name: "wasm", timeoutMs: 5000 },
+    { name: "cpu", timeoutMs: 4000 },
+  ];
+
+  for (const candidate of candidates) {
+    try {
+      if (candidate.name !== "webgl") {
+        onProgress?.(`Switching to ${candidate.name.toUpperCase()} engine for stability...`);
+      }
+      if (tf.getBackend() !== candidate.name) {
+        await withTimeout(
+          tf.setBackend(candidate.name),
+          candidate.timeoutMs,
+          `Backend ${candidate.name} initialization timed out.`
+        );
+      }
+      await withTimeout(
+        tf.ready(),
+        candidate.timeoutMs,
+        `Backend ${candidate.name} readiness timed out.`
+      );
+      activeTfBackend = tf.getBackend() || candidate.name;
+      return activeTfBackend;
+    } catch (err) {
+      console.warn(`TF.js backend "${candidate.name}" unavailable or timed out:`, err);
+    }
+  }
+
+  activeTfBackend = tf.getBackend() || "cpu";
+  return activeTfBackend;
+}
+
+async function getFaceApi(onProgress?: (status: string) => void): Promise<FaceApiModule> {
   if (typeof window === "undefined") {
     throw new Error("Face recognition runs only in the browser.");
   }
   if (!faceApiPromise) {
     faceApiPromise = (async () => {
-      const tf = await import("@tensorflow/tfjs");
       try {
-        const wasmMod = await import("@tensorflow/tfjs-backend-wasm");
-        if (typeof wasmMod.setWasmPaths === "function") {
-          wasmMod.setWasmPaths(TFJS_WASM_CDN_URI);
-        }
-      } catch {
-        // Optional WASM backend registration
-      }
-
-      if (tf.getBackend() !== "webgl") {
+        const tf = await import("@tensorflow/tfjs");
         try {
-          await tf.setBackend("webgl");
-        } catch {
-          try {
-            await tf.setBackend("wasm");
-          } catch {
-            await tf.setBackend("cpu");
+          const wasmMod = await import("@tensorflow/tfjs-backend-wasm");
+          if (typeof wasmMod.setWasmPaths === "function") {
+            wasmMod.setWasmPaths(TFJS_WASM_CDN_URI);
           }
+        } catch {
+          // Optional WASM backend registration
         }
-      }
-      await tf.ready();
 
-      const mod = (await import(
-        "@vladmandic/face-api/dist/face-api.esm-nobundle.js"
-      )) as unknown as FaceApiModule;
-      return mod;
+        await initTfBackendWithFallback(tf, onProgress);
+
+        const mod = (await import(
+          "@vladmandic/face-api/dist/face-api.esm-nobundle.js"
+        )) as unknown as FaceApiModule;
+        return mod;
+      } catch (err) {
+        faceApiPromise = null;
+        throw err;
+      }
     })();
   }
   return faceApiPromise;
@@ -57,10 +127,17 @@ export async function loadFaceApiModels(
   if (modelsLoaded) return;
   if (modelsLoadingPromise) return modelsLoadingPromise;
 
+  const isMobile = isMobileBrowser();
+  const loadTimeoutMs = isMobile ? 10_000 : 15_000;
+
   modelsLoadingPromise = (async () => {
     try {
       onProgress?.("Initializing facial recognition engine...");
-      const faceapi = await getFaceApi();
+      const faceapi = await withTimeout(
+        getFaceApi(onProgress),
+        loadTimeoutMs,
+        "Camera/verification took too long while starting the engine."
+      );
 
       const loadFrom = async (baseUri: string) => {
         onProgress?.("Loading face detector model...");
@@ -72,10 +149,19 @@ export async function loadFaceApiModels(
       };
 
       try {
-        await loadFrom(PRIMARY_CDN_MODEL_URI);
+        await withTimeout(
+          loadFrom(PRIMARY_CDN_MODEL_URI),
+          loadTimeoutMs,
+          "Camera/verification took too long while loading models."
+        );
       } catch (primaryErr) {
-        console.warn("Primary face-api CDN failed, trying fallback CDN:", primaryErr);
-        await loadFrom(FALLBACK_CDN_MODEL_URI);
+        console.warn("Primary face-api CDN failed or timed out, trying fallback CDN:", primaryErr);
+        onProgress?.("Retrying facial model download...");
+        await withTimeout(
+          loadFrom(FALLBACK_CDN_MODEL_URI),
+          loadTimeoutMs,
+          "Camera/verification took too long. Please check your connection and retry."
+        );
       }
 
       modelsLoaded = true;
@@ -206,13 +292,17 @@ export interface FaceExtractionResult {
 async function extractDescriptorFromInput(
   input: HTMLVideoElement | HTMLCanvasElement,
   snapshotWidth: number,
-  snapshotHeight: number
+  snapshotHeight: number,
+  preferredInputSize?: number
 ): Promise<FaceExtractionResult> {
   await loadFaceApiModels();
   const faceapi = await getFaceApi();
+  const isMobile = isMobileBrowser();
+  const inputSize =
+    preferredInputSize ?? (isLowMemoryMobileBrowser() ? 160 : isMobile ? 224 : 320);
 
   const options = new faceapi.TinyFaceDetectorOptions({
-    inputSize: 320,
+    inputSize,
     scoreThreshold: 0.45,
   });
 
@@ -248,6 +338,27 @@ async function extractDescriptorFromInput(
   };
 }
 
+function drawVideoToReusableVerifyCanvas(
+  video: HTMLVideoElement,
+  maxWidth = 320
+): HTMLCanvasElement | null {
+  if (typeof document === "undefined" || video.readyState < 2 || video.videoWidth <= 0) {
+    return null;
+  }
+  if (!fastVerifyCanvas) {
+    fastVerifyCanvas = document.createElement("canvas");
+  }
+  const scale = Math.min(1, maxWidth / (video.videoWidth || 640));
+  const targetW = Math.max(128, Math.round((video.videoWidth || 640) * scale));
+  const targetH = Math.max(96, Math.round((video.videoHeight || 480) * scale));
+  if (fastVerifyCanvas.width !== targetW) fastVerifyCanvas.width = targetW;
+  if (fastVerifyCanvas.height !== targetH) fastVerifyCanvas.height = targetH;
+  const ctx = fastVerifyCanvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.drawImage(video, 0, 0, targetW, targetH);
+  return fastVerifyCanvas;
+}
+
 export async function extractSingleFaceDescriptor(
   video: HTMLVideoElement
 ): Promise<FaceExtractionResult> {
@@ -255,10 +366,21 @@ export async function extractSingleFaceDescriptor(
     throw new Error("Camera stream is still initializing. Please wait a moment.");
   }
 
+  const canvas = drawVideoToReusableVerifyCanvas(video, 320);
+  if (canvas) {
+    return extractDescriptorFromInput(
+      canvas,
+      canvas.width,
+      canvas.height,
+      isLowMemoryMobileBrowser() ? 160 : 224
+    );
+  }
+
   return extractDescriptorFromInput(
     video,
     video.videoWidth,
-    video.videoHeight
+    video.videoHeight,
+    isLowMemoryMobileBrowser() ? 160 : 224
   );
 }
 
@@ -429,6 +551,14 @@ export function compareDualAnchorFaceDescriptors(params: {
 
 let fastVerifyCanvas: HTMLCanvasElement | null = null;
 
+export function disposeFaceVerifyCanvas(): void {
+  if (fastVerifyCanvas) {
+    fastVerifyCanvas.width = 0;
+    fastVerifyCanvas.height = 0;
+    fastVerifyCanvas = null;
+  }
+}
+
 export async function extractFastFaceDescriptor(
   video: HTMLVideoElement
 ): Promise<number[] | null> {
@@ -444,38 +574,42 @@ export async function extractFastFaceDescriptor(
     await loadFaceApiModels();
     const faceapi = await getFaceApi();
 
-    // Draw frame to an offscreen canvas first so TensorFlow.js never contends
-    // with MediaPipe's WebGL texture binding on the live <video> element.
-    if (!fastVerifyCanvas) {
-      fastVerifyCanvas = document.createElement("canvas");
-    }
-    const targetW = 320;
-    const scale = targetW / (video.videoWidth || 640);
-    const targetH = Math.max(180, Math.round((video.videoHeight || 480) * scale));
-    if (fastVerifyCanvas.width !== targetW) fastVerifyCanvas.width = targetW;
-    if (fastVerifyCanvas.height !== targetH) fastVerifyCanvas.height = targetH;
-    const ctx = fastVerifyCanvas.getContext("2d");
-    if (!ctx) return null;
-    ctx.drawImage(video, 0, 0, targetW, targetH);
+    // Draw frame to a downscaled reusable offscreen canvas (max 320px wide) so TF.js
+    // never contends with MediaPipe's WebGL texture binding on the live <video> element.
+    const canvas = drawVideoToReusableVerifyCanvas(video, 320);
+    if (!canvas) return null;
 
+    const isLowMem = isLowMemoryMobileBrowser();
+    const isMobile = isMobileBrowser();
+    const primaryInputSize = isLowMem ? 160 : isMobile ? 224 : 320;
     const primaryOpts = new faceapi.TinyFaceDetectorOptions({
-      inputSize: 320,
-      scoreThreshold: 0.3,
+      inputSize: primaryInputSize,
+      scoreThreshold: 0.45,
     });
-    let detection = await faceapi
-      .detectSingleFace(fastVerifyCanvas, primaryOpts)
-      .withFaceLandmarks()
-      .withFaceDescriptor();
-
-    if (!detection) {
-      const fallbackOpts = new faceapi.TinyFaceDetectorOptions({
-        inputSize: 224,
-        scoreThreshold: 0.22,
-      });
-      detection = await faceapi
-        .detectSingleFace(fastVerifyCanvas, fallbackOpts)
+    let detection = await withTimeout(
+      faceapi
+        .detectSingleFace(canvas, primaryOpts)
         .withFaceLandmarks()
-        .withFaceDescriptor();
+        .withFaceDescriptor()
+        .run(),
+      isMobile ? 6500 : 8000,
+      "Descriptor extraction timed out."
+    );
+
+    if (!detection && !isLowMem) {
+      const fallbackOpts = new faceapi.TinyFaceDetectorOptions({
+        inputSize: isMobile ? 160 : 224,
+        scoreThreshold: 0.3,
+      });
+      detection = await withTimeout(
+        faceapi
+          .detectSingleFace(canvas, fallbackOpts)
+          .withFaceLandmarks()
+          .withFaceDescriptor()
+          .run(),
+        isMobile ? 5500 : 7000,
+        "Descriptor fallback extraction timed out."
+      );
     }
 
     if (!detection) return null;
