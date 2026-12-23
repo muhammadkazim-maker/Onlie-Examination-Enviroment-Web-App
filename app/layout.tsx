@@ -30,7 +30,7 @@ export const viewport: Viewport = {
   viewportFit: "cover",
   themeColor: [
     { media: "(prefers-color-scheme: dark)", color: "#061024" },
-    { media: "(prefers-color-scheme: light)", color: "#0B1D3A" },
+    { media: "(prefers-color-scheme: light)", color: "#061024" },
   ],
 };
 
@@ -61,7 +61,7 @@ export const metadata: Metadata = {
 
 const THEME_INIT_SCRIPT = `(function(){try{var s=localStorage.getItem("proctor-theme");var d=s=== "dark" ||(s!== "light" &&window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches);if(d){document.documentElement.classList.add("dark");}else{document.documentElement.classList.remove("dark");}}catch(e){}})();`;
 
-const SPLASH_INIT_SCRIPT = `(function(){try{if(window.location.pathname.indexOf("/student/exams/")===0)return;if(window.sessionStorage.getItem("hes_splash_shown")==="1")return;document.documentElement.classList.add("hes-splash-pending");}catch(e){}})();`;
+const SPLASH_INIT_SCRIPT = `(function(){try{var p=window.location.pathname||"";var shown=false;try{shown=window.sessionStorage.getItem("hes_splash_shown")==="1";}catch(e){}if(!shown&&p.indexOf("/student/exams/")!==0){document.documentElement.dataset.hesSplash="active";document.documentElement.style.backgroundColor="#061024";}else{document.documentElement.dataset.hesSplash="done";}}catch(e){document.documentElement.dataset.hesSplash="active";document.documentElement.style.backgroundColor="#061024";}})();`;
 
 export default function RootLayout({
   children,

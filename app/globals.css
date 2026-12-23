@@ -685,13 +685,29 @@ label {
    HES Examination System — Animated Launch Screen & Zero-Flash Pre-Paint Cover
    ============================================================================ */
 
-html.hes-splash-pending::after {
-  content: "";
-  position: fixed;
-  inset: 0;
-  z-index: 9998;
+html[data-hes-splash="active"] {
+  background-color: #061024;
+}
+
+html[data-hes-splash="active"] .hes-splash-root {
+  display: flex;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  z-index: 99999;
+}
+
+html[data-hes-splash="active"] .hes-splash-root[data-exiting="true"] {
+  opacity: 0;
+  transform: scale(1.02);
   pointer-events: none;
-  background: linear-gradient(155deg, #061024 0%, #0b1f44 50%, #0f2b5b 100%);
+}
+
+html[data-hes-splash="done"] .hes-splash-root {
+  display: none !important;
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
 }
 
 .hes-splash-grid {
@@ -786,7 +802,7 @@ html.hes-splash-pending::after {
 }
 
 .hes-splash-crest {
-  animation: hes-splash-crest-pop 560ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: hes-splash-crest-pop 350ms cubic-bezier(0.22, 1, 0.36, 1) both;
   will-change: transform, opacity;
 }
 
