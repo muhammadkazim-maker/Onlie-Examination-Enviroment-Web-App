@@ -7,6 +7,7 @@ import {
   sanitizeOptionTexts,
 } from "@/lib/exam-grading";
 import { generateId } from "@/lib/utils";
+import { sanitizeDbString, sanitizeForPostgres } from "@/lib/utils/sanitize-db-text";
 import type { ExamQuestion } from "@/types/exam";
 
 export interface PdfChunkJob {
@@ -256,11 +257,14 @@ async function requestSingleChunkParse(params: {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       mode: params.job.mode,
-      chunkText: params.job.chunkText,
+      chunkText:
+        typeof params.job.chunkText === "string"
+          ? sanitizeDbString(params.job.chunkText)
+          : undefined,
       chunkImages: params.job.chunkImages,
       chunkIndex: params.job.chunkIndex,
       totalChunks: params.totalChunks,
-      fileName: params.fileName,
+      fileName: sanitizeDbString(params.fileName),
     }),
     signal: params.signal,
   });
@@ -537,7 +541,7 @@ export async function extractMcqsFromPdfClientChunked(params: {
         }
       }
 
-      const trimmedPageText = pageText.trim();
+      const trimmedPageText = sanitizeDbString(pageText).trim();
       if (trimmedPageText.length >= MIN_DIGITAL_PAGE_CHARS) {
         digitalPageTexts.push(trimmedPageText);
       } else {
@@ -845,9 +849,10 @@ export async function extractMcqsFromPdfClientChunked(params: {
   });
 
   return {
-    examTitle:
-      detectedTitle.trim() || file.name.replace(/\.pdf$/i, "").trim(),
-    questions: deduplicated,
+    examTitle: sanitizeDbString(
+      detectedTitle.trim() || file.name.replace(/\.pdf$/i, "").trim()
+    ),
+    questions: sanitizeForPostgres(deduplicated),
     model: usedModel,
     totalChunks,
     totalPages: numPages,

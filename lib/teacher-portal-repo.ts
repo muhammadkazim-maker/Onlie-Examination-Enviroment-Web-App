@@ -23,6 +23,7 @@ import {
   resolveExamOwnerTeacherName,
 } from "@/lib/exam-scheduling";
 import { generateId } from "@/lib/utils";
+import { sanitizeForPostgres } from "@/lib/utils/sanitize-db-text";
 import {
   VIOLATION_LABELS,
   type ExamAttempt,
@@ -378,7 +379,7 @@ export async function savePortalExam(
     questions: payload.questions,
   };
 
-  const savedId = await createOrUpdateExam(examDocPayload, isNew);
+  const savedId = await createOrUpdateExam(sanitizeForPostgres(examDocPayload), isNew);
   return { id: savedId, storedIn: "backend" };
 }
 

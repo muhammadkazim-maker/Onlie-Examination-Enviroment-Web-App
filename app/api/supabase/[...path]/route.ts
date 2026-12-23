@@ -8,6 +8,7 @@ import {
   serverSupabaseRest,
   verifyFirebaseIdToken,
 } from "@/lib/server-auth";
+import { sanitizeForPostgres } from "@/lib/utils/sanitize-db-text";
 
 export const dynamic = "force-dynamic";
 
@@ -221,6 +222,16 @@ async function proxyToSupabase(
           return Response.json(
             { error: "Invalid JSON request body." },
             { status: 400 }
+          );
+        }
+        // Deep-sanitize JSON payloads targeting public.exams so null bytes or
+        // lone UTF-16 surrogates can never trigger PostgreSQL 22P05 upstream.
+        if (path.some((seg) => seg.toLowerCase() === "exams")) {
+          parsedBody = sanitizeForPostgres(parsedBody);
+          const encoded = new TextEncoder().encode(JSON.stringify(parsedBody));
+          bodyBuffer = encoded.buffer.slice(
+            encoded.byteOffset,
+            encoded.byteOffset + encoded.byteLength
           );
         }
       }

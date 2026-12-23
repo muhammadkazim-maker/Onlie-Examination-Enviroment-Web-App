@@ -46,6 +46,7 @@ import {
   type PdfExtractionProgress,
 } from "@/lib/pdf-client-chunker";
 import { generateId } from "@/lib/utils";
+import { sanitizeDbString, sanitizeForPostgres } from "@/lib/utils/sanitize-db-text";
 import type { ExamDoc, ExamQuestion } from "@/types/exam";
 
 interface PdfExamEditorProps {
@@ -282,15 +283,16 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
       });
 
       if (result.examTitle && !title.trim()) {
-        setTitle(result.examTitle);
+        setTitle(sanitizeDbString(result.examTitle));
       }
 
       if (result.questions.length > 0) {
+        const safeQuestions = sanitizeForPostgres(result.questions);
         let finalCombinedCount = 0;
         setQuestions((prev) => {
           const combined = deduplicateExamQuestions([
             ...prev,
-            ...result.questions,
+            ...safeQuestions,
           ]);
           finalCombinedCount = combined.length;
           return combined;
@@ -518,11 +520,13 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
       })),
     };
 
+    const safePayload = sanitizeForPostgres(sanitizedPayload);
+
     setSaving(true);
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
-        createOrUpdateExam(sanitizedPayload, !initialExam),
+        createOrUpdateExam(safePayload, !initialExam),
         new Promise<never>((_, reject) => {
           timeoutId = setTimeout(
             () =>

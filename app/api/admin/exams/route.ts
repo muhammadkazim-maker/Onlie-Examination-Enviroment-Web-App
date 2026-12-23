@@ -6,6 +6,7 @@ import {
   requireAuthorizedProfile,
   serverSupabaseRest,
 } from "@/lib/server-auth";
+import { sanitizeForPostgres } from "@/lib/utils/sanitize-db-text";
 import type { ExamDoc, ExamQuestion } from "@/types/exam";
 
 export const dynamic = "force-dynamic";
@@ -169,7 +170,9 @@ export async function POST(req: Request) {
       allowedRoles: ["admin"],
     });
 
-    const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+    const body = sanitizeForPostgres(
+      (await req.json().catch(() => ({}))) as Record<string, unknown>
+    );
     const exam = (isPlainObject(body.exam) ? body.exam : body) as Record<string, unknown>;
 
     const ownerTeacherId =
@@ -299,10 +302,12 @@ export async function POST(req: Request) {
       updated_at: nowIso,
     };
 
+    const safeRowPayload = sanitizeForPostgres(rowPayload);
+
     const saveRes = await serverSupabaseRest("exams?on_conflict=id", {
       method: "POST",
       headers: { Prefer: "resolution=merge-duplicates,return=representation" },
-      body: JSON.stringify(rowPayload),
+      body: JSON.stringify(safeRowPayload),
     });
 
     if (!saveRes.ok) {
@@ -313,22 +318,24 @@ export async function POST(req: Request) {
       );
     }
 
-    await recordAuditLogServer({
-      actorUid: admin.uid,
-      actorRole: admin.role,
-      actorName: admin.name,
-      action: "admin_published_exam_on_behalf",
-      targetType: "exam",
-      targetId: id,
-      summary: `Administrator saved/published "${title}" on behalf of ${targetTeacher.name}.`,
-      metadata: {
-        ownerTeacherId: targetTeacher.uid,
-        ownerTeacherName: targetTeacher.name,
-        status,
-        scheduledAt: scheduleRange.scheduledAtIso,
-        scheduledEndAt: scheduleRange.scheduledEndAtIso,
-      },
-    });
+    await recordAuditLogServer(
+      sanitizeForPostgres({
+        actorUid: admin.uid,
+        actorRole: admin.role,
+        actorName: admin.name,
+        action: "admin_published_exam_on_behalf",
+        targetType: "exam",
+        targetId: id,
+        summary: `Administrator saved/published "${title}" on behalf of ${targetTeacher.name}.`,
+        metadata: {
+          ownerTeacherId: targetTeacher.uid,
+          ownerTeacherName: targetTeacher.name,
+          status,
+          scheduledAt: scheduleRange.scheduledAtIso,
+          scheduledEndAt: scheduleRange.scheduledEndAtIso,
+        },
+      })
+    );
 
     return NextResponse.json({ id, ownerTeacherName: targetTeacher.name }, { status: 201 });
   } catch (err) {

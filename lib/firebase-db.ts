@@ -10,6 +10,7 @@ import {
   type QueuedMutation,
 } from "@/lib/resilient-network";
 import { generateId, toEpochMs } from "@/lib/utils";
+import { sanitizeForPostgres } from "@/lib/utils/sanitize-db-text";
 import {
   evaluateAttempt,
   normalizeQuestionToPortal,
@@ -728,12 +729,12 @@ function packExamQuestionsJsonb(
   }));
 
   if (cleanedQuestions.length === 0) {
-    return {
+    return sanitizeForPostgres({
       _examMeta: meta,
       questions: [],
-    };
+    });
   }
-  return cleanedQuestions;
+  return sanitizeForPostgres(cleanedQuestions);
 }
 
 function unpackAttemptAnswers(rawAnswers: unknown): {
@@ -1168,11 +1169,13 @@ export async function createOrUpdateExam(
     ...(isNew ? { created_at: nowIso } : {}),
   };
 
+  const safeRowPayload = sanitizeForPostgres(rowPayload);
+
   try {
     await withExponentialBackoff(async () => {
       const { error } = await supabase
         .from("exams")
-        .upsert(rowPayload, { onConflict: "id" });
+        .upsert(safeRowPayload, { onConflict: "id" });
 
       if (error) {
         throw error;

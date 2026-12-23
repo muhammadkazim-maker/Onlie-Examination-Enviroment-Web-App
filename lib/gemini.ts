@@ -7,6 +7,7 @@ import {
   resolveCorrectOptionId,
   sanitizeOptionTexts,
 } from "@/lib/exam-grading";
+import { sanitizeDbString, sanitizeForPostgres } from "@/lib/utils/sanitize-db-text";
 
 export interface ExtractedChunkMcqItem {
   number?: number;
@@ -210,7 +211,7 @@ export function parseAndSalvageChunkJson(rawText: string): {
   questions: ExtractedChunkMcqItem[];
   truncated: boolean;
 } {
-  const cleaned = rawText
+  const cleaned = sanitizeDbString(rawText)
     .trim()
     .replace(/^```(?:json)?\s*/i, "")
     .replace(/\s*```$/i, "")
@@ -297,7 +298,7 @@ export function parseAndSalvageChunkJson(rawText: string): {
             : undefined
         : undefined;
 
-    return {
+    return sanitizeForPostgres({
       number: num,
       type,
       question: questionText,
@@ -326,7 +327,7 @@ export function parseAndSalvageChunkJson(rawText: string): {
         typeof raw.explanation === "string"
           ? raw.explanation.trim()
           : undefined,
-    };
+    });
   };
 
   try {
@@ -465,7 +466,7 @@ export async function extractMcqsFromChunk(params: {
       text: `Extract ALL exam questions (both Multiple-Choice and Written Response) from these scanned exam page(s) (Chunk ${params.chunkIndex + 1} of ${params.totalChunks}). Strictly classify by selectable options (2+ options = 'mcq', no options = 'written' with options: []). For every MCQ, use the PDF answer key if printed ('pdf_key') or solve it accurately yourself ('ai_solved').`,
     });
   } else {
-    const text = (params.chunkText ?? "").trim();
+    const text = sanitizeDbString(params.chunkText ?? "").trim();
     if (!text) {
       return {
         questions: [],
@@ -503,12 +504,12 @@ export async function extractMcqsFromChunk(params: {
       }
 
       const decoded = parseAndSalvageChunkJson(rawText);
-      return {
+      return sanitizeForPostgres({
         examTitle: decoded.examTitle,
         questions: decoded.questions,
         model,
         truncated: decoded.truncated,
-      };
+      });
     } catch (err) {
       lastErr = err;
       if (!isTransientDemandError(err)) {
@@ -597,9 +598,9 @@ export async function extractMcqsFromPdf(params: {
     explanation: q.explanation?.trim() || undefined,
   }));
 
-  return {
+  return sanitizeForPostgres({
     examTitle: validated.examTitle,
     questions,
     model: "gemini-4-hydrogen",
-  };
+  });
 }

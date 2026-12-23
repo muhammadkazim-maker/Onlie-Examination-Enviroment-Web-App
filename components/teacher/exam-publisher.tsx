@@ -55,6 +55,7 @@ import {
 } from "@/lib/exam-availability";
 import { savePortalExam } from "@/lib/teacher-portal-repo";
 import { generateId } from "@/lib/utils";
+import { sanitizeDbString, sanitizeForPostgres } from "@/lib/utils/sanitize-db-text";
 import type { UserProfile } from "@/types/exam";
 import type {
   ExamSecuritySettings,
@@ -404,8 +405,8 @@ export function ExamPublisher({
         onProgress: (p) => setPdfProgress(p),
       });
 
-      const normalized = result.questions.map((q, idx) =>
-        normalizeQuestionToPortal(q, idx)
+      const normalized = sanitizeForPostgres(
+        result.questions.map((q, idx) => normalizeQuestionToPortal(q, idx))
       );
 
       setQuestions((prev) => [
@@ -414,11 +415,11 @@ export function ExamPublisher({
       ]);
 
       if (!title.trim() && result.examTitle) {
-        setTitle(result.examTitle);
+        setTitle(sanitizeDbString(result.examTitle));
       }
 
       setSourcePdfMeta({
-        fileName: file.name,
+        fileName: sanitizeDbString(file.name),
         sizeBytes: file.size,
         pageCount: result.totalPages,
         extractedAt: new Date().toISOString(),
@@ -651,6 +652,8 @@ export function ExamPublisher({
         questions: questions.map((q, idx) => ({ ...q, order: idx + 1 })),
       };
 
+      const safePayload = sanitizeForPostgres(payload);
+
       if (adminDelegationMode) {
         const token = await getIdToken();
         if (!token) throw new Error("Administrator session expired. Please sign in again.");
@@ -660,7 +663,7 @@ export function ExamPublisher({
           "Content-Type": "application/json",
             Authorization: `Bearer ${token}`,
           },
-          body: JSON.stringify({ exam: payload }),
+          body: JSON.stringify({ exam: safePayload }),
         });
         const body = (await res.json().catch(() => ({}))) as {
           id?: string;
@@ -677,7 +680,7 @@ export function ExamPublisher({
         return;
       }
 
-      const saved = await savePortalExam(payload, !initialExam);
+      const saved = await savePortalExam(safePayload, !initialExam);
 
       setToastMsg(
         targetStatus === "published" ? resolvedStatus === "scheduled" ? "Exam scheduled successfully." : "Exam published successfully." : "Draft saved.");

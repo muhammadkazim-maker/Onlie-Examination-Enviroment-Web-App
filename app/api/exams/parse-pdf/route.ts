@@ -4,6 +4,7 @@ import {
   extractMcqsFromPdf,
   isRateLimitError,
 } from "@/lib/gemini";
+import { sanitizeDbString, sanitizeForPostgres } from "@/lib/utils/sanitize-db-text";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -63,20 +64,28 @@ export async function POST(request: NextRequest) {
 
       const result = await extractMcqsFromChunk({
         mode,
-        chunkText: body.chunkText,
+        chunkText:
+          typeof body.chunkText === "string"
+            ? sanitizeDbString(body.chunkText)
+            : undefined,
         chunkImages: body.chunkImages,
         chunkIndex,
         totalChunks,
-        fileName: body.fileName,
+        fileName:
+          typeof body.fileName === "string"
+            ? sanitizeDbString(body.fileName)
+            : undefined,
       });
 
-      return NextResponse.json({
-        examTitle: result.examTitle,
-        questions: result.questions,
-        model: result.model,
-        truncated: result.truncated,
-        chunkIndex,
-      });
+      return NextResponse.json(
+        sanitizeForPostgres({
+          examTitle: result.examTitle,
+          questions: result.questions,
+          model: result.model,
+          truncated: result.truncated,
+          chunkIndex,
+        })
+      );
     }
 
     // Backwards-compatible fallback: small raw multipart/form-data file upload
@@ -130,14 +139,18 @@ export async function POST(request: NextRequest) {
 
     const result = await extractMcqsFromPdf({
       pdfBuffer,
-      fileName: file.name,
+      fileName: sanitizeDbString(file.name),
     });
 
-    return NextResponse.json({
-      examTitle: result.examTitle ?? file.name.replace(/\.pdf$/i, ""),
-      questions: result.questions,
-      model: result.model,
-    });
+    return NextResponse.json(
+      sanitizeForPostgres({
+        examTitle: sanitizeDbString(
+          result.examTitle ?? file.name.replace(/\.pdf$/i, "")
+        ),
+        questions: result.questions,
+        model: result.model,
+      })
+    );
   } catch (err) {
     console.warn("PDF-to-MCQ extraction failed:", err);
     const message =
