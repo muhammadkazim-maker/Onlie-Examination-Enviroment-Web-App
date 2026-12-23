@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { DM_Sans, Geist_Mono, Plus_Jakarta_Sans } from "next/font/google";
 import { AuthProvider } from "@/components/providers/auth-provider";
 import { ThemeProvider } from "@/components/providers/theme-provider";
+import { AppSplashScreen } from "@/components/shared/app-splash-screen";
 import { RouteBodyLockReset } from "@/components/shared/route-body-lock-reset";
 import { TactileRippleLayer } from "@/components/shared/tactile-ripple";
 import "./globals.css";
@@ -27,6 +28,10 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
+  themeColor: [
+    { media: "(prefers-color-scheme: dark)", color: "#061024" },
+    { media: "(prefers-color-scheme: light)", color: "#0B1D3A" },
+  ],
 };
 
 export const metadata: Metadata = {
@@ -36,14 +41,27 @@ export const metadata: Metadata = {
   },
   description:
     "HES Examination System — proctored institutional examination platform with automated PDF-to-MCQ generation, facial verification, gaze tracking, object detection, and live faculty monitoring.",
+  appleWebApp: {
+    capable: true,
+    title: "HES Exam",
+    statusBarStyle: "black-translucent",
+  },
   icons: {
-    icon: [{ url: "/assets/exam-logo.jpg", type: "image/jpeg" }],
-    shortcut: [{ url: "/assets/exam-logo.jpg", type: "image/jpeg" }],
-    apple: [{ url: "/assets/exam-logo.jpg", type: "image/jpeg" }],
+    icon: [
+      { url: "/icons/pwa-192x192.png", sizes: "192x192", type: "image/png" },
+      { url: "/icons/pwa-512x512.png", sizes: "512x512", type: "image/png" },
+      { url: "/assets/exam-logo.jpg", type: "image/jpeg" },
+    ],
+    shortcut: [{ url: "/icons/pwa-192x192.png", type: "image/png" }],
+    apple: [
+      { url: "/icons/apple-touch-icon.png", sizes: "180x180", type: "image/png" },
+    ],
   },
 };
 
 const THEME_INIT_SCRIPT = `(function(){try{var s=localStorage.getItem("proctor-theme");var d=s=== "dark" ||(s!== "light" &&window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches);if(d){document.documentElement.classList.add("dark");}else{document.documentElement.classList.remove("dark");}}catch(e){}})();`;
+
+const SPLASH_INIT_SCRIPT = `(function(){try{if(window.location.pathname.indexOf("/student/exams/")===0)return;if(window.sessionStorage.getItem("hes_splash_shown")==="1")return;document.documentElement.classList.add("hes-splash-pending");}catch(e){}})();`;
 
 export default function RootLayout({
   children,
@@ -57,10 +75,12 @@ export default function RootLayout({
     >
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+        <script dangerouslySetInnerHTML={{ __html: SPLASH_INIT_SCRIPT }} />
       </head>
       <body className="min-h-[100dvh] flex flex-col overflow-x-clip bg-background text-foreground selection:bg-primary/20 selection:text-foreground">
         <ThemeProvider>
           <AuthProvider>
+            <AppSplashScreen />
             <RouteBodyLockReset />
             <TactileRippleLayer />
             {children}
