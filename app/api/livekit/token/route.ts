@@ -3,6 +3,7 @@ import { AccessToken } from "livekit-server-sdk";
 import * as z from "zod";
 
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 const TokenRequestSchema = z.object({
   roomName: z.string().min(1).max(128),

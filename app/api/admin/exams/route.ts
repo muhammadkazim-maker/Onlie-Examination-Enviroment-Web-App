@@ -312,39 +312,55 @@ export async function POST(req: Request) {
 
     if (!saveRes.ok) {
       const txt = await saveRes.text().catch(() => "");
+      const mappedStatus =
+        saveRes.status >= 400 && saveRes.status < 500 ? saveRes.status : 502;
       return NextResponse.json(
-        { error: `Failed to save delegated exam (${saveRes.status}): ${txt}` },
-        { status: 500 }
+        { error: `Failed to save delegated exam (${saveRes.status}): ${txt || "Upstream database rejected the request."}` },
+        { status: mappedStatus }
       );
     }
 
-    await recordAuditLogServer(
-      sanitizeForPostgres({
-        actorUid: admin.uid,
-        actorRole: admin.role,
-        actorName: admin.name,
-        action: "admin_published_exam_on_behalf",
-        targetType: "exam",
-        targetId: id,
-        summary: `Administrator saved/published "${title}" on behalf of ${targetTeacher.name}.`,
-        metadata: {
-          ownerTeacherId: targetTeacher.uid,
-          ownerTeacherName: targetTeacher.name,
-          status,
-          scheduledAt: scheduleRange.scheduledAtIso,
-          scheduledEndAt: scheduleRange.scheduledEndAtIso,
-        },
-      })
-    );
+    try {
+      await recordAuditLogServer(
+        sanitizeForPostgres({
+          actorUid: admin.uid,
+          actorRole: admin.role,
+          actorName: admin.name,
+          action: "admin_published_exam_on_behalf",
+          targetType: "exam",
+          targetId: id,
+          summary: `Administrator saved/published "${title}" on behalf of ${targetTeacher.name}.`,
+          metadata: {
+            ownerTeacherId: targetTeacher.uid,
+            ownerTeacherName: targetTeacher.name,
+            status,
+            scheduledAt: scheduleRange.scheduledAtIso,
+            scheduledEndAt: scheduleRange.scheduledEndAtIso,
+          },
+        })
+      );
+    } catch (auditErr) {
+      console.warn("[admin/exams] Non-fatal audit log write failed:", auditErr);
+    }
 
     return NextResponse.json({ id, ownerTeacherName: targetTeacher.name }, { status: 201 });
   } catch (err) {
-    const status =
-      err && typeof err === "object" && "status" in err && typeof (err as { status?: unknown }).status === "number"
+    const isTimeout =
+      err instanceof Error &&
+      (err.name === "TimeoutError" || err.name === "AbortError" || /timeout|aborted/i.test(err.message));
+    const status = isTimeout
+      ? 504
+      : err && typeof err === "object" && "status" in err && typeof (err as { status?: unknown }).status === "number"
         ? (err as { status: number }).status
-        : 500;
+        : 502;
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Failed to save exam." },
+      {
+        error: isTimeout
+          ? "Database request timed out while saving exam. Please retry."
+          : err instanceof Error
+            ? err.message
+            : "Failed to save exam.",
+      },
       { status }
     );
   }
@@ -374,28 +390,42 @@ export async function DELETE(req: Request) {
     if (!delRes.ok) {
       return NextResponse.json(
         { error: `Failed to delete exam (${delRes.status}).` },
-        { status: 500 }
+        { status: delRes.status >= 400 && delRes.status < 500 ? delRes.status : 502 }
       );
     }
 
-    await recordAuditLogServer({
-      actorUid: admin.uid,
-      actorRole: admin.role,
-      actorName: admin.name,
-      action: "admin_deleted_exam",
-      targetType: "exam",
-      targetId: examId,
-      summary: `Administrator deleted exam "${examId}".`,
-    });
+    try {
+      await recordAuditLogServer({
+        actorUid: admin.uid,
+        actorRole: admin.role,
+        actorName: admin.name,
+        action: "admin_deleted_exam",
+        targetType: "exam",
+        targetId: examId,
+        summary: `Administrator deleted exam "${examId}".`,
+      });
+    } catch (auditErr) {
+      console.warn("[admin/exams] Non-fatal audit log delete write failed:", auditErr);
+    }
 
     return NextResponse.json({ success: true }, { status: 200 });
   } catch (err) {
-    const status =
-      err && typeof err === "object" && "status" in err && typeof (err as { status?: unknown }).status === "number"
+    const isTimeout =
+      err instanceof Error &&
+      (err.name === "TimeoutError" || err.name === "AbortError" || /timeout|aborted/i.test(err.message));
+    const status = isTimeout
+      ? 504
+      : err && typeof err === "object" && "status" in err && typeof (err as { status?: unknown }).status === "number"
         ? (err as { status: number }).status
-        : 500;
+        : 502;
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Failed to delete exam." },
+      {
+        error: isTimeout
+          ? "Database request timed out while deleting exam. Please retry."
+          : err instanceof Error
+            ? err.message
+            : "Failed to delete exam.",
+      },
       { status }
     );
   }

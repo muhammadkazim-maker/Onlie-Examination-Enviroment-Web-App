@@ -30,11 +30,6 @@ const CLIENT_OPTIONS = {
     autoRefreshToken: false,
     detectSessionInUrl: false,
   },
-  realtime: {
-    params: {
-      eventsPerSecond: 10,
-    },
-  },
 };
 
 function resolveClientSupabaseUrl(): string {
@@ -78,7 +73,12 @@ async function firebaseAuthedBrowserFetch(
       // Proceed without token if Firebase Auth is not initialized yet
     }
   }
-  return fetch(input, { ...init, headers });
+  const signal =
+    init?.signal ??
+    (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+      ? AbortSignal.timeout(15_000)
+      : undefined);
+  return fetch(input, { ...init, headers, signal });
 }
 
 export function getSupabaseClient(): SupabaseClient {

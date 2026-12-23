@@ -195,6 +195,26 @@ async function proxyToSupabase(
   }
 
   const { path = [] } = await context.params;
+  const normalizedPath = path.map((seg) => seg.toLowerCase()).join("/");
+  const upgradeHeader = (req.headers.get("upgrade") || "").toLowerCase();
+  if (
+    upgradeHeader === "websocket" ||
+    normalizedPath.startsWith("realtime/v1/websocket") ||
+    (normalizedPath.startsWith("realtime/") && normalizedPath.includes("websocket"))
+  ) {
+    return Response.json(
+      {
+        error:
+          "Supabase Realtime WebSocket upgrades are disabled on this proxy. Use REST polling instead.",
+        code: "REALTIME_WS_UNSUPPORTED",
+      },
+      {
+        status: 426,
+        headers: { "Cache-Control": "no-store" },
+      }
+    );
+  }
+
   const targetUrl = buildSafeUpstreamUrl(
     upstreamBase,
     path,
@@ -326,6 +346,7 @@ async function proxyToSupabase(
       body: bodyBuffer,
       redirect: "manual",
       cache: "no-store",
+      signal: AbortSignal.timeout(15_000),
     });
 
     const responseHeaders = new Headers();
@@ -350,10 +371,22 @@ async function proxyToSupabase(
       headers: responseHeaders,
     });
   } catch (err) {
+    const isTimeout =
+      err instanceof Error &&
+      (err.name === "TimeoutError" ||
+        err.name === "AbortError" ||
+        /timeout|aborted/i.test(err.message));
+    if (isTimeout) {
+      console.warn("[Supabase Proxy] Upstream request timed out after 15s:", targetUrl.pathname);
+      return Response.json(
+        { error: "Database request timed out. Please retry shortly." },
+        { status: 504, headers: { "Cache-Control": "no-store" } }
+      );
+    }
     console.error("[Supabase Proxy] Upstream request failed:", err);
     return Response.json(
       { error: "Unable to reach Supabase upstream service." },
-      { status: 502 }
+      { status: 502, headers: { "Cache-Control": "no-store" } }
     );
   }
 }

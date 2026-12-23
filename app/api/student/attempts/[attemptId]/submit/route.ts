@@ -15,6 +15,8 @@ const ALLOWED_STATUSES = new Set<string>([
   "forced_submit",
 ]);
 
+export const dynamic = "force-dynamic";
+
 export async function POST(
   req: Request,
   context: { params: Promise<{ attemptId: string }> }

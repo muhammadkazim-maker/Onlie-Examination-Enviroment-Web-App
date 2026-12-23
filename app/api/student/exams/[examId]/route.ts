@@ -6,6 +6,8 @@ import {
   isValidRecordId,
 } from "@/lib/server-student-exams";
 
+export const dynamic = "force-dynamic";
+
 export async function GET(
   req: Request,
   context: { params: Promise<{ examId: string }> }

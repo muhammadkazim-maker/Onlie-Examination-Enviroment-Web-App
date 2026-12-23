@@ -7,6 +7,8 @@ import {
 } from "@/lib/server-student-exams";
 import type { BaselineLocation } from "@/types/exam";
 
+export const dynamic = "force-dynamic";
+
 export async function POST(
   req: Request,
   context: { params: Promise<{ examId: string }> }

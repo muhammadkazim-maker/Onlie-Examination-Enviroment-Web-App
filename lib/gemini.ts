@@ -186,7 +186,21 @@ export function isRateLimitError(err: unknown): boolean {
   );
 }
 
+function isAbortOrTimeoutError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const name = (err as { name?: string }).name ?? "";
+  if (name === "AbortError" || name === "TimeoutError") return true;
+  const msg = err instanceof Error ? err.message.toLowerCase() : "";
+  return (
+    msg.includes("abort") ||
+    msg.includes("timed out") ||
+    msg.includes("timeout") ||
+    msg.includes("deadline exceeded")
+  );
+}
+
 function isTransientDemandError(err: unknown): boolean {
+  if (isAbortOrTimeoutError(err)) return false;
   if (isRateLimitError(err)) return true;
   if (!err || typeof err !== "object") return false;
   const status =
@@ -421,6 +435,7 @@ export async function extractMcqsFromChunk(params: {
   totalChunks: number;
   fileName?: string;
   apiKey?: string;
+  signal?: AbortSignal;
 }): Promise<{
   examTitle?: string;
   questions: ExtractedChunkMcqItem[];
@@ -481,6 +496,13 @@ export async function extractMcqsFromChunk(params: {
 
   let lastErr: unknown = null;
   for (const model of MODEL_CANDIDATES) {
+    if (params.signal?.aborted) {
+      const abortErr = new Error(
+        "PDF AI extraction timed out. Please retry with a smaller chunk or fewer pages."
+      );
+      abortErr.name = "TimeoutError";
+      throw abortErr;
+    }
     try {
       const response = await ai.models.generateContent({
         model,
@@ -489,6 +511,7 @@ export async function extractMcqsFromChunk(params: {
           systemInstruction: CHUNK_SYSTEM_PROMPT,
           responseMimeType: "application/json",
           responseSchema: CHUNK_RESPONSE_SCHEMA,
+          abortSignal: params.signal,
           thinkingConfig: {
             thinkingLevel:
               model === "gemini-3.1-flash-lite"
@@ -512,6 +535,9 @@ export async function extractMcqsFromChunk(params: {
       });
     } catch (err) {
       lastErr = err;
+      if (params.signal?.aborted || isAbortOrTimeoutError(err)) {
+        throw err;
+      }
       if (!isTransientDemandError(err)) {
         throw err;
       }
@@ -530,6 +556,7 @@ export async function extractMcqsFromPdf(params: {
   pdfBuffer: Buffer;
   fileName: string;
   apiKey?: string;
+  signal?: AbortSignal;
 }): Promise<{
   examTitle?: string;
   questions: ParsedPdfQuestion[];
@@ -571,6 +598,7 @@ export async function extractMcqsFromPdf(params: {
       systemInstruction: CHUNK_SYSTEM_PROMPT,
       responseMimeType: "application/json",
       responseSchema: CHUNK_RESPONSE_SCHEMA,
+      abortSignal: params.signal,
       thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
     },
   });

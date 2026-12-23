@@ -32,10 +32,16 @@ export default function AppErrorBoundary({
         </div>
         <div className="flex flex-col gap-2.5 sm:flex-row">
           <Button
-            type="button" onClick={() => reset()}
+            type="button" onClick={() => {
+              if (typeof window !== "undefined") {
+                window.location.reload();
+              } else {
+                reset();
+              }
+            }}
             className="min-h-[44px] flex-1">
             <RotateCcw className="h-4 w-4"/>
-            Try Again
+            Reload Page
           </Button>
           <Button asChild variant="outline" className="min-h-[44px] flex-1">
             <Link href="/">

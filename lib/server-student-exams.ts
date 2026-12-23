@@ -49,6 +49,7 @@ async function supabaseRest(
     ...init,
     headers,
     cache: "no-store",
+    signal: init?.signal ?? AbortSignal.timeout(15_000),
   });
 }
 

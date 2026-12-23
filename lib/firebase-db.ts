@@ -1290,49 +1290,51 @@ export function subscribeTeacherExams(
   onError?: (err: Error) => void
 ): Unsubscribe {
   let active = true;
+  let inFlight = false;
 
   const fetchExams = async () => {
-    if (!active) return;
-    const { data, error } = await supabase
-      .from("exams")
-      .select(
-        "id, title, description, duration_minutes, questions, created_by, created_at, updated_at"
-      )
-      .order("created_at", { ascending: false });
+    if (!active || inFlight) return;
+    inFlight = true;
+    try {
+      const { data, error } = await supabase
+        .from("exams")
+        .select(
+          "id, title, description, duration_minutes, questions, created_by, created_at, updated_at"
+        )
+        .order("created_at", { ascending: false });
 
-    if (!active) return;
-    if (error) {
-      onError?.(formatSupabaseError(error, "loading teacher exams"));
-      return;
+      if (!active) return;
+      if (error) {
+        onError?.(formatSupabaseError(error, "loading teacher exams"));
+        return;
+      }
+      // Strictly show ONLY exams owned by this teacher (`ownerTeacherId` or legacy `createdBy`)
+      const mapped = ((data ?? []) as ExamRow[])
+        .map(mapExamRowToExamDoc)
+        .filter((exam) => isExamOwnedByTeacher(exam, teacherUid))
+        .sort((a, b) => toEpochMs(b.createdAt) - toEpochMs(a.createdAt));
+      onData(mapped);
+    } catch (err) {
+      if (!active) return;
+      onError?.(formatSupabaseError(err, "loading teacher exams"));
+    } finally {
+      inFlight = false;
     }
-    // Strictly show ONLY exams owned by this teacher (`ownerTeacherId` or legacy `createdBy`)
-    const mapped = ((data ?? []) as ExamRow[])
-      .map(mapExamRowToExamDoc)
-      .filter((exam) => isExamOwnedByTeacher(exam, teacherUid))
-      .sort((a, b) => toEpochMs(b.createdAt) - toEpochMs(a.createdAt));
-    onData(mapped);
   };
 
   void fetchExams();
 
-  const channel = supabase
-    .channel(`teacher-exams-${teacherUid}-${generateId("ch")}`)
-    .on(
-      "postgres_changes",
-      {
-        event: "*",
-        schema: "public",
-        table: "exams",
-      },
-      () => {
-        void fetchExams();
-      }
-    )
-    .subscribe();
+  const stopPolling = createVisibilityAwareFallbackPoller(
+    () => {
+      if (active) void fetchExams();
+    },
+    () => false,
+    20_000
+  );
 
   return () => {
     active = false;
-    void supabase.removeChannel(channel);
+    stopPolling();
   };
 }
 
@@ -1341,56 +1343,58 @@ export function subscribePublishedExams(
   onError?: (err: Error) => void
 ): Unsubscribe {
   let active = true;
+  let inFlight = false;
 
   const fetchPublished = async () => {
-    if (!active) return;
-    const { data, error } = await supabase
-      .from("exams")
-      .select(
-        "id, title, description, duration_minutes, questions, created_by, created_at, updated_at"
-      )
-      .order("created_at", { ascending: false });
+    if (!active || inFlight) return;
+    inFlight = true;
+    try {
+      const { data, error } = await supabase
+        .from("exams")
+        .select(
+          "id, title, description, duration_minutes, questions, created_by, created_at, updated_at"
+        )
+        .order("created_at", { ascending: false });
 
-    if (!active) return;
-    if (error) {
-      onError?.(formatSupabaseError(error, "loading published exams"));
-      return;
+      if (!active) return;
+      if (error) {
+        onError?.(formatSupabaseError(error, "loading published exams"));
+        return;
+      }
+
+      const mapped = ((data ?? []) as ExamRow[])
+        .map(mapExamRowToExamDoc)
+        .filter(
+          (exam) =>
+            exam.status === "published" ||
+            exam.status === "scheduled" ||
+            exam.status === "in_progress" ||
+            exam.status === "completed"
+        )
+        .sort((a, b) => toEpochMs(b.createdAt) - toEpochMs(a.createdAt));
+
+      onData(mapped);
+    } catch (err) {
+      if (!active) return;
+      onError?.(formatSupabaseError(err, "loading published exams"));
+    } finally {
+      inFlight = false;
     }
-
-    const mapped = ((data ?? []) as ExamRow[])
-      .map(mapExamRowToExamDoc)
-      .filter(
-        (exam) =>
-          exam.status === "published" ||
-          exam.status === "scheduled" ||
-          exam.status === "in_progress" ||
-          exam.status === "completed"
-      )
-      .sort((a, b) => toEpochMs(b.createdAt) - toEpochMs(a.createdAt));
-
-    onData(mapped);
   };
 
   void fetchPublished();
 
-  const channel = supabase
-    .channel(`published-exams-${generateId("ch")}`)
-    .on(
-      "postgres_changes",
-      {
-        event: "*",
-        schema: "public",
-        table: "exams",
-      },
-      () => {
-        void fetchPublished();
-      }
-    )
-    .subscribe();
+  const stopPolling = createVisibilityAwareFallbackPoller(
+    () => {
+      if (active) void fetchPublished();
+    },
+    () => false,
+    20_000
+  );
 
   return () => {
     active = false;
-    void supabase.removeChannel(channel);
+    stopPolling();
   };
 }
 
@@ -2387,7 +2391,6 @@ export function subscribeAttempt(
   onError?: (err: Error) => void
 ): Unsubscribe {
   let active = true;
-  let realtimeSubscribed = false;
   let inFlight = false;
 
   const fetchSingleAttempt = async () => {
@@ -2410,6 +2413,9 @@ export function subscribeAttempt(
         return;
       }
       onData(mapAttemptRowToExamAttempt(data as AttemptRow));
+    } catch (err) {
+      if (!active) return;
+      onError?.(formatSupabaseError(err, "subscribing to exam attempt"));
     } finally {
       inFlight = false;
     }
@@ -2417,45 +2423,18 @@ export function subscribeAttempt(
 
   void fetchSingleAttempt();
 
-  const channel = supabase
-    .channel(`attempt-${attemptId}-${generateId("ch")}`)
-    .on(
-      "postgres_changes",
-      {
-        event: "*",
-        schema: "public",
-        table: "attempts",
-        filter: `id=eq.${attemptId}`,
-      },
-      (payload) => {
-        if (!active) return;
-        if (payload.eventType === "DELETE") {
-          onData(null);
-          return;
-        }
-        if (payload.new && typeof payload.new === "object" && "id" in payload.new) {
-          onData(mapAttemptRowToExamAttempt(payload.new as AttemptRow));
-        } else {
-          void fetchSingleAttempt();
-        }
-      }
-    )
-    .subscribe((status) => {
-      realtimeSubscribed = status === "SUBSCRIBED";
-    });
-
+  // Pure visibility-aware REST polling (no WebSockets hitting Cloudflare Workers)
   const stopPolling = createVisibilityAwareFallbackPoller(
     () => {
       if (active) void fetchSingleAttempt();
     },
-    () => realtimeSubscribed,
-    FALLBACK_POLL_INTERVAL_MS
+    () => false,
+    6_000
   );
 
   return () => {
     active = false;
     stopPolling();
-    void supabase.removeChannel(channel);
   };
 }
 
@@ -2465,7 +2444,6 @@ export function subscribeStudentAttempts(
   onError?: (err: Error) => void
 ): Unsubscribe {
   let active = true;
-  let realtimeSubscribed = false;
   let inFlight = false;
 
   const fetchAttempts = async () => {
@@ -2487,6 +2465,9 @@ export function subscribeStudentAttempts(
         .map(mapAttemptRowToExamAttempt)
         .sort((a, b) => toEpochMs(b.startedAt) - toEpochMs(a.startedAt));
       onData(items);
+    } catch (err) {
+      if (!active) return;
+      onError?.(formatSupabaseError(err, "loading student attempts"));
     } finally {
       inFlight = false;
     }
@@ -2494,36 +2475,17 @@ export function subscribeStudentAttempts(
 
   void fetchAttempts();
 
-  const channel = supabase
-    .channel(`student-attempts-${studentId}-${generateId("ch")}`)
-    .on(
-      "postgres_changes",
-      {
-        event: "*",
-        schema: "public",
-        table: "attempts",
-        filter: `student_uid=eq.${studentId}`,
-      },
-      () => {
-        void fetchAttempts();
-      }
-    )
-    .subscribe((status) => {
-      realtimeSubscribed = status === "SUBSCRIBED";
-    });
-
   const stopPolling = createVisibilityAwareFallbackPoller(
     () => {
       if (active) void fetchAttempts();
     },
-    () => realtimeSubscribed,
+    () => false,
     15_000
   );
 
   return () => {
     active = false;
     stopPolling();
-    void supabase.removeChannel(channel);
   };
 }
 
@@ -2533,7 +2495,6 @@ export function subscribeExamAttempts(
   onError?: (err: Error) => void
 ): Unsubscribe {
   let active = true;
-  let realtimeSubscribed = false;
   let inFlight = false;
 
   const fetchExamAttempts = async () => {
@@ -2573,36 +2534,17 @@ export function subscribeExamAttempts(
 
   void fetchExamAttempts();
 
-  const channel = supabase
-    .channel(`exam-attempts-${examId}-${generateId("ch")}`)
-    .on(
-      "postgres_changes",
-      {
-        event: "*",
-        schema: "public",
-        table: "attempts",
-        filter: `exam_id=eq.${examId}`,
-      },
-      () => {
-        void fetchExamAttempts();
-      }
-    )
-    .subscribe((status) => {
-      realtimeSubscribed = status === "SUBSCRIBED";
-    });
-
   const stopPolling = createVisibilityAwareFallbackPoller(
     () => {
       if (active) void fetchExamAttempts();
     },
-    () => realtimeSubscribed,
-    FALLBACK_POLL_INTERVAL_MS
+    () => false,
+    8_000
   );
 
   return () => {
     active = false;
     stopPolling();
-    void supabase.removeChannel(channel);
   };
 }
 
@@ -2612,7 +2554,6 @@ export function subscribeExamViolations(
   onError?: (err: Error) => void
 ): Unsubscribe {
   let active = true;
-  let realtimeSubscribed = false;
   let inFlight = false;
 
   const fetchExamViolations = async () => {
@@ -2653,35 +2594,16 @@ export function subscribeExamViolations(
 
   void fetchExamViolations();
 
-  const channel = supabase
-    .channel(`exam-violations-${examId}-${generateId("ch")}`)
-    .on(
-      "postgres_changes",
-      {
-        event: "*",
-        schema: "public",
-        table: "violations",
-        filter: `exam_id=eq.${examId}`,
-      },
-      () => {
-        void fetchExamViolations();
-      }
-    )
-    .subscribe((status) => {
-      realtimeSubscribed = status === "SUBSCRIBED";
-    });
-
   const stopPolling = createVisibilityAwareFallbackPoller(
     () => {
       if (active) void fetchExamViolations();
     },
-    () => realtimeSubscribed,
-    FALLBACK_POLL_INTERVAL_MS
+    () => false,
+    8_000
   );
 
   return () => {
     active = false;
     stopPolling();
-    void supabase.removeChannel(channel);
   };
 }

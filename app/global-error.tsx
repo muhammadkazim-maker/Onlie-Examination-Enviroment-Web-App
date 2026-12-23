@@ -25,10 +25,16 @@ export default function GlobalError({
           <div className="flex flex-col gap-2.5 sm:flex-row sm:justify-center">
             <button
               type="button"
-              onClick={() => reset()}
+              onClick={() => {
+                if (typeof window !== "undefined") {
+                  window.location.reload();
+                } else {
+                  reset();
+                }
+              }}
               className="min-h-[44px] rounded-[10px] bg-gradient-to-r from-[#2563eb] to-[#0ea5e9] px-5 py-2.5 text-sm font-semibold text-white shadow-md shadow-[#2563eb]/20 transition-opacity hover:opacity-95 cursor-pointer touch-manipulation"
             >
-              Reload View
+              Reload Page
             </button>
             <Link
               href="/"
