@@ -65,6 +65,7 @@ interface RawExamRow {
   created_by: string | null;
   created_at: string | null;
   updated_at: string | null;
+  target_class_ids?: unknown;
 }
 
 interface RawAttemptRow {
@@ -139,6 +140,13 @@ function unpackExamRow(row: RawExamRow): ExamDoc {
     assignedClassIds: Array.isArray(meta.assignedClassIds)
       ? meta.assignedClassIds.map(String)
       : [],
+    targetClassIds: Array.isArray(row.target_class_ids)
+      ? row.target_class_ids.map(String)
+      : Array.isArray(meta.targetClassIds)
+        ? meta.targetClassIds.map(String)
+        : Array.isArray(meta.assignedClassIds)
+          ? meta.assignedClassIds.map(String)
+          : [],
     assignedStudentIds: Array.isArray(meta.assignedStudentIds)
       ? meta.assignedStudentIds.map(String)
       : [],
@@ -318,7 +326,7 @@ function unpackAttemptRow(row: RawAttemptRow): {
 export async function fetchAuthoritativeExamById(examId: string): Promise<ExamDoc | null> {
   if (!isValidRecordId(examId)) return null;
   const res = await supabaseRest(
-    `exams?id=eq.${encodeURIComponent(examId)}&select=id,title,description,duration_minutes,questions,created_by,created_at,updated_at&limit=1`
+    `exams?id=eq.${encodeURIComponent(examId)}&select=id,title,description,duration_minutes,questions,created_by,created_at,updated_at,target_class_ids&limit=1`
   );
   if (!res.ok) {
     throw new Error(`Database returned status ${res.status} while loading exam.`);

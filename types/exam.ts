@@ -83,6 +83,7 @@ export interface ExamDoc {
   subject?: string;
   syllabus?: string;
   assignedClassIds?: string[];
+  targetClassIds?: string[];
   assignedStudentIds?: string[];
   totalMarks?: number;
   resultReleasePolicy?: "mcq_immediate_final_manual" | "auto_when_complete";

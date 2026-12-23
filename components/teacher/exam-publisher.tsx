@@ -571,6 +571,11 @@ export function ExamPublisher({
       return;
     }
 
+    if (targetStatus === "published" && assignedClassIds.length === 0) {
+      setSubmitError("Please select at least one class before publishing");
+      return;
+    }
+
     if (targetStatus === "published" && !validation.valid) {
       setSubmitError(
         `Cannot publish yet: ${validation.blockingErrors[0]} (${validation.blockingErrors.length} blocking issue${validation.blockingErrors.length === 1 ? "" : "s"}).`
@@ -1546,13 +1551,35 @@ export function ExamPublisher({
 
               {/* Class & Student Assignment */}
               <div className="space-y-3 border-t border-slate-100 pt-5 dark:border-slate-800">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                    Class & Student Assignment
-                  </h3>
-                  <span className="text-xs text-slate-500 tabular-nums">
-                    {finalAssignedStudentIds.length} student{finalAssignedStudentIds.length === 1 ? "" : "s"} assigned
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Target Classes (Multi-Class Selection)
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      Select one or multiple classes to assign this exam. Students in unselected classes will never see this exam.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Badge variant="secondary" className="tabular-nums">
+                      {assignedClassIds.length} class{assignedClassIds.length === 1 ? "" : "es"} selected
+                    </Badge>
+                    <button
+                      type="button"
+                      onClick={() => setAssignedClassIds(classes.map((c) => c.id))}
+                      className="text-xs font-semibold text-primary hover:underline"
+                    >
+                      Select All
+                    </button>
+                    <span className="text-slate-300 dark:text-slate-700">·</span>
+                    <button
+                      type="button"
+                      onClick={() => setAssignedClassIds([])}
+                      className="text-xs font-semibold text-slate-500 hover:text-slate-900 dark:hover:text-white"
+                    >
+                      Clear
+                    </button>
+                  </div>
                 </div>
                 {classes.length === 0 ? (
                   <p className="text-xs text-slate-500 dark:text-slate-400">

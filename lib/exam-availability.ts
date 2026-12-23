@@ -147,6 +147,7 @@ export function getExamAvailabilityBadge(
  */
 export function isStudentAssignedToExam(
   exam: {
+    targetClassIds?: string[] | null;
     assignedClassIds?: string[] | null;
     assignedStudentIds?: string[] | null;
   },
@@ -157,6 +158,9 @@ export function isStudentAssignedToExam(
 ): boolean {
   const uid = student.uid.trim();
   if (!uid) return false;
+  const targetIds = Array.isArray(exam.targetClassIds)
+    ? exam.targetClassIds.map((x) => String(x).trim()).filter(Boolean)
+    : [];
   const classIds = Array.isArray(exam.assignedClassIds)
     ? exam.assignedClassIds.map((x) => String(x).trim()).filter(Boolean)
     : [];
@@ -164,13 +168,25 @@ export function isStudentAssignedToExam(
     ? exam.assignedStudentIds.map((x) => String(x).trim()).filter(Boolean)
     : [];
 
+  const studentClassId = (student.classId ?? "").trim();
+
+  if (targetIds.length > 0) {
+    if (studentClassId && targetIds.includes(studentClassId)) {
+      return true;
+    }
+    if (studentIds.includes(uid)) {
+      return true;
+    }
+    return false;
+  }
+
+  // Fallback for legacy exams without targetClassIds: if assignedClassIds or assignedStudentIds have items, check them; otherwise return false (zero leakage for unassigned exams).
   if (classIds.length === 0 && studentIds.length === 0) {
-    return true;
+    return false;
   }
   if (studentIds.includes(uid)) {
     return true;
   }
-  const studentClassId = (student.classId ?? "").trim();
   if (studentClassId && classIds.includes(studentClassId)) {
     return true;
   }

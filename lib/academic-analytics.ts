@@ -394,7 +394,7 @@ export function deduplicateAttempts<T extends Partial<PortalAttempt> & { id: str
  * the student must match one of them.
  */
 export function isExamEligibleForStudent(
-  exam: Pick<ExamDoc | PortalExam, "status" | "assignedClassIds" | "assignedStudentIds">,
+  exam: Pick<ExamDoc | PortalExam, "status" | "targetClassIds" | "assignedClassIds" | "assignedStudentIds"> & { target_class_ids?: unknown },
   studentUid: string | null | undefined,
   studentClassIds: string[] = []
 ): boolean {
@@ -409,6 +409,11 @@ export function isExamEligibleForStudent(
     return false;
   }
 
+  const targetIds = Array.isArray(exam.targetClassIds)
+    ? exam.targetClassIds.map(String).filter(Boolean)
+    : Array.isArray(exam.target_class_ids)
+      ? exam.target_class_ids.map(String).filter(Boolean)
+      : [];
   const assignedStudents = Array.isArray(exam.assignedStudentIds)
     ? exam.assignedStudentIds.filter(Boolean)
     : [];
@@ -416,8 +421,14 @@ export function isExamEligibleForStudent(
     ? exam.assignedClassIds.filter(Boolean)
     : [];
 
+  if (targetIds.length > 0) {
+    if (assignedStudents.includes(studentUid)) return true;
+    if (targetIds.some((cid) => studentClassIds.includes(cid))) return true;
+    return false;
+  }
+
   if (assignedStudents.length === 0 && assignedClasses.length === 0) {
-    return true;
+    return false; // Zero leakage for unassigned exams
   }
   if (assignedStudents.includes(studentUid)) return true;
   if (assignedClasses.some((cid) => studentClassIds.includes(cid))) return true;

@@ -23,6 +23,7 @@ interface RawExamRow {
   created_by: string | null;
   created_at: string | null;
   updated_at: string | null;
+  target_class_ids?: unknown;
 }
 
 function unpackAdminExam(row: RawExamRow): ExamDoc {
@@ -73,6 +74,13 @@ function unpackAdminExam(row: RawExamRow): ExamDoc {
     assignedClassIds: Array.isArray(meta.assignedClassIds)
       ? meta.assignedClassIds.map(String)
       : [],
+    targetClassIds: Array.isArray(row.target_class_ids)
+      ? row.target_class_ids.map(String)
+      : Array.isArray(meta.targetClassIds)
+        ? meta.targetClassIds.map(String)
+        : Array.isArray(meta.assignedClassIds)
+          ? meta.assignedClassIds.map(String)
+          : [],
     assignedStudentIds: Array.isArray(meta.assignedStudentIds)
       ? meta.assignedStudentIds.map(String)
       : [],
@@ -132,7 +140,7 @@ export async function GET(req: Request) {
   try {
     await requireAuthorizedProfile(req, { allowedRoles: ["admin"] });
     const res = await serverSupabaseRest(
-      "exams?select=id,title,description,duration_minutes,questions,created_by,created_at,updated_at&order=created_at.desc"
+      "exams?select=id,title,description,duration_minutes,questions,created_by,created_at,updated_at,target_class_ids&order=created_at.desc"
     );
     if (!res.ok) {
       throw new Error(`Unable to load exams (${res.status}).`);
@@ -270,6 +278,12 @@ export async function POST(req: Request) {
             ...(idx === 0 ? { _examMeta: meta } : {}),
           }));
 
+    const targetClassIds = Array.isArray(exam.targetClassIds)
+      ? exam.targetClassIds.map(String)
+      : Array.isArray(exam.assignedClassIds)
+        ? exam.assignedClassIds.map(String)
+        : [];
+
     const rowPayload = {
       id,
       title,
@@ -278,6 +292,7 @@ export async function POST(req: Request) {
         typeof exam.durationMinutes === "number" && exam.durationMinutes > 0
           ? Math.round(exam.durationMinutes)
           : 30,
+      target_class_ids: targetClassIds,
       questions: packedQuestions,
       created_by: targetTeacher.uid,
       created_at: nowIso,
