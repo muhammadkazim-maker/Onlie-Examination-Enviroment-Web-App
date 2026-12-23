@@ -66,6 +66,12 @@ export interface ExamQuestion {
   answerSource?: "pdf_key" | "ai_solved" | "manual";
   needsReview?: boolean;
   sourcePage?: number;
+  /** Shared main scenario / passage / stem text displayed above every linked sub-question. */
+  sharedContext?: string;
+  /** Clean label such as "Shared Scenario", "Reading Passage", "Case Study", or "Directions". */
+  contextTitle?: string;
+  /** Stable group identifier linking related sub-questions together for block shuffling and group edits. */
+  contextGroupId?: string;
 }
 
 export type ExamStatus =

@@ -48,7 +48,43 @@ export function cryptoFisherYatesShuffle<T>(items: readonly T[]): T[] {
 /* Part 1: Strict Two-Phase Question Partitioning & Ordering                  */
 /* -------------------------------------------------------------------------- */
 
-type QuestionLike = Pick<ExamQuestion, "id" | "type">;
+type QuestionLike = Pick<ExamQuestion, "id" | "type"> & {
+  contextGroupId?: string;
+  sharedContext?: string;
+};
+
+/**
+ * Shuffles questions in contiguous blocks so sub-questions sharing the same
+ * `contextGroupId` (e.g., Q29–Q32 for a shared scenario/passage) stay adjacent
+ * while blocks and standalone questions shuffle relative to each other.
+ */
+function shufflePreservingContextBlocks<T extends QuestionLike>(
+  items: readonly T[]
+): T[] {
+  if (items.length <= 1) return [...items];
+  const blocks: T[][] = [];
+  const groupIndexById = new Map<string, number>();
+
+  for (const item of items) {
+    const gid =
+      item.contextGroupId && item.sharedContext?.trim()
+        ? item.contextGroupId.trim()
+        : "";
+    if (!gid) {
+      blocks.push([item]);
+      continue;
+    }
+    const existingIdx = groupIndexById.get(gid);
+    if (existingIdx !== undefined) {
+      blocks[existingIdx].push(item);
+    } else {
+      groupIndexById.set(gid, blocks.length);
+      blocks.push([item]);
+    }
+  }
+
+  return cryptoFisherYatesShuffle(blocks).flat();
+}
 
 export interface TwoPhasePartition<T extends QuestionLike = QuestionLike> {
   mcqs: T[];
@@ -93,7 +129,8 @@ export function partitionQuestionsTwoPhase<T extends QuestionLike>(
 
 /**
  * Orders questions strictly into Phase 1 (MCQs) -> Phase 2 (Written).
- * When shuffleQuestions is true, shuffles each phase independently via crypto Fisher-Yates.
+ * When shuffleQuestions is true, shuffles each phase independently via crypto Fisher-Yates
+ * while keeping linked shared-scenario/passage groups contiguous as a block.
  */
 export function orderQuestionsTwoPhase<T extends QuestionLike>(
   questions: readonly T[],
@@ -103,7 +140,10 @@ export function orderQuestionsTwoPhase<T extends QuestionLike>(
   if (!shuffleQuestions) {
     return [...mcqs, ...written];
   }
-  return [...cryptoFisherYatesShuffle(mcqs), ...cryptoFisherYatesShuffle(written)];
+  return [
+    ...shufflePreservingContextBlocks(mcqs),
+    ...shufflePreservingContextBlocks(written),
+  ];
 }
 
 /**

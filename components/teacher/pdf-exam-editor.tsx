@@ -25,6 +25,7 @@ import {
   RetakePolicyControl,
   type RetakePolicyValue,
 } from "@/components/teacher/retake-policy-control";
+import { SharedContextEditor } from "@/components/teacher/shared-context-editor";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -385,6 +386,74 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
     setQuestions((prev) =>
       prev.map((q, idx) => (idx === index ? { ...q, ...patch } : q))
     );
+  };
+
+  const contextGroupCounts = React.useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const q of questions) {
+      if (q.contextGroupId && q.sharedContext?.trim()) {
+        counts.set(q.contextGroupId, (counts.get(q.contextGroupId) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [questions]);
+
+  const handleSharedContextChange = (
+    qIndex: number,
+    next: { sharedContext?: string; contextTitle?: string; contextGroupId?: string },
+    syncGroup: boolean
+  ) => {
+    setQuestions((prev) => {
+      const targetGroupId = prev[qIndex]?.contextGroupId;
+      return prev.map((q, idx) => {
+        if (idx === qIndex || (syncGroup && targetGroupId && q.contextGroupId === targetGroupId)) {
+          return {
+            ...q,
+            sharedContext: next.sharedContext,
+            contextTitle: next.contextTitle,
+            contextGroupId: next.contextGroupId,
+          };
+        }
+        return q;
+      });
+    });
+  };
+
+  const handleApplySharedContextToNext = (
+    qIndex: number,
+    count: number,
+    payload: { sharedContext: string; contextTitle: string; contextGroupId: string }
+  ) => {
+    setQuestions((prev) =>
+      prev.map((q, idx) => {
+        if (idx >= qIndex && idx <= qIndex + count) {
+          return {
+            ...q,
+            sharedContext: payload.sharedContext,
+            contextTitle: payload.contextTitle,
+            contextGroupId: payload.contextGroupId,
+          };
+        }
+        return q;
+      })
+    );
+  };
+
+  const handleClearSharedContext = (qIndex: number, syncGroup: boolean) => {
+    setQuestions((prev) => {
+      const targetGroupId = prev[qIndex]?.contextGroupId;
+      return prev.map((q, idx) => {
+        if (idx === qIndex || (syncGroup && targetGroupId && q.contextGroupId === targetGroupId)) {
+          return {
+            ...q,
+            sharedContext: undefined,
+            contextTitle: undefined,
+            contextGroupId: undefined,
+          };
+        }
+        return q;
+      });
+    });
   };
 
   const updateOption = (qIndex: number, optIndex: number, value: string) => {
@@ -906,6 +975,27 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
               </CardHeader>
 
               <CardContent className="space-y-4">
+                <SharedContextEditor
+                  contextTitle={q.contextTitle}
+                  sharedContext={q.sharedContext}
+                  contextGroupId={q.contextGroupId}
+                  groupSize={
+                    q.contextGroupId
+                      ? (contextGroupCounts.get(q.contextGroupId) ?? 1)
+                      : 1
+                  }
+                  remainingCount={Math.max(0, questions.length - 1 - qIndex)}
+                  onChange={(next, syncGroup) =>
+                    handleSharedContextChange(qIndex, next, syncGroup)
+                  }
+                  onApplyToNext={(count, payload) =>
+                    handleApplySharedContextToNext(qIndex, count, payload)
+                  }
+                  onClear={(syncGroup) =>
+                    handleClearSharedContext(qIndex, syncGroup)
+                  }
+                />
+
                 <div className="space-y-1.5">
                   <Label>Question Stem</Label>
                   <Textarea

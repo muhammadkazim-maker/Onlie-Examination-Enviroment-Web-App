@@ -79,6 +79,9 @@ export interface PortalQuestion extends ExamQuestion {
   answerSource?: AnswerSource;
   needsReview?: boolean;
   sourcePage?: number;
+  sharedContext?: string;
+  contextTitle?: string;
+  contextGroupId?: string;
 }
 
 export interface WrittenResponseGrade {

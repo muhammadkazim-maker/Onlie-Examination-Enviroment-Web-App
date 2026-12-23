@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
   Bookmark,
+  BookOpenText,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -1442,6 +1443,21 @@ const QuestionCardPanel = React.memo(function QuestionCardPanel({
       </CardHeader>
 
       <CardContent className="space-y-5 pt-6">
+        {question.sharedContext && question.sharedContext.trim().length > 0 && (
+          <div
+            data-testid="shared-scenario-card"
+            className="rounded-xl border border-primary/25 border-l-4 border-l-primary bg-primary/[0.05] px-4 py-3.5 shadow-xs dark:border-white/[0.14] dark:border-l-primary dark:bg-zinc-950"
+          >
+            <div className="mb-2 flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-primary dark:text-sky-300">
+              <BookOpenText className="h-4 w-4 shrink-0" />
+              <span>{question.contextTitle?.trim() || "Shared Scenario"}</span>
+            </div>
+            <p className="whitespace-pre-line text-sm font-medium leading-relaxed text-slate-800 dark:text-zinc-100 sm:text-[15px]">
+              {question.sharedContext.trim()}
+            </p>
+          </div>
+        )}
+
         <p className="text-base font-medium leading-relaxed text-slate-900 dark:text-zinc-50 sm:text-lg">
           {question.text}
         </p>

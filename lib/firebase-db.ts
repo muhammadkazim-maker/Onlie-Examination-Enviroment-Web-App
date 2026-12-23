@@ -1158,12 +1158,19 @@ export async function createOrUpdateExam(
   const id = exam.id || generateId("exam");
   const nowIso = new Date().toISOString();
 
+  const targetClassIds = Array.isArray(exam.targetClassIds)
+    ? Array.from(new Set(exam.targetClassIds.map((x) => String(x).trim()).filter(Boolean)))
+    : Array.isArray(exam.assignedClassIds)
+      ? Array.from(new Set(exam.assignedClassIds.map((x) => String(x).trim()).filter(Boolean)))
+      : [];
+
   const rowPayload: Record<string, unknown> = {
     id,
     title: exam.title.trim(),
     description: exam.description?.trim() ?? "",
     duration_minutes: Math.max(1, Math.round(exam.durationMinutes || 30)),
     questions: packExamQuestionsJsonb(exam),
+    target_class_ids: targetClassIds,
     created_by: exam.createdBy,
     updated_at: nowIso,
     ...(isNew ? { created_at: nowIso } : {}),

@@ -25,6 +25,7 @@ import {
   RetakePolicyControl,
   type RetakePolicyValue,
 } from "@/components/teacher/retake-policy-control";
+import { SharedContextEditor } from "@/components/teacher/shared-context-editor";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -228,7 +229,10 @@ export function ExamPublisher({
     initialExam?.questions ?? []
   );
   const [assignedClassIds, setAssignedClassIds] = React.useState<string[]>(
-    initialExam?.assignedClassIds ?? []
+    () =>
+      Array.isArray(initialExam?.targetClassIds) && initialExam.targetClassIds.length > 0
+        ? initialExam.targetClassIds
+        : (initialExam?.assignedClassIds ?? [])
   );
   const [excludedStudentIds, setExcludedStudentIds] = React.useState<string[]>([]);
   const [sourcePdfMeta, setSourcePdfMeta] = React.useState<SourcePdfMeta | null>(
@@ -236,7 +240,10 @@ export function ExamPublisher({
   );
 
   // Class/student rosters from live backend
-  const [classes, setClasses] = React.useState<SchoolClass[]>([]);
+  const [classes, setClasses] = React.useState<Array<SchoolClass & { isAssigned?: boolean }>>([]);
+  const [classesLoading, setClassesLoading] = React.useState(true);
+  const [classesError, setClassesError] = React.useState<string | null>(null);
+  const [rosterReloadTick, setRosterReloadTick] = React.useState(0);
   const [students, setStudents] = React.useState<StudentRecord[]>([]);
 
   // PDF extraction state
@@ -269,16 +276,19 @@ export function ExamPublisher({
   React.useEffect(() => {
     let active = true;
     async function loadRosters() {
+      setClassesLoading(true);
+      setClassesError(null);
       try {
         const token = await getIdToken();
         const headers: HeadersInit = token
           ? { Authorization: `Bearer ${token}` }
           : {};
 
+        const classEndpoint = token ? "/api/teacher/classes" : "/api/classes";
         const [clsRes, grRes, tRes] = await Promise.all([
-          fetch("/api/classes", { headers, cache: "no-store"}),
+          fetch(classEndpoint, { headers, cache: "no-store" }),
           token
-            ? fetch("/api/teacher/grand-records", { headers, cache: "no-store"})
+            ? fetch("/api/teacher/grand-records", { headers, cache: "no-store" })
             : Promise.resolve(null),
           adminDelegationMode && token
             ? fetch("/api/admin/users?role=teacher&status=approved", {
@@ -291,22 +301,26 @@ export function ExamPublisher({
         if (!active) return;
 
         if (clsRes.ok) {
-          const clsJson = (await clsRes.json()) as { classes?: SchoolClass[] };
+          const clsJson = (await clsRes.json()) as {
+            classes?: Array<SchoolClass & { isAssigned?: boolean }>;
+          };
           const allCls = (clsJson.classes ?? []).filter(
             (c) => c.isActive !== false
           );
-          if (!adminDelegationMode && profile?.role === "teacher") {
-            const allowed = new Set(profile.authorizedClassIds ?? []);
-            setClasses(
-              allCls.filter(
-                (c) =>
-                  allowed.has(c.id) ||
-                  c.teacherId === profile.uid ||
-                  c.teacherIds?.includes(profile.uid)
-              )
-            );
+          // Never lock out teachers with an empty list: display ALL active HES classes
+          // (already sorted with assigned classes first in HES grade order by the server).
+          setClasses(allCls);
+        } else {
+          // Graceful fallback to /api/classes if teacher endpoint returned an error
+          const fallbackRes = await fetch("/api/classes", { headers, cache: "no-store" }).catch(() => null);
+          if (!active) return;
+          if (fallbackRes && fallbackRes.ok) {
+            const fbJson = (await fallbackRes.json()) as {
+              classes?: Array<SchoolClass & { isAssigned?: boolean }>;
+            };
+            setClasses((fbJson.classes ?? []).filter((c) => c.isActive !== false));
           } else {
-            setClasses(allCls);
+            setClassesError("Unable to load active classes right now. Please retry.");
           }
         }
 
@@ -320,14 +334,20 @@ export function ExamPublisher({
           setApprovedTeachers(tJson.users ?? []);
         }
       } catch {
-        // Keep form interactive even if roster fetch fails temporarily
+        if (active) {
+          setClassesError("Unable to load active classes right now. Please retry.");
+        }
+      } finally {
+        if (active) {
+          setClassesLoading(false);
+        }
       }
     }
     void loadRosters();
     return () => {
       active = false;
     };
-  }, [adminDelegationMode, getIdToken, profile]);
+  }, [adminDelegationMode, getIdToken, profile, rosterReloadTick]);
 
   React.useEffect(() => {
     if (typeof window === "undefined" || !window.visualViewport) return;
@@ -469,6 +489,82 @@ export function ExamPublisher({
     updater: (q: PortalQuestion) => PortalQuestion
   ) => {
     setQuestions((prev) => prev.map((q) => (q.id === id ? updater(q) : q)));
+  };
+
+  const contextGroupCounts = React.useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const q of questions) {
+      if (q.contextGroupId && q.sharedContext?.trim()) {
+        counts.set(q.contextGroupId, (counts.get(q.contextGroupId) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [questions]);
+
+  const handleSharedContextChange = (
+    questionId: string,
+    next: { sharedContext?: string; contextTitle?: string; contextGroupId?: string },
+    syncGroup: boolean
+  ) => {
+    setQuestions((prev) => {
+      const target = prev.find((item) => item.id === questionId);
+      const targetGroupId = target?.contextGroupId;
+      return prev.map((item) => {
+        if (
+          item.id === questionId ||
+          (syncGroup && targetGroupId && item.contextGroupId === targetGroupId)
+        ) {
+          return {
+            ...item,
+            sharedContext: next.sharedContext,
+            contextTitle: next.contextTitle,
+            contextGroupId: next.contextGroupId,
+          };
+        }
+        return item;
+      });
+    });
+  };
+
+  const handleApplySharedContextToNext = (
+    startIndex: number,
+    count: number,
+    payload: { sharedContext: string; contextTitle: string; contextGroupId: string }
+  ) => {
+    setQuestions((prev) =>
+      prev.map((item, idx) => {
+        if (idx >= startIndex && idx <= startIndex + count) {
+          return {
+            ...item,
+            sharedContext: payload.sharedContext,
+            contextTitle: payload.contextTitle,
+            contextGroupId: payload.contextGroupId,
+          };
+        }
+        return item;
+      })
+    );
+  };
+
+  const handleClearSharedContext = (questionId: string, syncGroup: boolean) => {
+    setQuestions((prev) => {
+      const target = prev.find((item) => item.id === questionId);
+      const targetGroupId = target?.contextGroupId;
+      return prev.map((item) => {
+        if (
+          item.id === questionId ||
+          (syncGroup && targetGroupId && item.contextGroupId === targetGroupId)
+        ) {
+          return {
+            ...item,
+            sharedContext: undefined,
+            contextTitle: undefined,
+            contextGroupId: undefined,
+          };
+        }
+        return item;
+      });
+    });
   };
 
   const handleToggleType = (q: PortalQuestion, nextType: QuestionType) => {
@@ -615,6 +711,7 @@ export function ExamPublisher({
         syllabus: syllabus.trim(),
         description: syllabus.trim() || `${subject.trim() || "General"} examination`,
         assignedClassIds,
+        targetClassIds: assignedClassIds,
         assignedStudentIds: finalAssignedStudentIds,
         durationMinutes: Math.max(1, totalDurationMinutes || 30),
         passingScorePercent: Math.min(100, Math.max(0, Number(passingScorePercent) || 0)),
@@ -1198,6 +1295,27 @@ export function ExamPublisher({
                             }
                             placeholder="Optional Topic / Chapter tag (e.g., Thermodynamics, Algebra)" className="h-9 text-xs"/>
 
+                          <SharedContextEditor
+                            contextTitle={q.contextTitle}
+                            sharedContext={q.sharedContext}
+                            contextGroupId={q.contextGroupId}
+                            groupSize={
+                              q.contextGroupId
+                                ? (contextGroupCounts.get(q.contextGroupId) ?? 1)
+                                : 1
+                            }
+                            remainingCount={Math.max(0, questions.length - 1 - idx)}
+                            onChange={(next, syncGroup) =>
+                              handleSharedContextChange(q.id, next, syncGroup)
+                            }
+                            onApplyToNext={(count, payload) =>
+                              handleApplySharedContextToNext(idx, count, payload)
+                            }
+                            onClear={(syncGroup) =>
+                              handleClearSharedContext(q.id, syncGroup)
+                            }
+                          />
+
                           <Textarea
                             value={q.text}
                             onChange={(e) =>
@@ -1584,37 +1702,69 @@ export function ExamPublisher({
                     </button>
                   </div>
                 </div>
-                {classes.length === 0 ? (
+                {classesLoading ? (
+                  <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+                    <span>Loading active HES classes...</span>
+                  </div>
+                ) : classesError ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+                    <span>{classesError}</span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setRosterReloadTick((t) => t + 1)}
+                      className="h-7 px-2.5 text-xs"
+                    >
+                      Retry
+                    </Button>
+                  </div>
+                ) : classes.length === 0 ? (
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    No active classes found yet. An administrator can create and assign classes in Admin → Classes.
+                    No active classes found yet. An administrator can create classes in Admin → Classes.
                   </p>
                 ) : (
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     {classes.map((cls) => {
                       const checked = assignedClassIds.includes(cls.id);
+                      const studentCount = Array.isArray(cls.studentIds)
+                        ? cls.studentIds.length
+                        : 0;
                       return (
                         <label
                           key={cls.id}
                           className={`flex items-start gap-3 rounded-xl border p-3 text-xs cursor-pointer transition-colors ${
                             checked
-                              ? "border-primary/45 bg-primary/10 " : "border-slate-200 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/40"}`}
+                              ? "border-primary/45 bg-primary/10"
+                              : "border-slate-200 hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-800/40"
+                          }`}
                         >
                           <input
-                            type="checkbox" checked={checked}
+                            type="checkbox"
+                            checked={checked}
                             onChange={(e) => {
                               setAssignedClassIds((prev) =>
                                 e.target.checked
-                                  ? [...prev, cls.id]
+                                  ? Array.from(new Set([...prev, cls.id]))
                                   : prev.filter((id) => id !== cls.id)
                               );
                             }}
-                            className="mt-0.5 h-4 w-4 accent-primary"/>
-                          <div>
-                            <p className="font-semibold text-slate-900 dark:text-white">
-                              {cls.name}
-                            </p>
+                            className="mt-0.5 h-4 w-4 accent-primary"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p className="font-semibold text-slate-900 dark:text-white">
+                                {cls.name}
+                              </p>
+                              {cls.isAssigned && (
+                                <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
+                                  Assigned
+                                </Badge>
+                              )}
+                            </div>
                             <p className="text-slate-500 tabular-nums">
-                              {cls.studentIds.length} student{cls.studentIds.length === 1 ? "" : "s"}
+                              {studentCount} student{studentCount === 1 ? "" : "s"}
                             </p>
                           </div>
                         </label>

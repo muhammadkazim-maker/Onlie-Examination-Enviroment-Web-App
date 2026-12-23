@@ -8,6 +8,10 @@ import {
 } from "@/lib/exam-grading";
 import { generateId } from "@/lib/utils";
 import { sanitizeDbString, sanitizeForPostgres } from "@/lib/utils/sanitize-db-text";
+import {
+  findTrailingActiveScenario,
+  normalizeSharedContextFields,
+} from "@/lib/utils/shared-context";
 import type { ExamQuestion } from "@/types/exam";
 
 export interface PdfChunkJob {
@@ -35,6 +39,9 @@ export interface ChunkParsedItem {
   needsReview?: boolean;
   reviewNotes?: string;
   explanation?: string;
+  sharedContext?: string;
+  contextTitle?: string;
+  contextGroupId?: string;
 }
 
 export interface PdfExtractionProgress {
@@ -432,7 +439,12 @@ export function deduplicateExamQuestions(
           .trim()
       )
       .join("|");
-    const key = `${normStem}::${normOpts}`;
+    const normCtx = (q.sharedContext ?? "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim()
+      .slice(0, 80);
+    const key = `${normCtx}::${normStem}::${normOpts}`;
     if (!normStem || seen.has(key)) continue;
     seen.add(key);
     out.push(q);
@@ -598,16 +610,36 @@ export async function extractMcqsFromPdfClientChunked(params: {
   const trailingAnswerKeyMap = parseTrailingAnswerKey(fullDigitalText);
 
   // STEP 3: Build smart question-boundary text chunks + 2-page vision chunks
+  // Carry over any active scenario/passage header across chunk boundaries so
+  // sub-questions at the start of the next chunk never lose their context.
   const textChunks = splitTextAtQuestionBoundaries(fullDigitalText);
   const jobs: PdfChunkJob[] = [];
+  let carriedScenarioHeader: string | null = null;
 
-  for (const chunkText of textChunks) {
+  for (const rawChunkText of textChunks) {
+    const chunkTextWithContext = carriedScenarioHeader
+      ? `${carriedScenarioHeader}\n\n${rawChunkText}`
+      : rawChunkText;
     jobs.push({
       id: generateId("chunk"),
       mode: "text",
       chunkIndex: jobs.length,
-      chunkText,
+      chunkText: chunkTextWithContext,
     });
+
+    const trailingScenario = findTrailingActiveScenario(chunkTextWithContext);
+    if (trailingScenario) {
+      const rangeHint =
+        typeof trailingScenario.rangeStart === "number" &&
+        typeof trailingScenario.rangeEnd === "number"
+          ? ` through Q${trailingScenario.rangeEnd}`
+          : "";
+      carriedScenarioHeader = sanitizeDbString(
+        `[CONTINUED SHARED CONTEXT — Title: "${trailingScenario.contextTitle}" | Group ID: "${trailingScenario.contextGroupId}"${rangeHint}]:\n${trailingScenario.sharedContext}\n[END CONTINUED SHARED CONTEXT]`
+      );
+    } else {
+      carriedScenarioHeader = null;
+    }
   }
 
   for (
@@ -734,6 +766,12 @@ export async function extractMcqsFromPdfClientChunked(params: {
           ? Math.round(item.marks * 100) / 100
           : 1;
 
+      const sharedFields = normalizeSharedContextFields({
+        sharedContext: item.sharedContext,
+        contextTitle: item.contextTitle,
+        contextGroupId: item.contextGroupId,
+      });
+
       if (isWritten) {
         return {
           id: qId,
@@ -752,6 +790,7 @@ export async function extractMcqsFromPdfClientChunked(params: {
           needsReview: item.needsReview === true,
           reviewNotes: item.needsReview === true && item.reviewNotes ? String(item.reviewNotes).trim() : undefined,
           explanation: item.explanation ? String(item.explanation).trim() : "",
+          ...sharedFields,
         };
       }
 
@@ -818,6 +857,7 @@ export async function extractMcqsFromPdfClientChunked(params: {
         reviewStatus: needsReview ? ("needs_review" as const) : ("verified" as const),
         reviewNotes,
         explanation: item.explanation ? String(item.explanation).trim() : "",
+        ...sharedFields,
       };
     })
     .filter((q) => q.text.length > 0);

@@ -8,6 +8,7 @@ import {
   sanitizeOptionTexts,
 } from "@/lib/exam-grading";
 import { sanitizeDbString, sanitizeForPostgres } from "@/lib/utils/sanitize-db-text";
+import { normalizeSharedContextFields } from "@/lib/utils/shared-context";
 
 export interface ExtractedChunkMcqItem {
   number?: number;
@@ -26,6 +27,9 @@ export interface ExtractedChunkMcqItem {
   needsReview?: boolean;
   reviewNotes?: string;
   explanation?: string;
+  sharedContext?: string;
+  contextTitle?: string;
+  contextGroupId?: string;
 }
 
 const ExtractedQuestionSchema = z.object({
@@ -71,6 +75,21 @@ const CHUNK_RESPONSE_SCHEMA = {
           section: {
             type: Type.STRING,
             description: "Optional section/group header if visible (e.g. 'Section A').",
+          },
+          contextTitle: {
+            type: Type.STRING,
+            description:
+              "Clean label WITHOUT original question numbers if this question belongs to a shared scenario/passage/case-study/directions block (e.g. 'Shared Scenario', 'Reading Passage', 'Case Study', 'Directions'). Omit for standalone questions.",
+          },
+          sharedContext: {
+            type: Type.STRING,
+            description:
+              "EXACT full shared scenario, passage, case-study, data block, or directions text that applies to this question (copied verbatim onto EVERY linked sub-question in the range, e.g. Q29, Q30, Q31, and Q32). Preserve all math/science symbols (±, Ω, °, μ, ×, ÷, ≤, ≥, superscripts, subscripts). Omit for standalone questions.",
+          },
+          contextGroupId: {
+            type: Type.STRING,
+            description:
+              "Stable group identifier shared identically by ALL sub-questions belonging to the same scenario/passage block (e.g. 'ctx_scenario_29_32'). Omit for standalone questions.",
           },
           question: {
             type: Type.STRING,
@@ -152,19 +171,27 @@ const CHUNK_SYSTEM_PROMPT = `You are a strict, accurate academic exam extraction
 Extract EVERY question from the provided exam chunk into the strict JSON schema — BOTH Multiple-Choice (MCQ) and Written Response questions.
 
 CRITICAL CLASSIFICATION RULES (HARD STRUCTURAL LAW):
-1. Preserve formulas, symbols, and wording faithfully. NEVER invent missing questions, fake options, marks, or rubrics.
+1. Preserve formulas, scientific/math symbols (±, Ω, °, μ, ×, ÷, ≤, ≥, superscripts, subscripts), and wording faithfully. NEVER invent missing questions, fake options, marks, or rubrics.
 2. Strip leading prefixes ("1.", "Q2)", "A.", "(b)") from question stems and options.
 3. Rule A — type: "mcq": Classify as "mcq" IF AND ONLY IF the question provides 2 or more selectable options (e.g. A/B/C/D, (a)/(b)/(c)/(d), 1)/2)/3)/4), i/ii/iii/iv, or inline option columns). Extract those options into "options".
 4. Rule B — type: "written": Any open-ended, short answer, long answer, define, explain, differentiate, prove, solve, or essay prompt with NO selectable options MUST ALWAYS be classified as "written" with options: [], correctIndex: -1, correctOptionLetter: "", hasExplicitAnswer: false.
 
+CRITICAL SHARED SCENARIO / PASSAGE / CASE-STUDY RULES:
+5. Detect shared scenario, comprehension passage, case-study, data/information, or directions blocks such as:
+   - "Scenario for MCQs # X to Y:", "Scenario for Questions X–Y", "Case Study", "Read the following passage/data to answer Questions X to Y", "Use the information below for Q.X–Q.Y", "Directions (Q.X–Q.Y)", or "[CONTINUED SHARED CONTEXT ...]".
+6. Attach the EXACT full scenario/passage text verbatim into "sharedContext" on EVERY sub-question in that range (e.g., copy it onto Q29, Q30, Q31, AND Q32 — NEVER attach it only to the first question).
+7. Set "contextTitle" to a clean label WITHOUT hardcoded original question numbers (e.g. "Shared Scenario", "Reading Passage", "Case Study", "Directions") so numbering never looks wrong when questions are shuffled.
+8. Assign the exact SAME "contextGroupId" string to EVERY sub-question belonging to the same scenario/passage block (reuse the exact Group ID if provided in a "[CONTINUED SHARED CONTEXT ...]" header).
+9. Standalone questions without a shared scenario MUST omit sharedContext, contextTitle, and contextGroupId.
+
 CRITICAL MCQ ANSWER DETECTION & AUTO-SOLVE RULES:
-5. For every "mcq" question:
+10. For every "mcq" question:
    - Priority 1 (Explicit PDF key): If the PDF explicitly prints/marks/bolds/highlights/lists an answer key for it, set hasExplicitAnswer: true, answerSource: "pdf_key", and return the matching correctIndex, correctOptionLetter, and correctAnswerText.
    - Priority 2 (Auto-Solve): If NO explicit answer key is printed in the PDF, SOLVE the MCQ accurately yourself using subject expertise. Set hasExplicitAnswer: false, answerSource: "ai_solved", and return the verified correctIndex (0-based), correctOptionLetter ("A".."F"), and exact correctAnswerText.
    - NEVER return -1 for a clear, solvable MCQ!
-6. Set needsReview: true ONLY when the question itself is broken, cut off, unreadable, or genuinely ambiguous. NEVER set needsReview: true just because answerSource is "ai_solved".
-7. Extract printed marks/points into "marks" and section headers into "section" when explicitly visible.
-8. Output raw JSON only with zero markdown fences or commentary.`;
+11. Set needsReview: true ONLY when the question itself is broken, cut off, unreadable, or genuinely ambiguous. NEVER set needsReview: true just because answerSource is "ai_solved".
+12. Extract printed marks/points into "marks" and section headers into "section" when explicitly visible.
+13. Output raw JSON only with zero markdown fences or commentary.`;
 
 const MODEL_CANDIDATES = [
   "gemini-4-hydrogen",
@@ -312,6 +339,15 @@ export function parseAndSalvageChunkJson(rawText: string): {
             : undefined
         : undefined;
 
+    const sharedFields = normalizeSharedContextFields({
+      sharedContext:
+        typeof raw.sharedContext === "string" ? raw.sharedContext : undefined,
+      contextTitle:
+        typeof raw.contextTitle === "string" ? raw.contextTitle : undefined,
+      contextGroupId:
+        typeof raw.contextGroupId === "string" ? raw.contextGroupId : undefined,
+    });
+
     return sanitizeForPostgres({
       number: num,
       type,
@@ -341,6 +377,7 @@ export function parseAndSalvageChunkJson(rawText: string): {
         typeof raw.explanation === "string"
           ? raw.explanation.trim()
           : undefined,
+      ...sharedFields,
     });
   };
 

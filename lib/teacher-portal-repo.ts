@@ -137,6 +137,11 @@ export function mapExamDocToPortalExam(doc: ExamDoc): PortalExam {
     subject: doc.subject?.trim() || "General",
     syllabus: doc.syllabus?.trim() || "",
     assignedClassIds: Array.isArray(doc.assignedClassIds) ? doc.assignedClassIds : [],
+    targetClassIds: Array.isArray(doc.targetClassIds)
+      ? doc.targetClassIds
+      : Array.isArray(doc.assignedClassIds)
+        ? doc.assignedClassIds
+        : [],
     assignedStudentIds: Array.isArray(doc.assignedStudentIds) ? doc.assignedStudentIds : [],
     totalMarks: totals.totalMarks,
     mcqCount: totals.mcqCount,
@@ -330,6 +335,9 @@ export async function savePortalExam(
     subject: payload.subject,
     syllabus: payload.syllabus,
     assignedClassIds: payload.assignedClassIds,
+    targetClassIds: Array.isArray(payload.targetClassIds)
+      ? payload.targetClassIds
+      : payload.assignedClassIds,
     assignedStudentIds: payload.assignedStudentIds,
     totalMarks: payload.totalMarks,
     resultReleasePolicy: payload.resultReleasePolicy,

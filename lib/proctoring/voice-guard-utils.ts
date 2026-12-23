@@ -73,7 +73,16 @@ export function extractProctoringQuestionContext(
             ? rec.question
             : "";
 
-  const text = stripHtmlForVoiceGuard(rawText);
+  const rawSharedContext =
+    typeof rec.sharedContext === "string" && rec.sharedContext.trim()
+      ? rec.sharedContext
+      : "";
+  const sharedContext = stripHtmlForVoiceGuard(rawSharedContext);
+  const stemText = stripHtmlForVoiceGuard(rawText);
+  const text =
+    sharedContext && stemText
+      ? `${sharedContext}\n${stemText}`
+      : sharedContext || stemText;
 
   const rawOptionsSource =
     Array.isArray(rec.options) && rec.options.length > 0

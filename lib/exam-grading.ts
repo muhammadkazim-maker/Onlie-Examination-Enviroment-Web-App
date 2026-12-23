@@ -9,6 +9,7 @@ import type {
 } from "@/types/teacher-portal";
 import { DEFAULT_SECURITY_SETTINGS } from "@/types/teacher-portal";
 import type { ExamQuestion } from "@/types/exam";
+import { normalizeSharedContextFields } from "@/lib/utils/shared-context";
 
 /* -------------------------------------------------------------------------- */
 /* Option & Question Normalization Helpers                                    */
@@ -187,6 +188,12 @@ export function normalizeQuestionToPortal(
         ? "needs_review"
         : "verified";
 
+  const sharedFields = normalizeSharedContextFields({
+    sharedContext: q.sharedContext,
+    contextTitle: q.contextTitle,
+    contextGroupId: q.contextGroupId,
+  });
+
   return {
     id,
     text: String(q.text ?? "").trim(),
@@ -206,6 +213,7 @@ export function normalizeQuestionToPortal(
     answerSource,
     needsReview: explicitNeedsReview,
     sourcePage: q.sourcePage,
+    ...sharedFields,
   };
 }
 
