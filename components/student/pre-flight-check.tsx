@@ -55,6 +55,11 @@ import {
   resolveExamOwnerTeacherName,
 } from "@/lib/exam-availability";
 import {
+  isDocumentInFullscreen,
+  isFullscreenApiSupported,
+  requestBrowserFullscreen,
+} from "@/lib/proctoring/fullscreen";
+import {
   createOrResumeGestureAudioContext,
   isMobileBrowser,
   requestMicrophoneStream,
@@ -775,18 +780,19 @@ export function PreFlightCheck({
     setError(null);
     setBusyStep(4);
     try {
-      const el = document.documentElement;
-      if (typeof el.requestFullscreen === "function") {
-        await el.requestFullscreen();
-        setFullscreenSupported(true);
-        setFullscreenReady(true);
-      } else {
+      if (!isFullscreenApiSupported()) {
+        // Browser genuinely does not support the Fullscreen API (e.g., iOS Safari)
         setFullscreenSupported(false);
         setFullscreenReady(true);
+        return;
       }
-    } catch {
-      setFullscreenSupported(false);
-      setFullscreenReady(true);
+      setFullscreenSupported(true);
+      const entered = await requestBrowserFullscreen();
+      if (entered) {
+        setFullscreenReady(true);
+      } else {
+        setError("Please allow fullscreen mode to continue into the exam.");
+      }
     } finally {
       setBusyStep(null);
     }
@@ -848,11 +854,8 @@ export function PreFlightCheck({
         await unlockedAudioCtx.resume().catch(() => {});
       }
 
-      if (
-        fullscreenSupported &&
-        !document.fullscreenElement &&
-        typeof document.documentElement.requestFullscreen === "function") {
-        await document.documentElement.requestFullscreen().catch(() => {});
+      if (isFullscreenApiSupported() && !isDocumentInFullscreen()) {
+        await requestBrowserFullscreen();
       }
 
       const combined = new MediaStream([

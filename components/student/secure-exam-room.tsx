@@ -74,6 +74,20 @@ import {
   shouldLockQuestionOnLeave,
   writeStoredExitAttemptStrikes,
 } from "@/lib/proctoring/exam-session-guards";
+import {
+  addFullscreenChangeListener,
+  clearStoredFullscreenExits,
+  exitBrowserFullscreen,
+  FULLSCREEN_EXIT_DEBOUNCE_MS,
+  FULLSCREEN_EXIT_MAX_STRIKES,
+  FULLSCREEN_TERMINATED_MESSAGE,
+  FULLSCREEN_TERMINATION_REASON_CODE,
+  isDocumentInFullscreen,
+  isFullscreenApiSupported,
+  readStoredFullscreenExits,
+  requestBrowserFullscreen,
+  writeStoredFullscreenExits,
+} from "@/lib/proctoring/fullscreen";
 import { extractProctoringQuestionContext } from "@/lib/proctoring/voice-guard-utils";
 import type { GazeTelemetry } from "@/lib/proctoring/head-gaze-tracker";
 import {
@@ -1697,7 +1711,19 @@ export function SecureExamRoom({
   const router = useRouter();
   const videoRef = React.useRef<HTMLVideoElement | null>(null);
   const submitLockRef = React.useRef(false);
+  const examActiveRef = React.useRef(true);
+  const isSubmittingRef = React.useRef(false);
+  const wasInFullscreenRef = React.useRef(false);
+  const fullscreenExitCountRef = React.useRef<number>(
+    readStoredFullscreenExits(initialAttempt.id)
+  );
+  const lastFullscreenExitAtRef = React.useRef<number>(0);
+  const fullscreenTerminationPendingRef = React.useRef<boolean>(false);
   const shutdownProctoringRef = React.useRef<(() => void) | null>(null);
+  const [fullscreenSupportedClient, setFullscreenSupportedClient] =
+    React.useState(false);
+  const [fullscreenGateOpen, setFullscreenGateOpen] = React.useState(false);
+  const [fullscreenWarningOpen, setFullscreenWarningOpen] = React.useState(false);
 
   const backupKey = `exam_state_${exam.id}_${initialAttempt.id}_${student.uid}`;
   const legacyBackupKey = `sentelexam_backup_${exam.id}_${initialAttempt.id}_${student.uid}`;
@@ -2113,6 +2139,9 @@ export function SecureExamRoom({
 
   // Stop media tracks, AudioContext, proctoring loops, and exit fullscreen
   const cleanupHardware = React.useCallback(() => {
+    // Disarm fullscreen exit enforcement BEFORE exiting fullscreen programmatically
+    examActiveRef.current = false;
+    isSubmittingRef.current = true;
     flushLocalSnapshotNow();
     if (debouncedSyncTimerRef.current !== null) {
       window.clearTimeout(debouncedSyncTimerRef.current);
@@ -2129,8 +2158,8 @@ export function SecureExamRoom({
     if (audioContext && audioContext.state !== "closed") {
       audioContext.close().catch(() => {});
     }
-    if (document.fullscreenElement) {
-      document.exitFullscreen().catch(() => {});
+    if (isDocumentInFullscreen()) {
+      void exitBrowserFullscreen();
     }
   }, [audioContext, flushLocalSnapshotNow, stream]);
 
@@ -2314,7 +2343,12 @@ export function SecureExamRoom({
       }
     ) => {
       if (submitLockRef.current) return;
+      // Set BEFORE any exitFullscreen() or async submit so normal submission/expiry NEVER triggers a false violation
+      examActiveRef.current = false;
+      isSubmittingRef.current = true;
       submitLockRef.current = true;
+      setFullscreenGateOpen(false);
+      setFullscreenWarningOpen(false);
       if (debouncedSyncTimerRef.current !== null) {
         window.clearTimeout(debouncedSyncTimerRef.current);
         debouncedSyncTimerRef.current = null;
@@ -2398,6 +2432,7 @@ export function SecureExamRoom({
             : writtenCountFallback > 0;
         clearLocalBackup(backupKey, legacyBackupKey);
         clearStoredExitAttemptStrikes(exam.id, attempt.id);
+        clearStoredFullscreenExits(attempt.id);
         clearOfflineQueue(exam.id, student.uid);
         cleanupHardware();
         setPendingSync(null);
@@ -3162,6 +3197,191 @@ export function SecureExamRoom({
     };
   }, [attempt.id, exam.id, finalResult, handleFinishExam, pendingSync]);
 
+  // Keep examActiveRef synced cleanly without stale closures
+  React.useEffect(() => {
+    examActiveRef.current = !finalResult && !pendingSync && !submitLockRef.current;
+  }, [finalResult, pendingSync]);
+
+  // Authoritative 2-Strike Fullscreen Exit Guard (cross-browser, ref-safe, session-persisted)
+  // 1st Exit = Logged Violation + Blocking Final Warning Modal (1 / 2)
+  // 2nd Exit = Logged Violation + Immediate Auto-Termination
+  const handleEnterOrResumeFullscreen = React.useCallback(async () => {
+    const entered = await requestBrowserFullscreen();
+    if (entered) {
+      wasInFullscreenRef.current = true;
+      setFullscreenGateOpen(false);
+      setFullscreenWarningOpen(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    if (finalResult || pendingSync || typeof document === "undefined") {
+      setFullscreenGateOpen(false);
+      setFullscreenWarningOpen(false);
+      return;
+    }
+
+    const supported = fullscreenSupported && isFullscreenApiSupported();
+    setFullscreenSupportedClient(supported);
+    if (!supported) {
+      // Skip fullscreen enforcement cleanly on browsers without Fullscreen API (e.g., iOS Safari)
+      setFullscreenGateOpen(false);
+      setFullscreenWarningOpen(false);
+      return;
+    }
+
+    const persistedExits = readStoredFullscreenExits(attempt.id);
+    if (persistedExits > fullscreenExitCountRef.current) {
+      fullscreenExitCountRef.current = persistedExits;
+    }
+
+    // If student reloaded after already exiting fullscreen twice, terminate immediately
+    if (
+      fullscreenExitCountRef.current >= FULLSCREEN_EXIT_MAX_STRIKES &&
+      !fullscreenTerminationPendingRef.current &&
+      !isSubmittingRef.current &&
+      !submitLockRef.current
+    ) {
+      fullscreenTerminationPendingRef.current = true;
+      examActiveRef.current = false;
+      isSubmittingRef.current = true;
+      void handleFinishExam(
+        "terminated_violation",
+        FULLSCREEN_TERMINATED_MESSAGE,
+        {
+          terminatedCategoryTitle: FULLSCREEN_TERMINATION_REASON_CODE,
+          terminationReason: FULLSCREEN_TERMINATION_REASON_CODE,
+        }
+      );
+      return;
+    }
+
+    if (isDocumentInFullscreen()) {
+      wasInFullscreenRef.current = true;
+      setFullscreenGateOpen(false);
+      setFullscreenWarningOpen(false);
+    } else if (fullscreenExitCountRef.current === 1) {
+      setFullscreenGateOpen(false);
+      setFullscreenWarningOpen(true);
+    } else {
+      // Active attempt opened/reloaded outside fullscreen -> show clean entry gate first
+      setFullscreenWarningOpen(false);
+      setFullscreenGateOpen(true);
+    }
+
+    const handleFullscreenChange = () => {
+      if (isDocumentInFullscreen()) {
+        wasInFullscreenRef.current = true;
+        setFullscreenGateOpen(false);
+        setFullscreenWarningOpen(false);
+        return;
+      }
+
+      if (
+        !examActiveRef.current ||
+        isSubmittingRef.current ||
+        submitLockRef.current ||
+        !wasInFullscreenRef.current
+      ) {
+        return;
+      }
+
+      const now = Date.now();
+      // Debounce duplicate browser events (600ms) so one Esc key never double-counts
+      if (now - lastFullscreenExitAtRef.current < FULLSCREEN_EXIT_DEBOUNCE_MS) {
+        return;
+      }
+
+      wasInFullscreenRef.current = false;
+      lastFullscreenExitAtRef.current = now;
+      const nextCount = fullscreenExitCountRef.current + 1;
+      fullscreenExitCountRef.current = nextCount;
+      writeStoredFullscreenExits(attempt.id, nextCount);
+
+      if (nextCount === 1) {
+        // Strike 1: immediately log violation (bypassing generic cooldown) & block UI until fullscreen resumes
+        const nextTotalStrikes = (strikesRef.current.strikes ?? 0) + 1;
+        strikesRef.current = {
+          ...strikesRef.current,
+          strikes: nextTotalStrikes,
+        };
+        setAttempt((prev) => ({
+          ...prev,
+          strikes: Math.max(prev.strikes ?? 0, nextTotalStrikes),
+          strikeCount: Math.max(prev.strikeCount ?? 0, nextTotalStrikes),
+        }));
+
+        void recordViolation({
+          attemptId: attempt.id,
+          examId: exam.id,
+          studentId: student.uid,
+          studentName: student.name,
+          type: "fullscreen_exit",
+          severity: "high",
+          description:
+            "Exited fullscreen mode (Warning 1 of 2 — next fullscreen exit will terminate the exam)",
+          incrementStrike: true,
+        }).catch(() => {});
+
+        setFullscreenGateOpen(false);
+        setFullscreenWarningOpen(true);
+      } else {
+        // Strike 2: immediately disarm exam, log second violation, and auto-terminate
+        examActiveRef.current = false;
+        isSubmittingRef.current = true;
+        fullscreenTerminationPendingRef.current = true;
+
+        const nextTotalStrikes = (strikesRef.current.strikes ?? 0) + 1;
+        strikesRef.current = {
+          ...strikesRef.current,
+          strikes: nextTotalStrikes,
+        };
+
+        void recordViolation({
+          attemptId: attempt.id,
+          examId: exam.id,
+          studentId: student.uid,
+          studentName: student.name,
+          type: "fullscreen_exit",
+          severity: "critical",
+          description:
+            "Exited fullscreen mode a second time — exam automatically terminated",
+          incrementStrike: true,
+          extraAttemptFields: {
+            terminationReason: FULLSCREEN_TERMINATION_REASON_CODE,
+          },
+        }).catch(() => {});
+
+        setFullscreenGateOpen(false);
+        setFullscreenWarningOpen(false);
+
+        void handleFinishExam(
+          "terminated_violation",
+          FULLSCREEN_TERMINATED_MESSAGE,
+          {
+            terminatedCategoryTitle: FULLSCREEN_TERMINATION_REASON_CODE,
+            terminationReason: FULLSCREEN_TERMINATION_REASON_CODE,
+            strikes: nextTotalStrikes,
+          }
+        );
+      }
+    };
+
+    const unsubscribe = addFullscreenChangeListener(handleFullscreenChange);
+    return () => {
+      unsubscribe();
+    };
+  }, [
+    attempt.id,
+    exam.id,
+    finalResult,
+    fullscreenSupported,
+    handleFinishExam,
+    pendingSync,
+    student.name,
+    student.uid,
+  ]);
+
   const handleRequestSubmit = React.useCallback(() => {
     setMobilePaletteOpen(false);
     setConfirmSubmitOpen(true);
@@ -3275,6 +3495,9 @@ export function SecureExamRoom({
         ? PROCTORING_CATEGORY_TITLES[finalResult.terminatedCategory]
         : null);
 
+    const isFullscreenExitTermination =
+      finalResult.terminatedCategoryTitle === FULLSCREEN_TERMINATION_REASON_CODE ||
+      finalResult.reason === FULLSCREEN_TERMINATED_MESSAGE;
     const isMasterExitTermination =
       finalResult.terminatedCategoryTitle === EXIT_TERMINATION_REASON_CODE ||
       finalResult.reason === EXIT_TERMINATED_MESSAGE;
@@ -3314,9 +3537,11 @@ export function SecureExamRoom({
               className="mx-auto"
             >
               {wasTerminated
-                ? isMasterExitTermination
-                  ? "Terminated (Exit Violation 2/2)"
-                  : `Auto-Terminated (${terminatedCatTitle || "3/3 Category Violation"})`
+                ? isFullscreenExitTermination
+                  ? "Exam Terminated (Fullscreen Exit 2/2)"
+                  : isMasterExitTermination
+                    ? "Terminated (Exit Violation 2/2)"
+                    : `Auto-Terminated (${terminatedCatTitle || "3/3 Category Violation"})`
                 : finalResult.status === "auto_submitted"
                   ? "Auto-Submitted (Scheduled Expiry)"
                   : isWrittenOnly
@@ -3328,6 +3553,11 @@ export function SecureExamRoom({
                         : "Exam Submitted"}
             </Badge>
             <CardTitle className="text-2xl">{exam.title}</CardTitle>
+            {isFullscreenExitTermination && (
+              <p className="text-sm font-semibold text-red-600 dark:text-red-400">
+                {FULLSCREEN_TERMINATED_MESSAGE} — your exam was automatically ended after exiting fullscreen twice.
+              </p>
+            )}
             {finalResult.status === "auto_submitted" && finalResult.reason && (
               <p className="text-xs font-medium text-amber-700 dark:text-amber-300">
                 {finalResult.reason}
@@ -3893,28 +4123,76 @@ export function SecureExamRoom({
         </div>
       )}
 
-      {/* Desktop Fullscreen Return Prompt Banner */}
-      {proctoring.isFullscreenExited && !proctoring.isBlurred && (
-        <div className="mx-auto mt-3 w-full max-w-7xl px-4 sm:px-6">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500 bg-amber-500/95 px-4 py-2.5 text-xs font-bold text-slate-950 shadow-md sm:text-sm">
-            <span className="flex items-center gap-2.5">
-              <Maximize2 className="h-4 w-4 shrink-0" />
-              <span>
-                Fullscreen mode exited — please keep your exam window in
-                fullscreen mode at all times.
-              </span>
-            </span>
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              onClick={() => void proctoring.returnToFullscreen()}
-              className="min-h-[44px] sm:min-h-[34px] bg-slate-950 text-white hover:bg-slate-800"
-            >
-              <Maximize2 className="h-3.5 w-3.5" />
-              Return to Fullscreen
-            </Button>
-          </div>
+      {/* Blocking Fullscreen Entry Gate (before questions are shown if started/reloaded outside fullscreen) */}
+      {fullscreenSupportedClient && fullscreenGateOpen && !fullscreenWarningOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="fullscreen-entry-gate-title"
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/95 p-4 backdrop-blur-sm"
+        >
+          <Card className="w-full max-w-md border-primary bg-nav text-white shadow-[var(--shadow-floating)]">
+            <CardHeader className="space-y-3 text-center">
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/20 text-sky-400">
+                <Maximize2 className="h-8 w-8" />
+              </div>
+              <CardTitle id="fullscreen-entry-gate-title" className="text-xl text-white">
+                Enter Fullscreen to Continue Exam
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4 text-center">
+              <p className="text-sm leading-relaxed text-slate-300">
+                This proctored examination requires fullscreen mode before questions can be displayed.
+              </p>
+              <Button
+                type="button"
+                size="lg"
+                onClick={() => void handleEnterOrResumeFullscreen()}
+                className="min-h-[48px] w-full bg-primary text-white hover:bg-primary-hover"
+              >
+                <Maximize2 className="h-4 w-4" />
+                Enter Fullscreen to Continue Exam
+              </Button>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* Strike 1 Blocking Final Warning Modal (covers exam so questions cannot be answered outside fullscreen) */}
+      {fullscreenSupportedClient && fullscreenWarningOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="fullscreen-warning-modal-title"
+          className="fixed inset-0 z-[85] flex items-center justify-center bg-slate-950/95 p-4 backdrop-blur-sm"
+        >
+          <Card className="w-full max-w-md border-2 border-red-500 bg-slate-950 text-white shadow-2xl">
+            <CardHeader className="space-y-3 text-center">
+              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-red-500/20 text-red-400">
+                <AlertTriangle className="h-8 w-8" />
+              </div>
+              <Badge variant="destructive" className="mx-auto">
+                Final Warning • 1 / 2
+              </Badge>
+              <CardTitle id="fullscreen-warning-modal-title" className="text-xl text-white">
+                Fullscreen Exited — Final Warning (1 / 2)
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4 text-center">
+              <p className="text-sm leading-relaxed text-slate-200">
+                A violation has been recorded. If you exit fullscreen one more time, your exam will be terminated and submitted immediately.
+              </p>
+              <Button
+                type="button"
+                size="lg"
+                onClick={() => void handleEnterOrResumeFullscreen()}
+                className="min-h-[48px] w-full bg-red-600 text-white hover:bg-red-700"
+              >
+                <Maximize2 className="h-4 w-4" />
+                Return to Fullscreen &amp; Resume Exam
+              </Button>
+            </CardContent>
+          </Card>
         </div>
       )}
 

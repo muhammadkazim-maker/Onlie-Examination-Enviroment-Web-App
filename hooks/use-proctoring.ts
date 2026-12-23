@@ -10,6 +10,10 @@ import {
 import { enqueueOfflineMutation } from "@/lib/resilient-network";
 import { generateId } from "@/lib/utils";
 import {
+  isDocumentInFullscreen,
+  requestBrowserFullscreen,
+} from "@/lib/proctoring/fullscreen";
+import {
   DEFAULT_SECURITY_SETTINGS,
   type ExamSecuritySettings,
 } from "@/types/teacher-portal";
@@ -5004,23 +5008,6 @@ export function useProctoring(options: UseProctoringOptions) {
       }
     };
 
-    const handleFullscreenChange = () => {
-      const exited = Boolean(
-        fullscreenSupported && !document.fullscreenElement
-      );
-      setIsFullscreenExited(exited);
-      if (isWithinStartupGrace()) return;
-      if (exited) {
-        lastFocusViolationAtRef.current = Date.now();
-        void logBrowserEvent({
-          type: "fullscreen_exit",
-          severity: "high",
-          description: "Exited fullscreen mode during exam",
-          cooldownMs: PER_VIOLATION_STRIKE_COOLDOWN_MS,
-        });
-      }
-    };
-
     document.addEventListener("contextmenu", preventDefault);
     document.addEventListener("copy", preventDefault);
     document.addEventListener("cut", preventDefault);
@@ -5033,7 +5020,6 @@ export function useProctoring(options: UseProctoringOptions) {
     document.addEventListener("visibilitychange", handleVisibilityChange);
     window.addEventListener("blur", handleWindowBlur);
     window.addEventListener("focus", handleWindowFocus);
-    document.addEventListener("fullscreenchange", handleFullscreenChange);
 
     return () => {
       clearTabSwitchTimer();
@@ -5050,7 +5036,6 @@ export function useProctoring(options: UseProctoringOptions) {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("blur", handleWindowBlur);
       window.removeEventListener("focus", handleWindowFocus);
-      document.removeEventListener("fullscreenchange", handleFullscreenChange);
     };
   }, [
     enabled,
@@ -5104,13 +5089,9 @@ export function useProctoring(options: UseProctoringOptions) {
       currentCard?.requiresFullscreenRestore &&
       fullscreenSupported &&
       typeof document !== "undefined" &&
-      !document.fullscreenElement
+      !isDocumentInFullscreen()
     ) {
-      try {
-        await document.documentElement.requestFullscreen();
-      } catch {
-        // Proceed with dismissing card even if browser denies fullscreen
-      }
+      await requestBrowserFullscreen();
     }
     markInternalOverlayMutation();
     activeViolationCardRef.current = null;
@@ -5154,12 +5135,9 @@ export function useProctoring(options: UseProctoringOptions) {
   }, [applySharedContinueReset]);
 
   const dismissBrowserOverlay = React.useCallback(async () => {
-    if (fullscreenSupported && !document.fullscreenElement) {
-      try {
-        await document.documentElement.requestFullscreen();
-      } catch {
-        return;
-      }
+    if (fullscreenSupported && !isDocumentInFullscreen()) {
+      const entered = await requestBrowserFullscreen();
+      if (!entered) return;
     }
     browserOverlayRef.current = null;
     applySharedContinueReset();
@@ -5227,14 +5205,14 @@ export function useProctoring(options: UseProctoringOptions) {
 
   const returnToFullscreen = React.useCallback(async () => {
     if (typeof document === "undefined") return;
-    try {
-      if (fullscreenSupported && !document.fullscreenElement) {
-        await document.documentElement.requestFullscreen();
+    if (fullscreenSupported && !isDocumentInFullscreen()) {
+      const entered = await requestBrowserFullscreen();
+      if (entered) {
+        setIsFullscreenExited(false);
       }
-      setIsFullscreenExited(false);
-    } catch {
-      // Ignore user gesture / fullscreen denial errors
+      return;
     }
+    setIsFullscreenExited(false);
   }, [fullscreenSupported]);
 
   const reArmAudioGuardFromGesture = React.useCallback(() => {
