@@ -16,17 +16,52 @@ const TFJS_WASM_CDN_URI =
 let activeTfBackend: string | null = null;
 let forceCpuBackend = false;
 
-function isMobileBrowser(): boolean {
-  if (typeof navigator === "undefined") return false;
-  if (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)) return true;
+let tinyPoseModelsLoaded = false;
+let tinyPoseLoadingPromise: Promise<void> | null = null;
+let cachedTfModule: typeof import("@tensorflow/tfjs") | null = null;
+
+/**
+ * Pure SSR-safe iOS / iPadOS WebKit detector.
+ */
+export function isIosSafariOrWebKitUserAgent(
+  userAgent: string,
+  maxTouchPoints = 0,
+  platform = ""
+): boolean {
+  if (/iPhone|iPad|iPod/i.test(userAgent)) return true;
   if (
-    /Macintosh/i.test(navigator.userAgent) &&
-    typeof navigator.maxTouchPoints === "number" &&
-    navigator.maxTouchPoints > 1
+    (platform === "MacIntel" || /Macintosh/i.test(userAgent)) &&
+    maxTouchPoints > 1
   ) {
     return true;
   }
   return false;
+}
+
+function isIosWebKitBrowser(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return isIosSafariOrWebKitUserAgent(
+    navigator.userAgent,
+    typeof navigator.maxTouchPoints === "number" ? navigator.maxTouchPoints : 0,
+    navigator.platform || ""
+  );
+}
+
+function isMobileBrowser(): boolean {
+  if (typeof navigator === "undefined") return false;
+  if (isIosWebKitBrowser()) return true;
+  return /Android|Mobile/i.test(navigator.userAgent);
+}
+
+/**
+ * Strictly validates that a face descriptor is a 128-length array of finite numbers (no NaN/Infinity).
+ */
+export function isValidFaceDescriptor(desc: unknown): desc is number[] {
+  return (
+    Array.isArray(desc) &&
+    desc.length === 128 &&
+    desc.every((v) => typeof v === "number" && Number.isFinite(v))
+  );
 }
 
 function isLowMemoryMobileBrowser(): boolean {
@@ -63,9 +98,11 @@ async function initTfBackendWithFallback(
   tf: typeof import("@tensorflow/tfjs"),
   onProgress?: (status: string) => void
 ): Promise<string> {
+  const isIos = isIosWebKitBrowser();
   const isMobile = isMobileBrowser();
+  // Explicitly skip WebGL on iOS/iPadOS Safari & mobile to avoid shader compilation hangs
   const candidates: Array<{ name: "webgl" | "wasm" | "cpu"; timeoutMs: number }> =
-    isMobile || forceCpuBackend
+    isIos || isMobile || forceCpuBackend
       ? [
           { name: "wasm", timeoutMs: 5000 },
           { name: "cpu", timeoutMs: 5000 },
@@ -111,10 +148,20 @@ async function getFaceApi(onProgress?: (status: string) => void): Promise<FaceAp
     faceApiPromise = (async () => {
       try {
         const tf = await import("@tensorflow/tfjs");
+        cachedTfModule = tf;
+        try {
+          // Force single-threaded WASM — never depend on SharedArrayBuffer without COOP/COEP headers
+          tf.env().set("WASM_HAS_MULTITHREAD_SUPPORT", false);
+        } catch {
+          // Ignore env flag error on older TF.js builds
+        }
         try {
           const wasmMod = await import("@tensorflow/tfjs-backend-wasm");
           if (typeof wasmMod.setWasmPaths === "function") {
             wasmMod.setWasmPaths(TFJS_WASM_CDN_URI);
+          }
+          if (typeof wasmMod.setThreadsCount === "function") {
+            wasmMod.setThreadsCount(1);
           }
         } catch {
           // Optional WASM backend registration
@@ -217,6 +264,191 @@ export async function loadFaceApiModels(
   })();
 
   return modelsLoadingPromise;
+}
+
+/**
+ * Loads ONLY lightweight TinyFaceDetector + faceLandmark68TinyNet for non-blocking
+ * live pose fallback on iOS Safari if MediaPipe stalls twice. Never loads faceRecognitionNet.
+ */
+export async function loadFaceApiTinyPoseModels(
+  onProgress?: (status: string) => void
+): Promise<void> {
+  if (tinyPoseModelsLoaded) return;
+  if (tinyPoseLoadingPromise) return tinyPoseLoadingPromise;
+
+  const loadTimeoutMs = 45_000;
+  tinyPoseLoadingPromise = (async () => {
+    try {
+      const faceapi = await withTimeout(
+        getFaceApi(onProgress),
+        loadTimeoutMs,
+        "Fallback face engine timed out."
+      );
+      const loadFrom = async (baseUri: string) => {
+        if (!faceapi.nets.tinyFaceDetector.isLoaded) {
+          await loadModelWithRetry(() => faceapi.nets.tinyFaceDetector.loadFromUri(baseUri));
+        }
+        if (!faceapi.nets.faceLandmark68TinyNet.isLoaded) {
+          await loadModelWithRetry(() => faceapi.nets.faceLandmark68TinyNet.loadFromUri(baseUri));
+        }
+      };
+      try {
+        await withTimeout(loadFrom(PRIMARY_CDN_MODEL_URI), loadTimeoutMs, "Fallback pose models timed out.");
+      } catch {
+        await withTimeout(loadFrom(FALLBACK_CDN_MODEL_URI), loadTimeoutMs, "Fallback pose models mirror timed out.");
+      }
+      tinyPoseModelsLoaded = true;
+    } catch (err) {
+      tinyPoseLoadingPromise = null;
+      throw err;
+    }
+  })();
+
+  return tinyPoseLoadingPromise;
+}
+
+export interface FaceApiFallbackPoseResult {
+  faceCount: number;
+  landmarks: Array<{ x: number; y: number; z: number }>;
+  box: {
+    minX: number;
+    minY: number;
+    maxX: number;
+    maxY: number;
+    width: number;
+    height: number;
+    centerX: number;
+    centerY: number;
+  } | null;
+  yawDeg: number;
+  pitchDeg: number;
+  screenYawOffset: number;
+  faceTurnRatio: number;
+  verticalRatio: number;
+  inferenceMs: number;
+}
+
+/**
+ * Lightweight single-frame pose detector running TinyFaceDetector(160, 0.35) +
+ * faceLandmark68TinyNet on a reusable 2D canvas (never live <video>), wrapped in
+ * TF.js tensor scope cleanup and a hard 3500ms timeout.
+ */
+export async function detectPoseFromCanvasWithFaceApi(
+  canvas: HTMLCanvasElement,
+  options?: { timeoutMs?: number; isMirrored?: boolean }
+): Promise<FaceApiFallbackPoseResult | null> {
+  if (typeof window === "undefined" || !canvas || canvas.width <= 0 || canvas.height <= 0) {
+    return null;
+  }
+  const timeoutMs = options?.timeoutMs ?? 3500;
+  const isMirrored = options?.isMirrored ?? true;
+  const startedAt = performance.now();
+
+  await loadFaceApiTinyPoseModels();
+  const faceapi = await getFaceApi();
+  const tf = cachedTfModule;
+  const opts = new faceapi.TinyFaceDetectorOptions({
+    inputSize: 160,
+    scoreThreshold: 0.35,
+  });
+
+  if (tf) tf.engine().startScope();
+  try {
+    const detections = await withTimeout(
+      faceapi.detectAllFaces(canvas, opts).withFaceLandmarks(true).run(),
+      timeoutMs,
+      "Fallback face pose inference timed out."
+    );
+    const inferenceMs = Math.max(1, performance.now() - startedAt);
+    if (!detections || detections.length === 0) {
+      return {
+        faceCount: 0,
+        landmarks: [],
+        box: null,
+        yawDeg: 0,
+        pitchDeg: 0,
+        screenYawOffset: 0,
+        faceTurnRatio: 0,
+        verticalRatio: 0.38,
+        inferenceMs,
+      };
+    }
+
+    const primary = detections[0];
+    const cw = Math.max(1, canvas.width);
+    const ch = Math.max(1, canvas.height);
+    const b = primary.detection.box;
+    const minX = Math.max(0, Math.min(1, b.x / cw));
+    const minY = Math.max(0, Math.min(1, b.y / ch));
+    const maxX = Math.max(minX + 0.01, Math.min(1, (b.x + b.width) / cw));
+    const maxY = Math.max(minY + 0.01, Math.min(1, (b.y + b.height) / ch));
+    const pts = primary.landmarks.positions.map((p) => ({
+      x: Math.max(0, Math.min(1, p.x / cw)),
+      y: Math.max(0, Math.min(1, p.y / ch)),
+      z: 0,
+    }));
+
+    // 68-landmark geometry: jaw left(0), jaw right(16), chin(8), nose tip(30), eyes(36, 45)
+    const jawL = pts[0];
+    const jawR = pts[16];
+    const chin = pts[8];
+    const nose = pts[30];
+    const eyeL = pts[36];
+    const eyeR = pts[45];
+    const toScreenX = (x: number) => (isMirrored ? 1 - x : x);
+
+    let screenYawOffset = 0;
+    let faceTurnRatio = 0;
+    let yawDeg = 0;
+    if (jawL && jawR && nose) {
+      const lx = toScreenX(jawL.x);
+      const rx = toScreenX(jawR.x);
+      const nx = toScreenX(nose.x);
+      const leftX = Math.min(lx, rx);
+      const rightX = Math.max(lx, rx);
+      const faceW = Math.max(0.08, rightX - leftX);
+      const midX = (leftX + rightX) * 0.5;
+      screenYawOffset = Number(((nx - midX) / faceW).toFixed(4));
+      const dL = Math.abs(nx - leftX);
+      const dR = Math.abs(rightX - nx);
+      faceTurnRatio = Number(((dL - dR) / Math.max(1e-4, dL + dR)).toFixed(4));
+      yawDeg = Number((screenYawOffset * 85).toFixed(1));
+    }
+
+    let verticalRatio = 0.38;
+    let pitchDeg = 0;
+    if (eyeL && eyeR && nose && chin) {
+      const eyeMidY = (eyeL.y + eyeR.y) * 0.5;
+      const denom = Math.max(0.05, chin.y - eyeMidY);
+      verticalRatio = Number(((nose.y - eyeMidY) / denom).toFixed(4));
+      pitchDeg = Number(((0.38 - verticalRatio) * 95).toFixed(1));
+    }
+
+    return {
+      faceCount: detections.length,
+      landmarks: pts,
+      box: {
+        minX,
+        minY,
+        maxX,
+        maxY,
+        width: maxX - minX,
+        height: maxY - minY,
+        centerX: (minX + maxX) * 0.5,
+        centerY: (minY + maxY) * 0.5,
+      },
+      yawDeg,
+      pitchDeg,
+      screenYawOffset,
+      faceTurnRatio,
+      verticalRatio,
+      inferenceMs,
+    };
+  } catch {
+    return null;
+  } finally {
+    if (tf) tf.engine().endScope();
+  }
 }
 
 export function captureSourceFrameDataUrl(
@@ -344,17 +576,29 @@ async function extractDescriptorFromInput(
   const faceapi = await getFaceApi();
   const isMobile = isMobileBrowser();
   const inputSize =
-    preferredInputSize ?? (isLowMemoryMobileBrowser() ? 160 : isMobile ? 224 : 320);
+    preferredInputSize ?? (isIosWebKitBrowser() || isLowMemoryMobileBrowser() ? 160 : isMobile ? 224 : 320);
 
   const options = new faceapi.TinyFaceDetectorOptions({
     inputSize,
-    scoreThreshold: 0.45,
+    scoreThreshold: isMobile ? 0.35 : 0.45,
   });
 
-  const detections = await faceapi
-    .detectAllFaces(input, options)
-    .withFaceLandmarks()
-    .withFaceDescriptors();
+  const tf = cachedTfModule;
+  if (tf) tf.engine().startScope();
+  let detections;
+  try {
+    detections = await withTimeout(
+      faceapi
+        .detectAllFaces(input, options)
+        .withFaceLandmarks()
+        .withFaceDescriptors()
+        .run(),
+      15_000,
+      "Face ID extraction timed out."
+    );
+  } finally {
+    if (tf) tf.engine().endScope();
+  }
 
   if (detections.length === 0) {
     throw new Error(
@@ -368,6 +612,10 @@ async function extractDescriptorFromInput(
   }
 
   const [single] = detections;
+  const rawDescriptor = Array.from(single.descriptor);
+  if (!isValidFaceDescriptor(rawDescriptor)) {
+    throw new Error("Could not extract a valid 128-D face signature. Please retake in better lighting.");
+  }
   const snapshotDataUrl = captureSourceFrameDataUrl(
     input,
     snapshotWidth,
@@ -377,7 +625,7 @@ async function extractDescriptorFromInput(
   );
 
   return {
-    descriptor: Array.from(single.descriptor),
+    descriptor: rawDescriptor,
     confidence: Number(single.detection.score.toFixed(3)),
     snapshotDataUrl,
   };
@@ -556,7 +804,7 @@ export async function extractSingleFaceDescriptorFromCanvas(
     return null;
   }
 
-  const inferenceTimeoutMs = options?.inferenceTimeoutMs ?? 4500;
+  const inferenceTimeoutMs = options?.inferenceTimeoutMs ?? 3500;
   let contextLost = false;
   const onContextLost = (event: Event) => {
     event.preventDefault();
@@ -567,28 +815,37 @@ export async function extractSingleFaceDescriptorFromCanvas(
 
   const runOnce = async (inputSize: number, scoreThreshold: number): Promise<number[] | null> => {
     const faceapi = await getFaceApi();
+    const tf = cachedTfModule;
     const opts = new faceapi.TinyFaceDetectorOptions({
       inputSize,
       scoreThreshold,
     });
-    const detection = await withTimeout(
-      faceapi
-        .detectSingleFace(canvas, opts)
-        .withFaceLandmarks()
-        .withFaceDescriptor()
-        .run(),
-      inferenceTimeoutMs,
-      "Descriptor extraction timed out."
-    );
-    if (detection?.descriptor?.length === 128) {
-      return Array.from(detection.descriptor);
+    if (tf) tf.engine().startScope();
+    try {
+      const detection = await withTimeout(
+        faceapi
+          .detectSingleFace(canvas, opts)
+          .withFaceLandmarks()
+          .withFaceDescriptor()
+          .run(),
+        inferenceTimeoutMs,
+        "Descriptor extraction timed out."
+      );
+      if (detection?.descriptor) {
+        const arr = Array.from(detection.descriptor);
+        if (isValidFaceDescriptor(arr)) {
+          return arr;
+        }
+      }
+      return null;
+    } finally {
+      if (tf) tf.engine().endScope();
     }
-    return null;
   };
 
   try {
     await loadFaceApiModels();
-    const inputSize = isLowMemoryMobileBrowser() ? 160 : 224;
+    const inputSize = isIosWebKitBrowser() || isLowMemoryMobileBrowser() ? 160 : 224;
     try {
       const desc = await runOnce(inputSize, 0.35);
       if (desc) return desc;

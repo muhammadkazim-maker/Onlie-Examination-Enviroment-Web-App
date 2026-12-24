@@ -19,8 +19,10 @@ import {
   type EnrolledPosesMap,
   FACE_SCANNER_STAGES,
   FAST_CAMERA_READY_TIMEOUT_MS,
+  FAST_FRAME_INFERENCE_TIMEOUT_MS,
   FAST_MODEL_INIT_TIMEOUT_MS,
   type FaceScannerStageProgress,
+  type PoseReading,
   REGISTRATION_STEPS,
   type RegisteredPoseKey,
   type RegistrationStepId,
@@ -28,9 +30,12 @@ import {
   classifyFaceScannerError,
   closeFastFaceDetector,
   computePoseFromLandmarks,
+  createMediaPipeFallbackTracker,
   createRegistrationState,
   detectFacesFast,
+  drawVideoToOffscreenCanvas,
   getFastFaceDetector,
+  isFiniteDescriptor128,
   isMobileFaceDevice,
   releaseSharedFaceCanvases,
   requestFastCameraStream,
@@ -254,7 +259,19 @@ export function FaceCaptureCard({
   const [stalledTimeout, setStalledTimeout] = React.useState(false);
   const [showStepRescue, setShowStepRescue] = React.useState(false);
   const showStepRescueRef = React.useRef(false);
-  const [finalizingLabel, setFinalizingLabel] = React.useState("Finalizing face profile...");
+  const [showSlowPhoneHelper, setShowSlowPhoneHelper] = React.useState(false);
+  const noFrameTimerRef = React.useRef<number | null>(null);
+  const firstFrameSucceededRef = React.useRef(false);
+  const trackerModeRef = React.useRef<"mediapipe" | "faceapi">("mediapipe");
+  const fallbackTrackerRef = React.useRef(createMediaPipeFallbackTracker(2));
+  const [finalizingLabel, setFinalizingLabel] = React.useState("Extracting Face ID...");
+
+  const clearNoFrameTimer = React.useCallback(() => {
+    if (noFrameTimerRef.current !== null) {
+      window.clearTimeout(noFrameTimerRef.current);
+      noFrameTimerRef.current = null;
+    }
+  }, []);
 
   const clearWatchdog = React.useCallback(() => {
     if (watchdogTimerRef.current !== null) {
@@ -331,6 +348,7 @@ export function FaceCaptureCard({
     return () => {
       active = false;
       clearWatchdog();
+      clearNoFrameTimer();
       if (typeof document !== "undefined") {
         delete document.documentElement.dataset.cameraActive;
       }
@@ -347,7 +365,7 @@ export function FaceCaptureCard({
       }
       releaseSharedFaceCanvases();
     };
-  }, [clearWatchdog]);
+  }, [clearNoFrameTimer, clearWatchdog]);
 
   // Pause decorative floating CSS animations while live camera capture is active
   React.useEffect(() => {
@@ -364,6 +382,7 @@ export function FaceCaptureCard({
 
   const stopCamera = React.useCallback(() => {
     clearWatchdog();
+    clearNoFrameTimer();
     isInferringRef.current = false;
     manualConfirmTriggerRef.current = null;
     stopMediaStream(streamRef.current);
@@ -376,13 +395,13 @@ export function FaceCaptureCard({
     }
     releaseSharedFaceCanvases();
     setCameraReady(false);
-  }, [clearWatchdog]);
+  }, [clearNoFrameTimer, clearWatchdog]);
 
   // Re-attach live stream to video element whenever cameraReady flips true
   // Apply iOS Safari-safe inline/muted/autoplay flags BEFORE setting srcObject.
   React.useEffect(() => {
-    if (cameraReady && videoRef.current && streamRef.current) {
-      const video = videoRef.current;
+    const video = videoRef.current;
+    if (cameraReady && video && streamRef.current) {
       video.setAttribute("playsinline", "true");
       video.setAttribute("webkit-playsinline", "true");
       video.playsInline = true;
@@ -392,6 +411,9 @@ export function FaceCaptureCard({
         video.srcObject = streamRef.current;
       }
       void video.play().catch(() => {});
+      return () => {
+        video.srcObject = null;
+      };
     }
   }, [cameraReady]);
 
@@ -435,9 +457,13 @@ export function FaceCaptureCard({
 
   const resetEnrollmentBuffers = React.useCallback(() => {
     clearWatchdog();
+    clearNoFrameTimer();
     isInferringRef.current = false;
     hasCompletedRegistrationRef.current = false;
     continuingClickRef.current = false;
+    firstFrameSucceededRef.current = false;
+    trackerModeRef.current = "mediapipe";
+    fallbackTrackerRef.current.reset();
     regStateRef.current = createRegistrationState();
     bestFrontalRef.current = null;
     if (bestFrontalCanvasRef.current) {
@@ -452,21 +478,22 @@ export function FaceCaptureCard({
     lastRenderedStepRef.current = 0;
     lastRenderedPercentRef.current = 0;
     lastRenderedInZoneRef.current = false;
-    lastRenderedHintRef.current = "Center your face inside the circle";
+    lastRenderedHintRef.current = "Center your face in the oval";
     stepStartedAtRef.current = 0;
     stepSawFaceRef.current = false;
     showStepRescueRef.current = false;
     manualConfirmTriggerRef.current = null;
     setShowStepRescue(false);
+    setShowSlowPhoneHelper(false);
     setStalledTimeout(false);
-    setFinalizingLabel("Finalizing face profile...");
+    setFinalizingLabel("Extracting Face ID...");
     setStepIndex(0);
     setDisplayPercent(0);
     setInTargetZone(false);
-    setCoachHint("Center your face inside the circle");
+    setCoachHint("Center your face in the oval");
     setLocalContinuing(false);
     setError(null);
-  }, [clearWatchdog]);
+  }, [clearNoFrameTimer, clearWatchdog]);
 
   const handleStartCamera = async () => {
     resetEnrollmentBuffers();
@@ -548,13 +575,13 @@ export function FaceCaptureCard({
       targetPctRef.current = 100;
       lastRenderedPercentRef.current = 100;
       setDisplayPercent(100);
-      setFinalizingLabel("Finalizing face profile...");
-      setCoachHint("Finalizing face profile...");
+      setFinalizingLabel("Extracting Face ID...");
+      setCoachHint("Extracting Face ID...");
       setPhase((prev) =>
         transitionRegistrationPhase(prev, "step5_completed", true)
       );
 
-      // Snapshot the best frames & static 224x224 frontal canvas BEFORE stopping camera/MediaPipe
+      // Snapshot the best frames & static <=320px frontal canvas BEFORE stopping camera/MediaPipe
       const bestPhoto = bestFrontalRef.current;
       const savedFrontalCanvas = bestFrontalCanvasRef.current;
       const capturedPoseFrames = { ...bestPoseFramesRef.current };
@@ -579,18 +606,18 @@ export function FaceCaptureCard({
           );
         }
 
-        // Step C: Dynamically load face-recognition ONLY now, and extract ONCE from the static 224x224 frontal canvas
+        // Step C: Dynamically load face-recognition ONLY now, and extract ONCE from the static frontal canvas
         let safeDescriptor: number[] = [];
         try {
           const faceRec = await import("@/lib/proctoring/face-recognition");
           if (savedFrontalCanvas && savedFrontalCanvas.width > 0) {
             const desc = await Promise.race([
               faceRec.extractSingleFaceDescriptorFromCanvas(savedFrontalCanvas, {
-                inferenceTimeoutMs: 4500,
+                inferenceTimeoutMs: FAST_FRAME_INFERENCE_TIMEOUT_MS,
               }),
               new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 16_000)),
             ]);
-            if (desc && desc.length === 128) {
+            if (isFiniteDescriptor128(desc)) {
               safeDescriptor = desc;
             }
           }
@@ -823,14 +850,22 @@ export function FaceCaptureCard({
       stepStartedAtRef.current = Date.now();
       stepSawFaceRef.current = false;
 
+      // Non-blocking rescue link if no frame succeeds within 12 seconds on an older phone
+      clearNoFrameTimer();
+      noFrameTimerRef.current = window.setTimeout(() => {
+        if (active && mountedRef.current && !firstFrameSucceededRef.current && !completed) {
+          setShowSlowPhoneHelper(true);
+        }
+      }, 12_000);
+
       cancelLoop = startAdaptiveFaceLoop(
         async () => {
           if (!active || completed || hasCompletedRegistrationRef.current) {
-            return isMobile ? 250 : 150;
+            return isMobile ? 220 : 100;
           }
           const liveVideo = videoRef.current;
-          if (!liveVideo || liveVideo.readyState < 2 || liveVideo.videoWidth <= 0) {
-            return isMobile ? 250 : 160;
+          if (!liveVideo || liveVideo.readyState < 2 || liveVideo.videoWidth <= 0 || liveVideo.videoHeight <= 0) {
+            return isMobile ? 220 : 100;
           }
 
           const now = performance.now();
@@ -839,32 +874,92 @@ export function FaceCaptureCard({
           const elapsedMs = rawDelta > 1500 ? 180 : Math.max(16, Math.min(650, rawDelta));
           lastLoopTimeRef.current = now;
 
-          // Hard 2000ms per-frame inference timeout prevents any frame from stalling the loop
-          const detection = await Promise.race([
-            detectFacesFast(liveVideo, detector),
-            new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 2000)),
-          ]).catch(() => null);
+          let multipleFaces = false;
+          let poseReading: PoseReading | null = null;
+          let frameInferenceMs = isMobile ? 220 : 100;
+          let frameSucceeded = false;
 
-          if (!active || completed || hasCompletedRegistrationRef.current || !detection) {
-            return isMobile ? 260 : 160;
+          if (trackerModeRef.current === "mediapipe") {
+            // Hard 3500ms per-frame inference timeout prevents any frame from stalling the loop
+            const detection = await Promise.race([
+              detectFacesFast(liveVideo, detector),
+              new Promise<null>((resolve) =>
+                window.setTimeout(() => resolve(null), FAST_FRAME_INFERENCE_TIMEOUT_MS)
+              ),
+            ]).catch(() => null);
+
+            if (!active || completed || hasCompletedRegistrationRef.current) {
+              return isMobile ? 220 : 100;
+            }
+
+            if (!detection) {
+              if (fallbackTrackerRef.current.recordFailure()) {
+                // Auto-switch from MediaPipe to lightweight face-api pose tracking after 2 timeouts
+                trackerModeRef.current = "faceapi";
+                if (mountedRef.current) {
+                  setCoachHint("Switching to lightweight scanner...");
+                }
+              }
+              return isMobile ? 220 : 100;
+            }
+
+            fallbackTrackerRef.current.recordSuccess();
+            frameSucceeded = true;
+            frameInferenceMs = detection.inferenceMs;
+            const faces = detection.faceLandmarks;
+            multipleFaces = faces.length > 1;
+            const primary = faces[0];
+            if (primary && !multipleFaces) {
+              stepSawFaceRef.current = true;
+            }
+            poseReading = primary
+              ? computePoseFromLandmarks(
+                  primary,
+                  detection.facialTransformationMatrixes?.[0]?.data ?? null,
+                  detection.canvasWidth,
+                  detection.canvasHeight,
+                  { isMirrored: true }
+                )
+              : null;
+          } else {
+            // Pure face-api fallback (TinyFaceDetector 160 + faceLandmark68TinyNet on reusable 2D canvas)
+            const offscreen = drawVideoToOffscreenCanvas(liveVideo);
+            if (!offscreen) {
+              return isMobile ? 220 : 100;
+            }
+            const faceRec = await import("@/lib/proctoring/face-recognition");
+            const fallbackRes = await faceRec.detectPoseFromCanvasWithFaceApi(offscreen, {
+              timeoutMs: FAST_FRAME_INFERENCE_TIMEOUT_MS,
+              isMirrored: true,
+            });
+            if (!active || completed || hasCompletedRegistrationRef.current || !fallbackRes) {
+              return isMobile ? 220 : 100;
+            }
+            frameSucceeded = true;
+            frameInferenceMs = fallbackRes.inferenceMs;
+            multipleFaces = fallbackRes.faceCount > 1;
+            if (fallbackRes.box && !multipleFaces) {
+              stepSawFaceRef.current = true;
+              poseReading = {
+                yawDeg: fallbackRes.yawDeg,
+                pitchDeg: fallbackRes.pitchDeg,
+                faceTurnRatio: fallbackRes.faceTurnRatio,
+                screenYawOffset: fallbackRes.screenYawOffset,
+                isMirrored: true,
+                verticalRatio: fallbackRes.verticalRatio,
+                used3DMatrix: false,
+                box: fallbackRes.box,
+              };
+            }
           }
 
-          const faces = detection.faceLandmarks;
-          const multipleFaces = faces.length > 1;
-          const primary = faces[0];
-          if (primary && !multipleFaces) {
-            stepSawFaceRef.current = true;
+          if (frameSucceeded && !firstFrameSucceededRef.current) {
+            firstFrameSucceededRef.current = true;
+            clearNoFrameTimer();
+            if (mountedRef.current) {
+              setShowSlowPhoneHelper(false);
+            }
           }
-
-          const poseReading = primary
-            ? computePoseFromLandmarks(
-                primary,
-                detection.facialTransformationMatrixes?.[0]?.data ?? null,
-                liveVideo.videoWidth,
-                liveVideo.videoHeight,
-                { isMirrored: true }
-              )
-            : null;
 
           const prevStepIdx = regStateRef.current.stepIndex;
           const result = stepRegistrationProgress(
@@ -920,7 +1015,7 @@ export function FaceCaptureCard({
           // Mandatory yield before throttled React state updates so buttons stay 100% responsive
           await yieldToMainThread();
           if (!active || completed || hasCompletedRegistrationRef.current) {
-            return isMobile ? 260 : 150;
+            return isMobile ? 220 : 100;
           }
 
           targetPctRef.current = result.overallPercent;
@@ -951,9 +1046,9 @@ export function FaceCaptureCard({
             void finalizeEnrollment();
           }
 
-          return detection.inferenceMs;
+          return frameInferenceMs;
         },
-        isMobile ? 240 : 150,
+        isMobile ? 220 : 100,
         { isInferringRef }
       );
     })();
@@ -961,12 +1056,13 @@ export function FaceCaptureCard({
     return () => {
       active = false;
       clearWatchdog();
+      clearNoFrameTimer();
       cancelLoop?.();
       cancelLoop = null;
       manualConfirmTriggerRef.current = null;
       isInferringRef.current = false;
     };
-  }, [cameraReady, clearWatchdog, phase, stopCamera]);
+  }, [cameraReady, clearNoFrameTimer, clearWatchdog, phase, stopCamera]);
 
   const handleSelfieFileChange = async (
     e: React.ChangeEvent<HTMLInputElement>
@@ -1364,6 +1460,19 @@ export function FaceCaptureCard({
               {detectorReady ? displayPercent : loadProgress.percent}%
             </span>
           </div>
+
+          {showSlowPhoneHelper && !error && (
+            <p className="text-center text-xs text-muted-foreground">
+              Having trouble?{" "}
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="font-semibold text-primary underline underline-offset-2 hover:opacity-80"
+              >
+                Tap Upload Selfie Instead
+              </button>
+            </p>
+          )}
 
           {showStepRescue && !error && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-primary-border bg-primary-soft px-3.5 py-2.5 text-xs text-foreground">

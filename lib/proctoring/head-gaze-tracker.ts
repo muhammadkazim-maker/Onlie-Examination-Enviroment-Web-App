@@ -219,17 +219,25 @@ export function createInitialHeadPoseEmaState(): HeadPoseEmaState {
   };
 }
 
-function isMobileMediaPipeDevice(): boolean {
+let landmarkerRunningMode: "VIDEO" | "IMAGE" = "VIDEO";
+
+function isIosWebKitDevice(): boolean {
   if (typeof navigator === "undefined") return false;
-  if (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)) return true;
+  if (/iPhone|iPad|iPod/i.test(navigator.userAgent)) return true;
   if (
-    /Macintosh/i.test(navigator.userAgent) &&
+    (navigator.platform === "MacIntel" || /Macintosh/i.test(navigator.userAgent)) &&
     typeof navigator.maxTouchPoints === "number" &&
     navigator.maxTouchPoints > 1
   ) {
     return true;
   }
   return false;
+}
+
+function isMobileMediaPipeDevice(): boolean {
+  if (typeof navigator === "undefined") return false;
+  if (isIosWebKitDevice()) return true;
+  return /Android|Mobile/i.test(navigator.userAgent);
 }
 
 function withInitTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
@@ -261,6 +269,11 @@ async function retryOnce<T>(fn: () => Promise<T>): Promise<T> {
 export interface LoadHeadGazeTrackerOptions {
   preferCpu?: boolean;
   timeoutMs?: number;
+  runningMode?: "VIDEO" | "IMAGE";
+}
+
+export function getActiveHeadGazeTrackerRunningMode(): "VIDEO" | "IMAGE" {
+  return landmarkerRunningMode;
 }
 
 export async function loadHeadGazeTracker(
@@ -270,7 +283,9 @@ export async function loadHeadGazeTracker(
   if (landmarkerInstance) return landmarkerInstance;
   if (landmarkerPromise) return landmarkerPromise;
 
+  const isIos = isIosWebKitDevice();
   const preferCpu = options?.preferCpu ?? isMobileMediaPipeDevice();
+  const targetMode: "VIDEO" | "IMAGE" = options?.runningMode ?? (isIos ? "IMAGE" : "VIDEO");
   const timeoutMs = options?.timeoutMs ?? 45_000;
 
   landmarkerPromise = (async () => {
@@ -312,13 +327,13 @@ export async function loadHeadGazeTracker(
                 modelAssetPath,
                 delegate,
               },
-              runningMode: "VIDEO",
+              runningMode: targetMode,
               numFaces: 3,
               outputFaceBlendshapes: false,
               outputFacialTransformationMatrixes: true,
-              minFaceDetectionConfidence: 0.6,
-              minFacePresenceConfidence: 0.6,
-              minTrackingConfidence: 0.6,
+              minFaceDetectionConfidence: isIos ? 0.5 : 0.6,
+              minFacePresenceConfidence: isIos ? 0.5 : 0.6,
+              minTrackingConfidence: isIos ? 0.5 : 0.6,
             })
           ),
           timeoutMs,
@@ -335,6 +350,7 @@ export async function loadHeadGazeTracker(
       for (const delegate of delegates) {
         try {
           landmarkerInstance = await createWithModel(CDN_MODEL_ASSET, delegate);
+          landmarkerRunningMode = targetMode;
           return landmarkerInstance;
         } catch (err) {
           errors.push(
@@ -359,8 +375,13 @@ export function getActiveHeadGazeTracker(): FaceLandmarker | null {
   return landmarkerInstance;
 }
 
-export async function reloadHeadGazeTrackerCpuFallback(): Promise<FaceLandmarker> {
+export async function reloadHeadGazeTrackerCpuFallback(
+  options?: { runningMode?: "VIDEO" | "IMAGE" }
+): Promise<FaceLandmarker> {
   closeHeadGazeTracker();
+  const isIos = isIosWebKitDevice();
+  const targetMode: "VIDEO" | "IMAGE" = options?.runningMode ?? (isIos ? "IMAGE" : "VIDEO");
+
   landmarkerPromise = (async () => {
     if (typeof window === "undefined") {
       throw new Error("FaceLandmarker runs only in a client browser.");
@@ -380,14 +401,15 @@ export async function reloadHeadGazeTrackerCpuFallback(): Promise<FaceLandmarker
           modelAssetPath: CDN_MODEL_ASSET,
           delegate: "CPU",
         },
-        runningMode: "VIDEO",
+        runningMode: targetMode,
         numFaces: 3,
         outputFaceBlendshapes: false,
         outputFacialTransformationMatrixes: true,
-        minFaceDetectionConfidence: 0.6,
-        minFacePresenceConfidence: 0.6,
-        minTrackingConfidence: 0.6,
+        minFaceDetectionConfidence: isIos ? 0.5 : 0.6,
+        minFacePresenceConfidence: isIos ? 0.5 : 0.6,
+        minTrackingConfidence: isIos ? 0.5 : 0.6,
       });
+      landmarkerRunningMode = targetMode;
       return landmarkerInstance;
     } catch (err) {
       landmarkerPromise = null;
@@ -407,6 +429,7 @@ export function closeHeadGazeTracker(): void {
     landmarkerInstance = null;
   }
   landmarkerPromise = null;
+  landmarkerRunningMode = "VIDEO";
 }
 
 function isNearFrameBorder(pt?: NormalizedLandmark): boolean {

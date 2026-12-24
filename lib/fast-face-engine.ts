@@ -3,6 +3,7 @@ import {
   closeHeadGazeTracker,
   computeBlendedFaceTurnRatio,
   extractEulerAnglesFromMatrix,
+  getActiveHeadGazeTrackerRunningMode,
   loadHeadGazeTracker,
   reloadHeadGazeTrackerCpuFallback,
 } from "@/lib/proctoring/head-gaze-tracker";
@@ -13,12 +14,12 @@ import {
 // ---------------------------------------------------------------------------
 
 export const FAST_FRAME_MAX_WIDTH = 320;
-export const FAST_FRAME_MAX_HEIGHT = 240;
-export const FAST_MOBILE_FRAME_MAX_WIDTH = 240;
-export const FAST_MOBILE_FRAME_MAX_HEIGHT = 180;
+export const FAST_FRAME_MAX_HEIGHT = 320;
+export const FAST_MOBILE_FRAME_MAX_WIDTH = 224;
+export const FAST_MOBILE_FRAME_MAX_HEIGHT = 224;
 export const FAST_CAMERA_READY_TIMEOUT_MS = 12_000;
 export const FAST_MODEL_INIT_TIMEOUT_MS = 45_000;
-export const FAST_FRAME_INFERENCE_TIMEOUT_MS = 2_000;
+export const FAST_FRAME_INFERENCE_TIMEOUT_MS = 3_500;
 export const FAST_MIN_BRIGHTNESS = 22;
 export const FAST_SLOW_INFERENCE_MS = 400;
 export const FAST_SLOW_TICK_WINDOW = 3;
@@ -75,8 +76,8 @@ export function stepIdToPoseKey(stepId: RegistrationStepId): RegisteredPoseKey {
   return stepId === "center" ? "straight" : stepId;
 }
 
-// Wall-clock hold & grace windows tuned for ~3 FPS mobile sequential inference
-export const REGISTRATION_STEP_TARGET_MS = 450;
+// Wall-clock hold & grace windows tuned for smooth ~3 FPS mobile sequential inference
+export const REGISTRATION_STEP_TARGET_MS = 500;
 export const REGISTRATION_PAUSE_GRACE_MS = 400;
 export const REGISTRATION_DECAY_DELAY_MS = 400;
 export const REGISTRATION_DECAY_PCT_PER_SEC = 18; // gentle decay only after >400ms grace window
@@ -85,10 +86,10 @@ export const REGISTRATION_MAX_NEUTRAL_CLAMP_DEG = 16;
 export const REGISTRATION_MAX_NEUTRAL_RATIO_CLAMP = 0.18;
 export const REGISTRATION_DEFAULT_VERTICAL_RATIO = 0.38;
 
-// Forgiving mirror-aware tolerances (screen-space: left < 0, right > 0)
+// Forgiving mirror-aware tolerances (handheld portrait-safe, screen-space: left < 0, right > 0)
 export const STRAIGHT_MAX_YAW_DEG = 18;
-export const STRAIGHT_MAX_PITCH_DEG = 22;
-export const STRAIGHT_MAX_RATIO_DELTA = 0.16;
+export const STRAIGHT_MAX_PITCH_DEG = 20;
+export const STRAIGHT_MAX_RATIO_DELTA = 0.18;
 export const STRAIGHT_MIN_FACE_WIDTH = 0.14;
 export const TURN_MIN_YAW_DEG = 11;
 export const TURN_MAX_YAW_DEG = 58; // Accept wide turns up to 55°+ without rejecting
@@ -598,6 +599,86 @@ function getMetricCanvas(width: number, height: number): HTMLCanvasElement | nul
   return sharedMetricCanvas;
 }
 
+/**
+ * Pure SSR-safe iOS / iPadOS WebKit detector.
+ */
+export function isIosSafariUserAgent(
+  userAgent: string,
+  maxTouchPoints = 0,
+  platform = ""
+): boolean {
+  if (/iPhone|iPad|iPod/i.test(userAgent)) return true;
+  if (
+    (platform === "MacIntel" || /Macintosh/i.test(userAgent)) &&
+    maxTouchPoints > 1
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function isIosSafariDevice(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return isIosSafariUserAgent(
+    navigator.userAgent,
+    typeof navigator.maxTouchPoints === "number" ? navigator.maxTouchPoints : 0,
+    navigator.platform || ""
+  );
+}
+
+/**
+ * Pure aspect-preserving canvas dimensions helper (keeps iPhone portrait 480x640 -> 168x224
+ * and desktop landscape 640x480 -> 320x240 without squishing or cropping).
+ */
+export function computeAspectPreservingSize(
+  videoWidth: number,
+  videoHeight: number,
+  maxDimension: number
+): { width: number; height: number } {
+  const safeW = Number.isFinite(videoWidth) && videoWidth > 0 ? videoWidth : 320;
+  const safeH = Number.isFinite(videoHeight) && videoHeight > 0 ? videoHeight : 240;
+  const safeMax = Math.max(64, maxDimension);
+  const longest = Math.max(safeW, safeH);
+  const scale = Math.min(1, safeMax / longest);
+  return {
+    width: Math.max(64, Math.round(safeW * scale)),
+    height: Math.max(64, Math.round(safeH * scale)),
+  };
+}
+
+/**
+ * Pure validator guaranteeing a 128-D face descriptor contains only finite numbers (no NaN/Infinity).
+ */
+export function isFiniteDescriptor128(desc: unknown): desc is number[] {
+  return (
+    Array.isArray(desc) &&
+    desc.length === 128 &&
+    desc.every((v) => typeof v === "number" && Number.isFinite(v))
+  );
+}
+
+/**
+ * Pure tracker deciding when consecutive MediaPipe timeouts trigger automatic fallback to face-api.
+ */
+export function createMediaPipeFallbackTracker(maxTimeouts = 2) {
+  let consecutiveFailures = 0;
+  return {
+    recordFailure(): boolean {
+      consecutiveFailures += 1;
+      return consecutiveFailures >= maxTimeouts;
+    },
+    recordSuccess(): void {
+      consecutiveFailures = 0;
+    },
+    getFailureCount(): number {
+      return consecutiveFailures;
+    },
+    reset(): void {
+      consecutiveFailures = 0;
+    },
+  };
+}
+
 export function drawVideoToOffscreenCanvas(
   video: HTMLVideoElement,
   maxWidth = isMobileFaceDevice() ? FAST_MOBILE_FRAME_MAX_WIDTH : FAST_FRAME_MAX_WIDTH,
@@ -606,9 +687,12 @@ export function drawVideoToOffscreenCanvas(
   if (!video || video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
     return null;
   }
-  const scale = Math.min(1, maxWidth / video.videoWidth, maxHeight / video.videoHeight);
-  const targetW = Math.max(64, Math.round(video.videoWidth * scale));
-  const targetH = Math.max(48, Math.round(video.videoHeight * scale));
+  const maxDimension = Math.max(maxWidth, maxHeight);
+  const { width: targetW, height: targetH } = computeAspectPreservingSize(
+    video.videoWidth,
+    video.videoHeight,
+    maxDimension
+  );
   const canvas = getWorkCanvas(targetW, targetH);
   if (!canvas) return null;
   const ctx = canvas.getContext("2d", { willReadFrequently: false });
@@ -807,10 +891,10 @@ function raceWithTimeout<T>(promise: Promise<T>, ms: number, message: string): P
 export function computeAdaptiveLoopDelay(inferenceMs: number): number {
   const safeMs = Number.isFinite(inferenceMs) && inferenceMs > 0 ? inferenceMs : 40;
   if (isMobileFaceDevice()) {
-    // Enforce a mandatory 220ms–300ms breathing gap on mobile so UI controls respond instantly.
-    return Math.max(220, Math.min(300, Math.round(Math.max(220, safeMs * 1.35))));
+    // Enforce a mandatory 220ms breathing gap on iOS/mobile so UI controls stay 100% responsive.
+    return Math.max(220, Math.min(320, Math.round(Math.max(220, safeMs * 1.1))));
   }
-  return Math.max(150, Math.min(260, Math.round(safeMs * 1.35)));
+  return Math.max(100, Math.min(220, Math.round(Math.max(100, safeMs * 1.1))));
 }
 
 export async function getFastFaceDetector(
@@ -819,6 +903,7 @@ export async function getFastFaceDetector(
   if (detectorState.instance) return detectorState.instance;
   if (detectorState.loadingPromise) return detectorState.loadingPromise;
 
+  const isIos = isIosSafariDevice();
   const preferCpu = isMobileFaceDevice();
   if (preferCpu) {
     detectorState.cpuFallbackUsed = true;
@@ -829,6 +914,7 @@ export async function getFastFaceDetector(
       try {
         const detector = await loadHeadGazeTracker(onProgress, {
           preferCpu,
+          runningMode: isIos ? "IMAGE" : "VIDEO",
           timeoutMs: FAST_MODEL_INIT_TIMEOUT_MS,
         });
         detectorState.instance = detector;
@@ -916,25 +1002,37 @@ export interface AdaptiveFaceDetectionTick {
   faceLandmarks: NormalizedLandmark[][];
   facialTransformationMatrixes?: Array<{ data: number[] | Float32Array }>;
   inferenceMs: number;
+  canvasWidth: number;
+  canvasHeight: number;
 }
 
 /**
- * Runs a single downscaled detection pass via the singleton detector,
- * auto-falling back GPU -> CPU on runtime throw or sustained >400ms latency.
+ * Runs a single downscaled detection pass via the reusable offscreen 2D canvas ONLY
+ * (never passes live <video> directly to MediaPipe). On iOS Safari uses IMAGE mode
+ * with `detector.detect(canvas)` to eliminate WebKit detectForVideo freezes.
  */
 export async function detectFacesFast(
   video: HTMLVideoElement,
   detector: FaceLandmarker
 ): Promise<AdaptiveFaceDetectionTick | null> {
+  if (!video || video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
+    return null;
+  }
   const offscreen = drawVideoToOffscreenCanvas(video);
-  const input = offscreen ?? video;
+  if (!offscreen) {
+    return null;
+  }
+  const useImageMode =
+    isIosSafariDevice() || getActiveHeadGazeTrackerRunningMode() === "IMAGE";
   const startedAt = performance.now();
 
   try {
-    // Wrap every single frame inference in a hard 2000ms Promise.race timeout
+    // Hard 3500ms per-frame Promise.race timeout prevents slow frames from stalling the loop
     const raw = await raceWithTimeout(
       Promise.resolve().then(() =>
-        detector.detectForVideo(input as unknown as HTMLVideoElement, startedAt)
+        useImageMode
+          ? detector.detect(offscreen)
+          : detector.detectForVideo(offscreen as unknown as HTMLVideoElement, startedAt)
       ),
       FAST_FRAME_INFERENCE_TIMEOUT_MS,
       "Frame face inference timed out."
@@ -947,6 +1045,8 @@ export async function detectFacesFast(
       faceLandmarks: raw.faceLandmarks ?? [],
       facialTransformationMatrixes: raw.facialTransformationMatrixes,
       inferenceMs,
+      canvasWidth: offscreen.width,
+      canvasHeight: offscreen.height,
     };
   } catch {
     if (!detectorState.cpuFallbackUsed) {
@@ -958,9 +1058,13 @@ export async function detectFacesFast(
       if (cpu) {
         try {
           const retryStart = performance.now();
+          const retryImageMode =
+            isIosSafariDevice() || getActiveHeadGazeTrackerRunningMode() === "IMAGE";
           const raw = await raceWithTimeout(
             Promise.resolve().then(() =>
-              cpu.detectForVideo(input as unknown as HTMLVideoElement, retryStart)
+              retryImageMode
+                ? cpu.detect(offscreen)
+                : cpu.detectForVideo(offscreen as unknown as HTMLVideoElement, retryStart)
             ),
             FAST_FRAME_INFERENCE_TIMEOUT_MS,
             "CPU fallback inference timed out."
@@ -969,6 +1073,8 @@ export async function detectFacesFast(
             faceLandmarks: raw.faceLandmarks ?? [],
             facialTransformationMatrixes: raw.facialTransformationMatrixes,
             inferenceMs: Math.max(1, performance.now() - retryStart),
+            canvasWidth: offscreen.width,
+            canvasHeight: offscreen.height,
           };
         } catch {
           return null;
@@ -1502,14 +1608,14 @@ export function stepRegistrationProgress(
       Math.abs(screenOffsetDelta) <= STRAIGHT_MAX_RATIO_DELTA;
     const pitchOk = Math.abs(pitchDelta) <= STRAIGHT_MAX_PITCH_DEG;
     const centeredOk =
-      reading.box.centerX >= 0.18 &&
-      reading.box.centerX <= 0.82 &&
-      reading.box.centerY >= 0.14 &&
-      reading.box.centerY <= 0.86;
+      reading.box.centerX >= 0.15 &&
+      reading.box.centerX <= 0.85 &&
+      reading.box.centerY >= 0.12 &&
+      reading.box.centerY <= 0.88;
 
     if (yawOk && pitchOk && centeredOk) {
       inTargetZone = true;
-      hint = "Hold still — capturing straight view";
+      hint = "Face detected — hold steady...";
       next.neutralYawSamples.push(reading.yawDeg);
       next.neutralPitchSamples.push(reading.pitchDeg);
       next.neutralRatioSamples.push(reading.faceTurnRatio);
@@ -1526,7 +1632,7 @@ export function stepRegistrationProgress(
         commitNeutralBaseline();
       }
     } else if (!centeredOk) {
-      hint = "Center your face inside the circle";
+      hint = "Center your face in the oval";
     } else if (!yawOk) {
       hint = "Look straight ahead at the camera";
     } else {
@@ -1649,13 +1755,15 @@ export function stepRegistrationProgress(
       next.absentMs = 0;
       const nextId = REGISTRATION_STEPS[next.stepIndex].id;
       next.coachHint =
-        nextId === "left"
-          ? "← Slowly turn slightly left"
-          : nextId === "right"
-            ? "Slowly turn slightly right →"
-            : nextId === "up"
-              ? "↑ Gently tilt your chin upward"
-              : "↓ Gently tilt your chin downward";
+        completedId === "center"
+          ? "Step 1/5 Verified ✓ — Slowly turn left"
+          : nextId === "left"
+            ? "← Slowly turn slightly left"
+            : nextId === "right"
+              ? "Slowly turn slightly right →"
+              : nextId === "up"
+                ? "↑ Gently tilt your chin upward"
+                : "↓ Gently tilt your chin downward";
       return {
         state: next,
         stepProgress: 0,
