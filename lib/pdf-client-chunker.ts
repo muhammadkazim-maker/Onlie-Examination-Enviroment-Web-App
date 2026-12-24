@@ -502,11 +502,30 @@ export async function extractMcqsFromPdfClientChunked(params: {
     totalPages: 0,
   });
 
-  // Dynamic client-only import of pdfjs-dist so Cloudflare OpenNext server bundle never touches it
-  const pdfjs = await import("pdfjs-dist");
-  if (typeof window !== "undefined" && pdfjs.GlobalWorkerOptions) {
-    const version = pdfjs.version || "6.5.438";
-    pdfjs.GlobalWorkerOptions.workerSrc = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${version}/build/pdf.worker.min.mjs`;
+  if (typeof window === "undefined") {
+    throw new Error("PDF extraction runs only in the browser.");
+  }
+
+  // Layer 1: Install ES2024/ES2025 polyfills (toHex, fromHex, toBase64, Promise.try, URL.parse)
+  // on the main thread BEFORE dynamically importing pdfjs-dist.
+  const {
+    getPolyfilledPdfWorkerBlobUrl,
+    installPdfJsPolyfills,
+    isPdfWorkerCompatError,
+    revokePolyfilledPdfWorkerBlobUrl,
+  } = await import("@/lib/utils/pdfjs-polyfills");
+  installPdfJsPolyfills();
+
+  // Layer 2: Dynamic client-only import of pdfjs-dist LEGACY build (never touches Cloudflare server bundle)
+  const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+  const version = pdfjs.version || "6.5.438";
+  const legacyWorkerCdnUrl = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${version}/legacy/build/pdf.worker.min.mjs`;
+
+  if (pdfjs.GlobalWorkerOptions) {
+    // Wrap the legacy worker universally inside a cached module Blob so the isolated Worker realm
+    // also defines Uint8Array.prototype.toHex BEFORE pdf.worker.min.mjs runs.
+    const polyfilledWorkerUrl = getPolyfilledPdfWorkerBlobUrl(legacyWorkerCdnUrl);
+    pdfjs.GlobalWorkerOptions.workerSrc = polyfilledWorkerUrl ?? legacyWorkerCdnUrl;
   }
 
   const arrayBuffer = await file.arrayBuffer();
@@ -514,16 +533,54 @@ export async function extractMcqsFromPdfClientChunked(params: {
     throw new DOMException("Upload cancelled by user.", "AbortError");
   }
 
-  const loadingTask = pdfjs.getDocument({
-    data: new Uint8Array(arrayBuffer),
-  });
-
-  const onAbortLoading = () => {
-    void loadingTask.destroy().catch(() => {});
+  const loadPdfDocument = async () => {
+    const task = pdfjs.getDocument({
+      data: new Uint8Array(arrayBuffer.slice(0)),
+    });
+    const onAbort = () => {
+      void task.destroy().catch(() => {});
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    try {
+      const doc = await task.promise;
+      return { task, doc, onAbort };
+    } catch (err) {
+      signal?.removeEventListener("abort", onAbort);
+      void task.destroy().catch(() => {});
+      throw err;
+    }
   };
-  signal?.addEventListener("abort", onAbortLoading, { once: true });
 
-  const pdfDoc = await loadingTask.promise;
+  let loadingTask: ReturnType<typeof pdfjs.getDocument>;
+  let pdfDoc: Awaited<ReturnType<typeof pdfjs.getDocument>["promise"]>;
+  let onAbortLoading: () => void;
+
+  try {
+    const loaded = await loadPdfDocument();
+    loadingTask = loaded.task;
+    pdfDoc = loaded.doc;
+    onAbortLoading = loaded.onAbort;
+  } catch (workerErr) {
+    if (signal?.aborted || !isPdfWorkerCompatError(workerErr)) {
+      throw workerErr;
+    }
+
+    // Layer 3: Single-attempt fallback to pdfjs-dist v6 fake-worker mode on the polyfilled main thread
+    revokePolyfilledPdfWorkerBlobUrl();
+    installPdfJsPolyfills();
+    const workerModule = (await import(
+      /* webpackIgnore: true */ legacyWorkerCdnUrl
+    )) as unknown;
+    (globalThis as { pdfjsWorker?: unknown }).pdfjsWorker = workerModule;
+    if (pdfjs.GlobalWorkerOptions) {
+      pdfjs.GlobalWorkerOptions.workerPort = null;
+    }
+    const loadedFallback = await loadPdfDocument();
+    loadingTask = loadedFallback.task;
+    pdfDoc = loadedFallback.doc;
+    onAbortLoading = loadedFallback.onAbort;
+  }
+
   const numPages = pdfDoc.numPages;
 
   const digitalPageTexts: string[] = [];
