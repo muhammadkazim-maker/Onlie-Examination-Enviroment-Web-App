@@ -97,6 +97,7 @@ import {
   readOfflineQueue,
 } from "@/lib/resilient-network";
 import { formatDuration, generateId, toEpochMs } from "@/lib/utils";
+import { normalizeReadableExamText } from "@/lib/utils/shared-context";
 import {
   clearExamSessionState,
   isAttemptTerminated,
@@ -1453,13 +1454,13 @@ const QuestionCardPanel = React.memo(function QuestionCardPanel({
               <span>{question.contextTitle?.trim() || "Shared Scenario"}</span>
             </div>
             <p className="whitespace-pre-wrap text-sm font-medium leading-relaxed text-slate-800 dark:text-zinc-100 sm:text-[15px]">
-              {question.sharedContext.trim()}
+              {normalizeReadableExamText(question.sharedContext)}
             </p>
           </div>
         )}
 
-        <p className="text-base font-medium leading-relaxed text-slate-900 dark:text-zinc-50 sm:text-lg">
-          {question.text}
+        <p className="whitespace-pre-wrap text-base font-medium leading-relaxed text-slate-900 dark:text-zinc-50 sm:text-lg">
+          {normalizeReadableExamText(question.text)}
         </p>
 
         {isWritten ? (

@@ -10,6 +10,7 @@ import {
 import { sanitizeDbString, sanitizeForPostgres } from "@/lib/utils/sanitize-db-text";
 import {
   applyDeterministicScenarioRanges,
+  normalizeReadableExamText,
   normalizeSharedContextFields,
 } from "@/lib/utils/shared-context";
 
@@ -87,7 +88,7 @@ const CHUNK_RESPONSE_SCHEMA = {
           sharedContext: {
             type: Type.STRING,
             description:
-              "EXACT full verbatim parent context text (scenario, case study, reading passage, poem/stanza, data table, experimental readings, equation/reaction, code snippet, or directions) copied onto EVERY linked sub-question in the group. Preserve line breaks, table layout, Urdu/English text, and all math/science notation (°C, ×, 10¹¹, 10⁻¹⁵, ±, Ω, μ, ÷, ≤, ≥, superscripts, subscripts). Omit for standalone questions.",
+              "EXACT full verbatim parent context text (scenario, case study, reading passage, poem/stanza, data table, experimental readings, equation/reaction, code snippet, or directions) copied onto EVERY linked sub-question in the group. Unwrap accidental mid-sentence PDF line breaks and reconstruct vertically split superscripts/subscripts inline (e.g. 'h\\na\\nm\\nb\\nv\\nc' -> 'hᵃ mᵇ vᶜ' or 'h^a m^b v^c', '10^-15' -> '10⁻¹⁵'), while preserving genuine paragraph breaks (\\n\\n), bullets, tables, code indentation, Urdu/English text, and math/science notation (°C, ×, 10¹¹, 10⁻¹⁵, ±, Ω, μ, ÷, ≤, ≥). Omit for standalone questions.",
           },
           contextGroupId: {
             type: Type.STRING,
@@ -174,7 +175,7 @@ const CHUNK_SYSTEM_PROMPT = `You are a strict, accurate academic exam extraction
 Extract EVERY question from the provided exam chunk into the strict JSON schema — BOTH Multiple-Choice (MCQ) and Written Response questions.
 
 CRITICAL CLASSIFICATION RULES (HARD STRUCTURAL LAW):
-1. Preserve formulas, scientific/math notation (°C, ×, 10¹¹, 10⁻¹⁵, ±, Ω, μ, ÷, ≤, ≥, superscripts, subscripts), and wording faithfully. NEVER invent missing questions, fake options, marks, or rubrics.
+1. Preserve formulas, scientific/math notation (°C, ×, 10¹¹, 10⁻¹⁵, ±, Ω, μ, ÷, ≤, ≥, superscripts, subscripts), and wording faithfully. ALWAYS unwrap accidental mid-sentence PDF line breaks (e.g. "wavelength (λ)\\nof\\nmatter waves" -> "wavelength (λ) of matter waves") and reconstruct vertically split formulas inline (e.g. "h\\na\\nm\\nb\\nv\\nc\\n." -> "hᵃ mᵇ vᶜ." or "h^a m^b v^c."), while preserving genuine paragraph breaks (\\n\\n), bullet lists, and tabular rows. NEVER invent missing questions, fake options, marks, or rubrics.
 2. Strip leading prefixes ("1.", "Q2)", "A.", "(b)") from question stems and options.
 3. Rule A — type: "mcq": Classify as "mcq" IF AND ONLY IF the question provides 2 or more selectable options (e.g. A/B/C/D, (a)/(b)/(c)/(d), 1)/2)/3)/4), i/ii/iii/iv, or inline option columns). Extract those options into "options".
 4. Rule B — type: "written": Any open-ended, short answer, long answer, define, explain, differentiate, prove, solve, or essay prompt with NO selectable options MUST ALWAYS be classified as "written" with options: [], correctIndex: -1, correctOptionLetter: "", hasExplicitAnswer: false.
@@ -186,7 +187,7 @@ CRITICAL UNIVERSAL GROUPED-QUESTION & SHARED-CONTEXT RULES:
    - Data, Tables, Equations & Code Blocks: shared numerical tables, experimental readings, chemical reactions, formulas, or code snippets followed by multiple sub-questions.
    - Directions / Instructions / Cloze Contexts: e.g. "Directions (Q.X–Q.Y)", "Use the following information for the next N questions", shared grammar/vocabulary prompts.
    - Implicit Shared Statements (CONSERVATIVE): a standalone main statement, paragraph, data block, or code snippet placed above multiple sub-questions WITHOUT a printed range header — ONLY link it when subsequent sub-questions clearly depend on or refer back to it (e.g., "according to the passage", "in the above data", "based on this experiment", "the value of R", "in this scenario").
-6. Mandatory Attachment: Copy the FULL verbatim parent context text (preserving line breaks, tables, code indentation, Urdu/English text, and symbols °C, ×, 10¹¹, 10⁻¹⁵, ±, Ω, μ, ÷, ≤, ≥) into "sharedContext" on EVERY sub-question in that group (NEVER only on the first sub-question).
+6. Mandatory Attachment: Copy the FULL verbatim parent context text (unwrapping accidental mid-sentence PDF line breaks and keeping superscripts/subscripts inline like hᵃ mᵇ vᶜ, while preserving paragraph breaks \\n\\n, tables, code indentation, Urdu/English text, and symbols °C, ×, 10¹¹, 10⁻¹⁵, ±, Ω, μ, ÷, ≤, ≥) into "sharedContext" on EVERY sub-question in that group (NEVER only on the first sub-question).
 7. Clean Label Only: Set "contextTitle" to a clean canonical label matching the detected type WITHOUT hardcoded original question numbers: "Shared Scenario", "Reading Passage", "Case Study", "Shared Data / Table", "Main Statement", or "Directions".
 8. Strict Boundary Separation: Assign one identical "contextGroupId" ONLY to the sub-questions sharing that exact parent context (reuse the exact Group ID if provided in a "[CONTINUED SHARED CONTEXT ...]" header). Two different groups in the same PDF MUST always receive two distinct contextGroupIds. The MOMENT a new parent statement starts OR an unrelated standalone question begins, IMMEDIATELY close the old group and stop attaching the previous sharedContext. ZERO cross-group leakage!
 9. Standalone independent questions without a shared context MUST omit sharedContext, contextTitle, and contextGroupId.
@@ -268,7 +269,9 @@ export function parseAndSalvageChunkJson(rawText: string): {
   const normalizeRawQuestionObject = (
     raw: Record<string, unknown>
   ): ExtractedChunkMcqItem | null => {
-    const questionText = String(raw.question ?? raw.text ?? "").trim();
+    const questionText = normalizeReadableExamText(
+      String(raw.question ?? raw.text ?? "")
+    );
     if (!questionText) return null;
 
     // Strip blank/whitespace options and enforce hard structural classification guardrail

@@ -13,6 +13,8 @@ import {
   findTrailingActiveScenario,
   formatContinuedScenarioHeader,
   normalizeSharedContextFields,
+  reconstructPdfPageText,
+  type PdfPositionedTextItem,
 } from "@/lib/utils/shared-context";
 import type { ExamQuestion } from "@/types/exam";
 
@@ -538,32 +540,37 @@ export async function extractMcqsFromPdfClientChunked(params: {
       const page = await pdfDoc.getPage(pageNum);
       const textContent = await page.getTextContent();
 
-      // Reconstruct line breaks using Y transform coordinates so question numbering stays on new lines
-      let pageText = "";
-      let lastY: number | null = null;
+      // Reconstruct lines using Y-baseline clustering so inline superscripts/subscripts
+      // (e.g., hᵃ mᵇ vᶜ, 10⁻¹⁵, m/s², H₂O) stay on the SAME line instead of splitting vertically.
+      const positionedItems: PdfPositionedTextItem[] = [];
       for (const item of textContent.items) {
         if (!("str" in item)) continue;
-        const str = item.str;
         const transform = Array.isArray(item.transform) ? item.transform : null;
-        const currentY =
-          transform && typeof transform[5] === "number" ? transform[5] : null;
-
-        if (
-          lastY !== null &&
-          currentY !== null &&
-          Math.abs(currentY - lastY) > 3.5
-        ) {
-          pageText += "\n";
-        } else if (pageText && !pageText.endsWith("\n") && !pageText.endsWith(" ")) {
-          pageText += " ";
-        }
-        pageText += str;
-        if (currentY !== null) {
-          lastY = currentY;
-        }
+        const x =
+          transform && typeof transform[4] === "number" ? transform[4] : 0;
+        const y =
+          transform && typeof transform[5] === "number" ? transform[5] : 0;
+        const scaleFont =
+          transform &&
+          typeof transform[0] === "number" &&
+          typeof transform[1] === "number"
+            ? Math.hypot(transform[0], transform[1])
+            : 0;
+        const fallbackHeight =
+          "height" in item && typeof item.height === "number"
+            ? Math.abs(item.height)
+            : 0;
+        const fontSize = Math.max(1, scaleFont || fallbackHeight || 10);
+        const width =
+          "width" in item && typeof item.width === "number" && item.width > 0
+            ? item.width
+            : undefined;
+        positionedItems.push({ str: item.str, x, y, fontSize, width });
       }
 
-      const trimmedPageText = sanitizeDbString(pageText).trim();
+      const trimmedPageText = sanitizeDbString(
+        reconstructPdfPageText(positionedItems)
+      ).trim();
       if (trimmedPageText.length >= MIN_DIGITAL_PAGE_CHARS) {
         digitalPageTexts.push(trimmedPageText);
       } else {

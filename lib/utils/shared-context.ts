@@ -290,7 +290,7 @@ export function extractExplicitScenarioRanges(
       j += 1;
     }
 
-    const sharedContext = sanitizeDbString(bodyParts.join("\n")).trim();
+    const sharedContext = normalizeReadableExamText(bodyParts.join("\n"));
     if (sharedContext.length >= 15) {
       const contextTitle = cleanScenarioTitle(headerPart);
       results.push({
@@ -490,7 +490,7 @@ export function findTrailingActiveScenario(
         j += 1;
       }
 
-      const sharedContext = sanitizeDbString(bodyParts.join("\n")).trim();
+      const sharedContext = normalizeReadableExamText(bodyParts.join("\n"));
       if (sharedContext.length >= 15) {
         lastScenario = {
           contextTitle,
@@ -572,7 +572,9 @@ export function normalizeSharedContextFields(input: {
   contextTitle?: string;
   contextGroupId?: string;
 } {
-  const sharedContext = sanitizeDbString(String(input.sharedContext ?? "")).trim();
+  const sharedContext = normalizeReadableExamText(
+    String(input.sharedContext ?? "")
+  );
   if (!sharedContext) {
     return {};
   }
@@ -580,6 +582,486 @@ export function normalizeSharedContextFields(input: {
   const rawGroupId = sanitizeDbString(String(input.contextGroupId ?? "")).trim();
   const contextGroupId = rawGroupId || buildContextGroupId(sharedContext);
   return { sharedContext, contextTitle, contextGroupId };
+}
+
+/* -------------------------------------------------------------------------- */
+/* PDF Y-Baseline Reconstruction & Readable Exam Text / Formula Normalizer    */
+/* -------------------------------------------------------------------------- */
+
+export interface PdfPositionedTextItem {
+  str: string;
+  x: number;
+  y: number;
+  fontSize: number;
+  width?: number;
+}
+
+const UNICODE_SUPERSCRIPT_MAP: Record<string, string> = {
+  "0": "⁰",
+  "1": "¹",
+  "2": "²",
+  "3": "³",
+  "4": "⁴",
+  "5": "⁵",
+  "6": "⁶",
+  "7": "⁷",
+  "8": "⁸",
+  "9": "⁹",
+  "+": "⁺",
+  "-": "⁻",
+  "−": "⁻",
+  "=": "⁼",
+  "(": "⁽",
+  ")": "⁾",
+  a: "ᵃ",
+  b: "ᵇ",
+  c: "ᶜ",
+  d: "ᵈ",
+  e: "ᵉ",
+  f: "ᶠ",
+  g: "ᵍ",
+  h: "ʰ",
+  i: "ⁱ",
+  j: "ʲ",
+  k: "ᵏ",
+  l: "ˡ",
+  m: "ᵐ",
+  n: "ⁿ",
+  o: "ᵒ",
+  p: "ᵖ",
+  r: "ʳ",
+  s: "ˢ",
+  t: "ᵗ",
+  u: "ᵘ",
+  v: "ᵛ",
+  w: "ʷ",
+  x: "ˣ",
+  y: "ʸ",
+  z: "ᶻ",
+};
+
+const UNICODE_SUBSCRIPT_MAP: Record<string, string> = {
+  "0": "₀",
+  "1": "₁",
+  "2": "₂",
+  "3": "₃",
+  "4": "₄",
+  "5": "₅",
+  "6": "₆",
+  "7": "₇",
+  "8": "₈",
+  "9": "₉",
+  "+": "₊",
+  "-": "₋",
+  "−": "₋",
+  "=": "₌",
+  "(": "₍",
+  ")": "₎",
+  a: "ₐ",
+  e: "ₑ",
+  h: "ₕ",
+  i: "ᵢ",
+  j: "ⱼ",
+  k: "ₖ",
+  l: "ₗ",
+  m: "ₘ",
+  n: "ₙ",
+  o: "ₒ",
+  p: "ₚ",
+  r: "ᵣ",
+  s: "ₛ",
+  t: "ₜ",
+  u: "ᵤ",
+  v: "ᵥ",
+  x: "ₓ",
+};
+
+export function toUnicodeSuperscript(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  let out = "";
+  for (const ch of trimmed) {
+    const mapped = UNICODE_SUPERSCRIPT_MAP[ch];
+    if (!mapped) return `^${trimmed}`;
+    out += mapped;
+  }
+  return out;
+}
+
+export function toUnicodeSubscript(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  let out = "";
+  for (const ch of trimmed) {
+    const mapped = UNICODE_SUBSCRIPT_MAP[ch];
+    if (!mapped) return `_${trimmed}`;
+    out += mapped;
+  }
+  return out;
+}
+
+/**
+ * Reconstructs clean, readable lines from positioned `pdfjs` text items using
+ * Y-baseline clustering so smaller inline superscripts and subscripts (e.g.,
+ * `hᵃ mᵇ vᶜ`, `10⁻¹⁵`, `m/s²`, `H₂O`) stay on the SAME line instead of splitting vertically.
+ */
+export function reconstructPdfPageText(
+  rawItems: readonly PdfPositionedTextItem[]
+): string {
+  const items = rawItems.filter(
+    (it) =>
+      typeof it.str === "string" &&
+      it.str.length > 0 &&
+      Number.isFinite(it.x) &&
+      Number.isFinite(it.y) &&
+      Number.isFinite(it.fontSize) &&
+      it.fontSize > 0
+  );
+  if (items.length === 0) return "";
+
+  interface ClusteredLine {
+    baselineY: number;
+    baseFontSize: number;
+    items: PdfPositionedTextItem[];
+  }
+
+  // Anchor lines with larger (normal body) text first so leading superscripts
+  // never shift a line's baseline or split the line in half.
+  const sortedForClustering = [...items].sort(
+    (a, b) => b.fontSize - a.fontSize || b.y - a.y || a.x - b.x
+  );
+
+  const lines: ClusteredLine[] = [];
+  for (const item of sortedForClustering) {
+    let matched: ClusteredLine | null = null;
+    let bestDelta = Number.POSITIVE_INFINITY;
+
+    for (const line of lines) {
+      const tolerance = Math.max(4, line.baseFontSize * 0.55);
+      const delta = Math.abs(item.y - line.baselineY);
+      if (delta <= tolerance && delta < bestDelta) {
+        matched = line;
+        bestDelta = delta;
+      }
+    }
+
+    if (matched) {
+      matched.items.push(item);
+      if (item.fontSize > matched.baseFontSize) {
+        matched.baseFontSize = item.fontSize;
+        matched.baselineY = item.y;
+      }
+    } else {
+      lines.push({
+        baselineY: item.y,
+        baseFontSize: item.fontSize,
+        items: [item],
+      });
+    }
+  }
+
+  lines.sort((a, b) => b.baselineY - a.baselineY);
+
+  const outLines: string[] = [];
+  let prevLine: ClusteredLine | null = null;
+
+  for (const line of lines) {
+    const sortedLineItems = [...line.items].sort((a, b) => a.x - b.x);
+    let text = "";
+    let prevItem: PdfPositionedTextItem | null = null;
+    let prevWasScript = false;
+
+    for (const item of sortedLineItems) {
+      const content = item.str;
+      if (!content.trim()) {
+        if (text && !text.endsWith(" ")) {
+          text += " ";
+        }
+        prevItem = item;
+        prevWasScript = false;
+        continue;
+      }
+
+      const trimmed = content.trim();
+      const isSmaller = item.fontSize < line.baseFontSize * 0.88;
+      const isSuper =
+        isSmaller && item.y > line.baselineY + line.baseFontSize * 0.18;
+      const isSub =
+        isSmaller && item.y < line.baselineY - line.baseFontSize * 0.18;
+      const formatted = isSuper
+        ? toUnicodeSuperscript(trimmed)
+        : isSub
+          ? toUnicodeSubscript(trimmed)
+          : content;
+
+      if (prevItem && text) {
+        const prevWidth =
+          typeof prevItem.width === "number" && prevItem.width > 0
+            ? prevItem.width
+            : prevItem.fontSize * 0.48 * prevItem.str.length;
+        const gap = item.x - (prevItem.x + prevWidth);
+        const isTrailingPunct = /^[.,;:!?)\]]/.test(trimmed);
+        const prevEndsOpen = /[\s(\[{/]$/.test(text);
+
+        if (isSuper || isSub) {
+          // Attach superscripts/subscripts directly to the preceding token
+        } else if (prevWasScript) {
+          if (!isTrailingPunct && !prevEndsOpen && gap > line.baseFontSize * 0.12) {
+            text += " ";
+          }
+        } else if (
+          !isTrailingPunct &&
+          !prevEndsOpen &&
+          gap > line.baseFontSize * 0.16 &&
+          !/^\s/.test(content)
+        ) {
+          text += " ";
+        }
+      }
+
+      text += isSuper || isSub ? formatted : content;
+      prevItem = item;
+      prevWasScript = isSuper || isSub;
+    }
+
+    const cleanedLine = text.replace(/[ \t]{2,}/g, (match) =>
+      match.length >= 3 ? match : " "
+    ).trimEnd();
+    if (!cleanedLine.trim()) continue;
+
+    if (prevLine) {
+      const verticalGap = prevLine.baselineY - line.baselineY;
+      const maxFont = Math.max(prevLine.baseFontSize, line.baseFontSize);
+      outLines.push(verticalGap > maxFont * 1.65 ? `\n\n${cleanedLine}` : `\n${cleanedLine}`);
+    } else {
+      outLines.push(cleanedLine);
+    }
+    prevLine = line;
+  }
+
+  return sanitizeDbString(outLines.join("")).trim();
+}
+
+const STRUCTURED_LINE_RE =
+  /^(?:\s{2,}\S|\s*[-*•·–—]\s+|\s*(?:Q\.?\s*|Question\s*)?\d{1,4}[.)]\s+|\s*\(?[A-Fa-f]\)?[.)]\s+)/i;
+
+function isStructuredLine(line: string): boolean {
+  if (!line) return false;
+  if (line.includes("|") || line.includes("\t") || /\S {3,}\S/.test(line)) {
+    return true;
+  }
+  if (STRUCTURED_LINE_RE.test(line)) return true;
+  return isLikelyScenarioHeaderLine(line.trim());
+}
+
+const VERTICAL_TOKEN_RE =
+  /^[A-Za-z0-9λμΩ°±×÷=+\-−*/^_().,;:\[\]]{1,4}$/;
+const STANDALONE_PUNCT_RE = /^[.,;:!?\])]+$/;
+const EXP_BASE_TOKEN_RE = /^[A-Za-zλμΩ]$/;
+const EXP_POWER_TOKEN_RE = /^(?:[a-z0-9]|[+\-−]\d+|\d{1,2})$/;
+
+function collapseVerticalTokenRun(tokens: string[]): string {
+  const trailingPunct: string[] = [];
+  const core = [...tokens];
+  while (core.length > 0 && STANDALONE_PUNCT_RE.test(core[core.length - 1])) {
+    trailingPunct.unshift(core.pop()!);
+  }
+  if (core.length === 0) return trailingPunct.join("");
+
+  // Detect alternating base + superscript exponent pairs such as:
+  // ["h","a","m","b","v","c"] -> "hᵃ mᵇ vᶜ"
+  // ["10","-15"] -> "10⁻¹⁵"
+  if (core.length >= 4 && core.length % 2 === 0) {
+    let allPairsValid = true;
+    for (let k = 0; k < core.length; k += 2) {
+      const base = core[k];
+      const exp = core[k + 1];
+      if (!EXP_BASE_TOKEN_RE.test(base) || !EXP_POWER_TOKEN_RE.test(exp)) {
+        allPairsValid = false;
+        break;
+      }
+    }
+    if (allPairsValid) {
+      const pairs: string[] = [];
+      for (let k = 0; k < core.length; k += 2) {
+        pairs.push(`${core[k]}${toUnicodeSuperscript(core[k + 1])}`);
+      }
+      return `${pairs.join(" ")}${trailingPunct.join("")}`;
+    }
+  }
+
+  // Handle single numeric scientific exponent pair: ["10", "-15"] or ["10", "11"]
+  if (
+    core.length === 2 &&
+    core[0] === "10" &&
+    /^[+\-−]?\d{1,3}$/.test(core[1])
+  ) {
+    return `10${toUnicodeSuperscript(core[1])}${trailingPunct.join("")}`;
+  }
+
+  // General compact math run (e.g. ["m", "/", "s", "2"] or ["a", "+", "b"])
+  let joined = "";
+  for (let i = 0; i < core.length; i += 1) {
+    const tok = core[i];
+    if (i === 0) {
+      joined = tok;
+      continue;
+    }
+    const prev = core[i - 1];
+    if (/^[+\-−=]$/.test(tok) || /^[+\-−=]$/.test(prev)) {
+      joined += ` ${tok}`;
+    } else if (/^[/^_.,;)\]]$/.test(tok) || /^[(/\[^_]$/.test(prev)) {
+      joined += tok;
+    } else if (/^[a-zA-Z]$/.test(prev) && /^\d{1,2}$/.test(tok)) {
+      joined += toUnicodeSuperscript(tok);
+    } else {
+      joined += ` ${tok}`;
+    }
+  }
+  return `${joined}${trailingPunct.join("")}`;
+}
+
+function normalizeParagraphLines(paragraph: string): string {
+  const rawLines = paragraph
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+$/g, ""));
+  if (rawLines.length <= 1) {
+    return rawLines[0]?.trim() ?? "";
+  }
+
+  // Step 1: Collapse vertically stacked formula/superscript/punctuation runs
+  const collapsedLines: Array<{ text: string; fromFormulaRun: boolean }> = [];
+  let i = 0;
+  while (i < rawLines.length) {
+    const line = rawLines[i];
+    const trimmed = line.trim();
+
+    if (!trimmed) {
+      i += 1;
+      continue;
+    }
+
+    if (isStructuredLine(line)) {
+      collapsedLines.push({ text: line, fromFormulaRun: false });
+      i += 1;
+      continue;
+    }
+
+    if (VERTICAL_TOKEN_RE.test(trimmed)) {
+      let j = i;
+      const run: string[] = [];
+      while (j < rawLines.length) {
+        const cand = rawLines[j].trim();
+        if (
+          cand &&
+          !isStructuredLine(rawLines[j]) &&
+          VERTICAL_TOKEN_RE.test(cand)
+        ) {
+          run.push(cand);
+          j += 1;
+        } else {
+          break;
+        }
+      }
+
+      // Collapse when >= 3 stacked short tokens, or 2 tokens where the last is punctuation/exponent/digit
+      const shouldCollapse =
+        run.length >= 3 ||
+        (run.length === 2 &&
+          (STANDALONE_PUNCT_RE.test(run[1]) ||
+            (run[0] === "10" && /^[+\-−]?\d{1,3}$/.test(run[1]))));
+
+      if (shouldCollapse) {
+        const collapsed = collapseVerticalTokenRun(run);
+        if (collapsedLines.length > 0 && !collapsedLines[collapsedLines.length - 1].text.includes("|")) {
+          const prevEntry = collapsedLines[collapsedLines.length - 1];
+          const attachDirectly = STANDALONE_PUNCT_RE.test(collapsed);
+          prevEntry.text = attachDirectly
+            ? `${prevEntry.text.trimEnd()}${collapsed}`
+            : `${prevEntry.text.trimEnd()} ${collapsed}`;
+          prevEntry.fromFormulaRun = true;
+        } else {
+          collapsedLines.push({ text: collapsed, fromFormulaRun: true });
+        }
+        i = j;
+        continue;
+      }
+
+      // Single trailing punctuation line (e.g. "velocity (v)\n.")
+      if (run.length === 1 && STANDALONE_PUNCT_RE.test(run[0]) && collapsedLines.length > 0) {
+        collapsedLines[collapsedLines.length - 1].text =
+          `${collapsedLines[collapsedLines.length - 1].text.trimEnd()}${run[0]}`;
+        i = j;
+        continue;
+      }
+    }
+
+    collapsedLines.push({ text: trimmed, fromFormulaRun: false });
+    i += 1;
+  }
+
+  if (collapsedLines.length <= 1) {
+    return collapsedLines[0]?.text.trim() ?? "";
+  }
+
+  // Step 2: Unwrap accidental mid-sentence PDF line breaks while preserving
+  // table rows, code blocks, bullets, numbered lists, headers, and poetry stanzas.
+  const merged: string[] = [];
+  for (let idx = 0; idx < collapsedLines.length; idx += 1) {
+    const curr = collapsedLines[idx].text;
+    if (merged.length === 0) {
+      merged.push(curr);
+      continue;
+    }
+
+    const prev = merged[merged.length - 1];
+    const prevStructured = isStructuredLine(prev);
+    const currStructured = isStructuredLine(curr);
+
+    if (prevStructured || currStructured) {
+      merged.push(curr);
+      continue;
+    }
+
+    const currIsPunct = STANDALONE_PUNCT_RE.test(curr.trim());
+    if (currIsPunct) {
+      merged[merged.length - 1] = `${prev.trimEnd()}${curr.trim()}`;
+      continue;
+    }
+
+    const prevEndsSentence = /[.!?:;]\s*$/.test(prev);
+    const prevEndsCommaWithCapNext =
+      /,\s*$/.test(prev) && /^[A-Z]/.test(curr.trim()) && prev.trim().length <= 55;
+
+    if (prevEndsSentence || prevEndsCommaWithCapNext) {
+      merged.push(curr);
+      continue;
+    }
+
+    merged[merged.length - 1] = `${prev.trimEnd()} ${curr.trimStart()}`;
+  }
+
+  return merged.join("\n").trim();
+}
+
+/**
+ * Cleans already-extracted or saved exam text so broken vertical superscripts/math
+ * (e.g., `h\na\nm\nb\nv\nc\n.` -> `hᵃ mᵇ vᶜ.`) and accidental mid-sentence PDF line wraps
+ * display smoothly while preserving paragraph breaks (`\n\n`), tables, bullets,
+ * numbered items, and stanza breaks.
+ */
+export function normalizeReadableExamText(text: string): string {
+  const sanitized = sanitizeDbString(String(text ?? ""))
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n");
+  if (!sanitized.trim()) return "";
+
+  const paragraphs = sanitized.split(/\n{2,}/);
+  return paragraphs
+    .map((p) => normalizeParagraphLines(p))
+    .filter((p) => p.length > 0)
+    .join("\n\n")
+    .trim();
 }
 
 /**
