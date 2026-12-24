@@ -8,7 +8,10 @@ import {
   sanitizeOptionTexts,
 } from "@/lib/exam-grading";
 import { sanitizeDbString, sanitizeForPostgres } from "@/lib/utils/sanitize-db-text";
-import { normalizeSharedContextFields } from "@/lib/utils/shared-context";
+import {
+  applyDeterministicScenarioRanges,
+  normalizeSharedContextFields,
+} from "@/lib/utils/shared-context";
 
 export interface ExtractedChunkMcqItem {
   number?: number;
@@ -79,17 +82,17 @@ const CHUNK_RESPONSE_SCHEMA = {
           contextTitle: {
             type: Type.STRING,
             description:
-              "Clean label WITHOUT original question numbers if this question belongs to a shared scenario/passage/case-study/directions block (e.g. 'Shared Scenario', 'Reading Passage', 'Case Study', 'Directions'). Omit for standalone questions.",
+              "Clean label WITHOUT original question numbers if this question belongs to a shared scenario/main-statement/passage/case-study/directions block (e.g. 'Shared Scenario', 'Main Statement', 'Reading Passage', 'Case Study', 'Directions'). Omit for standalone questions.",
           },
           sharedContext: {
             type: Type.STRING,
             description:
-              "EXACT full shared scenario, passage, case-study, data block, or directions text that applies to this question (copied verbatim onto EVERY linked sub-question in the range, e.g. Q29, Q30, Q31, and Q32). Preserve all math/science symbols (±, Ω, °, μ, ×, ÷, ≤, ≥, superscripts, subscripts). Omit for standalone questions.",
+              "EXACT full verbatim shared scenario, main statement, passage, experiment, case-study, data block, or directions text that applies to this question (copied verbatim onto EVERY linked sub-question in the range, e.g. Q35, Q36, Q37, and Q38). Preserve all math/science notation (°C, ×, 10¹¹, 10⁻¹⁵, ±, Ω, μ, ÷, ≤, ≥, superscripts, subscripts). Omit for standalone questions.",
           },
           contextGroupId: {
             type: Type.STRING,
             description:
-              "Stable group identifier shared identically by ALL sub-questions belonging to the same scenario/passage block (e.g. 'ctx_scenario_29_32'). Omit for standalone questions.",
+              "Stable group identifier shared identically by ALL sub-questions belonging to the same scenario/statement block (e.g. 'ctx_35_38'). Must change immediately when a new scenario starts. Omit for standalone questions.",
           },
           question: {
             type: Type.STRING,
@@ -171,17 +174,18 @@ const CHUNK_SYSTEM_PROMPT = `You are a strict, accurate academic exam extraction
 Extract EVERY question from the provided exam chunk into the strict JSON schema — BOTH Multiple-Choice (MCQ) and Written Response questions.
 
 CRITICAL CLASSIFICATION RULES (HARD STRUCTURAL LAW):
-1. Preserve formulas, scientific/math symbols (±, Ω, °, μ, ×, ÷, ≤, ≥, superscripts, subscripts), and wording faithfully. NEVER invent missing questions, fake options, marks, or rubrics.
+1. Preserve formulas, scientific/math notation (°C, ×, 10¹¹, 10⁻¹⁵, ±, Ω, μ, ÷, ≤, ≥, superscripts, subscripts), and wording faithfully. NEVER invent missing questions, fake options, marks, or rubrics.
 2. Strip leading prefixes ("1.", "Q2)", "A.", "(b)") from question stems and options.
 3. Rule A — type: "mcq": Classify as "mcq" IF AND ONLY IF the question provides 2 or more selectable options (e.g. A/B/C/D, (a)/(b)/(c)/(d), 1)/2)/3)/4), i/ii/iii/iv, or inline option columns). Extract those options into "options".
 4. Rule B — type: "written": Any open-ended, short answer, long answer, define, explain, differentiate, prove, solve, or essay prompt with NO selectable options MUST ALWAYS be classified as "written" with options: [], correctIndex: -1, correctOptionLetter: "", hasExplicitAnswer: false.
 
-CRITICAL SHARED SCENARIO / PASSAGE / CASE-STUDY RULES:
-5. Detect shared scenario, comprehension passage, case-study, data/information, or directions blocks such as:
-   - "Scenario for MCQs # X to Y:", "Scenario for Questions X–Y", "Case Study", "Read the following passage/data to answer Questions X to Y", "Use the information below for Q.X–Q.Y", "Directions (Q.X–Q.Y)", or "[CONTINUED SHARED CONTEXT ...]".
-6. Attach the EXACT full scenario/passage text verbatim into "sharedContext" on EVERY sub-question in that range (e.g., copy it onto Q29, Q30, Q31, AND Q32 — NEVER attach it only to the first question).
-7. Set "contextTitle" to a clean label WITHOUT hardcoded original question numbers (e.g. "Shared Scenario", "Reading Passage", "Case Study", "Directions") so numbering never looks wrong when questions are shuffled.
-8. Assign the exact SAME "contextGroupId" string to EVERY sub-question belonging to the same scenario/passage block (reuse the exact Group ID if provided in a "[CONTINUED SHARED CONTEXT ...]" header).
+CRITICAL SHARED SCENARIO / MAIN STATEMENT / PASSAGE RULES:
+5. Detect BOTH types of shared context blocks:
+   - Explicit Range Statements: e.g. "Scenario for MCQs # 35 to 38:", "Scenario for Questions 39–42", "Read the following passage/statement for Q.1 to Q.4", "Case Study", "Use the information below for Q.X–Q.Y", "Directions (Q.X–Q.Y)", or "[CONTINUED SHARED CONTEXT ...]".
+   - Implicit Shared Statements (CONSERVATIVE): A standalone main statement, paragraph, experiment description, or data block placed above related sub-questions WITHOUT a printed "# X to Y" range — ONLY link it when subsequent sub-questions CLEARLY refer back to it (e.g., "in this scenario", "from the above data", "Sana's resultant displacement", "the proton diameter").
+6. Mandatory Attachment: Copy the FULL main statement / scenario text verbatim into "sharedContext" on EVERY related sub-question (e.g., Q35, Q36, Q37, AND Q38 all receive Scenario 1; Q39, Q40, Q41, AND Q42 all receive Scenario 2 — NEVER attach it only to the first sub-question).
+7. Clean Label Only: Set "contextTitle" to a clean label WITHOUT hardcoded original question numbers (e.g. "Shared Scenario", "Main Statement", "Reading Passage", "Case Study", "Directions") so numbering never looks wrong when questions are shuffled.
+8. Strict Boundary Separation: Assign the exact SAME "contextGroupId" string to all sub-questions in the same scenario/statement (reuse the exact Group ID if provided in a "[CONTINUED SHARED CONTEXT ...]" header). The MOMENT a new scenario/statement starts OR an unrelated standalone question begins, IMMEDIATELY stop carrying the old sharedContext and start a new contextGroupId (or omit all three fields for standalone questions). ZERO cross-scenario leakage!
 9. Standalone questions without a shared scenario MUST omit sharedContext, contextTitle, and contextGroupId.
 
 CRITICAL MCQ ANSWER DETECTION & AUTO-SOLVE RULES:
@@ -564,9 +568,16 @@ export async function extractMcqsFromChunk(params: {
       }
 
       const decoded = parseAndSalvageChunkJson(rawText);
+      const verifiedQuestions =
+        params.mode === "text" && params.chunkText
+          ? applyDeterministicScenarioRanges(
+              decoded.questions,
+              sanitizeDbString(params.chunkText)
+            )
+          : decoded.questions;
       return sanitizeForPostgres({
         examTitle: decoded.examTitle,
-        questions: decoded.questions,
+        questions: verifiedQuestions,
         model,
         truncated: decoded.truncated,
       });

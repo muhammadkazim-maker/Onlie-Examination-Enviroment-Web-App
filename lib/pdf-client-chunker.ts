@@ -9,7 +9,9 @@ import {
 import { generateId } from "@/lib/utils";
 import { sanitizeDbString, sanitizeForPostgres } from "@/lib/utils/sanitize-db-text";
 import {
+  applyDeterministicScenarioRanges,
   findTrailingActiveScenario,
+  formatContinuedScenarioHeader,
   normalizeSharedContextFields,
 } from "@/lib/utils/shared-context";
 import type { ExamQuestion } from "@/types/exam";
@@ -628,18 +630,9 @@ export async function extractMcqsFromPdfClientChunked(params: {
     });
 
     const trailingScenario = findTrailingActiveScenario(chunkTextWithContext);
-    if (trailingScenario) {
-      const rangeHint =
-        typeof trailingScenario.rangeStart === "number" &&
-        typeof trailingScenario.rangeEnd === "number"
-          ? ` through Q${trailingScenario.rangeEnd}`
-          : "";
-      carriedScenarioHeader = sanitizeDbString(
-        `[CONTINUED SHARED CONTEXT — Title: "${trailingScenario.contextTitle}" | Group ID: "${trailingScenario.contextGroupId}"${rangeHint}]:\n${trailingScenario.sharedContext}\n[END CONTINUED SHARED CONTEXT]`
-      );
-    } else {
-      carriedScenarioHeader = null;
-    }
+    carriedScenarioHeader = trailingScenario
+      ? formatContinuedScenarioHeader(trailingScenario)
+      : null;
   }
 
   for (
@@ -749,7 +742,11 @@ export async function extractMcqsFromPdfClientChunked(params: {
     }
   }
 
-  const normalizedQuestions: ExamQuestion[] = mergedRaw
+  const verifiedRaw = fullDigitalText
+    ? applyDeterministicScenarioRanges(mergedRaw, fullDigitalText)
+    : mergedRaw;
+
+  const normalizedQuestions: ExamQuestion[] = verifiedRaw
     .map((item, idx) => {
       const text = String(item.question ?? "").trim();
       const cleanOptions = sanitizeOptionTexts(item.options).slice(0, 6);
