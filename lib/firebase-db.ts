@@ -11,6 +11,7 @@ import {
 } from "@/lib/resilient-network";
 import { generateId, toEpochMs } from "@/lib/utils";
 import { sanitizeForPostgres } from "@/lib/utils/sanitize-db-text";
+import { normalizeSharedContextFields } from "@/lib/utils/shared-context";
 import {
   evaluateAttempt,
   normalizeQuestionToPortal,
@@ -519,6 +520,14 @@ function normalizeQuestionItem(raw: unknown, idx: number): ExamQuestion {
     needsReview: typeof obj.needsReview === "boolean" ? obj.needsReview : undefined,
     sourcePage:
       typeof obj.sourcePage === "number" ? obj.sourcePage : undefined,
+    ...normalizeSharedContextFields({
+      sharedContext:
+        typeof obj.sharedContext === "string" ? obj.sharedContext : undefined,
+      contextTitle:
+        typeof obj.contextTitle === "string" ? obj.contextTitle : undefined,
+      contextGroupId:
+        typeof obj.contextGroupId === "string" ? obj.contextGroupId : undefined,
+    }),
   };
 }
 
@@ -725,6 +734,11 @@ function packExamQuestionsJsonb(
     ...(q.answerSource ? { answerSource: q.answerSource } : {}),
     ...(typeof q.needsReview === "boolean" ? { needsReview: q.needsReview } : {}),
     ...(typeof q.sourcePage === "number" ? { sourcePage: q.sourcePage } : {}),
+    ...normalizeSharedContextFields({
+      sharedContext: q.sharedContext,
+      contextTitle: q.contextTitle,
+      contextGroupId: q.contextGroupId,
+    }),
     ...(idx === 0 ? { _examMeta: meta } : {}),
   }));
 

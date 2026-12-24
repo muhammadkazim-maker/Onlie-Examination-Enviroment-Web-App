@@ -580,12 +580,19 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
       allowRetakes: retakePolicy.allowRetakes,
       maxAttempts: retakePolicy.maxAttempts,
       answerReviewPolicy: "scores_only",
-      questions: questions.map((q) => ({
+      questions: questions.map((q, idx) => ({
+        ...q,
         id: q.id || generateId("q"),
+        order: typeof q.order === "number" ? q.order : idx + 1,
         text: q.text.trim(),
-        options: q.options.map((o) => o.trim()),
-        correctOptionIndex: Number(q.correctOptionIndex),
+        options:
+          q.type === "written" ? [] : q.options.map((o) => o.trim()),
+        correctOptionIndex:
+          q.type === "written" ? -1 : Number(q.correctOptionIndex),
         explanation: q.explanation?.trim() ?? "",
+        sharedContext: q.sharedContext?.trim() || undefined,
+        contextTitle: q.contextTitle?.trim() || undefined,
+        contextGroupId: q.contextGroupId?.trim() || undefined,
       })),
     };
 

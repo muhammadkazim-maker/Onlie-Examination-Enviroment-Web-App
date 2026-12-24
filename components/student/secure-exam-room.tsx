@@ -1452,7 +1452,7 @@ const QuestionCardPanel = React.memo(function QuestionCardPanel({
               <BookOpenText className="h-4 w-4 shrink-0" />
               <span>{question.contextTitle?.trim() || "Shared Scenario"}</span>
             </div>
-            <p className="whitespace-pre-line text-sm font-medium leading-relaxed text-slate-800 dark:text-zinc-100 sm:text-[15px]">
+            <p className="whitespace-pre-wrap text-sm font-medium leading-relaxed text-slate-800 dark:text-zinc-100 sm:text-[15px]">
               {question.sharedContext.trim()}
             </p>
           </div>

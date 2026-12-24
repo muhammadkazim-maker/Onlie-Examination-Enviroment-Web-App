@@ -23,10 +23,10 @@ export interface ExplicitScenarioRange extends DetectedScenarioBlock {
 }
 
 const SCENARIO_HEADER_RE =
-  /^\s*(?:(?:read\s+(?:the\s+)?following\s+(?:passage|scenario|case\s+study|statement|text|data|information|excerpt|paragraph|extract|table)\b[^:\n]*)|(?:use\s+(?:the\s+)?(?:information|data|passage|scenario|statement|table|graph|diagram)\s+(?:below|given\s+below|provided)\b[^:\n]*)|(?:directions?\s*(?:\([^)]*\))?\s*(?:for\s+[^:\n]+)?)|(?:scenario\s*(?:for|based\s+on|\([^)]*\))?\s*[^:\n]*)|(?:statement\s*(?:for|based\s+on|\([^)]*\))\s*[^:\n]*)|(?:case\s+study\s*(?:\d+|[A-Z])?\s*(?:for\s+[^:\n]+|\([^)]*\))?)|(?:passage\s*(?:\d+|[A-Z])?\s*(?:for\s+[^:\n]+|\([^)]*\))?)|(?:comprehension\s*(?:passage)?\s*(?:for\s+[^:\n]+|\([^)]*\))?)|(?:main\s+(?:question|statement)\s*(?:for\s+[^:\n]+|\([^)]*\))?))\s*[:\-–—]?\s*(.*)$/i;
+  /^\s*(?:(?:read\s+(?:the\s+)?following\s+(?:(?:reading|comprehension|short|english|urdu)\s+)?(?:passage|scenario|case\s+study|statement|text|data|information|excerpt|paragraph|extract|table|poem|stanza|article|story|experiment|code|equation|formula|reaction)\b[^:\n]*)|(?:use\s+(?:the\s+)?(?:(?:shared|given|following|experimental|chemical|data|numerical)\s+)*(?:information|data|passage|scenario|statement|table|graph|diagram|code|equation|formula|reaction|readings?)\s+(?:below|given\s+below|provided|shown)\b[^:\n]*)|(?:directions?\s*(?:\([^)]*\))?\s*(?:for\s+[^:\n]+)?)|(?:instructions?\s*(?:\([^)]*\))?\s*(?:for\s+[^:\n]+)?)|(?:cloze\s*(?:passage|text|context)?\s*(?:\([^)]*\)|for\s+[^:\n]+)?)|(?:scenario\s*(?:for|based\s+on|\([^)]*\))?\s*[^:\n]*)|(?:statement\s*(?:for|based\s+on|\([^)]*\))\s*[^:\n]*)|(?:case\s+study\s*(?:\d+|[A-Z])?\s*(?:for\s+[^:\n]+|\([^)]*\))?)|(?:experiment(?:al)?\s*(?:setup|readings?)?\s*(?:\d+|[A-Z])?\s*(?:for\s+[^:\n]+|\([^)]*\))?)|(?:(?:reading\s+|comprehension\s+)?passage\s*(?:\d+|[A-Z])?\s*(?:for\s+[^:\n]+|\([^)]*\))?)|(?:(?:stanza|poem|extract|excerpt)\s*(?:\d+|[A-Z])?\s*(?:for\s+[^:\n]+|\([^)]*\))?)|(?:(?:shared|experimental|chemical|numerical)?\s*(?:data\s*table|data|table|readings?|equations?|formulas?|reactions?|code(?:\s+snippet)?)\s*(?:\d+|[A-Z])?\s*(?:for\s+[^:\n]+|\([^)]*\))?)|(?:main\s+(?:question|statement)\s*(?:for\s+[^:\n]+|\([^)]*\))?))\s*[:\-–—]?\s*(.*)$/i;
 
 const RANGE_HEADER_START_RE =
-  /^(?:read\s+(?:the\s+)?following\s+(?:passage|scenario|case\s+study|statement|text|data|information|excerpt|paragraph|extract)|use\s+(?:the\s+)?(?:information|data|passage|scenario|statement)\s+(?:below|given\s+below|provided)|directions?|scenario|statement|case\s+study|passage|comprehension|main\s+(?:question|statement))/i;
+  /^(?:read\s+(?:the\s+)?following\s+(?:(?:reading|comprehension|short|english|urdu)\s+)?(?:passage|scenario|case\s+study|statement|text|data|information|excerpt|paragraph|extract|table|poem|stanza|article|story|experiment|code|equation|formula|reaction)|use\s+(?:the\s+)?(?:(?:shared|given|following|experimental|chemical|data|numerical)\s+)*(?:information|data|passage|scenario|statement|table|graph|diagram|code|equation|formula|reaction|readings?)\s+(?:below|given\s+below|provided|shown)|directions?|instructions?|cloze|scenario|statement|case\s+study|experiment(?:al)?|(?:reading\s+)?passage|comprehension|stanza|poem|extract|excerpt|(?:(?:shared|experimental|chemical|numerical)\s+)*(?:data\s*table|data|table|readings?|equations?|formulas?|reactions?|code(?:\s+snippet)?)|main\s+(?:question|statement))/i;
 
 const CONTINUED_BLOCK_RE =
   /\[CONTINUED SHARED CONTEXT\s*[—\-]\s*Title:\s*"([^"]+)"\s*\|\s*Group ID:\s*"([^"]+)"(?:\s*\|\s*Range:\s*Q?(\d{1,4})\s*(?:to|through|[-–—])\s*Q?(\d{1,4}))?\s*\]:\s*\n([\s\S]*?)\n\[END CONTINUED SHARED CONTEXT\]/gi;
@@ -40,8 +40,9 @@ const PAREN_RANGE_RE =
 const QUESTION_LINE_RE = /^\s*(?:Q\.?\s*|Question\s*)?(\d{1,4})\s*[.):]\s+\S/i;
 
 /**
- * Strips hardcoded question ranges/numbers (e.g. "# 35 to 38", "(Q.10-14)") from a scenario
- * header so the title stays clean and accurate even if questions are shuffled per student.
+ * Strips hardcoded question ranges/numbers (e.g. "# 35 to 38", "(Q.10-14)") from a
+ * shared-context header and maps it to a clean canonical label so numbering stays
+ * accurate even when questions are shuffled per student.
  */
 export function cleanScenarioTitle(rawTitle?: string | null): string {
   const cleaned = sanitizeDbString(String(rawTitle ?? ""))
@@ -51,11 +52,46 @@ export function cleanScenarioTitle(rawTitle?: string | null): string {
 
   const lower = cleaned.toLowerCase();
   if (lower.includes("case study")) return "Case Study";
-  if (lower.includes("passage") || lower.includes("comprehension")) return "Reading Passage";
-  if (lower.includes("direction") || lower.includes("instruction")) return "Directions";
+  if (
+    lower.includes("direction") ||
+    lower.includes("instruction") ||
+    lower.includes("cloze")
+  ) {
+    return "Directions";
+  }
+  if (
+    lower.includes("passage") ||
+    lower.includes("comprehension") ||
+    lower.includes("stanza") ||
+    lower.includes("poem") ||
+    lower.includes("excerpt") ||
+    lower.includes("extract") ||
+    lower.includes("article") ||
+    lower.includes("story") ||
+    lower.includes("paragraph")
+  ) {
+    return "Reading Passage";
+  }
+  if (
+    lower.includes("data") ||
+    lower.includes("table") ||
+    lower.includes("reading") ||
+    lower.includes("graph") ||
+    lower.includes("diagram") ||
+    lower.includes("equation") ||
+    lower.includes("formula") ||
+    lower.includes("reaction") ||
+    lower.includes("code")
+  ) {
+    return "Shared Data / Table";
+  }
   if (lower.includes("main question")) return "Main Question";
-  if (lower.includes("main statement") || lower.includes("statement")) return "Main Statement";
-  if (lower.includes("scenario")) return "Shared Scenario";
+  if (lower.includes("main statement") || lower.includes("statement")) {
+    return "Main Statement";
+  }
+  if (lower.includes("scenario") || lower.includes("experiment")) {
+    return "Shared Scenario";
+  }
 
   const stripped = cleaned
     .replace(
@@ -131,13 +167,14 @@ function normalizeForMatch(text: string): string {
 
 function isLikelyScenarioHeaderLine(line: string): boolean {
   if (!RANGE_HEADER_START_RE.test(line)) return false;
-  // Require either a printed question range OR a colon/dash marker so normal prose sentences
-  // starting with "Statement..." or "Scenario..." aren't misclassified as headers.
+  // Require either a printed question range OR a colon/dash marker OR an explicit
+  // multi-question intro phrase so normal prose sentences aren't misclassified as headers.
   const hasRange = Boolean(extractScenarioRange(line).rangeStart);
   const hasHeaderPunctuation = /[:\-–—]/.test(line);
-  const isReadOrUse = /^(?:read\s+(?:the\s+)?following|use\s+(?:the\s+)?(?:information|data|passage|scenario|statement)|case\s+study|directions?|main\s+(?:question|statement))/i.test(
-    line
-  );
+  const isReadOrUse =
+    /^(?:read\s+(?:the\s+)?following|use\s+(?:the\s+)?(?:information|data|passage|scenario|statement|table|graph|diagram|code|equation|formula|reaction|readings?)|case\s+study|directions?|instructions?|cloze|comprehension|main\s+(?:question|statement))/i.test(
+      line
+    );
   return hasRange || isReadOrUse || hasHeaderPunctuation;
 }
 
@@ -543,4 +580,60 @@ export function normalizeSharedContextFields(input: {
   const rawGroupId = sanitizeDbString(String(input.contextGroupId ?? "")).trim();
   const contextGroupId = rawGroupId || buildContextGroupId(sharedContext);
   return { sharedContext, contextTitle, contextGroupId };
+}
+
+/**
+ * Resolves the atomic block key for a question so linked sub-questions stay grouped
+ * during shuffling and resume normalization.
+ * - Uses explicit `contextGroupId` when present.
+ * - Falls back to a deterministic hash of normalized `sharedContext` when `contextGroupId`
+ *   is missing or empty (e.g., legacy or manually edited exams).
+ * - Returns "" for standalone questions.
+ */
+export function resolveAtomicContextGroupKey(item: {
+  contextGroupId?: string | null;
+  sharedContext?: string | null;
+}): string {
+  const rawGroupId = sanitizeDbString(String(item.contextGroupId ?? "")).trim();
+  const rawContext = sanitizeDbString(String(item.sharedContext ?? "")).trim();
+  if (rawGroupId) {
+    return `gid:${rawGroupId}`;
+  }
+  if (rawContext) {
+    return `ctx:${buildContextGroupId(rawContext)}`;
+  }
+  return "";
+}
+
+/**
+ * Partitions questions into atomic units:
+ * - Standalone questions become 1-element units `[q]`.
+ * - Questions sharing the same `contextGroupId` (or identical normalized `sharedContext`)
+ *   become one inseparable multi-question block `[q1, q2, ...]` in exact original sequential order.
+ */
+export function partitionIntoAtomicBlocks<
+  T extends {
+    contextGroupId?: string | null;
+    sharedContext?: string | null;
+  },
+>(items: readonly T[]): T[][] {
+  const blocks: T[][] = [];
+  const blockIndexByKey = new Map<string, number>();
+
+  for (const item of items) {
+    const key = resolveAtomicContextGroupKey(item);
+    if (!key) {
+      blocks.push([item]);
+      continue;
+    }
+    const existingIdx = blockIndexByKey.get(key);
+    if (existingIdx !== undefined) {
+      blocks[existingIdx].push(item);
+    } else {
+      blockIndexByKey.set(key, blocks.length);
+      blocks.push([item]);
+    }
+  }
+
+  return blocks;
 }

@@ -82,17 +82,17 @@ const CHUNK_RESPONSE_SCHEMA = {
           contextTitle: {
             type: Type.STRING,
             description:
-              "Clean label WITHOUT original question numbers if this question belongs to a shared scenario/main-statement/passage/case-study/directions block (e.g. 'Shared Scenario', 'Main Statement', 'Reading Passage', 'Case Study', 'Directions'). Omit for standalone questions.",
+              "Clean label WITHOUT original question numbers matching the grouped question type: 'Shared Scenario', 'Reading Passage', 'Case Study', 'Shared Data / Table', 'Main Statement', or 'Directions'. Omit for standalone questions.",
           },
           sharedContext: {
             type: Type.STRING,
             description:
-              "EXACT full verbatim shared scenario, main statement, passage, experiment, case-study, data block, or directions text that applies to this question (copied verbatim onto EVERY linked sub-question in the range, e.g. Q35, Q36, Q37, and Q38). Preserve all math/science notation (°C, ×, 10¹¹, 10⁻¹⁵, ±, Ω, μ, ÷, ≤, ≥, superscripts, subscripts). Omit for standalone questions.",
+              "EXACT full verbatim parent context text (scenario, case study, reading passage, poem/stanza, data table, experimental readings, equation/reaction, code snippet, or directions) copied onto EVERY linked sub-question in the group. Preserve line breaks, table layout, Urdu/English text, and all math/science notation (°C, ×, 10¹¹, 10⁻¹⁵, ±, Ω, μ, ÷, ≤, ≥, superscripts, subscripts). Omit for standalone questions.",
           },
           contextGroupId: {
             type: Type.STRING,
             description:
-              "Stable group identifier shared identically by ALL sub-questions belonging to the same scenario/statement block (e.g. 'ctx_35_38'). Must change immediately when a new scenario starts. Omit for standalone questions.",
+              "Stable group identifier shared identically ONLY by sub-questions belonging to the same parent context (e.g. 'ctx_29_32'). Two different groups MUST have distinct IDs. Omit for standalone questions.",
           },
           question: {
             type: Type.STRING,
@@ -179,14 +179,17 @@ CRITICAL CLASSIFICATION RULES (HARD STRUCTURAL LAW):
 3. Rule A — type: "mcq": Classify as "mcq" IF AND ONLY IF the question provides 2 or more selectable options (e.g. A/B/C/D, (a)/(b)/(c)/(d), 1)/2)/3)/4), i/ii/iii/iv, or inline option columns). Extract those options into "options".
 4. Rule B — type: "written": Any open-ended, short answer, long answer, define, explain, differentiate, prove, solve, or essay prompt with NO selectable options MUST ALWAYS be classified as "written" with options: [], correctIndex: -1, correctOptionLetter: "", hasExplicitAnswer: false.
 
-CRITICAL SHARED SCENARIO / MAIN STATEMENT / PASSAGE RULES:
-5. Detect BOTH types of shared context blocks:
-   - Explicit Range Statements: e.g. "Scenario for MCQs # 35 to 38:", "Scenario for Questions 39–42", "Read the following passage/statement for Q.1 to Q.4", "Case Study", "Use the information below for Q.X–Q.Y", "Directions (Q.X–Q.Y)", or "[CONTINUED SHARED CONTEXT ...]".
-   - Implicit Shared Statements (CONSERVATIVE): A standalone main statement, paragraph, experiment description, or data block placed above related sub-questions WITHOUT a printed "# X to Y" range — ONLY link it when subsequent sub-questions CLEARLY refer back to it (e.g., "in this scenario", "from the above data", "Sana's resultant displacement", "the proton diameter").
-6. Mandatory Attachment: Copy the FULL main statement / scenario text verbatim into "sharedContext" on EVERY related sub-question (e.g., Q35, Q36, Q37, AND Q38 all receive Scenario 1; Q39, Q40, Q41, AND Q42 all receive Scenario 2 — NEVER attach it only to the first sub-question).
-7. Clean Label Only: Set "contextTitle" to a clean label WITHOUT hardcoded original question numbers (e.g. "Shared Scenario", "Main Statement", "Reading Passage", "Case Study", "Directions") so numbering never looks wrong when questions are shuffled.
-8. Strict Boundary Separation: Assign the exact SAME "contextGroupId" string to all sub-questions in the same scenario/statement (reuse the exact Group ID if provided in a "[CONTINUED SHARED CONTEXT ...]" header). The MOMENT a new scenario/statement starts OR an unrelated standalone question begins, IMMEDIATELY stop carrying the old sharedContext and start a new contextGroupId (or omit all three fields for standalone questions). ZERO cross-scenario leakage!
-9. Standalone questions without a shared scenario MUST omit sharedContext, contextTitle, and contextGroupId.
+CRITICAL UNIVERSAL GROUPED-QUESTION & SHARED-CONTEXT RULES:
+5. Detect ALL types of shared-context / parent-child question groups (NOT only "Scenario" boxes):
+   - Scenarios & Case Studies: e.g. "Scenario for MCQs # X to Y:", "Case Study", lab experiments, physics/chemistry problem setups.
+   - Reading Comprehension & Passages: English or Urdu paragraphs, stories, articles, poems/stanzas (e.g. "Read the following passage/stanza/extract and answer Q.X–Q.Y").
+   - Data, Tables, Equations & Code Blocks: shared numerical tables, experimental readings, chemical reactions, formulas, or code snippets followed by multiple sub-questions.
+   - Directions / Instructions / Cloze Contexts: e.g. "Directions (Q.X–Q.Y)", "Use the following information for the next N questions", shared grammar/vocabulary prompts.
+   - Implicit Shared Statements (CONSERVATIVE): a standalone main statement, paragraph, data block, or code snippet placed above multiple sub-questions WITHOUT a printed range header — ONLY link it when subsequent sub-questions clearly depend on or refer back to it (e.g., "according to the passage", "in the above data", "based on this experiment", "the value of R", "in this scenario").
+6. Mandatory Attachment: Copy the FULL verbatim parent context text (preserving line breaks, tables, code indentation, Urdu/English text, and symbols °C, ×, 10¹¹, 10⁻¹⁵, ±, Ω, μ, ÷, ≤, ≥) into "sharedContext" on EVERY sub-question in that group (NEVER only on the first sub-question).
+7. Clean Label Only: Set "contextTitle" to a clean canonical label matching the detected type WITHOUT hardcoded original question numbers: "Shared Scenario", "Reading Passage", "Case Study", "Shared Data / Table", "Main Statement", or "Directions".
+8. Strict Boundary Separation: Assign one identical "contextGroupId" ONLY to the sub-questions sharing that exact parent context (reuse the exact Group ID if provided in a "[CONTINUED SHARED CONTEXT ...]" header). Two different groups in the same PDF MUST always receive two distinct contextGroupIds. The MOMENT a new parent statement starts OR an unrelated standalone question begins, IMMEDIATELY close the old group and stop attaching the previous sharedContext. ZERO cross-group leakage!
+9. Standalone independent questions without a shared context MUST omit sharedContext, contextTitle, and contextGroupId.
 
 CRITICAL MCQ ANSWER DETECTION & AUTO-SOLVE RULES:
 10. For every "mcq" question:

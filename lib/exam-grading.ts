@@ -9,7 +9,10 @@ import type {
 } from "@/types/teacher-portal";
 import { DEFAULT_SECURITY_SETTINGS } from "@/types/teacher-portal";
 import type { ExamQuestion } from "@/types/exam";
-import { normalizeSharedContextFields } from "@/lib/utils/shared-context";
+import {
+  normalizeSharedContextFields,
+  partitionIntoAtomicBlocks,
+} from "@/lib/utils/shared-context";
 
 /* -------------------------------------------------------------------------- */
 /* Option & Question Normalization Helpers                                    */
@@ -425,14 +428,24 @@ export function buildAttemptShuffleOrders(
   questionOrder: string[];
   optionOrders: Record<string, number[]>;
 } {
-  const mcqIds = questions.filter((q) => q.type !== "written").map((q) => q.id);
-  const writtenIds = questions.filter((q) => q.type === "written").map((q) => q.id);
+  const mcqItems = questions.filter((q) => q.type !== "written");
+  const writtenItems = questions.filter((q) => q.type === "written");
   const orderedMcqIds = shuffleQuestions
-    ? deterministicShuffle(mcqIds, `${attemptSeed}_q_mcq`)
-    : mcqIds;
+    ? deterministicShuffle(
+        partitionIntoAtomicBlocks(mcqItems),
+        `${attemptSeed}_q_mcq`
+      )
+        .flat()
+        .map((q) => q.id)
+    : mcqItems.map((q) => q.id);
   const orderedWrittenIds = shuffleQuestions
-    ? deterministicShuffle(writtenIds, `${attemptSeed}_q_written`)
-    : writtenIds;
+    ? deterministicShuffle(
+        partitionIntoAtomicBlocks(writtenItems),
+        `${attemptSeed}_q_written`
+      )
+        .flat()
+        .map((q) => q.id)
+    : writtenItems.map((q) => q.id);
   const questionOrder = [...orderedMcqIds, ...orderedWrittenIds];
 
   const optionOrders: Record<string, number[]> = {};

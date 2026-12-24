@@ -135,7 +135,9 @@ export function SharedContextEditor({
         <span className="flex shrink-0 items-center gap-1.5">
           {hasContext && (
             <Badge variant="default" className="text-[11px] font-medium">
-              {cleanScenarioTitle(effectiveTitle)}
+              {isGrouped
+                ? `Grouped • ${cleanScenarioTitle(effectiveTitle)}`
+                : cleanScenarioTitle(effectiveTitle)}
             </Badge>
           )}
           {isGrouped && (
@@ -198,7 +200,7 @@ export function SharedContextEditor({
             rows={3}
             value={effectiveValue}
             onChange={(e) => handleTextChange(e.target.value)}
-            placeholder="Paste shared scenario, passage, case study, or directions (e.g., A 50 Ω resistor connected across 12 V...). Preserves math & science symbols (±, Ω, °, μ, ×, ÷, ≤, ≥)."
+            placeholder="Paste shared scenario, reading passage, poem/stanza, case study, data table, equation/reaction, code snippet, or directions. Preserves line breaks, spacing, Urdu/English text, and symbols (±, Ω, °, μ, ×, ÷, ≤, ≥)."
             className="bg-white text-xs leading-relaxed dark:bg-slate-950"
           />
 

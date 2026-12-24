@@ -1,6 +1,10 @@
 import type { ExamOptionItem, PortalQuestion } from "@/types/teacher-portal";
 import type { ExamQuestion } from "@/types/exam";
 import { makeStableOptionId } from "@/lib/exam-grading";
+import {
+  partitionIntoAtomicBlocks,
+  resolveAtomicContextGroupKey,
+} from "@/lib/utils/shared-context";
 
 /* -------------------------------------------------------------------------- */
 /* Cryptographically Fresh Randomness (Safe Fallback)                         */
@@ -44,6 +48,45 @@ export function cryptoFisherYatesShuffle<T>(items: readonly T[]): T[] {
   return result;
 }
 
+/**
+ * Creates a deterministic seeded PRNG in [0, 1) (FNV-1a hash + Mulberry32).
+ * Used when an explicit seed is provided (e.g., deterministic multi-seed verification);
+ * omitted seeds continue using cryptographically fresh `crypto.getRandomValues`.
+ */
+export function createSeededRng(seedStr: string): () => number {
+  let seed = 0x811c9dc5;
+  for (let i = 0; i < seedStr.length; i += 1) {
+    seed ^= seedStr.charCodeAt(i);
+    seed = Math.imul(seed, 0x01000193);
+  }
+  return () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = seed;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function randomInt(maxExclusive: number, rng?: () => number): number {
+  if (maxExclusive <= 1) return 0;
+  if (!rng) return cryptoRandomInt(maxExclusive);
+  return Math.floor(rng() * maxExclusive);
+}
+
+function shuffleWithOptionalRng<T>(
+  items: readonly T[],
+  rng?: () => number
+): T[] {
+  if (!rng) return cryptoFisherYatesShuffle(items);
+  const result = [...items];
+  for (let i = result.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rng() * (i + 1));
+    [result[i], result[j]] = [result[j], result[i]];
+  }
+  return result;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Part 1: Strict Two-Phase Question Partitioning & Ordering                  */
 /* -------------------------------------------------------------------------- */
@@ -54,36 +97,66 @@ type QuestionLike = Pick<ExamQuestion, "id" | "type"> & {
 };
 
 /**
- * Shuffles questions in contiguous blocks so sub-questions sharing the same
- * `contextGroupId` (e.g., Q29–Q32 for a shared scenario/passage) stay adjacent
- * while blocks and standalone questions shuffle relative to each other.
+ * Shuffles questions in atomic contiguous blocks so sub-questions sharing the same
+ * `contextGroupId` (or identical normalized `sharedContext` when `contextGroupId` is missing)
+ * stay together in exact original sequential order while blocks and standalone questions
+ * shuffle relative to each other.
  */
-function shufflePreservingContextBlocks<T extends QuestionLike>(
-  items: readonly T[]
+export function shufflePreservingContextBlocks<T extends QuestionLike>(
+  items: readonly T[],
+  rng?: () => number
 ): T[] {
   if (items.length <= 1) return [...items];
-  const blocks: T[][] = [];
-  const groupIndexById = new Map<string, number>();
+  const blocks = partitionIntoAtomicBlocks(items);
+  return shuffleWithOptionalRng(blocks, rng).flat();
+}
 
-  for (const item of items) {
-    const gid =
-      item.contextGroupId && item.sharedContext?.trim()
-        ? item.contextGroupId.trim()
-        : "";
-    if (!gid) {
-      blocks.push([item]);
+/**
+ * Pulls any previously split shared-context sub-questions back into contiguous blocks
+ * anchored at the first occurrence of that block in `savedPhaseItems`, restoring the
+ * canonical sequential order from `canonicalPhaseItems` inside each block.
+ */
+function regroupSplitContextBlocks<T extends QuestionLike>(
+  savedPhaseItems: readonly T[],
+  canonicalPhaseItems: readonly T[]
+): T[] {
+  if (savedPhaseItems.length <= 1) return [...savedPhaseItems];
+
+  const canonicalMembersByKey = new Map<string, T[]>();
+  for (const item of canonicalPhaseItems) {
+    const key = resolveAtomicContextGroupKey(item);
+    if (!key) continue;
+    const list = canonicalMembersByKey.get(key) ?? [];
+    list.push(item);
+    canonicalMembersByKey.set(key, list);
+  }
+
+  const emittedKeys = new Set<string>();
+  const emittedIds = new Set<string>();
+  const savedSet = new Set(savedPhaseItems.map((x) => x.id));
+  const result: T[] = [];
+
+  for (const item of savedPhaseItems) {
+    if (emittedIds.has(item.id)) continue;
+    const key = resolveAtomicContextGroupKey(item);
+    if (!key) {
+      emittedIds.add(item.id);
+      result.push(item);
       continue;
     }
-    const existingIdx = groupIndexById.get(gid);
-    if (existingIdx !== undefined) {
-      blocks[existingIdx].push(item);
-    } else {
-      groupIndexById.set(gid, blocks.length);
-      blocks.push([item]);
+    if (emittedKeys.has(key)) continue;
+    emittedKeys.add(key);
+
+    const canonicalGroup = canonicalMembersByKey.get(key) ?? [item];
+    for (const member of canonicalGroup) {
+      if (savedSet.has(member.id) && !emittedIds.has(member.id)) {
+        emittedIds.add(member.id);
+        result.push(member);
+      }
     }
   }
 
-  return cryptoFisherYatesShuffle(blocks).flat();
+  return result;
 }
 
 export interface TwoPhasePartition<T extends QuestionLike = QuestionLike> {
@@ -129,27 +202,34 @@ export function partitionQuestionsTwoPhase<T extends QuestionLike>(
 
 /**
  * Orders questions strictly into Phase 1 (MCQs) -> Phase 2 (Written).
- * When shuffleQuestions is true, shuffles each phase independently via crypto Fisher-Yates
- * while keeping linked shared-scenario/passage groups contiguous as a block.
+ * When shuffleQuestions is true, shuffles each phase independently while keeping
+ * linked shared-scenario/passage groups contiguous in exact sequential order.
+ * Optional `seed` produces deterministic results for verification; otherwise uses CSPRNG.
  */
 export function orderQuestionsTwoPhase<T extends QuestionLike>(
   questions: readonly T[],
-  shuffleQuestions: boolean
+  shuffleQuestions: boolean,
+  seed?: string
 ): T[] {
   const { mcqs, written } = partitionQuestionsTwoPhase(questions);
   if (!shuffleQuestions) {
-    return [...mcqs, ...written];
+    return [
+      ...regroupSplitContextBlocks(mcqs, mcqs),
+      ...regroupSplitContextBlocks(written, written),
+    ];
   }
+  const mcqRng = seed ? createSeededRng(`${seed}_q_mcq`) : undefined;
+  const writtenRng = seed ? createSeededRng(`${seed}_q_written`) : undefined;
   return [
-    ...shufflePreservingContextBlocks(mcqs),
-    ...shufflePreservingContextBlocks(written),
+    ...shufflePreservingContextBlocks(mcqs, mcqRng),
+    ...shufflePreservingContextBlocks(written, writtenRng),
   ];
 }
 
 /**
  * Re-partitions an existing saved questionOrder (e.g. a legacy interleaved active attempt)
- * strictly into [...mcqsInSavedOrder, ...writtenInSavedOrder] while appending any newly
- * present questions in their phase.
+ * strictly into [...mcqsInSavedOrder, ...writtenInSavedOrder] while regrouping any split
+ * shared-scenario blocks back into canonical sequential order and appending newly present items.
  */
 export function enforceTwoPhaseOnSavedOrder<T extends QuestionLike>(
   questions: readonly T[],
@@ -179,7 +259,18 @@ export function enforceTwoPhaseOnSavedOrder<T extends QuestionLike>(
     }
   }
 
-  return partitionQuestionsTwoPhase(orderedQuestions).ordered.map((q) => q.id);
+  const canonicalPartition = partitionQuestionsTwoPhase(questions);
+  const savedPartition = partitionQuestionsTwoPhase(orderedQuestions);
+  const regroupedMcqs = regroupSplitContextBlocks(
+    savedPartition.mcqs,
+    canonicalPartition.mcqs
+  );
+  const regroupedWritten = regroupSplitContextBlocks(
+    savedPartition.written,
+    canonicalPartition.written
+  );
+
+  return [...regroupedMcqs, ...regroupedWritten].map((q) => q.id);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -438,7 +529,8 @@ export function isCyclicShiftOf(
 
 function buildBalancedFourOptionPool(
   shuffleableCount: number,
-  fixedCounts: number[]
+  fixedCounts: number[],
+  rng?: () => number
 ): number[] {
   const counts = [
     fixedCounts[0] ?? 0,
@@ -454,7 +546,7 @@ function buildBalancedFourOptionPool(
     for (let opt = 0; opt < 4; opt += 1) {
       if (counts[opt] === minCount) candidates.push(opt);
     }
-    const chosen = candidates[cryptoRandomInt(candidates.length)];
+    const chosen = candidates[randomInt(candidates.length, rng)];
     pool.push(chosen);
     counts[chosen] += 1;
   }
@@ -465,7 +557,8 @@ function buildBalancedFourOptionPool(
 function attemptLocalSwapRepair(
   seq: number[],
   fixedMask: readonly boolean[],
-  allowedMax: readonly number[]
+  allowedMax: readonly number[],
+  rng?: () => number
 ): boolean {
   const editableIndices: number[] = [];
   for (let i = 0; i < seq.length; i += 1) {
@@ -482,8 +575,8 @@ function attemptLocalSwapRepair(
     if (report.valid) return true;
 
     // Pick a random pair of editable indices with different values and swap if it reduces violations
-    const ia = editableIndices[cryptoRandomInt(editableIndices.length)];
-    const ib = editableIndices[cryptoRandomInt(editableIndices.length)];
+    const ia = editableIndices[randomInt(editableIndices.length, rng)];
+    const ib = editableIndices[randomInt(editableIndices.length, rng)];
     if (ia === ib || seq[ia] === seq[ib]) continue;
 
     [seq[ia], seq[ib]] = [seq[ib], seq[ia]];
@@ -561,7 +654,8 @@ function getCorrectOriginalIndex(
 
 function buildOptionPermutationForTarget(
   entry: NormalizedMcqEntry,
-  targetCorrectPos: number
+  targetCorrectPos: number,
+  rng?: () => number
 ): number[] {
   const { optionObjects, correctOriginalIndex, semantics } = entry;
 
@@ -580,13 +674,14 @@ function buildOptionPermutationForTarget(
     correctOriginalIndex < 0 ||
     pinnedTail.includes(correctOriginalIndex)
   ) {
-    return [...cryptoFisherYatesShuffle(movable), ...pinnedTail];
+    return [...shuffleWithOptionalRng(movable, rng), ...pinnedTail];
   }
 
   // Place the true correct option at the clamped target position within movable range
   const clampedTarget = Math.max(0, Math.min(movable.length - 1, targetCorrectPos));
-  const distractors = cryptoFisherYatesShuffle(
-    movable.filter((idx) => idx !== correctOriginalIndex)
+  const distractors = shuffleWithOptionalRng(
+    movable.filter((idx) => idx !== correctOriginalIndex),
+    rng
   );
   const arrangedMovable = new Array<number>(movable.length);
   arrangedMovable[clampedTarget] = correctOriginalIndex;
@@ -603,8 +698,10 @@ function buildOptionPermutationForTarget(
 /**
  * Primary entry point for generating a fresh, cryptographically independent exam layout.
  * - Strictly enforces Phase 1 (All MCQs) -> Phase 2 (All Written Questions).
- * - When shuffleOptions is true, applies semantic integrity protection, balanced A/B/C/D
- *   target pooling, and multi-rule anti-pattern rejection sampling + swap repair.
+ * - Keeps linked shared-scenario/passage groups atomic in exact sequential order.
+ * - When shuffleOptions is true, shuffles options independently per MCQ (including inside
+ *   scenario blocks) with semantic integrity protection, balanced A/B/C/D target pooling,
+ *   and multi-rule anti-pattern rejection sampling + swap repair.
  * - Returns both optionOrders (original index arrays) and optionOrderByQuestionId (stable IDs).
  */
 export function buildAntiPatternSessionLayout(
@@ -612,10 +709,17 @@ export function buildAntiPatternSessionLayout(
   options: {
     shuffleQuestions: boolean;
     shuffleOptions: boolean;
+    /** Optional deterministic seed for reproducible tests; defaults to CSPRNG when omitted. */
+    seed?: string;
   }
 ): RandomizedSessionLayout {
-  const orderedQuestions = orderQuestionsTwoPhase(questions, options.shuffleQuestions);
+  const orderedQuestions = orderQuestionsTwoPhase(
+    questions,
+    options.shuffleQuestions,
+    options.seed
+  );
   const questionOrder = orderedQuestions.map((q) => q.id);
+  const optRng = options.seed ? createSeededRng(`${options.seed}_opt`) : undefined;
 
   const optionOrders: Record<string, number[]> = {};
   const optionOrderByQuestionId: Record<string, string[]> = {};
@@ -688,7 +792,11 @@ export function buildAntiPatternSessionLayout(
   }
 
   // Generate balanced target pool for freely shuffleable 4-option MCQs
-  const fourPool = buildBalancedFourOptionPool(shuffleableFourCount, fixedFourCounts);
+  const fourPool = buildBalancedFourOptionPool(
+    shuffleableFourCount,
+    fixedFourCounts,
+    optRng
+  );
 
   const pickNonFourSlot = (k: number): number => {
     const counts = otherShuffleableCounts.get(k) ?? new Array(k).fill(0);
@@ -697,7 +805,7 @@ export function buildAntiPatternSessionLayout(
     for (let idx = 0; idx < k; idx += 1) {
       if (counts[idx] === min) cands.push(idx);
     }
-    const chosen = cands[cryptoRandomInt(cands.length)];
+    const chosen = cands[randomInt(cands.length, optRng)];
     counts[chosen] += 1;
     otherShuffleableCounts.set(k, counts);
     return chosen;
@@ -709,7 +817,7 @@ export function buildAntiPatternSessionLayout(
 
   const MAX_ATTEMPTS = 400;
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
-    const shuffledFour = cryptoFisherYatesShuffle(fourPool);
+    const shuffledFour = shuffleWithOptionalRng(fourPool, optRng);
     let fourCursor = 0;
     const candidate = new Array<number>(n);
 
@@ -745,14 +853,14 @@ export function buildAntiPatternSessionLayout(
 
   // Targeted local swap repair if rejection sampling didn't reach 0 violations
   if (bestViolations > 0) {
-    attemptLocalSwapRepair(bestSequence, fixedMask, allowedMax);
+    attemptLocalSwapRepair(bestSequence, fixedMask, allowedMax, optRng);
   }
 
   // Apply target slots to each MCQ's options
   for (let i = 0; i < n; i += 1) {
     const e = entries[i];
     const targetIdx = bestSequence[i];
-    const perm = buildOptionPermutationForTarget(e, targetIdx);
+    const perm = buildOptionPermutationForTarget(e, targetIdx, optRng);
     optionOrders[e.question.id] = perm;
     optionOrderByQuestionId[e.question.id] = perm
       .map((origIdx) => e.optionObjects[origIdx]?.id)

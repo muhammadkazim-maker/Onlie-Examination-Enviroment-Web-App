@@ -343,7 +343,11 @@ async function processChunkWithAutoBisect(params: {
       ) {
         const splitPair = bisectTextChunk(job.chunkText);
         if (splitPair) {
-          const [leftText, rightText] = splitPair;
+          const [leftText, rawRightText] = splitPair;
+          const trailingFromLeft = findTrailingActiveScenario(leftText);
+          const rightText = trailingFromLeft
+            ? `${formatContinuedScenarioHeader(trailingFromLeft)}\n\n${rawRightText}`
+            : rawRightText;
           const leftRes = await processChunkWithAutoBisect({
             job: { ...job, id: `${job.id}_L`, chunkText: leftText },
             totalChunks,
@@ -391,7 +395,11 @@ async function processChunkWithAutoBisect(params: {
   if (job.mode === "text" && job.chunkText && bisectDepth < 2) {
     const splitPair = bisectTextChunk(job.chunkText);
     if (splitPair) {
-      const [leftText, rightText] = splitPair;
+      const [leftText, rawRightText] = splitPair;
+      const trailingFromLeft = findTrailingActiveScenario(leftText);
+      const rightText = trailingFromLeft
+        ? `${formatContinuedScenarioHeader(trailingFromLeft)}\n\n${rawRightText}`
+        : rawRightText;
       const leftRes = await processChunkWithAutoBisect({
         job: { ...job, id: `${job.id}_L`, chunkText: leftText },
         totalChunks,
