@@ -15,11 +15,16 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Trash2,
   UserCheck,
   X,
   XCircle,
 } from "lucide-react";
 import { AdminShell } from "@/components/admin/admin-shell";
+import {
+  DeleteAccountModal,
+  type DeleteAccountTarget,
+} from "@/components/admin/delete-account-modal";
 import { useAuth } from "@/components/providers/auth-provider";
 import { PasswordInput } from "@/components/shared/password-input";
 import { PhoneInputField } from "@/components/shared/phone-input-field";
@@ -147,6 +152,11 @@ export default function AdminTeachersPage() {
   const [editPhoneVerified, setEditPhoneVerified] = React.useState(false);
   const [editError, setEditError] = React.useState<string | null>(null);
   const [savingEdit, setSavingEdit] = React.useState(false);
+
+  // Permanent account deletion state (Admin only)
+  const [deleteTarget, setDeleteTarget] = React.useState<DeleteAccountTarget | null>(null);
+  const [deletingAccount, setDeletingAccount] = React.useState(false);
+  const [deleteError, setDeleteError] = React.useState<string | null>(null);
 
   const fetchTeachersSnapshot = React.useCallback(
     async (force = false): Promise<AdminTeachersSnapshot | null> => {
@@ -476,6 +486,65 @@ export default function AdminTeachersPage() {
     }
   };
 
+  const handleConfirmDeleteTeacher = async () => {
+    if (!deleteTarget || deletingAccount) return;
+    setDeletingAccount(true);
+    setDeleteError(null);
+    try {
+      const token = await getIdToken();
+      if (!token) throw new Error("Session expired.");
+      const res = await fetch(
+        `/api/admin/users/${encodeURIComponent(deleteTarget.uid)}`,
+        {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${token}` },
+        }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        deletedUserId?: string;
+        firebaseAuthNotice?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || "Failed to delete teacher account.");
+      }
+
+      const deletedUid = deleteTarget.uid;
+      const deletedName = deleteTarget.name;
+      const nextTeachers = teachers.filter((item) => item.uid !== deletedUid);
+      setTeachers(nextTeachers);
+      if (editingTeacher?.uid === deletedUid) {
+        setEditingTeacher(null);
+      }
+      if (uidScope) {
+        setSwrEntry(uidScope, ADMIN_TEACHERS_KEY, {
+          teachers: nextTeachers,
+          classes,
+          exams,
+        });
+      }
+      invalidateSwrPrefix("admin-overview");
+      invalidateSwrPrefix("staff-classes");
+      invalidateSwrPrefix("grand-records");
+      invalidateSwrPrefix("exams");
+      setDeleteTarget(null);
+      setToast(
+        `Permanently deleted ${deletedName}. Authored exams were preserved with ownership detached.${
+          data.firebaseAuthNotice
+            ? " If they signed in via Firebase Auth, remove them in Firebase Console to free their email."
+            : ""
+        }`
+      );
+    } catch (err) {
+      setDeleteError(
+        err instanceof Error ? err.message : "Failed to delete teacher account."
+      );
+    } finally {
+      setDeletingAccount(false);
+    }
+  };
+
   const filtered = React.useMemo(() => {
     const q = search.trim().toLowerCase();
     return teachers.filter((t) => {
@@ -743,6 +812,29 @@ export default function AdminTeachersPage() {
                         className="min-h-[38px] text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/30">
                         <Ban className="h-3.5 w-3.5"/>
                         Suspend
+                      </Button>
+                    )}
+
+                    {t.uid !== profile?.uid && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={isBusy}
+                        aria-label={`Delete account for ${t.name}`}
+                        onClick={() => {
+                          setDeleteError(null);
+                          setDeleteTarget({
+                            uid: t.uid,
+                            name: t.name,
+                            email: t.email,
+                            role: "teacher",
+                          });
+                        }}
+                        className="min-h-[38px] border-rose-200 text-rose-600 hover:bg-rose-50 hover:text-rose-700 dark:border-rose-500/30 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Delete
                       </Button>
                     )}
                   </div>
@@ -1115,6 +1207,19 @@ export default function AdminTeachersPage() {
           </div>
         </div>
       )}
+
+      <DeleteAccountModal
+        target={deleteTarget}
+        deleting={deletingAccount}
+        error={deleteError}
+        onCancel={() => {
+          if (!deletingAccount) {
+            setDeleteTarget(null);
+            setDeleteError(null);
+          }
+        }}
+        onConfirm={() => void handleConfirmDeleteTeacher()}
+      />
     </AdminShell>
   );
 }
