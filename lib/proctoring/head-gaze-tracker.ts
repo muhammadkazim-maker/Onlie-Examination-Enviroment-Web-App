@@ -221,7 +221,15 @@ export function createInitialHeadPoseEmaState(): HeadPoseEmaState {
 
 function isMobileMediaPipeDevice(): boolean {
   if (typeof navigator === "undefined") return false;
-  return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+  if (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)) return true;
+  if (
+    /Macintosh/i.test(navigator.userAgent) &&
+    typeof navigator.maxTouchPoints === "number" &&
+    navigator.maxTouchPoints > 1
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function withInitTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
@@ -242,6 +250,14 @@ function withInitTimeout<T>(promise: Promise<T>, ms: number, message: string): P
   });
 }
 
+async function retryOnce<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch {
+    return await fn();
+  }
+}
+
 export interface LoadHeadGazeTrackerOptions {
   preferCpu?: boolean;
   timeoutMs?: number;
@@ -255,7 +271,7 @@ export async function loadHeadGazeTracker(
   if (landmarkerPromise) return landmarkerPromise;
 
   const preferCpu = options?.preferCpu ?? isMobileMediaPipeDevice();
-  const timeoutMs = options?.timeoutMs ?? 15_000;
+  const timeoutMs = options?.timeoutMs ?? 45_000;
 
   landmarkerPromise = (async () => {
     if (typeof window === "undefined") {
@@ -263,7 +279,7 @@ export async function loadHeadGazeTracker(
     }
 
     try {
-      onProgress?.("Loading MediaPipe FaceLandmarker WASM...");
+      onProgress?.("Loading face detector...");
       const { FilesetResolver, FaceLandmarker } = await withInitTimeout(
         import("@mediapipe/tasks-vision"),
         timeoutMs,
@@ -273,13 +289,13 @@ export async function loadHeadGazeTracker(
       let vision;
       try {
         vision = await withInitTimeout(
-          FilesetResolver.forVisionTasks(PRIMARY_CDN_WASM_DIR),
-          Math.min(timeoutMs, 10_000),
+          retryOnce(() => FilesetResolver.forVisionTasks(PRIMARY_CDN_WASM_DIR)),
+          timeoutMs,
           "MediaPipe WASM load timed out."
         );
       } catch {
         vision = await withInitTimeout(
-          FilesetResolver.forVisionTasks(FALLBACK_CDN_WASM_DIR),
+          retryOnce(() => FilesetResolver.forVisionTasks(FALLBACK_CDN_WASM_DIR)),
           timeoutMs,
           "MediaPipe WASM fallback load timed out."
         );
@@ -290,27 +306,29 @@ export async function loadHeadGazeTracker(
         delegate: "GPU" | "CPU"
       ) =>
         withInitTimeout(
-          FaceLandmarker.createFromOptions(vision, {
-            baseOptions: {
-              modelAssetPath,
-              delegate,
-            },
-            runningMode: "VIDEO",
-            numFaces: 3,
-            outputFaceBlendshapes: false,
-            outputFacialTransformationMatrixes: true,
-            minFaceDetectionConfidence: 0.6,
-            minFacePresenceConfidence: 0.6,
-            minTrackingConfidence: 0.6,
-          }),
+          retryOnce(() =>
+            FaceLandmarker.createFromOptions(vision, {
+              baseOptions: {
+                modelAssetPath,
+                delegate,
+              },
+              runningMode: "VIDEO",
+              numFaces: 3,
+              outputFaceBlendshapes: false,
+              outputFacialTransformationMatrixes: true,
+              minFaceDetectionConfidence: 0.6,
+              minFacePresenceConfidence: 0.6,
+              minTrackingConfidence: 0.6,
+            })
+          ),
           timeoutMs,
           `FaceLandmarker (${delegate}) initialization timed out.`
         );
 
-      onProgress?.("Initializing FaceLandmarker model...");
+      onProgress?.("Initializing verification engine...");
       const errors: string[] = [];
-      // Mobile Android GPUs frequently freeze or drop WebGL contexts under MediaPipe GPU delegate.
-      // Use CPU (WASM) directly on mobile; keep GPU -> CPU fallback on desktop.
+      // iOS Safari, iPadOS & Android GPUs frequently freeze or drop WebGL contexts under MediaPipe GPU delegate.
+      // ALWAYS use CPU (WASM) directly on mobile/iOS/iPadOS; keep GPU -> CPU fallback on desktop.
       const delegates: ReadonlyArray<"GPU" | "CPU"> = preferCpu
         ? ["CPU"]
         : ["GPU", "CPU"];

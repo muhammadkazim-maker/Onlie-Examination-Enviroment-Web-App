@@ -18,7 +18,15 @@ let forceCpuBackend = false;
 
 function isMobileBrowser(): boolean {
   if (typeof navigator === "undefined") return false;
-  return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+  if (/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)) return true;
+  if (
+    /Macintosh/i.test(navigator.userAgent) &&
+    typeof navigator.maxTouchPoints === "number" &&
+    navigator.maxTouchPoints > 1
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function isLowMemoryMobileBrowser(): boolean {
@@ -60,12 +68,12 @@ async function initTfBackendWithFallback(
     isMobile || forceCpuBackend
       ? [
           { name: "wasm", timeoutMs: 5000 },
-          { name: "cpu", timeoutMs: 4000 },
+          { name: "cpu", timeoutMs: 5000 },
         ]
       : [
-          { name: "webgl", timeoutMs: 5500 },
+          { name: "webgl", timeoutMs: 5000 },
           { name: "wasm", timeoutMs: 5000 },
-          { name: "cpu", timeoutMs: 4000 },
+          { name: "cpu", timeoutMs: 5000 },
         ];
 
   for (const candidate of candidates) {
@@ -73,17 +81,16 @@ async function initTfBackendWithFallback(
       if (candidate.name !== "webgl") {
         onProgress?.(`Switching to ${candidate.name.toUpperCase()} engine for stability...`);
       }
-      if (tf.getBackend() !== candidate.name) {
-        await withTimeout(
-          tf.setBackend(candidate.name),
-          candidate.timeoutMs,
-          `Backend ${candidate.name} initialization timed out.`
-        );
-      }
+      // Wrap setBackend + ready() together in one hard 5000ms Promise.race per candidate
       await withTimeout(
-        tf.ready(),
+        (async () => {
+          if (tf.getBackend() !== candidate.name) {
+            await tf.setBackend(candidate.name);
+          }
+          await tf.ready();
+        })(),
         candidate.timeoutMs,
-        `Backend ${candidate.name} readiness timed out.`
+        `Backend ${candidate.name} initialization timed out.`
       );
       activeTfBackend = tf.getBackend() || candidate.name;
       return activeTfBackend;
@@ -128,37 +135,67 @@ async function getFaceApi(onProgress?: (status: string) => void): Promise<FaceAp
   return faceApiPromise;
 }
 
+export interface FaceApiLoadOptions {
+  timeoutMs?: number;
+  onStage?: (stage: { percent: number; label: string }) => void;
+}
+
+async function loadModelWithRetry(loader: () => Promise<void>): Promise<void> {
+  try {
+    await loader();
+  } catch {
+    await loader();
+  }
+}
+
 export async function loadFaceApiModels(
-  onProgress?: (status: string) => void
+  onProgress?: (status: string) => void,
+  options?: FaceApiLoadOptions
 ): Promise<void> {
-  if (modelsLoaded) return;
+  if (modelsLoaded) {
+    options?.onStage?.({ percent: 100, label: "Ready — Look Straight" });
+    return;
+  }
   if (modelsLoadingPromise) return modelsLoadingPromise;
 
-  const loadTimeoutMs = 15_000;
+  const loadTimeoutMs = options?.timeoutMs ?? 45_000;
 
   modelsLoadingPromise = (async () => {
     try {
-      onProgress?.("Initializing facial recognition engine...");
+      options?.onStage?.({
+        percent: 75,
+        label: "Initializing verification engine...",
+      });
+      onProgress?.("Initializing verification engine...");
       const faceapi = await withTimeout(
         getFaceApi(onProgress),
         loadTimeoutMs,
-        "Camera/verification took too long while starting the engine."
+        "Slow internet connection: verification engine took too long to initialize. Tap Retry Verification or use Upload Selfie Instead."
       );
 
       const loadFrom = async (baseUri: string) => {
-        onProgress?.("Loading face detector model...");
-        await faceapi.nets.tinyFaceDetector.loadFromUri(baseUri);
+        options?.onStage?.({
+          percent: 40,
+          label: "Loading face detector...",
+        });
+        onProgress?.("Loading face detector...");
+        await loadModelWithRetry(() => faceapi.nets.tinyFaceDetector.loadFromUri(baseUri));
+
+        options?.onStage?.({
+          percent: 75,
+          label: "Initializing verification engine...",
+        });
         onProgress?.("Loading 68-point facial landmark net...");
-        await faceapi.nets.faceLandmark68Net.loadFromUri(baseUri);
+        await loadModelWithRetry(() => faceapi.nets.faceLandmark68Net.loadFromUri(baseUri));
         onProgress?.("Loading facial identity recognition net...");
-        await faceapi.nets.faceRecognitionNet.loadFromUri(baseUri);
+        await loadModelWithRetry(() => faceapi.nets.faceRecognitionNet.loadFromUri(baseUri));
       };
 
       try {
         await withTimeout(
           loadFrom(PRIMARY_CDN_MODEL_URI),
           loadTimeoutMs,
-          "Camera/verification took too long while loading models."
+          "Slow internet connection: face models took too long to download."
         );
       } catch (primaryErr) {
         console.warn("Primary face-api CDN failed or timed out, trying fallback CDN:", primaryErr);
@@ -166,11 +203,12 @@ export async function loadFaceApiModels(
         await withTimeout(
           loadFrom(FALLBACK_CDN_MODEL_URI),
           loadTimeoutMs,
-          "Camera/verification took too long. Please check your connection and retry."
+          "Slow internet connection: the face scanner took too long to finish downloading. Tap Retry Verification or use Upload Selfie Instead."
         );
       }
 
       modelsLoaded = true;
+      options?.onStage?.({ percent: 100, label: "Ready — Look Straight" });
       onProgress?.("Facial recognition ready.");
     } catch (err) {
       modelsLoadingPromise = null;
@@ -299,9 +337,10 @@ async function extractDescriptorFromInput(
   input: HTMLVideoElement | HTMLCanvasElement,
   snapshotWidth: number,
   snapshotHeight: number,
-  preferredInputSize?: number
+  preferredInputSize?: number,
+  onStage?: (stage: { percent: number; label: string }) => void
 ): Promise<FaceExtractionResult> {
-  await loadFaceApiModels();
+  await loadFaceApiModels(undefined, { timeoutMs: 45_000, onStage });
   const faceapi = await getFaceApi();
   const isMobile = isMobileBrowser();
   const inputSize =
@@ -372,14 +411,16 @@ async function switchFaceRecognitionToCpuFallback(): Promise<void> {
     const tf = await import("@tensorflow/tfjs");
     for (const backend of ["wasm", "cpu"] as const) {
       try {
-        if (tf.getBackend() !== backend) {
-          await withTimeout(
-            tf.setBackend(backend),
-            4000,
-            `TF.js ${backend} fallback timed out.`
-          );
-        }
-        await withTimeout(tf.ready(), 4000, `TF.js ${backend} ready timed out.`);
+        await withTimeout(
+          (async () => {
+            if (tf.getBackend() !== backend) {
+              await tf.setBackend(backend);
+            }
+            await tf.ready();
+          })(),
+          5000,
+          `TF.js ${backend} fallback timed out.`
+        );
         activeTfBackend = tf.getBackend() || backend;
         return;
       } catch {
@@ -436,7 +477,7 @@ export async function extractSingleFaceDescriptor(
   );
 }
 
-async function fileToScaledCanvas(file: File, maxDimension = 720): Promise<HTMLCanvasElement> {
+async function fileToScaledCanvas(file: File, maxDimension = 640): Promise<HTMLCanvasElement> {
   const canvas = document.createElement("canvas");
   const ctx = canvas.getContext("2d");
   if (!ctx) {
@@ -445,15 +486,19 @@ async function fileToScaledCanvas(file: File, maxDimension = 720): Promise<HTMLC
 
   // Prefer createImageBitmap so mobile EXIF portrait orientation is preserved
   if (typeof createImageBitmap === "function") {
-    const bitmap = await createImageBitmap(file);
     try {
-      const scale = Math.min(1, maxDimension / Math.max(bitmap.width, bitmap.height));
-      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      return canvas;
-    } finally {
-      bitmap.close();
+      const bitmap = await createImageBitmap(file);
+      try {
+        const scale = Math.min(1, maxDimension / Math.max(bitmap.width, bitmap.height));
+        canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+        canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+        ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        return canvas;
+      } finally {
+        bitmap.close();
+      }
+    } catch {
+      // Fall through cleanly to HTMLImageElement + object URL path
     }
   }
 
@@ -476,13 +521,26 @@ async function fileToScaledCanvas(file: File, maxDimension = 720): Promise<HTMLC
 }
 
 export async function extractSingleFaceDescriptorFromFile(
-  file: File
+  file: File,
+  options?: { onStage?: (stage: { percent: number; label: string }) => void }
 ): Promise<FaceExtractionResult> {
   if (!file.type.startsWith("image/") && !/\.(jpe?g|png|webp|heic|heif)$/i.test(file.name)) {
     throw new Error("Please select or capture a valid image selfie.");
   }
-  const canvas = await fileToScaledCanvas(file, 720);
-  return extractDescriptorFromInput(canvas, canvas.width, canvas.height);
+  options?.onStage?.({ percent: 15, label: "Preparing photo..." });
+  const canvas = await fileToScaledCanvas(file, 640);
+  try {
+    return await extractDescriptorFromInput(
+      canvas,
+      canvas.width,
+      canvas.height,
+      undefined,
+      options?.onStage
+    );
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
 }
 
 /**

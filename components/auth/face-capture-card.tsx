@@ -17,10 +17,15 @@ import {
   type CapturedFrontalCandidate,
   type EnrolledNeutralBaseline,
   type EnrolledPosesMap,
+  FACE_SCANNER_STAGES,
+  FAST_CAMERA_READY_TIMEOUT_MS,
+  FAST_MODEL_INIT_TIMEOUT_MS,
+  type FaceScannerStageProgress,
   REGISTRATION_STEPS,
   type RegisteredPoseKey,
   type RegistrationStepId,
   captureBestFrontalFrame,
+  classifyFaceScannerError,
   closeFastFaceDetector,
   computePoseFromLandmarks,
   createRegistrationState,
@@ -215,7 +220,12 @@ export function FaceCaptureCard({
     React.useState<CameraPermState>("unknown");
   const [detectorReady, setDetectorReady] = React.useState(false);
   const [detectorStatus, setDetectorStatus] = React.useState(
-  "Preparing fast face scanner...");
+    "Preparing fast face scanner..."
+  );
+  const [loadProgress, setLoadProgress] = React.useState<FaceScannerStageProgress>(
+    FACE_SCANNER_STAGES.CAMERA
+  );
+  const [selfieStatus, setSelfieStatus] = React.useState("Analyzing Selfie...");
 
   const [stepIndex, setStepIndex] = React.useState<0 | 1 | 2 | 3 | 4>(0);
   const [displayPercent, setDisplayPercent] = React.useState(0);
@@ -276,20 +286,26 @@ export function FaceCaptureCard({
     let permStatusObj: PermissionStatus | null = null;
 
     getFastFaceDetector((msg) => {
-      if (active) setDetectorStatus(msg);
+      if (!active) return;
+      setDetectorStatus(msg);
+      const lower = msg.toLowerCase();
+      if (lower.includes("engine")) {
+        setLoadProgress(FACE_SCANNER_STAGES.ENGINE);
+      } else {
+        setLoadProgress(FACE_SCANNER_STAGES.DETECTOR);
+      }
     })
       .then(() => {
         if (active) {
           setDetectorReady(true);
-          setDetectorStatus("Fast scanner ready");
+          setLoadProgress(FACE_SCANNER_STAGES.READY);
+          setDetectorStatus("Ready — Look Straight");
         }
       })
       .catch((err) => {
         if (active) {
-          setError(
-            err instanceof Error
-              ? err.message
-              : "Failed to load face detection engine.");
+          const classified = classifyFaceScannerError(err);
+          setDetectorStatus(classified.message);
         }
       });
 
@@ -363,11 +379,19 @@ export function FaceCaptureCard({
   }, [clearWatchdog]);
 
   // Re-attach live stream to video element whenever cameraReady flips true
+  // Apply iOS Safari-safe inline/muted/autoplay flags BEFORE setting srcObject.
   React.useEffect(() => {
     if (cameraReady && videoRef.current && streamRef.current) {
       const video = videoRef.current;
-      video.srcObject = streamRef.current;
-      video.play().catch(() => {});
+      video.setAttribute("playsinline", "true");
+      video.setAttribute("webkit-playsinline", "true");
+      video.playsInline = true;
+      video.muted = true;
+      video.autoplay = true;
+      if (video.srcObject !== streamRef.current) {
+        video.srcObject = streamRef.current;
+      }
+      void video.play().catch(() => {});
     }
   }, [cameraReady]);
 
@@ -375,10 +399,13 @@ export function FaceCaptureCard({
   // and smooth requestAnimationFrame interpolation on desktop.
   React.useEffect(() => {
     if (phase !== "capturing" || !cameraReady) return;
-    if (isMobileFaceDevice()) {
+    const activePercent = detectorReady ? displayPercent : loadProgress.percent;
+    if (!detectorReady || isMobileFaceDevice()) {
+      targetPctRef.current = activePercent;
+      renderedPctRef.current = activePercent;
       if (progressCircleRef.current) {
         const offset =
-          ringCircumference * (1 - Math.max(0, Math.min(100, displayPercent)) / 100);
+          ringCircumference * (1 - Math.max(0, Math.min(100, activePercent)) / 100);
         progressCircleRef.current.style.strokeDashoffset = String(offset);
       }
       return;
@@ -404,7 +431,7 @@ export function FaceCaptureCard({
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
     };
-  }, [cameraReady, displayPercent, phase, ringCircumference]);
+  }, [cameraReady, detectorReady, displayPercent, loadProgress.percent, phase, ringCircumference]);
 
   const resetEnrollmentBuffers = React.useCallback(() => {
     clearWatchdog();
@@ -445,7 +472,9 @@ export function FaceCaptureCard({
     resetEnrollmentBuffers();
     setCompletedPreview(null);
     setStartingCamera(true);
+    setLoadProgress(FACE_SCANNER_STAGES.CAMERA);
     try {
+      // Open live camera IMMEDIATELY — never block preview on AI model download!
       const stream = await requestFastCameraStream();
       if (!mountedRef.current || hasCompletedRegistrationRef.current) {
         stopMediaStream(stream);
@@ -457,23 +486,17 @@ export function FaceCaptureCard({
       setPhase((prev) =>
         transitionRegistrationPhase(
           prev,
-        "camera_started",
+          "camera_started",
           hasCompletedRegistrationRef.current
         )
       );
       setPermissionState("granted");
     } catch (err) {
-      const errCode =
-        err && typeof err === "object" && "code" in err
-          ? String((err as { code?: unknown }).code)
-          : "";
-      if (errCode === "PERMISSION_DENIED") {
+      const classified = classifyFaceScannerError(err);
+      if (classified.kind === "permission") {
         setPermissionState("denied");
       }
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Could not access camera. Try the selfie upload option below.");
+      setError(classified.message);
     } finally {
       if (mountedRef.current) setStartingCamera(false);
     }
@@ -491,9 +514,8 @@ export function FaceCaptureCard({
     let cancelLoop: (() => void) | null = null;
     let completed = false;
     const isMobile = isMobileFaceDevice();
-    const STALL_WATCHDOG_MS = 10_000;
 
-    const triggerStallAbort = (msg: string) => {
+    const triggerStallAbort = (msg: string, hintLabel = "Slow internet connection") => {
       if (!active || completed || hasCompletedRegistrationRef.current) return;
       active = false;
       cancelLoop?.();
@@ -502,15 +524,15 @@ export function FaceCaptureCard({
       if (mountedRef.current) {
         setStalledTimeout(true);
         setError(msg);
-        setCoachHint("Camera/verification took too long");
+        setCoachHint(hintLabel);
       }
     };
 
-    const armWatchdog = (msg: string) => {
+    const armWatchdog = (msg: string, timeoutMs: number, hintLabel?: string) => {
       clearWatchdog();
       watchdogTimerRef.current = window.setTimeout(() => {
-        triggerStallAbort(msg);
-      }, STALL_WATCHDOG_MS);
+        triggerStallAbort(msg, hintLabel);
+      }, timeoutMs);
     };
 
     const finalizeEnrollment = async () => {
@@ -730,9 +752,16 @@ export function FaceCaptureCard({
       const video = videoRef.current;
       if (!video) return;
 
-      armWatchdog("Camera/verification took too long while starting the camera. Please retry.");
+      // Stage 1: Camera preview readiness (12s camera-only timeout, decoupled from AI models)
+      setLoadProgress(FACE_SCANNER_STAGES.CAMERA);
+      setCoachHint(FACE_SCANNER_STAGES.CAMERA.label);
+      armWatchdog(
+        "Could not start the camera preview within 12 seconds. Tap Retry Verification or use Upload Selfie Instead.",
+        FAST_CAMERA_READY_TIMEOUT_MS,
+        "Camera preview timed out"
+      );
       await waitForVideoFrameReady(video, {
-        timeoutMs: 4500,
+        timeoutMs: FAST_CAMERA_READY_TIMEOUT_MS,
         requireNonBlack: false,
       });
       if (!active || hasCompletedRegistrationRef.current) {
@@ -740,20 +769,55 @@ export function FaceCaptureCard({
         return;
       }
 
-      armWatchdog("Camera/verification took too long while loading the face scanner. Please retry.");
-      const detector = await Promise.race([
-        getFastFaceDetector(),
-        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 15_000)),
-      ]).catch(() => null);
+      // Stage 2 & 3: AI model loading in background while live camera stays visible (45s timeout + retry)
+      setLoadProgress(FACE_SCANNER_STAGES.DETECTOR);
+      setCoachHint(FACE_SCANNER_STAGES.DETECTOR.label);
+      armWatchdog(
+        "Slow internet connection: the face scanner took too long to finish downloading. Tap Retry Verification or use Upload Selfie Instead.",
+        FAST_MODEL_INIT_TIMEOUT_MS,
+        "Slow internet connection"
+      );
+
+      let detector = null;
+      let loadError: unknown = null;
+      try {
+        detector = await getFastFaceDetector((msg) => {
+          if (!active || hasCompletedRegistrationRef.current) return;
+          setDetectorStatus(msg);
+          const lower = msg.toLowerCase();
+          if (lower.includes("engine")) {
+            setLoadProgress(FACE_SCANNER_STAGES.ENGINE);
+            setCoachHint(FACE_SCANNER_STAGES.ENGINE.label);
+          } else {
+            setLoadProgress(FACE_SCANNER_STAGES.DETECTOR);
+            setCoachHint(FACE_SCANNER_STAGES.DETECTOR.label);
+          }
+        });
+      } catch (err) {
+        loadError = err;
+      }
+
       clearWatchdog();
       if (!active || hasCompletedRegistrationRef.current) return;
       if (!detector) {
+        const classified = classifyFaceScannerError(
+          loadError ?? new Error("Slow internet connection: model load timed out.")
+        );
         triggerStallAbort(
-          "Camera/verification took too long while preparing the scanner. Tap Retry Verification or upload a selfie."
+          classified.message,
+          classified.kind === "timeout" ? "Slow internet connection" : "Scanner failed to load"
         );
         return;
       }
+
+      // Stage 4: Ready — Look Straight! Reset ring smoothly to 0% for the 5-step capture loop.
+      setLoadProgress(FACE_SCANNER_STAGES.READY);
       setDetectorReady(true);
+      setDetectorStatus(FACE_SCANNER_STAGES.READY.label);
+      targetPctRef.current = 0;
+      renderedPctRef.current = 0;
+      setDisplayPercent(0);
+      setCoachHint(FACE_SCANNER_STAGES.READY.label);
 
       lastLoopTimeRef.current = performance.now();
       stepStartedAtRef.current = Date.now();
@@ -913,6 +977,7 @@ export function FaceCaptureCard({
 
     hasCompletedRegistrationRef.current = true;
     setProcessingSelfie(true);
+    setSelfieStatus("Preparing photo (15%)...");
     setError(null);
     setPhase((prev) =>
       transitionRegistrationPhase(prev, "step5_completed", true)
@@ -923,7 +988,13 @@ export function FaceCaptureCard({
       const { extractSingleFaceDescriptorFromFile } = await import(
         "@/lib/proctoring/face-recognition"
       );
-      const res = await extractSingleFaceDescriptorFromFile(file);
+      const res = await extractSingleFaceDescriptorFromFile(file, {
+        onStage: ({ percent, label }) => {
+          if (mountedRef.current) {
+            setSelfieStatus(`${label} (${percent}%)`);
+          }
+        },
+      });
       const registeredAt = Date.now();
       const activeUserId = userIdRef.current;
 
@@ -957,16 +1028,22 @@ export function FaceCaptureCard({
       }
     } catch (err) {
       if (mountedRef.current) {
+        const raw = err instanceof Error ? err.message : "";
+        const isTimeout = /timed out|took too long|timeout/i.test(raw);
         setError(
-          err instanceof Error
-            ? err.message
-            : "Could not detect a clear single face in that photo. Retake in good lighting.");
+          isTimeout
+            ? classifyFaceScannerError(err).message
+            : raw || "Could not detect a clear single face in that photo. Retake in good lighting."
+        );
         setPhase((prev) =>
           transitionRegistrationPhase(prev, "save_failed", true)
         );
       }
     } finally {
-      if (mountedRef.current) setProcessingSelfie(false);
+      if (mountedRef.current) {
+        setProcessingSelfie(false);
+        setSelfieStatus("Analyzing Selfie...");
+      }
     }
   };
 
@@ -1189,12 +1266,12 @@ export function FaceCaptureCard({
               {processingSelfie ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin"/>
-                  Analyzing Selfie...
+                  {selfieStatus}
                 </>
               ) : (
                 <>
                   <Smartphone className="h-4 w-4"/>
-                  Use Phone Camera App (Selfie)
+                  Upload Selfie Instead
                 </>
               )}
             </Button>
@@ -1278,13 +1355,13 @@ export function FaceCaptureCard({
           <div className="flex min-h-[42px] items-center justify-between gap-3 rounded-[10px] border border-border bg-muted/60 px-3.5 py-2">
             <span
               className={`min-w-0 truncate text-xs font-medium ${
-                inTargetZone
+                detectorReady && inTargetZone
                   ? "text-success-text" : "text-foreground"}`}
             >
-              {coachHint}
+              {detectorReady ? coachHint : loadProgress.label}
             </span>
             <span className="shrink-0 font-mono text-xs font-bold text-foreground tabular-nums">
-              {displayPercent}%
+              {detectorReady ? displayPercent : loadProgress.percent}%
             </span>
           </div>
 
@@ -1348,7 +1425,7 @@ export function FaceCaptureCard({
               {processingSelfie ? (
                 <>
                   <Loader2 className="h-3.5 w-3.5 animate-spin"/>
-                  Analyzing...
+                  {selfieStatus}
                 </>
               ) : (
                 <>

@@ -16,11 +16,24 @@ export const FAST_FRAME_MAX_WIDTH = 320;
 export const FAST_FRAME_MAX_HEIGHT = 240;
 export const FAST_MOBILE_FRAME_MAX_WIDTH = 240;
 export const FAST_MOBILE_FRAME_MAX_HEIGHT = 180;
-export const FAST_MODEL_INIT_TIMEOUT_MS = 15_000;
+export const FAST_CAMERA_READY_TIMEOUT_MS = 12_000;
+export const FAST_MODEL_INIT_TIMEOUT_MS = 45_000;
 export const FAST_FRAME_INFERENCE_TIMEOUT_MS = 2_000;
 export const FAST_MIN_BRIGHTNESS = 22;
 export const FAST_SLOW_INFERENCE_MS = 400;
 export const FAST_SLOW_TICK_WINDOW = 3;
+
+export interface FaceScannerStageProgress {
+  percent: 15 | 40 | 75 | 100;
+  label: string;
+}
+
+export const FACE_SCANNER_STAGES = {
+  CAMERA: { percent: 15, label: "Starting camera..." },
+  DETECTOR: { percent: 40, label: "Loading face detector..." },
+  ENGINE: { percent: 75, label: "Initializing verification engine..." },
+  READY: { percent: 100, label: "Ready — Look Straight" },
+} as const satisfies Record<string, FaceScannerStageProgress>;
 
 export const REGISTRATION_STEPS = [
   {
@@ -343,11 +356,132 @@ export function stopMediaStream(stream: MediaStream | null | undefined): void {
 }
 
 /**
- * Lightweight mobile / low-memory device detection helpers for safe inference throttling.
+ * Pure SSR-safe mobile & iPadOS detection (catches iPadOS 13+ desktop UA with maxTouchPoints > 1).
+ */
+export function isMobileOrIpadUserAgent(userAgent: string, maxTouchPoints = 0): boolean {
+  if (/Android|iPhone|iPad|iPod|Mobile/i.test(userAgent)) return true;
+  if (/Macintosh/i.test(userAgent) && maxTouchPoints > 1) return true;
+  return false;
+}
+
+/**
+ * Pure SSR-safe in-app WebView detector (WhatsApp, Facebook, Instagram, TikTok, etc.).
+ */
+export function isInAppWebViewUserAgent(userAgent: string): boolean {
+  return /FBAN|FBAV|FB_IAB|Instagram|WhatsApp|Line\/|Snapchat|BytedanceWebview|TikTok|LinkedInApp|Twitter|; wv\)/i.test(
+    userAgent
+  );
+}
+
+export type FaceScannerErrorKind =
+  | "permission"
+  | "webview"
+  | "timeout"
+  | "camera"
+  | "generic";
+
+/**
+ * Pure actionable error classifier distinguishing permission blocks, in-app WebViews,
+ * and slow-network model download timeouts.
+ */
+export function classifyFaceScannerError(
+  err: unknown,
+  context?: { userAgent?: string; hasMediaDevices?: boolean }
+): { kind: FaceScannerErrorKind; message: string } {
+  const errName =
+    err && typeof err === "object" && "name" in err
+      ? String((err as { name?: unknown }).name)
+      : "";
+  const errCode =
+    err && typeof err === "object" && "code" in err
+      ? String((err as { code?: unknown }).code)
+      : "";
+  const rawMessage = err instanceof Error ? err.message : String(err ?? "");
+  const lower = rawMessage.toLowerCase();
+
+  const ua =
+    context?.userAgent ??
+    (typeof navigator !== "undefined" ? navigator.userAgent : "");
+  const hasMediaDevices =
+    context?.hasMediaDevices ??
+    (typeof navigator !== "undefined" &&
+      Boolean(navigator.mediaDevices) &&
+      typeof navigator.mediaDevices.getUserMedia === "function");
+
+  if (
+    errCode === "PERMISSION_DENIED" ||
+    errName === "NotAllowedError" ||
+    errName === "PermissionDeniedError" ||
+    errName === "SecurityError" ||
+    lower.includes("permission") ||
+    lower.includes("not allowed") ||
+    lower.includes("blocked")
+  ) {
+    return {
+      kind: "permission",
+      message:
+        "Camera permission is blocked. Tap the lock/AA icon in your browser address bar, set Camera to Allow, and retry — or use Upload Selfie Instead.",
+    };
+  }
+
+  if (
+    errCode === "WEBVIEW_UNSUPPORTED" ||
+    (!hasMediaDevices && isInAppWebViewUserAgent(ua)) ||
+    lower.includes("in-app browser") ||
+    lower.includes("examnova.dev")
+  ) {
+    return {
+      kind: "webview",
+      message:
+        "In-app browsers (WhatsApp, Facebook, or Instagram) often block camera access. Open examnova.dev in Safari or Chrome, or tap Upload Selfie Instead.",
+    };
+  }
+
+  if (
+    errCode === "MODEL_TIMEOUT" ||
+    errCode === "TIMEOUT" ||
+    lower.includes("timed out") ||
+    lower.includes("took too long") ||
+    lower.includes("timeout")
+  ) {
+    return {
+      kind: "timeout",
+      message:
+        "Slow internet connection: the face scanner took too long to finish downloading. Tap Retry Verification or use Upload Selfie Instead.",
+    };
+  }
+
+  if (
+    !hasMediaDevices ||
+    errName === "NotFoundError" ||
+    errName === "NotReadableError" ||
+    errName === "OverconstrainedError" ||
+    lower.includes("camera stream is unavailable")
+  ) {
+    return {
+      kind: "camera",
+      message:
+        "Could not start the live camera. Close any other app using it, open examnova.dev in Safari or Chrome, or use Upload Selfie Instead.",
+    };
+  }
+
+  return {
+    kind: "generic",
+    message:
+      rawMessage.trim() ||
+      "Could not start face verification. Tap Retry Verification or use Upload Selfie Instead.",
+  };
+}
+
+/**
+ * Lightweight mobile / iPadOS / low-memory device detection helpers for safe inference throttling.
  */
 export function isMobileFaceDevice(): boolean {
   if (typeof navigator === "undefined") return false;
-  return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+  return isMobileOrIpadUserAgent(
+    navigator.userAgent,
+    typeof navigator.maxTouchPoints === "number" ? navigator.maxTouchPoints : 0
+  );
 }
 
 export function isLowMemoryMobileDevice(): boolean {
@@ -359,32 +493,42 @@ export function isLowMemoryMobileDevice(): boolean {
 }
 
 /**
- * Lightweight, older-device-safe front camera stream with automatic fallback:
- * 480x360 ideal / 640x480 max / 15-24fps (mobile-safe) -> { facingMode: "user" } -> { video: true }.
+ * Hardware-friendly front camera stream with automatic fallback:
+ * 640x480 ideal (mobile/iOS-safe) -> { facingMode: "user" } -> { video: true }.
  */
 export async function requestFastCameraStream(): Promise<MediaStream> {
   if (typeof window !== "undefined" && !window.isSecureContext) {
-    throw new Error(
-      "Camera requires a secure HTTPS connection. Open this link over https:// in Chrome or Safari."
+    const err = new Error(
+      "Camera requires a secure HTTPS connection. Open examnova.dev over https:// in Safari or Chrome."
     );
+    (err as Error & { code?: string }).code = "WEBVIEW_UNSUPPORTED";
+    throw err;
   }
-  if (
-    typeof navigator === "undefined" ||
-    !navigator.mediaDevices ||
-    typeof navigator.mediaDevices.getUserMedia !== "function"
-  ) {
-    throw new Error(
-      "Live camera streaming is unavailable in this browser. Open in Chrome or Safari, or use the selfie upload option."
+  const hasMediaDevices =
+    typeof navigator !== "undefined" &&
+    Boolean(navigator.mediaDevices) &&
+    typeof navigator.mediaDevices.getUserMedia === "function";
+
+  if (!hasMediaDevices) {
+    const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+    const isWebView = isInAppWebViewUserAgent(ua);
+    const err = new Error(
+      isWebView
+        ? "In-app browsers (WhatsApp, Facebook, or Instagram) often block camera access. Open examnova.dev in Safari or Chrome, or tap Upload Selfie Instead."
+        : "Live camera streaming is unavailable in this browser. Open examnova.dev in Safari or Chrome, or tap Upload Selfie Instead."
     );
+    (err as Error & { code?: string }).code = isWebView
+      ? "WEBVIEW_UNSUPPORTED"
+      : "CAMERA_UNAVAILABLE";
+    throw err;
   }
 
   const attempts: MediaStreamConstraints[] = [
     {
       video: {
         facingMode: "user",
-        width: { ideal: 480, max: 640 },
-        height: { ideal: 360, max: 480 },
-        frameRate: { ideal: 15, max: 24 },
+        width: { ideal: 640 },
+        height: { ideal: 480 },
       },
       audio: false,
     },
@@ -400,7 +544,7 @@ export async function requestFastCameraStream(): Promise<MediaStream> {
       lastError = err;
       if (isCameraPermissionDenied(err)) {
         const deniedErr = new Error(
-          "Camera permission is blocked. Tap the lock icon in your browser address bar, set Camera to Allow, and try again."
+          "Camera permission is blocked. Tap the lock/AA icon in your browser address bar, set Camera to Allow, and retry — or use Upload Selfie Instead."
         );
         (deniedErr as Error & { code?: string }).code = "PERMISSION_DENIED";
         throw deniedErr;
@@ -557,10 +701,34 @@ export async function waitForVideoFrameReady(
     requireNonBlack?: boolean;
   }
 ): Promise<{ ready: boolean; brightness: number; width: number; height: number }> {
-  const timeoutMs = options?.timeoutMs ?? 5000;
+  const timeoutMs = options?.timeoutMs ?? FAST_CAMERA_READY_TIMEOUT_MS;
   const minBrightness = options?.minBrightness ?? FAST_MIN_BRIGHTNESS;
   const requireNonBlack = options?.requireNonBlack ?? true;
   const startedAt = Date.now();
+
+  if (video.paused) {
+    void video.play().catch(() => {});
+  }
+
+  // Wait safely for loadedmetadata or readyState >= 2 first so iOS Safari unlocks dimensions quickly
+  if (video.readyState < 2 || video.videoWidth <= 0) {
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        video.removeEventListener("loadedmetadata", done);
+        video.removeEventListener("canplay", done);
+        video.removeEventListener("playing", done);
+        resolve();
+      };
+      const timer = window.setTimeout(done, Math.min(timeoutMs, FAST_CAMERA_READY_TIMEOUT_MS));
+      video.addEventListener("loadedmetadata", done, { once: true });
+      video.addEventListener("canplay", done, { once: true });
+      video.addEventListener("playing", done, { once: true });
+    });
+  }
 
   while (Date.now() - startedAt < timeoutMs) {
     if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
@@ -671,9 +839,12 @@ export async function getFastFaceDetector(
       }
     })(),
     FAST_MODEL_INIT_TIMEOUT_MS,
-    "Face scanner initialization timed out. Please retry."
+    "Slow internet connection: the face scanner took too long to finish downloading. Tap Retry Verification or use Upload Selfie Instead."
   ).catch((err) => {
     detectorState.loadingPromise = null;
+    if (err && typeof err === "object" && !("code" in err)) {
+      (err as Error & { code?: string }).code = "MODEL_TIMEOUT";
+    }
     throw err;
   });
 
