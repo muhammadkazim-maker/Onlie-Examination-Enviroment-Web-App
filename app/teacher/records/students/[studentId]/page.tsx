@@ -230,7 +230,7 @@ export default function StudentRecordPage() {
         <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center dark:border-white/[0.10] dark:bg-background">
           <p className="text-sm text-slate-600 dark:text-slate-400">
             {error ||
-            "This student profile was not found or falls outside your authorized class roster."}
+            "This student profile was not found in the enrolled student directory."}
           </p>
           <Button asChild variant="outline" className="mt-4 gap-1.5">
             <Link href="/teacher/records">
@@ -599,7 +599,7 @@ export default function StudentRecordPage() {
                 Complete Cross-Subject Examination History
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Includes full read-only attempt &amp; security reports across all subjects in your authorized classes.
+                Includes full read-only attempt &amp; security reports across all subjects for this student.
               </p>
             </div>
             <div className="print-hide grid grid-cols-1 gap-2 sm:flex sm:flex-wrap sm:items-center">

@@ -1,5 +1,4 @@
 import { NextResponse } from "next/server";
-import { getAuthorizedClassIdsForUser } from "@/lib/exam-scheduling";
 import { sanitizeExamForStudentActiveAttempt } from "@/lib/academic-analytics";
 import {
   fetchAllServerProfiles,
@@ -225,36 +224,29 @@ export async function GET(req: Request) {
       ),
     ]);
 
-    const allowedClassIds = getAuthorizedClassIdsForUser(profile, classes);
-    const scopedClasses = classes.filter((c) => allowedClassIds.has(c.id));
+    const scopedClasses = classes;
 
-    const scopedStudents: StudentRecord[] = allUsers
-      .filter((u) => {
-        if (profile.role === "admin") return true;
-        if (u.classId && allowedClassIds.has(u.classId)) return true;
-        return scopedClasses.some((c) => c.studentIds.includes(u.uid));
-      })
-      .map((u) => {
-        const cls =
-          classes.find((c) => c.id === u.classId) ||
-          classes.find((c) => c.studentIds.includes(u.uid));
-        return {
-          id: u.uid,
-          studentCode: u.studentCode || `HES-${u.uid.slice(-5).toUpperCase()}`,
-          name: u.name,
-          email: u.email,
-          phone: u.phone ?? null,
-          phoneVerified: Boolean(u.phoneVerified),
-          fatherName: u.fatherName ?? null,
-          fatherPhone: u.fatherPhone ?? null,
-          fatherPhoneVerified: Boolean(u.fatherPhoneVerified),
-          dob: u.dob ?? null,
-          classId: cls?.id ?? u.classId ?? "",
-          className: cls?.name ?? u.className ?? "Unassigned",
-          photoUrl: null,
-          createdAt: String(u.createdAt ?? new Date().toISOString()),
-        };
-      });
+    const scopedStudents: StudentRecord[] = allUsers.map((u) => {
+      const cls =
+        classes.find((c) => c.id === u.classId) ||
+        classes.find((c) => c.studentIds.includes(u.uid));
+      return {
+        id: u.uid,
+        studentCode: u.studentCode || `HES-${u.uid.slice(-5).toUpperCase()}`,
+        name: u.name,
+        email: u.email,
+        phone: u.phone ?? null,
+        phoneVerified: Boolean(u.phoneVerified),
+        fatherName: u.fatherName ?? null,
+        fatherPhone: u.fatherPhone ?? null,
+        fatherPhoneVerified: Boolean(u.fatherPhoneVerified),
+        dob: u.dob ?? null,
+        classId: cls?.id ?? u.classId ?? "",
+        className: cls?.name ?? u.className ?? "Unassigned",
+        photoUrl: null,
+        createdAt: String(u.createdAt ?? new Date().toISOString()),
+      };
+    });
 
     const allowedStudentSet = new Set(scopedStudents.map((s) => s.id));
     const rawExams = examsRes.ok ? ((await examsRes.json()) as RawExamRow[]) : [];

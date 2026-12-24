@@ -14,6 +14,7 @@ import {
   LogOut,
   Radio,
   User,
+  Users,
   X,
 } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
@@ -42,6 +43,7 @@ export interface BreadcrumbItem {
 const NAV_ITEMS: PortalNavItem[] = [
   { href: "/teacher", label: "Dashboard", shortLabel: "Dashboard", icon: LayoutDashboard },
   { href: "/teacher/exams", label: "Exams", shortLabel: "Exams", icon: BookOpenCheck },
+  { href: "/teacher/students", label: "Students", shortLabel: "Students", icon: Users },
   { href: "/teacher/records", label: "Records", shortLabel: "Records", icon: FolderKanban },
   { href: "/teacher/war-room", label: "War Room", shortLabel: "War Room", icon: Radio },
 ];

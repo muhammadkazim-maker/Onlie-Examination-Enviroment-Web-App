@@ -11,11 +11,9 @@ import {
   CheckCircle2,
   Edit3,
   ExternalLink,
-  FileText,
-  GraduationCap,
   KeyRound,
   Loader2,
-  Search,
+  MoreVertical,
   ShieldCheck,
   UserCircle2,
   X,
@@ -24,6 +22,7 @@ import {
 import { AdminShell } from "@/components/admin/admin-shell";
 import { useAuth } from "@/components/providers/auth-provider";
 import { PhoneInputField } from "@/components/shared/phone-input-field";
+import { StudentDirectoryGrid } from "@/components/shared/student-directory-grid";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -38,7 +37,12 @@ import {
 } from "@/lib/client-swr-cache";
 import { formatPktDateTime } from "@/lib/exam-availability";
 import {
-  formatCalendarDate,
+  assignJoinNumbers,
+  sortClassesCanonically,
+  type DirectoryClassOption,
+  type StudentDirectoryItem,
+} from "@/lib/student-directory";
+import {
   normalizePhoneToE164,
   validateDateOfBirth,
 } from "@/lib/validation";
@@ -85,10 +89,9 @@ function AdminStudentsContent() {
   const [error, setError] = React.useState<string | null>(null);
   const [toast, setToast] = React.useState<string | null>(null);
 
-  const [search, setSearch] = React.useState("");
-  const [classFilter, setClassFilter] = React.useState<string>("all");
   const [phoneFilter, setPhoneFilter] = React.useState<
   "all"| "verified"| "unverified">("all");
+  const [openMenuUid, setOpenMenuUid] = React.useState<string | null>(null);
 
   // Edit / Inspect modal state
   const [selectedStudent, setSelectedStudent] = React.useState<UserProfile | null>(
@@ -226,6 +229,25 @@ function AdminStudentsContent() {
     return () => window.clearTimeout(t);
   }, [toast]);
 
+  React.useEffect(() => {
+    if (!openMenuUid) return;
+    const handlePointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target?.closest("[data-admin-student-menu]")) {
+        setOpenMenuUid(null);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenMenuUid(null);
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [openMenuUid]);
+
   const classMap = React.useMemo(() => {
     const map = new Map<string, SchoolClass>();
     classes.forEach((c) => map.set(c.id, c));
@@ -303,7 +325,9 @@ function AdminStudentsContent() {
           : `Suspended student account for ${student.name}.`
       );
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : "Failed to update status.");
+      const msg = err instanceof Error ? err.message : "Failed to update status.";
+      setSaveError(msg);
+      if (!selectedStudent) setError(msg);
     } finally {
       setBusyActionUid(null);
     }
@@ -333,7 +357,9 @@ function AdminStudentsContent() {
       }
       setToast(`Firebase password reset email sent to ${data.email || student.email}.`);
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : "Failed to trigger password reset.");
+      const msg = err instanceof Error ? err.message : "Failed to trigger password reset.";
+      setSaveError(msg);
+      if (!selectedStudent) setError(msg);
     } finally {
       setSendingResetUid(null);
     }
@@ -497,21 +523,59 @@ function AdminStudentsContent() {
     }
   };
 
-  const filteredStudents = React.useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return students.filter((s) => {
-      if (classFilter !== "all" && (s.classId || "") !== classFilter) {
-        return false;
-      }
-      if (phoneFilter === "verified" && !s.phoneVerified) return false;
-      if (phoneFilter === "unverified" && s.phoneVerified) return false;
-      if (q) {
-        const hay = `${s.name} ${s.email} ${s.studentCode ?? ""} ${s.phone ?? ""} ${s.fatherName ?? ""} ${s.fatherPhone ?? ""} ${s.className ?? ""}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
+  const studentProfileById = React.useMemo(() => {
+    const map = new Map<string, UserProfile>();
+    students.forEach((s) => map.set(s.uid, s));
+    return map;
+  }, [students]);
+
+  // Assign permanent overall school join numbers BEFORE phone filtering so #1, #2, ... never shift
+  const directoryStudentsAll = React.useMemo<StudentDirectoryItem[]>(() => {
+    const mapped = students.map((s) => {
+      const matchedClass =
+        (s.classId ? classMap.get(s.classId) : undefined) ??
+        classes.find((c) => c.studentIds.includes(s.uid));
+      return {
+        id: s.uid,
+        studentCode: s.studentCode?.trim() || null,
+        name: s.name || s.email || "Student",
+        email: s.email,
+        classId: matchedClass?.id ?? s.classId ?? "",
+        className: matchedClass?.name ?? s.className ?? "Unassigned",
+        photoUrl: s.photoUrl ?? null,
+        createdAt: String(s.createdAt ?? s.updatedAt ?? ""),
+        approvalStatus: s.approvalStatus,
+        phoneVerified: Boolean(s.phoneVerified),
+        searchExtra: `${s.phone ?? ""} ${s.fatherName ?? ""} ${s.fatherPhone ?? ""}`,
+      };
     });
-  }, [students, classFilter, phoneFilter, search]);
+    return assignJoinNumbers(mapped);
+  }, [students, classes, classMap]);
+
+  const directoryStudents = React.useMemo(() => {
+    if (phoneFilter === "verified") {
+      return directoryStudentsAll.filter((s) => s.phoneVerified);
+    }
+    if (phoneFilter === "unverified") {
+      return directoryStudentsAll.filter((s) => !s.phoneVerified);
+    }
+    return directoryStudentsAll;
+  }, [directoryStudentsAll, phoneFilter]);
+
+  const directoryClasses = React.useMemo<DirectoryClassOption[]>(() => {
+    const countMap = new Map<string, number>();
+    for (const s of directoryStudents) {
+      if (s.classId) countMap.set(s.classId, (countMap.get(s.classId) ?? 0) + 1);
+    }
+    return sortClassesCanonically(
+      classes.map((cls) => ({
+        id: cls.id,
+        name: cls.name,
+        section: cls.section ?? undefined,
+        studentCount: countMap.get(cls.id) ?? 0,
+      }))
+    );
+  }, [classes, directoryStudents]);
 
   const filteredRequests = React.useMemo(() => {
     if (requestFilter === "pending") {
@@ -558,183 +622,123 @@ function AdminStudentsContent() {
       )}
 
       {tab === "directory" ? (
-        <>
-          {/* Filter Bar */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-white/[0.10] dark:bg-background">
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
-              <div className="relative md:col-span-6">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"/>
-                <Input
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search student name, ID code, email, phone, or father..." className="pl-9"/>
-              </div>
-              <div className="md:col-span-3">
-                <select
-                  value={classFilter}
-                  onChange={(e) => setClassFilter(e.target.value)}
-                  className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 dark:border-white/[0.12] dark:bg-card dark:text-white">
-                  <option value="all">All Classes ({classes.length})</option>
-                  {classes.map((cls) => (
-                    <option key={cls.id} value={cls.id}>
-                      {cls.name}
-                      {cls.section ? ` (${cls.section})` : ""}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="md:col-span-3">
-                <select
-                  value={phoneFilter}
-                  onChange={(e) =>
-                    setPhoneFilter(e.target.value as typeof phoneFilter)
+        <StudentDirectoryGrid
+          students={directoryStudents}
+          classes={directoryClasses}
+          loading={loading}
+          error={null}
+          onRetry={() => void loadData()}
+          getGrandRecordHref={(student) =>
+            `/admin/records/students/${encodeURIComponent(student.id)}`
+          }
+          searchPlaceholder="Search name, ID code, email, phone, or father..."
+          externalFilterActive={phoneFilter !== "all"}
+          onResetExternalFilters={() => setPhoneFilter("all")}
+          extraFilterSlot={
+            <select
+              value={phoneFilter}
+              onChange={(e) => setPhoneFilter(e.target.value as typeof phoneFilter)}
+              aria-label="Filter students by phone verification status"
+              className="h-10 w-full md:w-auto rounded-xl border border-slate-200 bg-white px-3 text-xs sm:text-sm font-medium text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary dark:border-white/[0.12] dark:bg-[#121218] dark:text-slate-100"
+            >
+              <option value="all">All Phone States</option>
+              <option value="verified">Phone Verified</option>
+              <option value="unverified">Phone Unverified</option>
+            </select>
+          }
+          renderCardMenu={(dirStudent) => {
+            const fullProfile = studentProfileById.get(dirStudent.id);
+            if (!fullProfile) return null;
+            const isOpen = openMenuUid === dirStudent.id;
+            const isSuspended = fullProfile.approvalStatus === "suspended";
+            const isBusyStatus = busyActionUid === fullProfile.uid;
+            const isBusyReset = sendingResetUid === fullProfile.uid;
+
+            return (
+              <div className="relative" data-admin-student-menu>
+                <button
+                  type="button"
+                  aria-label={`Manage ${fullProfile.name}`}
+                  aria-expanded={isOpen}
+                  aria-haspopup="menu"
+                  onClick={() =>
+                    setOpenMenuUid((prev) =>
+                      prev === dirStudent.id ? null : dirStudent.id
+                    )
                   }
-                  className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 dark:border-white/[0.12] dark:bg-card dark:text-white">
-                  <option value="all">All Phone States</option>
-                  <option value="verified">Phone Verified</option>
-                  <option value="unverified">Phone Unverified</option>
-                </select>
-              </div>
-            </div>
-          </div>
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary dark:text-slate-400 dark:hover:bg-white/[0.10] dark:hover:text-white cursor-pointer"
+                >
+                  <MoreVertical className="h-4 w-4" />
+                </button>
 
-          {loading ? (
-            <div className="space-y-3">
-              {[1, 2, 3, 4].map((n) => (
-                <div
-                  key={n}
-                  className="h-24 animate-pulse rounded-2xl bg-slate-200/70 dark:bg-slate-800/60"/>
-              ))}
-            </div>
-          ) : filteredStudents.length === 0 ? (
-            <Card>
-              <CardContent className="py-12 text-center space-y-2">
-                <GraduationCap className="mx-auto h-8 w-8 text-slate-400"/>
-                <p className="text-sm font-semibold text-slate-800 dark:text-white">
-                  No students match these filters
-                </p>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Students appear here automatically upon completing portal registration.
-                </p>
-              </CardContent>
-            </Card>
-          ) : (
-            <div className="space-y-3">
-              {filteredStudents.map((s) => {
-                const resolvedClass =
-                  (s.classId && classMap.get(s.classId)?.name) ||
-                  s.className ||
-                "Unassigned";
-                const isSuspended = s.approvalStatus === "suspended";
-                const studentAttemptCount = attempts.filter(
-                  (a) => a.studentId === s.uid
-                ).length;
-
-                return (
-                  <Card
-                    key={s.uid}
-                    className={`border-slate-200 dark:border-white/[0.10] dark:bg-background ${
-                      isSuspended ? "opacity-75" : ""}`}
+                {isOpen && (
+                  <div
+                    role="menu"
+                    aria-label={`Actions for ${fullProfile.name}`}
+                    className="popover-enter absolute right-0 top-9 z-30 w-52 rounded-xl border border-slate-200 bg-white p-1.5 shadow-[var(--shadow-floating)] dark:border-white/[0.12] dark:bg-[#14141B]"
                   >
-                    <CardContent className="flex flex-col gap-4 p-4 sm:p-5 lg:flex-row lg:items-center lg:justify-between">
-                      <div className="flex items-start gap-3.5 min-w-0 flex-1">
-                        {s.photoUrl ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img
-                            src={s.photoUrl}
-                            alt={s.name}
-                            className="h-12 w-12 shrink-0 rounded-xl object-cover border border-slate-200 dark:border-white/15"/>
-                        ) : (
-                          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">
-                            <UserCircle2 className="h-6 w-6"/>
-                          </div>
-                        )}
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpenMenuUid(null);
+                        openInspector(fullProfile);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-white/[0.08] cursor-pointer"
+                    >
+                      <Edit3 className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+                      Inspect &amp; Edit
+                    </button>
 
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <h3 className="text-base font-bold text-slate-900 dark:text-white truncate">
-                              {s.name}
-                            </h3>
-                            <span className="font-mono text-xs font-semibold text-primary">
-                              {s.studentCode || `HES-${s.uid.slice(-5).toUpperCase()}`}
-                            </span>
-                            <Badge variant="outline">{resolvedClass}</Badge>
-                            {isSuspended ? (
-                              <Badge variant="destructive">Suspended</Badge>
-                            ) : s.photoUrl ||
-                              (Array.isArray(s.faceDescriptor) &&
-                                s.faceDescriptor.length === 128) ? (
-                              <Badge variant="success">Face ID Ready</Badge>
-                            ) : (
-                              <Badge variant="warning">Face ID Pending</Badge>
-                            )}
-                            <Badge variant="secondary">
-                              {studentAttemptCount} Attempt{studentAttemptCount === 1 ? "" : "s"}
-                            </Badge>
-                          </div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={isBusyStatus}
+                      onClick={() => {
+                        setOpenMenuUid(null);
+                        void handleToggleStudentStatus(fullProfile);
+                      }}
+                      className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium cursor-pointer disabled:opacity-50 ${
+                        isSuspended
+                          ? "text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
+                          : "text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                      }`}
+                    >
+                      {isBusyStatus ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : isSuspended ? (
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                      ) : (
+                        <Ban className="h-3.5 w-3.5" />
+                      )}
+                      {isSuspended ? "Reactivate Account" : "Suspend Account"}
+                    </button>
 
-                          <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums break-words">
-                            <span className="break-all">{s.email}</span>
-                            {s.dob ? ` · DOB ${formatCalendarDate(s.dob)}` : ""}
-                            {s.createdAt
-                              ? ` · Joined ${formatPktDateTime(s.createdAt)}`
-                              : ""}
-                          </p>
-
-                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-0.5 text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-                            <span>
-                              <strong>Phone:</strong> {s.phone || "Not set"}{" "}
-                              {s.phone ? (
-                                <span
-                                  className={
-                                    s.phoneVerified
-                                      ? "text-emerald-600 dark:text-emerald-400 font-semibold" : "text-amber-600 dark:text-amber-400"}
-                                >
-                                  ({s.phoneVerified ? "Verified" : "Unverified"})
-                                </span>
-                              ) : null}
-                            </span>
-                            <span>
-                              <strong>Father:</strong> {s.fatherName || "Not set"}
-                              {s.fatherPhone ? ` (${s.fatherPhone})` : ""}
-                              {s.fatherPhone ? (
-                                <span
-                                  className={
-                                    s.fatherPhoneVerified
-                                      ? "text-emerald-600 dark:text-emerald-400 font-semibold"
-                                      : "text-amber-600 dark:text-amber-400"
-                                  }
-                                >
-                                  {" "}
-                                  · {s.fatherPhoneVerified ? "Verified" : "Unverified"}
-                                </span>
-                              ) : null}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        <Button asChild variant="outline" size="sm" className="min-h-[38px]">
-                          <Link href={`/admin/records/students/${encodeURIComponent(s.uid)}`}>
-                            <FileText className="h-3.5 w-3.5"/>
-                            Grand Report
-                          </Link>
-                        </Button>
-                        <Button
-                          type="button" variant="outline" size="sm" onClick={() => openInspector(s)}
-                          className="min-h-[38px]">
-                          <Edit3 className="h-3.5 w-3.5"/>
-                          Inspect &amp; Edit
-                        </Button>
-                      </div>
-                    </CardContent>
-                  </Card>
-                );
-              })}
-            </div>
-          )}
-        </>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={isBusyReset}
+                      onClick={() => {
+                        setOpenMenuUid(null);
+                        void handleTriggerPasswordReset(fullProfile);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-white/[0.08] cursor-pointer disabled:opacity-50"
+                    >
+                      {isBusyReset ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <KeyRound className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
+                      )}
+                      Trigger Password Reset
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          }}
+          emptyTitle="No students match these filters"
+          emptyDescription="Students appear here automatically upon completing portal registration."
+        />
       ) : (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">

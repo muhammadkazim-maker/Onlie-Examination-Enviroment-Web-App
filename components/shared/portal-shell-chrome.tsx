@@ -471,14 +471,19 @@ export function PortalShellChrome({
         </main>
       </div>
 
-      {/* Mobile Bottom Navigation (Student & Teacher only; Admin uses drawer for 8 routes) */}
+      {/* Mobile Bottom Navigation (Student & Teacher; Admin uses drawer for 8 routes) */}
       {showBottomNav && !mobileMenuOpen && (
         <nav
           aria-label={bottomNavAriaLabel ?? navAriaLabel}
           className="print-hide fixed inset-x-0 bottom-0 z-30 border-t border-slate-200/80 bg-white/90 floating-nav-glass portal-safe-bottom dark:border-slate-800/80 dark:bg-[#0A101D]/90 lg:hidden"
         >
-          <div className="mx-auto grid h-16 max-w-lg grid-cols-4">
-            {navItems.slice(0, 4).map((item) => {
+          <div
+            className={cn(
+              "mx-auto grid h-16 max-w-lg",
+              navItems.length >= 5 ? "grid-cols-5" : "grid-cols-4"
+            )}
+          >
+            {navItems.slice(0, navItems.length >= 5 ? 5 : 4).map((item) => {
               const active = isNavActive(item.href);
               return (
                 <Link
@@ -487,7 +492,7 @@ export function PortalShellChrome({
                   prefetch={true}
                   aria-current={active ? "page" : undefined}
                   className={cn(
-                    "relative flex min-h-[48px] flex-col items-center justify-center gap-1 px-1 text-xs font-medium transition-[transform,color] duration-[160ms] active:scale-95 touch-manipulation focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                    "relative flex min-h-[48px] flex-col items-center justify-center gap-1 px-1 text-[11px] sm:text-xs font-medium transition-[transform,color] duration-[160ms] active:scale-95 touch-manipulation focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                     active
                       ? "text-primary font-semibold"
                       : "text-muted-foreground hover:text-foreground"
