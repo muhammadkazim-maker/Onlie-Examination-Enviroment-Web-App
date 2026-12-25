@@ -910,7 +910,7 @@ function AdminStudentsContent() {
               value={phoneFilter}
               onChange={(val) => setPhoneFilter(val as typeof phoneFilter)}
               ariaLabel="Filter students by phone verification status"
-              className="w-full md:w-44 shrink-0"
+              className="w-full sm:w-[170px] shrink-0"
               fullWidth
               align="right"
               options={[

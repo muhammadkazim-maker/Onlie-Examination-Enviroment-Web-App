@@ -222,7 +222,7 @@ export function StudentDirectoryGrid({
               options={classSelectOptions}
               ariaLabel="Filter students by class"
               icon={<GraduationCap className="h-4 w-4" />}
-              className="w-full sm:min-w-[230px]"
+              className="w-full sm:w-[220px] lg:w-[215px]"
               menuClassName="sm:min-w-[270px]"
             />
 

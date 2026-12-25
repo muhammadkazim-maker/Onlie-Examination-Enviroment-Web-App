@@ -38,6 +38,7 @@ import {
   getExamAvailabilityBadge,
   resolveExamOwnerTeacherName,
 } from "@/lib/exam-availability";
+import { sortSchoolClasses } from "@/lib/utils/class-order";
 import type { ExamDoc, UserProfile } from "@/types/exam";
 import type { SchoolClass } from "@/types/teacher-portal";
 
@@ -328,11 +329,14 @@ export default function AdminClassesPage() {
     let active = true;
     const cached = getSwrEntry<AdminClassesSnapshot>(uidScope, ADMIN_CLASSES_KEY);
     if (cached) {
-      setClasses(cached.classes);
-      if (cached.teachers) setTeachers(cached.teachers);
-      if (cached.students) setStudents(cached.students);
-      if (cached.exams) setExams(cached.exams);
-      setLoading(false);
+      queueMicrotask(() => {
+        if (!active) return;
+        setClasses(cached.classes);
+        if (cached.teachers) setTeachers(cached.teachers);
+        if (cached.students) setStudents(cached.students);
+        if (cached.exams) setExams(cached.exams);
+        setLoading(false);
+      });
     }
 
     fetchClassesSnapshot(Boolean(cached))
@@ -602,8 +606,8 @@ export default function AdminClassesPage() {
 
   const visibleClasses = React.useMemo(
     () =>
-      classes.filter((c) =>
-        showArchived ? true : c.isActive !== false
+      sortSchoolClasses(
+        classes.filter((c) => (showArchived ? true : c.isActive !== false))
       ),
     [classes, showArchived]
   );

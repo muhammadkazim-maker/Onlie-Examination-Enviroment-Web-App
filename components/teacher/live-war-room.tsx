@@ -48,14 +48,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { AnimatedSelect } from "@/components/ui/animated-select";
 import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import {
   forceTerminateAttempt,
   getViolationSnapshot,
@@ -849,25 +843,23 @@ export function LiveWarRoomContent() {
   return (
     <TeacherShell
       title="Live Proctoring War Room" subtitle="Monitor live WebRTC video/audio feeds, AI strikes, and send instant commands" actions={
-        <div className="w-48 sm:w-64">
-          <Select
+        <div className="w-52 sm:w-64">
+          <AnimatedSelect
             value={selectedExamId}
-            onValueChange={(nextExamId) => {
+            onChange={(nextExamId) => {
               setSelectedExamId(nextExamId);
               setCurrentPage(1);
             }}
-          >
-            <SelectTrigger className="h-9 text-xs sm:text-sm">
-              <SelectValue placeholder="Select an exam..."/>
-            </SelectTrigger>
-            <SelectContent>
-              {exams.map((exam) => (
-                <SelectItem key={exam.id} value={exam.id}>
-                  {exam.title}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+            ariaLabel="Select exam to monitor"
+            placeholder="Select an exam..."
+            size="sm"
+            align="right"
+            fullWidth
+            options={exams.map((exam) => ({
+              value: exam.id,
+              label: exam.title,
+            }))}
+          />
         </div>
       }
     >

@@ -21,7 +21,7 @@ export function normalizeClassLabelForSort(name: string): string {
  */
 export function getClassStreamPriority(normalizedName: string): number {
   if (/\barts?\b/i.test(normalizedName)) return 1;
-  if (/\bb[il]o(?:logy)?\b/i.test(normalizedName)) return 2;
+  if (/\bb[il]{1,2}o(?:logy)?\b/i.test(normalizedName)) return 2;
   if (/\b(?:comp(?:uter)?|ics)\b/i.test(normalizedName)) return 3;
   return 4;
 }
@@ -40,8 +40,8 @@ function getGradeSectionTier(normalizedName: string): number {
   if (/\b(?:grade\s*)?12(?:th)?\b/.test(normalizedName)) return 90;
 
   // 9th A, 9th B, then general 9th (e.g. 9th Arts)
-  if (/\b(?:grade\s*)?9(?:th)?\s+a\b/.test(normalizedName)) return 40;
-  if (/\b(?:grade\s*)?9(?:th)?\s+b\b/.test(normalizedName)) return 50;
+  if (/\b(?:grade\s*)?9(?:th)?\s*a\b/.test(normalizedName)) return 40;
+  if (/\b(?:grade\s*)?9(?:th)?\s*b\b/.test(normalizedName)) return 50;
   if (/\b(?:grade\s*)?9(?:th)?\b/.test(normalizedName)) return 60;
 
   return 999;

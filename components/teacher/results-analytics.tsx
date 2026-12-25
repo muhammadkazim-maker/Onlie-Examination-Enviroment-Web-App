@@ -33,13 +33,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { AnimatedSelect } from "@/components/ui/animated-select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   getAttemptViolations,
@@ -211,19 +205,20 @@ export function ResultsAnalyticsContent() {
     <TeacherShell
       title="Results & Integrity Analytics" subtitle="Auto-graded scoreboards, per-question breakdowns, violation logs, and CSV export " actions={
         <div className="flex items-center gap-2">
-          <div className="w-44 sm:w-60">
-            <Select value={selectedExamId} onValueChange={setSelectedExamId}>
-              <SelectTrigger className="h-9 text-xs sm:text-sm">
-                <SelectValue placeholder="Select an exam..."/>
-              </SelectTrigger>
-              <SelectContent>
-                {exams.map((exam) => (
-                  <SelectItem key={exam.id} value={exam.id}>
-                    {exam.title}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+          <div className="w-48 sm:w-64">
+            <AnimatedSelect
+              value={selectedExamId}
+              onChange={setSelectedExamId}
+              ariaLabel="Select exam for analytics"
+              placeholder="Select an exam..."
+              size="sm"
+              align="right"
+              fullWidth
+              options={exams.map((exam) => ({
+                value: exam.id,
+                label: exam.title,
+              }))}
+            />
           </div>
           <Button
             type="button" size="sm" variant="outline" disabled={displayedAttempts.length === 0}

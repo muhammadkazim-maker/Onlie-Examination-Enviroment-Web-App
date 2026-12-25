@@ -46,6 +46,7 @@ import {
   getExamAvailabilityBadge,
   isExamOwnedByTeacher,
 } from "@/lib/exam-availability";
+import { sortSchoolClasses } from "@/lib/utils/class-order";
 import { normalizePhoneToE164 } from "@/lib/validation";
 import type { ApprovalStatus, ExamDoc, UserProfile } from "@/types/exam";
 import type { SchoolClass } from "@/types/teacher-portal";
@@ -203,10 +204,13 @@ export default function AdminTeachersPage() {
     let active = true;
     const cached = getSwrEntry<AdminTeachersSnapshot>(uidScope, ADMIN_TEACHERS_KEY);
     if (cached) {
-      setTeachers(cached.teachers);
-      if (cached.classes) setClasses(cached.classes);
-      if (cached.exams) setExams(cached.exams);
-      setLoading(false);
+      queueMicrotask(() => {
+        if (!active) return;
+        setTeachers(cached.teachers);
+        if (cached.classes) setClasses(cached.classes);
+        if (cached.exams) setExams(cached.exams);
+        setLoading(false);
+      });
     }
 
     fetchTeachersSnapshot(Boolean(cached))
@@ -910,7 +914,7 @@ export default function AdminTeachersPage() {
                   <div className="space-y-1.5">
                     <Label className="text-xs font-semibold">Authorized Classes (Optional)</Label>
                     <div className="grid max-h-36 grid-cols-1 gap-1.5 overflow-y-auto rounded-xl border border-slate-200 p-2.5 dark:border-white/[0.12] sm:grid-cols-2">
-                      {classes.map((cls) => {
+                      {sortSchoolClasses(classes).map((cls) => {
                         const checked = newClassIds.includes(cls.id);
                         return (
                           <label
@@ -1104,7 +1108,7 @@ export default function AdminTeachersPage() {
                     </p>
                   ) : (
                     <div className="grid max-h-40 grid-cols-1 gap-1.5 overflow-y-auto rounded-xl border border-slate-200 p-2.5 dark:border-white/[0.12] sm:grid-cols-2">
-                      {classes.map((cls) => (
+                      {sortSchoolClasses(classes).map((cls) => (
                         <label
                           key={cls.id}
                           className="flex min-h-[36px] items-center gap-2 py-1 text-xs text-slate-700 dark:text-slate-200 cursor-pointer">
