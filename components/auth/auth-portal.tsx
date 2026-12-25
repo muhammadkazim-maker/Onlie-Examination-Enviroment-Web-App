@@ -1175,8 +1175,12 @@ export function AuthPortal() {
                       />
 
                       <Button
-                        type="submit" disabled={!capturedFace || submitting}
-                        className="w-full" size="lg">
+                        type="submit"
+                        variant={capturedFace ? "success" : "default"}
+                        disabled={!capturedFace || submitting}
+                        className="min-h-[48px] w-full transition-colors active:scale-[0.99]"
+                        size="lg"
+                      >
                         {submitting ? (
                           <>
                             <Loader2 className="h-4 w-4 animate-spin"/>

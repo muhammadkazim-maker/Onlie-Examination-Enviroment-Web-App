@@ -63,6 +63,15 @@ import {
   classifyCameraRecoveryError,
   readClientCameraEnvironment,
 } from "@/lib/utils/browser-env";
+import {
+  DEFAULT_LIVE_CAMERA_SUPPORT,
+  type LiveCameraSupport,
+  dataUrlToJpegFile,
+  processSelfieFileForUpload,
+  readLiveCameraSupport,
+  resolveFaceCaptureUiMode,
+  runWithTimeout,
+} from "@/lib/utils/camera-fallback";
 
 export interface FaceCaptureResult {
   photoDataUrl: string;
@@ -310,8 +319,12 @@ export function FaceCaptureCard({
     DEFAULT_CAMERA_ENVIRONMENT
   );
   const [currentHref, setCurrentHref] = React.useState("");
+  const [cameraSupport, setCameraSupport] = React.useState<LiveCameraSupport>(
+    DEFAULT_LIVE_CAMERA_SUPPORT
+  );
   const [cameraErrorKind, setCameraErrorKind] =
     React.useState<CameraRecoveryErrorKind>("none");
+  const [selfieFeedback, setSelfieFeedback] = React.useState<string | null>(null);
   const [copiedLink, setCopiedLink] = React.useState(false);
   const [detectorReady, setDetectorReady] = React.useState(false);
   const [detectorStatus, setDetectorStatus] = React.useState(
@@ -392,38 +405,47 @@ export function FaceCaptureCard({
     let active = true;
     let permStatusObj: PermissionStatus | null = null;
 
-    getFastFaceDetector((msg) => {
-      if (!active) return;
-      setDetectorStatus(msg);
-      const lower = msg.toLowerCase();
-      if (lower.includes("engine")) {
-        setLoadProgress(FACE_SCANNER_STAGES.ENGINE);
-      } else {
-        setLoadProgress(FACE_SCANNER_STAGES.DETECTOR);
-      }
-    })
-      .then(() => {
-        if (active) {
-          setDetectorReady(true);
-          setLoadProgress(FACE_SCANNER_STAGES.READY);
-          setDetectorStatus("Ready — Look Straight");
-        }
-      })
-      .catch((err) => {
-        if (active) {
-          const classified = classifyFaceScannerError(err);
-          setDetectorStatus(classified.message);
-        }
-      });
-
-    // Detect browser / in-app WebView / standalone PWA strictly client-side (zero SSR mismatch)
+    // Detect browser / in-app WebView / standalone PWA / secure camera support strictly client-side
     const detectedEnv = readClientCameraEnvironment();
+    const detectedSupport = readLiveCameraSupport();
     const detectedHref = typeof window !== "undefined" ? window.location.href : "";
     queueMicrotask(() => {
       if (!active) return;
       setCameraEnv(detectedEnv);
+      setCameraSupport(detectedSupport);
       setCurrentHref(detectedHref);
     });
+
+    // Skip heavy live detector preload when browser cannot run live camera (older phones / HTTP / WebView)
+    if (
+      !detectedEnv.isInAppBrowser &&
+      detectedSupport.isSecureContext &&
+      detectedSupport.hasGetUserMedia
+    ) {
+      getFastFaceDetector((msg) => {
+        if (!active) return;
+        setDetectorStatus(msg);
+        const lower = msg.toLowerCase();
+        if (lower.includes("engine")) {
+          setLoadProgress(FACE_SCANNER_STAGES.ENGINE);
+        } else {
+          setLoadProgress(FACE_SCANNER_STAGES.DETECTOR);
+        }
+      })
+        .then(() => {
+          if (active) {
+            setDetectorReady(true);
+            setLoadProgress(FACE_SCANNER_STAGES.READY);
+            setDetectorStatus("Ready — Look Straight");
+          }
+        })
+        .catch((err) => {
+          if (active) {
+            const classified = classifyFaceScannerError(err);
+            setDetectorStatus(classified.message);
+          }
+        });
+    }
 
     (async () => {
       try {
@@ -1248,69 +1270,100 @@ export function FaceCaptureCard({
     e.target.value = "";
     if (!file) return;
 
-    hasCompletedRegistrationRef.current = true;
     setProcessingSelfie(true);
-    setSelfieStatus("Preparing photo (15%)...");
+    setSelfieStatus("Checking photo lighting...");
+    setSelfieFeedback(null);
     setError(null);
-    setPhase((prev) =>
-      transitionRegistrationPhase(prev, "step5_completed", true)
-    );
     stopCamera();
 
     try {
-      const { extractSingleFaceDescriptorFromFile } = await import(
-        "@/lib/proctoring/face-recognition"
-      );
-      const res = await extractSingleFaceDescriptorFromFile(file, {
-        onStage: ({ percent, label }) => {
-          if (mountedRef.current) {
-            setSelfieStatus(`${label} (${percent}%)`);
-          }
-        },
-      });
+      // Safe cross-device downscale (<= 640px, JPEG 0.80) + lighting analysis
+      const processed = await processSelfieFileForUpload(file, 640, 0.8);
+
+      if (processed.lighting.status === "too_dark") {
+        hasCompletedRegistrationRef.current = false;
+        if (mountedRef.current) {
+          setSelfieFeedback(
+            "This photo is too dark. Please move to a well-lit area and tap Take Selfie again."
+          );
+          setPhase("intro");
+        }
+        return;
+      }
+
+      hasCompletedRegistrationRef.current = true;
+      if (mountedRef.current) {
+        setSelfieStatus("Saving your photo...");
+      }
+
+      // Best-effort local face descriptor extraction with strict 8s timeout.
+      // If an older phone's WebGL/WASM engine fails or times out, still accept
+      // the well-lit compressed photo so registration never dead-ends.
+      let finalDescriptor: number[] = [];
+      let finalConfidence = 0.75;
+      try {
+        const compressedFile = dataUrlToJpegFile(processed.dataUrl, "selfie.jpg") || file;
+        const extractionTask = (async () => {
+          const { extractSingleFaceDescriptorFromFile } = await import(
+            "@/lib/proctoring/face-recognition"
+          );
+          return extractSingleFaceDescriptorFromFile(compressedFile, {
+            onStage: ({ percent, label }) => {
+              if (mountedRef.current) {
+                setSelfieStatus(`${label} (${percent}%)`);
+              }
+            },
+          });
+        })();
+
+        const outcome = await runWithTimeout(extractionTask, 8000);
+        if (!outcome.timedOut && isFiniteDescriptor128(outcome.value.descriptor)) {
+          finalDescriptor = outcome.value.descriptor;
+          finalConfidence = outcome.value.confidence;
+        }
+      } catch {
+        // Photo-only fallback accepted cleanly on older/low-RAM devices
+      }
+
       const registeredAt = Date.now();
       const activeUserId = userIdRef.current;
 
       saveLocalEnrolledFace(activeUserId, {
-        photoDataUrl: res.snapshotDataUrl,
-        faceDescriptor: res.descriptor,
-        confidence: res.confidence,
+        photoDataUrl: processed.dataUrl,
+        faceDescriptor: finalDescriptor,
+        confidence: finalConfidence,
       });
       const savedBundle = saveStudentFaceProfileSync(activeUserId, {
-        photoDataUrl: res.snapshotDataUrl,
-        referenceFacePhoto: res.snapshotDataUrl,
-        faceDescriptor: res.descriptor,
-        confidence: res.confidence,
+        photoDataUrl: processed.dataUrl,
+        referenceFacePhoto: processed.dataUrl,
+        faceDescriptor: finalDescriptor,
+        confidence: finalConfidence,
         registeredAt,
       });
 
       if (mountedRef.current) {
-        setCompletedPreview(res.snapshotDataUrl);
+        setCompletedPreview(processed.dataUrl);
+        setSelfieFeedback(null);
         setPhase((prev) =>
           transitionRegistrationPhase(prev, "save_succeeded", true)
         );
         onCapturedRef.current({
-          photoDataUrl: res.snapshotDataUrl,
-          faceDescriptor: res.descriptor,
-          confidence: res.confidence,
+          photoDataUrl: processed.dataUrl,
+          faceDescriptor: finalDescriptor,
+          confidence: finalConfidence,
           registeredAt,
         });
         if (savedBundle) {
           onCompleteRef.current?.(savedBundle);
         }
       }
-    } catch (err) {
+    } catch {
+      hasCompletedRegistrationRef.current = false;
       if (mountedRef.current) {
-        const raw = err instanceof Error ? err.message : "";
-        const isTimeout = /timed out|took too long|timeout/i.test(raw);
-        setError(
-          isTimeout
-            ? classifyFaceScannerError(err).message
-            : raw || "Could not detect a clear single face in that photo. Retake in good lighting."
+        setSelfieFeedback(
+          "Could not read that photo. Please tap Take Selfie again or choose another clear photo from your gallery."
         );
-        setPhase((prev) =>
-          transitionRegistrationPhase(prev, "save_failed", true)
-        );
+        setPhase("intro");
       }
     } finally {
       if (mountedRef.current) {
@@ -1363,8 +1416,8 @@ export function FaceCaptureCard({
     capturedPreview && phase !== "saving" && phase !== "error" ? "completed" : phase;
   const isContinueBusy = continuing || localContinuing;
 
-  // Strictly ONE recovery state at a time (never stack yellow warning + red error boxes)
-  const effectiveRecoveryKind: CameraRecoveryErrorKind = cameraEnv.isInAppBrowser
+  // Strictly ONE recovery / UI mode state at a time
+  const rawRecoveryKind: CameraRecoveryErrorKind = cameraEnv.isInAppBrowser
     ? "in_app"
     : cameraErrorKind !== "none"
       ? cameraErrorKind
@@ -1373,6 +1426,13 @@ export function FaceCaptureCard({
           ? "permission_pwa"
           : "permission_browser"
         : "none";
+  const uiMode = resolveFaceCaptureUiMode({
+    isInAppBrowser: cameraEnv.isInAppBrowser,
+    isSecureContext: cameraSupport.isSecureContext,
+    hasGetUserMedia: cameraSupport.hasGetUserMedia,
+    cameraErrorKind: rawRecoveryKind,
+  });
+  const effectiveRecoveryKind: CameraRecoveryErrorKind = uiMode.reason;
   const chromeIntentUrl = React.useMemo(
     () => (currentHref ? buildAndroidChromeIntentUrl(currentHref) : null),
     [currentHref]
@@ -1439,12 +1499,16 @@ export function FaceCaptureCard({
           </div>
         </div>
 
-        <div className="space-y-1">
+        <div className="space-y-1.5">
+          <div className="mx-auto inline-flex items-center gap-1.5 rounded-full border border-success-border bg-success-soft px-3 py-1 text-xs font-semibold text-success-text">
+            <CheckCircle2 className="h-3.5 w-3.5" />
+            Photo Ready
+          </div>
           <h3 className="portal-display text-lg font-bold text-foreground">
             Face Registration Complete!
           </h3>
           <p className="text-xs leading-relaxed text-muted-foreground">
-            All set! Press the button below to continue.
+            Your well-lit photo is ready. Tap the green button below to finish.
           </p>
         </div>
 
@@ -1498,24 +1562,47 @@ export function FaceCaptureCard({
         aria-label="Upload selfie photo from gallery"
       />
 
-      {/* PHASE:"intro"(Step 0 Guided Start Screen — strictly controlled by phase!) */}
+      {/* PHASE:"intro"(Guided Start or Zero-Dead-End Quick Selfie Mode) */}
       {effectivePhase === "intro" ? (
-        <div className="space-y-5 rounded-[14px] border border-border bg-card p-5 pb-6 shadow-[var(--shadow-resting)] sm:p-6">
-          <div className="grid grid-cols-5 gap-1.5 sm:gap-2">
-            {REGISTRATION_STEPS.map((step, idx) => (
-              <div
-                key={step.id}
-                className="flex flex-col items-center gap-1 rounded-[10px] border border-border bg-muted/60 px-1 py-2.5 text-center"
-              >
-                <MiniHeadIcon pose={step.id} active={idx === 0} />
-                <span className="truncate max-w-full text-xs font-semibold text-foreground">
-                  {idx + 1}. {step.shortLabel}
-                </span>
+        <div className="space-y-4 rounded-[14px] border border-border bg-card p-5 pb-6 shadow-[var(--shadow-resting)] dark:bg-[#0a0a0a] sm:p-6">
+          {/* 5-Pose Guide — hidden in Quick Selfie Mode; clean single-row bar on mobile */}
+          {uiMode.showPoseStrip && (
+            <>
+              <div className="space-y-2.5 sm:hidden">
+                <div className="flex items-center justify-between text-xs font-semibold">
+                  <span className="text-foreground">
+                    Step 1 of {REGISTRATION_STEPS.length} — {REGISTRATION_STEPS[0].shortLabel}
+                  </span>
+                  <span className="text-muted-foreground">5 quick angles</span>
+                </div>
+                <div className="grid grid-cols-5 gap-1.5" aria-hidden="true">
+                  {REGISTRATION_STEPS.map((step, idx) => (
+                    <div
+                      key={step.id}
+                      className={`h-1.5 rounded-full transition-colors ${
+                        idx === 0 ? "bg-primary" : "bg-muted"
+                      }`}
+                    />
+                  ))}
+                </div>
               </div>
-            ))}
-          </div>
+              <div className="hidden sm:grid sm:grid-cols-5 sm:gap-2">
+                {REGISTRATION_STEPS.map((step, idx) => (
+                  <div
+                    key={step.id}
+                    className="flex flex-col items-center gap-1 rounded-[10px] border border-border bg-muted/60 px-2 py-2.5 text-center"
+                  >
+                    <MiniHeadIcon pose={step.id} active={idx === 0} />
+                    <span className="max-w-full text-xs font-semibold text-foreground">
+                      {idx + 1}. {step.shortLabel}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
 
-          {effectiveRecoveryKind === "none" && (
+          {uiMode.mode === "live" && (
             <div className="flex flex-col items-center gap-2 text-center">
               <div className="inline-flex items-center gap-1.5 rounded-[8px] border border-primary-border bg-primary-soft px-3 py-1 text-xs font-semibold text-primary">
                 <ArrowDown className="h-3.5 w-3.5 shrink-0" />
@@ -1529,19 +1616,18 @@ export function FaceCaptureCard({
             </div>
           )}
 
-          {/* Case A — Real In-App Browser Detected (Immediate, single card) */}
+          {/* Case A — Real In-App Browser Detected */}
           {effectiveRecoveryKind === "in_app" && (
-            <div className="space-y-3 rounded-[12px] border border-danger-border bg-danger-soft p-4 text-left text-xs text-danger-text">
+            <div className="space-y-3 rounded-[12px] border border-primary-border bg-primary-soft p-4 text-left text-xs text-foreground">
               <div className="flex items-start gap-2.5">
-                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
                 <div className="space-y-1">
                   <p className="text-sm font-bold leading-snug">
-                    You opened this link inside {inAppLabel}, which blocks camera access.
+                    Quick Selfie Verification
                   </p>
-                  <p className="leading-relaxed opacity-90">
-                    {cameraEnv.isAndroid
-                      ? "Open this exact page in Google Chrome for the live 5-step scan, or finish immediately using Take Selfie or Upload Photo below."
-                      : "Copy this link and open it in Safari for the live 5-step scan, or finish immediately using Take Selfie or Upload Photo below."}
+                  <p className="leading-relaxed text-muted-foreground">
+                    You opened this page inside {inAppLabel}. Move to a well-lit area and tap <strong>Take Selfie</strong> below, or open this page in{" "}
+                    {cameraEnv.isAndroid ? "Google Chrome" : "Safari"}.
                   </p>
                 </div>
               </div>
@@ -1550,7 +1636,7 @@ export function FaceCaptureCard({
                 {cameraEnv.isAndroid && chromeIntentUrl && (
                   <a
                     href={chromeIntentUrl}
-                    className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 text-sm font-semibold text-primary-foreground shadow-sm transition-opacity hover:opacity-95 active:opacity-90 touch-manipulation"
+                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-primary-border bg-card px-4 text-xs font-semibold text-primary transition-colors hover:bg-muted dark:bg-[#0a0a0a]"
                   >
                     <ExternalLink className="h-4 w-4 shrink-0" />
                     Open in Google Chrome
@@ -1559,9 +1645,9 @@ export function FaceCaptureCard({
 
                 <Button
                   type="button"
-                  variant={cameraEnv.isAndroid && chromeIntentUrl ? "outline" : "default"}
+                  variant="outline"
                   onClick={() => void handleCopyLink()}
-                  className="min-h-[44px] w-full bg-card text-foreground hover:bg-muted dark:bg-[#0a0a0a]"
+                  className="min-h-[44px] w-full bg-card text-xs text-foreground hover:bg-muted dark:bg-[#0a0a0a]"
                 >
                   {copiedLink ? (
                     <>
@@ -1579,200 +1665,277 @@ export function FaceCaptureCard({
             </div>
           )}
 
-          {/* Case B — Camera Busy by Active Call / Screen Share / Floating Overlay */}
+          {/* Case B — Calm Soft-Blue Quick Selfie Verification (Insecure HTTP or Older Browser without getUserMedia) */}
+          {effectiveRecoveryKind === "insecure" && (
+            <div className="flex flex-col items-center gap-2.5 rounded-[12px] border border-primary-border bg-primary-soft p-4 text-center">
+              <div className="flex h-11 w-11 items-center justify-center rounded-full bg-primary/15 text-primary">
+                <Camera className="h-5 w-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-sm font-bold text-foreground">
+                  Quick Selfie Verification
+                </h3>
+                <p className="max-w-sm text-xs leading-relaxed text-muted-foreground">
+                  Move to a well-lit area, then tap{" "}
+                  <strong className="text-foreground">&ldquo;Take Selfie&rdquo;</strong>{" "}
+                  below to capture your photo with your phone camera.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Case C — Camera Busy / Permission Denied / Not Found / Generic */}
           {effectiveRecoveryKind === "busy" && (
-            <div className="flex items-start gap-2.5 rounded-[12px] border border-warning-border bg-warning-soft p-4 text-left text-xs text-warning-text">
-              <CameraOff className="mt-0.5 h-4 w-4 shrink-0" />
+            <div className="flex items-start gap-2.5 rounded-[12px] border border-primary-border bg-primary-soft p-4 text-left text-xs text-foreground">
+              <CameraOff className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
               <div className="space-y-1">
                 <p className="text-sm font-bold leading-snug">
-                  Camera is currently busy or blocked by another app
+                  Quick Selfie Verification
                 </p>
-                <p className="leading-relaxed">
-                  End any active WhatsApp/video call or screen share and close floating bubbles, then tap{" "}
-                  <strong>Retry Camera</strong> — or use <strong>Take Selfie</strong> /{" "}
-                  <strong>Upload Photo</strong> below.
+                <p className="leading-relaxed text-muted-foreground">
+                  Another app is using your camera right now. Tap <strong>Take Selfie</strong> below to finish immediately, or close any active call and switch back to live camera.
                 </p>
               </div>
             </div>
           )}
 
-          {/* Case C1 — Permission Denied in Installed Standalone PWA (No Address Bar) */}
           {effectiveRecoveryKind === "permission_pwa" && (
-            <div className="flex items-start gap-2.5 rounded-[12px] border border-warning-border bg-warning-soft p-4 text-left text-xs text-warning-text">
-              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+            <div className="flex items-start gap-2.5 rounded-[12px] border border-primary-border bg-primary-soft p-4 text-left text-xs text-foreground">
+              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
               <div className="space-y-1">
                 <p className="text-sm font-bold leading-snug">
-                  Camera permission is blocked
+                  Quick Selfie Verification
                 </p>
-                <p className="leading-relaxed">
-                  Open <strong>Phone Settings → Apps → Chrome / HES Exam → Permissions → Camera → Allow</strong>, close any floating call or screen-share overlays, then tap{" "}
-                  <strong>Retry Camera</strong>.
+                <p className="leading-relaxed text-muted-foreground">
+                  Live camera permission is turned off. Tap <strong>Take Selfie</strong> below to finish right away, or allow Camera in Phone Settings → Apps → Permissions.
                 </p>
               </div>
             </div>
           )}
 
-          {/* Case C2 — Permission Denied in Normal Browser */}
           {effectiveRecoveryKind === "permission_browser" && (
-            <div className="flex items-start gap-2.5 rounded-[12px] border border-warning-border bg-warning-soft p-4 text-left text-xs text-warning-text">
-              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+            <div className="flex items-start gap-2.5 rounded-[12px] border border-primary-border bg-primary-soft p-4 text-left text-xs text-foreground">
+              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
               <div className="space-y-1">
                 <p className="text-sm font-bold leading-snug">
-                  Camera permission is blocked
+                  Quick Selfie Verification
                 </p>
-                <p className="leading-relaxed">
-                  Tap the <strong>lock/settings icon</strong> in your address bar →{" "}
-                  <strong>Permissions → Camera → Allow</strong> (and close any active call or floating screen bubble, as Android blocks camera popups while overlays are active), then tap{" "}
-                  <strong>Retry Camera</strong>.
+                <p className="leading-relaxed text-muted-foreground">
+                  Live camera permission is turned off. Tap <strong>Take Selfie</strong> below to finish immediately, or allow Camera from the address-bar icon.
                 </p>
               </div>
             </div>
           )}
 
-          {/* Case D — No Camera Hardware Found */}
           {effectiveRecoveryKind === "not_found" && (
-            <div className="flex items-start gap-2.5 rounded-[12px] border border-warning-border bg-warning-soft p-4 text-left text-xs text-warning-text">
-              <CameraOff className="mt-0.5 h-4 w-4 shrink-0" />
+            <div className="flex items-start gap-2.5 rounded-[12px] border border-primary-border bg-primary-soft p-4 text-left text-xs text-foreground">
+              <CameraOff className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
               <div className="space-y-1">
                 <p className="text-sm font-bold leading-snug">
-                  No camera found on this device
+                  Quick Selfie Verification
                 </p>
-                <p className="leading-relaxed">
-                  Use <strong>Upload Photo</strong> below to select a clear front-facing selfie and complete Face Registration immediately.
+                <p className="leading-relaxed text-muted-foreground">
+                  Tap <strong>Take Selfie</strong> or <strong>Choose Photo from Gallery</strong> below to select a clear, well-lit photo.
                 </p>
               </div>
             </div>
           )}
 
-          {/* Insecure HTTP Context or Generic Error */}
-          {(effectiveRecoveryKind === "insecure" || effectiveRecoveryKind === "generic") && (
-            <div className="flex items-start gap-2.5 rounded-[12px] border border-danger-border bg-danger-soft p-4 text-left text-xs text-danger-text">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-              <span className="leading-relaxed">
-                {effectiveRecoveryKind === "insecure"
-                  ? "Camera access requires a secure HTTPS connection. Open this page over https:// in Chrome or Safari, or use Upload Photo below."
-                  : error || "Could not start the live camera. Tap Retry Camera or use Take Selfie / Upload Photo below."}
-              </span>
+          {effectiveRecoveryKind === "generic" && (
+            <div className="flex items-start gap-2.5 rounded-[12px] border border-primary-border bg-primary-soft p-4 text-left text-xs text-foreground">
+              <Camera className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+              <div className="space-y-1">
+                <p className="text-sm font-bold leading-snug">
+                  Quick Selfie Verification
+                </p>
+                <p className="leading-relaxed text-muted-foreground">
+                  Move to a well-lit area and tap <strong>Take Selfie</strong> below to finish registration smoothly.
+                </p>
+              </div>
             </div>
           )}
 
-          <div className="flex flex-col gap-2.5 pb-1">
-            {/* Hide Start Camera inside in-app browsers so students aren't trapped */}
-            {effectiveRecoveryKind !== "in_app" && effectiveRecoveryKind !== "not_found" && (
+          {/* Inline calm darkness / unreadable-photo feedback */}
+          {selfieFeedback && (
+            <div className="flex items-start gap-2.5 rounded-[12px] border border-amber-300 bg-amber-50 p-3.5 text-left text-xs leading-relaxed text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/40 dark:text-amber-200">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span>{selfieFeedback}</span>
+            </div>
+          )}
+
+          {uiMode.mode === "live" ? (
+            <div className="flex flex-col gap-3 pb-1">
               <Button
                 type="button"
                 size="lg"
                 onClick={() => void handleStartCamera()}
                 disabled={startingCamera}
-                className={
-                  effectiveRecoveryKind === "none"
-                    ? "animate-face-cta-glow min-h-[48px] w-full text-sm sm:text-[15px]"
-                    : "min-h-[48px] w-full text-sm sm:text-[15px]"
-                }
+                className="animate-face-cta-glow min-h-[48px] w-full text-sm transition-colors active:scale-[0.99] sm:text-[15px]"
               >
                 {startingCamera ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
                     Turning on Camera...
                   </>
-                ) : effectiveRecoveryKind === "none" ? (
+                ) : (
                   <>
                     <Camera className="h-4 w-4" />
                     Start Camera &amp; Begin Setup
                   </>
-                ) : (
-                  <>
-                    <RefreshCw className="h-4 w-4" />
-                    Retry Camera
-                  </>
                 )}
               </Button>
-            )}
 
-            {/* High-contrast dual selfie fallback (always accessible, elevated when blocked) */}
-            {processingSelfie ? (
-              <Button
-                type="button"
-                variant="outline"
-                disabled
-                className="min-h-[48px] w-full text-xs sm:text-sm"
-              >
-                <Loader2 className="h-4 w-4 animate-spin" />
-                {selfieStatus}
-              </Button>
-            ) : (
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              {processingSelfie ? (
                 <Button
                   type="button"
-                  variant={
-                    effectiveRecoveryKind === "in_app" ||
-                    effectiveRecoveryKind === "busy" ||
-                    effectiveRecoveryKind === "permission_pwa" ||
-                    effectiveRecoveryKind === "permission_browser"
-                      ? "default"
-                      : "outline"
-                  }
-                  onClick={() => fileInputRef.current?.click()}
-                  className={
-                    effectiveRecoveryKind === "in_app" ||
-                    effectiveRecoveryKind === "busy" ||
-                    effectiveRecoveryKind === "permission_pwa" ||
-                    effectiveRecoveryKind === "permission_browser"
-                      ? "min-h-[46px] w-full bg-slate-900 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-white dark:text-slate-950 dark:hover:bg-slate-100 sm:text-sm"
-                      : "min-h-[44px] w-full text-xs sm:text-sm"
-                  }
+                  variant="outline"
+                  disabled
+                  className="min-h-[48px] w-full text-sm"
                 >
-                  <Smartphone className="h-4 w-4 shrink-0" />
-                  Take Selfie
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  {selfieStatus}
                 </Button>
-
+              ) : (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="min-h-[48px] w-full text-sm transition-colors active:scale-[0.99]"
+                  >
+                    <Smartphone className="h-4 w-4 shrink-0" />
+                    Take Selfie
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => uploadInputRef.current?.click()}
+                    className="min-h-[48px] w-full text-sm transition-colors active:scale-[0.99]"
+                  >
+                    <ImagePlus className="h-4 w-4 shrink-0" />
+                    Choose Photo from Gallery
+                  </Button>
+                </div>
+              )}
+            </div>
+          ) : (
+            /* Zero-Dead-End Quick Selfie Mode CTA Stack */
+            <div className="flex flex-col gap-3 pb-1">
+              {processingSelfie ? (
                 <Button
                   type="button"
-                  variant={effectiveRecoveryKind === "not_found" ? "default" : "outline"}
-                  onClick={() => uploadInputRef.current?.click()}
-                  className={
-                    effectiveRecoveryKind === "not_found"
-                      ? "min-h-[48px] w-full text-xs font-semibold sm:text-sm"
-                      : "min-h-[46px] w-full text-xs font-medium sm:text-sm"
-                  }
+                  size="lg"
+                  disabled
+                  className="min-h-[48px] w-full text-sm"
                 >
-                  <ImagePlus className="h-4 w-4 shrink-0" />
-                  Upload Photo
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  {selfieStatus}
                 </Button>
-              </div>
-            )}
-          </div>
+              ) : (
+                <>
+                  <Button
+                    type="button"
+                    size="lg"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="min-h-[48px] w-full text-sm font-semibold transition-colors active:scale-[0.99] sm:text-[15px]"
+                  >
+                    <Smartphone className="h-4 w-4 shrink-0" />
+                    Take Selfie
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="lg"
+                    onClick={() => uploadInputRef.current?.click()}
+                    className="min-h-[48px] w-full text-sm font-medium transition-colors active:scale-[0.99]"
+                  >
+                    <ImagePlus className="h-4 w-4 shrink-0" />
+                    Choose Photo from Gallery
+                  </Button>
+                </>
+              )}
+
+              {uiMode.showSwitchToLiveCamera && !processingSelfie && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCameraErrorKind("none");
+                    setError(null);
+                    void handleStartCamera();
+                  }}
+                  className="mx-auto min-h-[44px] px-3 text-xs font-medium text-primary underline underline-offset-4 transition-opacity hover:opacity-80 active:opacity-60"
+                >
+                  Switch to Live Camera
+                </button>
+              )}
+            </div>
+          )}
         </div>
       ) : (
         /* Live Capture Screen */
-        <div className="space-y-4 rounded-[14px] border border-border bg-card p-4 shadow-[var(--shadow-resting)] sm:p-5">
-          {/* 5-Step Top Progress Stepper (mobile-safe at 320px) */}
-          <div className="grid grid-cols-5 gap-1 sm:gap-1.5">
+        <div className="space-y-4 rounded-[14px] border border-border bg-card p-4 shadow-[var(--shadow-resting)] dark:bg-[#0a0a0a] sm:p-5">
+          {/* Mobile: clean single-row active step header + 5 sleek progress bars */}
+          <div className="space-y-2.5 sm:hidden">
+            <div className="flex items-center justify-between text-xs font-semibold">
+              <span className="text-foreground">
+                Step {stepIndex + 1} of {REGISTRATION_STEPS.length} — {activeStep.shortLabel}
+              </span>
+              <span className="font-mono tabular-nums text-primary">
+                {displayPercent >= 100 ? "Done" : `${displayPercent}%`}
+              </span>
+            </div>
+            <div className="grid grid-cols-5 gap-1.5" aria-hidden="true">
+              {REGISTRATION_STEPS.map((step, idx) => {
+                const isDone = idx < stepIndex || displayPercent >= 100;
+                const isCurrent = idx === stepIndex && !isDone;
+                return (
+                  <div
+                    key={step.id}
+                    className={`h-1.5 rounded-full transition-colors duration-[160ms] ${
+                      isDone
+                        ? "bg-success"
+                        : isCurrent
+                          ? "bg-primary"
+                          : "bg-muted"
+                    }`}
+                  />
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Desktop: full readable 5-Step Progress Stepper */}
+          <div className="hidden sm:grid sm:grid-cols-5 sm:gap-1.5">
             {REGISTRATION_STEPS.map((step, idx) => {
               const isDone = idx < stepIndex || displayPercent >= 100;
               const isCurrent = idx === stepIndex && !isDone;
               return (
                 <div
                   key={step.id}
-                  className={`flex min-w-0 flex-col items-center justify-center gap-0.5 rounded-[10px] border px-1 py-1.5 text-xs font-semibold transition-colors duration-[160ms] sm:flex-row sm:gap-1 sm:px-2 sm:py-2 ${
+                  className={`flex min-w-0 items-center justify-center gap-1 rounded-[10px] border px-2 py-2 text-xs font-semibold transition-colors duration-[160ms] ${
                     isDone
-                      ? "border-success-border bg-success-soft text-success-text" : isCurrent
-                        ? "border-primary-border bg-primary-soft text-primary" : "border-border bg-muted/60 text-muted-foreground"}`}
+                      ? "border-success-border bg-success-soft text-success-text"
+                      : isCurrent
+                        ? "border-primary-border bg-primary-soft text-primary"
+                        : "border-border bg-muted/60 text-muted-foreground"
+                  }`}
                 >
                   {isDone ? (
                     <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-success text-success-foreground">
-                      <Check className="h-3 w-3 stroke-[3]"/>
+                      <Check className="h-3 w-3 stroke-[3]" />
                     </span>
                   ) : (
                     <span
                       className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
                         isCurrent
-                          ? "bg-primary text-primary-foreground" : "bg-border text-foreground"}`}
+                          ? "bg-primary text-primary-foreground"
+                          : "bg-border text-foreground"
+                      }`}
                     >
                       {idx + 1}
                     </span>
                   )}
-                  <span className="hidden sm:inline max-w-full truncate">{step.shortLabel}</span>
+                  <span className="max-w-full truncate">{step.shortLabel}</span>
                 </div>
               );
             })}

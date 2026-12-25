@@ -4,7 +4,10 @@ import * as React from "react";
 import {
   AlertCircle,
   Camera,
+  Check,
   CheckCircle2,
+  Copy,
+  ExternalLink,
   Loader2,
   Maximize2,
   Mic,
@@ -74,6 +77,17 @@ import {
   analyzeDataUrlLighting,
   analyzeFrameLighting,
 } from "@/lib/utils/lighting-check";
+import {
+  type CameraEnvironment,
+  DEFAULT_CAMERA_ENVIRONMENT,
+  buildAndroidChromeIntentUrl,
+  readClientCameraEnvironment,
+} from "@/lib/utils/browser-env";
+import {
+  DEFAULT_LIVE_CAMERA_SUPPORT,
+  type LiveCameraSupport,
+  readLiveCameraSupport,
+} from "@/lib/utils/camera-fallback";
 import { sanitizeUserError } from "@/lib/utils/safe-error-message";
 import type { BaselineLocation, ExamDoc, UserProfile } from "@/types/exam";
 
@@ -169,6 +183,14 @@ export function PreFlightCheck({
   );
   const [busyStep, setBusyStep] = React.useState<number | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+  const [cameraSupport, setCameraSupport] = React.useState<LiveCameraSupport>(
+    DEFAULT_LIVE_CAMERA_SUPPORT
+  );
+  const [cameraEnv, setCameraEnv] = React.useState<CameraEnvironment>(
+    DEFAULT_CAMERA_ENVIRONMENT
+  );
+  const [currentHref, setCurrentHref] = React.useState("");
+  const [copiedExamLink, setCopiedExamLink] = React.useState(false);
 
   // Local re-registration escape hatch modal state
   const [reRegisterOpen, setReRegisterOpen] = React.useState(false);
@@ -190,35 +212,52 @@ export function PreFlightCheck({
     let active = true;
     mountedRef.current = true;
 
+    const detectedSupport = readLiveCameraSupport();
+    const detectedEnv = readClientCameraEnvironment();
+    const detectedHref = typeof window !== "undefined" ? window.location.href : "";
+    queueMicrotask(() => {
+      if (!active) return;
+      setCameraSupport(detectedSupport);
+      setCameraEnv(detectedEnv);
+      setCurrentHref(detectedHref);
+    });
+
+    const canRunLiveProctoring =
+      detectedSupport.isSecureContext &&
+      detectedSupport.hasGetUserMedia &&
+      !detectedEnv.isInAppBrowser;
+
     const mobileDevice = isMobileBrowser();
-    getFastFaceDetector((msg) => {
-      if (active) setFaceModelStatus(msg);
-    })
-      .then(() => {
-        if (active) {
-          setDetectorReady(true);
-          setFaceModelStatus("Face scanner ready");
-        }
-        // On mobile, never initialize TF.js/face-api concurrently with MediaPipe
-        if (!mobileDevice && active) {
-          loadFaceApiModels((msg) => {
-            if (active) setFaceModelStatus(msg);
-          })
-            .then(() => {
-              if (active) {
-                setFaceModelStatus("Face ID models ready");
-              }
-            })
-            .catch((err) => {
-              if (active) {
-                console.warn("[PreFlightCheck] face-api preload warning:", err);
-              }
-            });
-        }
+    if (canRunLiveProctoring) {
+      getFastFaceDetector((msg) => {
+        if (active) setFaceModelStatus(msg);
       })
-      .catch(() => {
-        // Non-fatal: face-api or server photo check can still run
-      });
+        .then(() => {
+          if (active) {
+            setDetectorReady(true);
+            setFaceModelStatus("Face scanner ready");
+          }
+          // On mobile, never initialize TF.js/face-api concurrently with MediaPipe
+          if (!mobileDevice && active) {
+            loadFaceApiModels((msg) => {
+              if (active) setFaceModelStatus(msg);
+            })
+              .then(() => {
+                if (active) {
+                  setFaceModelStatus("Face ID models ready");
+                }
+              })
+              .catch((err) => {
+                if (active) {
+                  console.warn("[PreFlightCheck] face-api preload warning:", err);
+                }
+              });
+          }
+        })
+        .catch(() => {
+          // Non-fatal: face-api or local photo check can still run
+        });
+    }
 
     const resumePreFlightVideo = () => {
       if (typeof document !== "undefined" && document.hidden) return;
@@ -929,6 +968,31 @@ export function PreFlightCheck({
     Number(faceVerified) +
     Number(fullscreenReady);
 
+  const needsHttpsOrChromeUpgrade =
+    !cameraSupport.isSecureContext ||
+    !cameraSupport.hasGetUserMedia ||
+    cameraEnv.isInAppBrowser;
+  const preferredSecureUrl = currentHref
+    ? currentHref.replace(/^http:\/\//i, "https://")
+    : "";
+  const androidChromeUpgradeUrl = preferredSecureUrl
+    ? buildAndroidChromeIntentUrl(preferredSecureUrl)
+    : null;
+
+  const handleCopyExamLink = async () => {
+    const linkToCopy = preferredSecureUrl || (typeof window !== "undefined" ? window.location.href : "");
+    if (!linkToCopy) return;
+    try {
+      await navigator.clipboard.writeText(linkToCopy);
+      setCopiedExamLink(true);
+      window.setTimeout(() => {
+        if (mountedRef.current) setCopiedExamLink(false);
+      }, 2200);
+    } catch {
+      // Clipboard blocked on restricted WebView — ignore gracefully
+    }
+  };
+
   return (
     <div className="mx-auto max-w-4xl space-y-6 px-4 py-6 sm:px-6 lg:py-10">
       <div className="space-y-2 text-center">
@@ -956,6 +1020,57 @@ export function PreFlightCheck({
         </div>
         <Progress value={(completedSteps / 4) * 100} />
       </div>
+
+      {needsHttpsOrChromeUpgrade && (
+        <div className="space-y-3 rounded-2xl border border-primary-border bg-primary-soft p-4 text-left text-sm text-foreground sm:p-5">
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/15 text-primary">
+              <Camera className="h-5 w-5" />
+            </div>
+            <div className="min-w-0 flex-1 space-y-1">
+              <h2 className="text-sm font-bold text-foreground sm:text-base">
+                Open This Exam in Google Chrome (Secure HTTPS)
+              </h2>
+              <p className="text-xs leading-relaxed text-muted-foreground sm:text-sm">
+                Live exams require a secure camera connection.{" "}
+                {cameraEnv.isInAppBrowser
+                  ? `You opened this link inside ${cameraEnv.inAppName || "an in-app browser"}, which blocks live exam cameras.`
+                  : "Please open this page using the latest Google Chrome (or Safari on iPhone) over a secure https:// connection."}{" "}
+                After opening it there, your exam check-in will start right away.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-col gap-2.5 sm:flex-row sm:pl-13">
+            {cameraEnv.isAndroid && androidChromeUpgradeUrl && (
+              <a
+                href={androidChromeUpgradeUrl}
+                className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 text-sm font-semibold text-primary-foreground transition-colors hover:opacity-95 active:scale-[0.99] sm:w-auto"
+              >
+                <ExternalLink className="h-4 w-4 shrink-0" />
+                Open in Google Chrome
+              </a>
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => void handleCopyExamLink()}
+              className="min-h-[48px] w-full bg-card text-sm text-foreground dark:bg-[#0a0a0a] sm:w-auto"
+            >
+              {copiedExamLink ? (
+                <>
+                  <Check className="h-4 w-4 text-success" />
+                  Secure Link Copied!
+                </>
+              ) : (
+                <>
+                  <Copy className="h-4 w-4" />
+                  {cameraEnv.isIOS ? "Copy Link for Safari" : "Copy Secure Exam Link"}
+                </>
+              )}
+            </Button>
+          </div>
+        </div>
+      )}
 
       <div className="flex w-full max-w-full items-start gap-2.5 overflow-hidden break-words rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-xs leading-relaxed text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/35 dark:text-amber-200">
         <Sun className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
@@ -1116,9 +1231,11 @@ export function PreFlightCheck({
                     1. Grant Camera Permission
                   </p>
                   <p className="break-words text-xs text-muted-foreground">
-                    {freshFaceVerified && !cameraGranted
-                      ? "Camera ready — activates automatically on Enter Exam Now."
-                      : "Continuous face, gaze, and object monitoring."}
+                    {needsHttpsOrChromeUpgrade
+                      ? "Open this exam in Chrome over HTTPS using the guide above."
+                      : freshFaceVerified && !cameraGranted
+                        ? "Camera ready — activates automatically on Enter Exam Now."
+                        : "Continuous face, gaze, and object monitoring."}
                   </p>
                 </div>
               </div>
@@ -1126,9 +1243,9 @@ export function PreFlightCheck({
                 <Button
                   type="button"
                   size="sm"
-                  className="w-full sm:w-auto"
-                  variant={step1Satisfied ? "outline" : "default"}
-                  disabled={busyStep === 1 || step1Satisfied}
+                  className="min-h-[44px] w-full sm:w-auto"
+                  variant={step1Satisfied || needsHttpsOrChromeUpgrade ? "outline" : "default"}
+                  disabled={busyStep === 1 || step1Satisfied || needsHttpsOrChromeUpgrade}
                   onClick={requestCamera}
                 >
                   {busyStep === 1 ? (
@@ -1137,6 +1254,8 @@ export function PreFlightCheck({
                     "Granted"
                   ) : freshFaceVerified ? (
                     "Ready"
+                  ) : needsHttpsOrChromeUpgrade ? (
+                    "Open in Chrome"
                   ) : (
                     "Allow Camera"
                   )}

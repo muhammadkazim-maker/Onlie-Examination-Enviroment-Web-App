@@ -3,6 +3,7 @@ import { DM_Sans, Geist_Mono, Plus_Jakarta_Sans } from "next/font/google";
 import { AuthProvider } from "@/components/providers/auth-provider";
 import { ThemeProvider } from "@/components/providers/theme-provider";
 import { AppSplashScreen } from "@/components/shared/app-splash-screen";
+import { AutoHttpsUpgrade } from "@/components/shared/auto-https-upgrade";
 import { RouteBodyLockReset } from "@/components/shared/route-body-lock-reset";
 import { TactileRippleLayer } from "@/components/shared/tactile-ripple";
 import { SafeErrorBoundary } from "@/components/ui/safe-error-boundary";
@@ -116,6 +117,7 @@ export default function RootLayout({
         <script dangerouslySetInnerHTML={{ __html: SPLASH_INIT_SCRIPT }} />
       </head>
       <body className="min-h-screen min-h-[100dvh] flex flex-col overflow-x-hidden bg-background text-foreground selection:bg-primary/20 selection:text-foreground">
+        <AutoHttpsUpgrade />
         <AppSplashScreen />
         <ThemeProvider>
           <AuthProvider>
