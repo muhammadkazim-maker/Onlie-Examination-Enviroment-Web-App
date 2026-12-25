@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { CountryCode } from "libphonenumber-js";
 import { parseFaceDescriptorVector } from "@/lib/face-vector";
+import { deleteFirebaseAuthUserAdmin } from "@/lib/firebase-admin-rest";
 import {
   fetchServerClasses,
   fetchServerProfile,
@@ -31,6 +32,8 @@ function generateStudentCode(uid: string): string {
 }
 
 export async function POST(req: Request) {
+  let verifiedNewUid: string | null = null;
+  let profilePersisted = false;
   try {
     const identity = await verifyBearerRequest(req);
     const existing = await fetchServerProfile(identity.uid);
@@ -43,6 +46,7 @@ export async function POST(req: Request) {
         { status: 409 }
       );
     }
+    verifiedNewUid = identity.uid;
 
     const rawBody = (await req.json().catch(() => ({}))) as Record<string, unknown>;
     const body = sanitizeForPostgres(rawBody);
@@ -234,6 +238,7 @@ export async function POST(req: Request) {
       excludeUid: identity.uid,
     });
     if (dupCheck.blocked) {
+      await deleteFirebaseAuthUserAdmin({ uid: identity.uid }).catch(() => {});
       return NextResponse.json(
         {
           error: dupCheck.message,
@@ -275,6 +280,7 @@ export async function POST(req: Request) {
     });
 
     const saved = await upsertServerProfile(studentProfile);
+    profilePersisted = true;
 
     // Sync membership into school_classes.student_ids if class record exists
     if (matchedClass) {
@@ -311,6 +317,9 @@ export async function POST(req: Request) {
 
     return NextResponse.json({ profile: saved }, { status: 201 });
   } catch (err) {
+    if (verifiedNewUid && !profilePersisted) {
+      await deleteFirebaseAuthUserAdmin({ uid: verifiedNewUid }).catch(() => {});
+    }
     const status =
       err && typeof err === "object" && "status" in err && typeof (err as { status?: unknown }).status === "number"
         ? (err as { status: number }).status

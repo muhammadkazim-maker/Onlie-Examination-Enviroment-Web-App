@@ -266,23 +266,31 @@ export function AuthPortal() {
 
   const handleForgotPassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    const targetEmail = (resetEmail || email).trim();
+    const targetEmail = (resetEmail || email).trim().toLowerCase();
     if (!isValidEmailFormat(targetEmail)) {
       setError("Enter a valid registered email address to send a reset link.");
       return;
     }
+    setResetEmail(targetEmail);
     setResetSending(true);
     setError(null);
     setNotice(null);
+    const adminHint =
+      "If you don't receive the reset email within 2 minutes (check Spam/Junk too), contact your HES Admin to reset your password instantly.";
     try {
       await resetPassword(targetEmail);
-      setNotice(`Password reset instructions have been sent to ${targetEmail}.`);
+      setNotice(`Reset link requested for ${targetEmail}. ${adminHint}`);
       setForgotOpen(false);
     } catch (err) {
+      const raw = err instanceof Error ? err.message : "";
+      const isRateLimited = /too many|429|rate/i.test(raw);
       setError(
-        err instanceof Error
-          ? err.message
-          : "Unable to send password reset email.");
+        isRateLimited
+          ? `Too many reset requests right now. ${adminHint}`
+          : raw
+            ? `${raw} ${adminHint}`
+            : `Unable to send password reset email. ${adminHint}`
+      );
     } finally {
       setResetSending(false);
     }

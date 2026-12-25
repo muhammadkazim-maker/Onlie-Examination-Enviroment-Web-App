@@ -6,6 +6,7 @@ import {
   extractSupabaseStorageObject,
   SAFE_ACCOUNT_ID_RE,
 } from "@/lib/admin-user-deletion";
+import { deleteFirebaseAuthUserAdmin } from "@/lib/firebase-admin-rest";
 import {
   fetchAllServerProfiles,
   fetchServerClasses,
@@ -20,8 +21,8 @@ export const dynamic = "force-dynamic";
 
 const NO_STORE_PRIVATE = { "Cache-Control": "no-store, private" };
 const UPSTREAM_TIMEOUT_MS = 15_000;
-const FIREBASE_AUTH_NOTICE =
-  "Database records and Supabase Auth (if present) have been cleared. If this account signs in via Firebase Auth, remove it in Firebase Console → Authentication to free the email address.";
+const FIREBASE_MANUAL_NOTICE =
+  "Database records and Supabase Auth (if present) have been cleared. Set FIREBASE_SERVICE_ACCOUNT_JSON on the server (or remove the user in Firebase Console → Authentication) to also delete the Firebase Auth login.";
 
 async function safeIgnoreRest(pathAndQuery: string, init: RequestInit): Promise<boolean> {
   try {
@@ -70,6 +71,10 @@ export async function DELETE(
       );
     }
 
+    const { searchParams } = new URL(req.url);
+    const cleanupOrphan = searchParams.get("cleanup") === "1";
+    const queryEmail = (searchParams.get("email") ?? "").trim().toLowerCase();
+
     // Fetch target profile (including photoUrl for storage cleanup, excluding biometrics from logs/response)
     const target = await fetchServerProfile(targetUserId, {
       includeBiometrics: false,
@@ -77,9 +82,92 @@ export async function DELETE(
     });
 
     if (!target) {
+      if (!cleanupOrphan) {
+        return NextResponse.json(
+          { error: "Target user account not found." },
+          { status: 404, headers: NO_STORE_PRIVATE }
+        );
+      }
+
+      // Orphaned Auth-only cleanup (exists in Firebase Auth or Supabase Auth, missing from DB)
+      const encodedOrphanId = encodeURIComponent(targetUserId);
+      let supabaseAuthStatus: "deleted" | "not_found" | "skipped_no_service_role" | "failed" =
+        "skipped_no_service_role";
+      if (cfg.isServiceRole) {
+        try {
+          const authRes = await fetch(
+            `${cfg.url}/auth/v1/admin/users/${encodedOrphanId}`,
+            {
+              method: "DELETE",
+              headers: {
+                apikey: cfg.key,
+                Authorization: `Bearer ${cfg.key}`,
+              },
+              cache: "no-store",
+              signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+            }
+          );
+          if (authRes.ok || authRes.status === 204) {
+            supabaseAuthStatus = "deleted";
+          } else if (authRes.status === 404 || authRes.status === 400 || authRes.status === 422) {
+            supabaseAuthStatus = "not_found";
+          } else {
+            supabaseAuthStatus = "failed";
+          }
+        } catch {
+          supabaseAuthStatus = "failed";
+        }
+      }
+
+      const firebaseRes = await deleteFirebaseAuthUserAdmin({
+        uid: targetUserId,
+        email: queryEmail || undefined,
+      });
+
+      const deletedAnywhere =
+        firebaseRes.status === "deleted" || supabaseAuthStatus === "deleted";
+      if (!deletedAnywhere && firebaseRes.status === "skipped_no_credentials") {
+        return NextResponse.json(
+          {
+            error:
+              "Firebase Admin credentials (FIREBASE_SERVICE_ACCOUNT_JSON) are not configured on the server. Add it or delete this orphaned user directly in Firebase Console → Authentication.",
+            firebaseAuthStatus: firebaseRes.status,
+            supabaseAuthStatus,
+          },
+          { status: 503, headers: NO_STORE_PRIVATE }
+        );
+      }
+
+      await recordAuditLogServer({
+        actorUid: caller.uid,
+        actorRole: caller.role,
+        actorName: caller.name,
+        action: "ORPHANED_AUTH_ACCOUNT_DELETED",
+        targetType: "auth_user",
+        targetId: targetUserId,
+        summary: `Administrator cleaned up orphaned Auth account ${queryEmail || targetUserId}.`,
+        metadata: {
+          deletedEmail: queryEmail || null,
+          deletedByAdminId: caller.uid,
+          firebaseAuthStatus: firebaseRes.status,
+          supabaseAuthStatus,
+        },
+      });
+
       return NextResponse.json(
-        { error: "Target user account not found." },
-        { status: 404, headers: NO_STORE_PRIVATE }
+        {
+          ok: true,
+          deletedUserId: targetUserId,
+          deletedRole: "orphan_auth",
+          cleanedTables: [],
+          supabaseAuthStatus,
+          firebaseAuthStatus: firebaseRes.status,
+          firebaseAuthNotice:
+            firebaseRes.status === "skipped_no_credentials" || firebaseRes.status === "failed"
+              ? FIREBASE_MANUAL_NOTICE
+              : null,
+        },
+        { status: 200, headers: NO_STORE_PRIVATE }
       );
     }
 
@@ -294,6 +382,12 @@ export async function DELETE(
       }
     }
 
+    // 5b. Stage 3b — Firebase Auth Admin Deletion (primary auth provider)
+    const firebaseRes = await deleteFirebaseAuthUserAdmin({
+      uid: targetUserId,
+      email: target.email,
+    });
+
     // 6. Stage 4 — Audit Log (no secrets, tokens, or biometric vectors)
     await recordAuditLogServer({
       actorUid: caller.uid,
@@ -311,6 +405,7 @@ export async function DELETE(
         cleanedTables,
         storageCleanupStatus,
         supabaseAuthStatus,
+        firebaseAuthStatus: firebaseRes.status,
       },
     });
 
@@ -322,7 +417,11 @@ export async function DELETE(
         cleanedTables,
         storageCleanupStatus,
         supabaseAuthStatus,
-        firebaseAuthNotice: FIREBASE_AUTH_NOTICE,
+        firebaseAuthStatus: firebaseRes.status,
+        firebaseAuthNotice:
+          firebaseRes.status === "deleted" || firebaseRes.status === "not_found"
+            ? null
+            : FIREBASE_MANUAL_NOTICE,
       },
       { status: 200, headers: NO_STORE_PRIVATE }
     );

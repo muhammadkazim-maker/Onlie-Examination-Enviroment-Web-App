@@ -21,14 +21,20 @@ import {
   ShieldCheck,
   Trash2,
   UserCircle2,
+  UserSearch,
   X,
   XCircle,
 } from "lucide-react";
 import { AdminShell } from "@/components/admin/admin-shell";
+import { CheckStuckEmailModal } from "@/components/admin/check-stuck-email-modal";
 import {
   DeleteAccountModal,
   type DeleteAccountTarget,
 } from "@/components/admin/delete-account-modal";
+import {
+  DirectPasswordResetModal,
+  type DirectPasswordResetTarget,
+} from "@/components/admin/direct-password-reset-modal";
 import { MergeStudentsModal } from "@/components/admin/merge-students-modal";
 import { useAuth } from "@/components/providers/auth-provider";
 import { PhoneInputField } from "@/components/shared/phone-input-field";
@@ -135,6 +141,11 @@ function AdminStudentsContent() {
   const [deleteTarget, setDeleteTarget] = React.useState<DeleteAccountTarget | null>(null);
   const [deletingAccount, setDeletingAccount] = React.useState(false);
   const [deleteError, setDeleteError] = React.useState<string | null>(null);
+
+  // Stuck email diagnostics & direct password reset state (Admin only)
+  const [stuckEmailOpen, setStuckEmailOpen] = React.useState(false);
+  const [directResetTarget, setDirectResetTarget] =
+    React.useState<DirectPasswordResetTarget | null>(null);
 
   // Duplicate detection & merge state (Admin only)
   const [duplicatesExpanded, setDuplicatesExpanded] = React.useState(false);
@@ -446,10 +457,8 @@ function AdminStudentsContent() {
       invalidateSwrPrefix("staff-classes");
       setDeleteTarget(null);
       setToast(
-        `Permanently deleted ${deletedName}. ${
-          data.firebaseAuthNotice
-            ? "If they signed in via Firebase Auth, remove them in Firebase Console to free their email."
-            : ""
+        `Permanently deleted ${deletedName}.${
+          data.firebaseAuthNotice ? ` ${data.firebaseAuthNotice}` : ""
         }`.trim()
       );
     } catch (err) {
@@ -796,6 +805,14 @@ function AdminStudentsContent() {
           >
             Transfer Requests ({pendingRequestCount})
           </button>
+          <button
+            type="button"
+            onClick={() => setStuckEmailOpen(true)}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-3.5 text-xs font-semibold text-blue-700 transition-[transform,colors] duration-150 hover:bg-blue-100 active:scale-[0.97] dark:border-blue-500/30 dark:bg-blue-500/15 dark:text-sky-300 dark:hover:bg-blue-500/25 cursor-pointer"
+          >
+            <UserSearch className="h-3.5 w-3.5" />
+            Check Stuck Email
+          </button>
         </div>
       }
     >
@@ -1004,6 +1021,24 @@ function AdminStudentsContent() {
                         <KeyRound className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
                       )}
                       Trigger Password Reset
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpenMenuUid(null);
+                        setDirectResetTarget({
+                          uid: fullProfile.uid,
+                          name: fullProfile.name,
+                          email: fullProfile.email,
+                          role: "student",
+                        });
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-blue-700 hover:bg-blue-50 dark:text-sky-400 dark:hover:bg-blue-950/40 cursor-pointer"
+                    >
+                      <KeyRound className="h-3.5 w-3.5" />
+                      Set New Password
                     </button>
 
                     {duplicateGroupByStudentId.has(fullProfile.uid) && (
@@ -1500,6 +1535,27 @@ function AdminStudentsContent() {
         onConfirm={(primaryId, duplicateId) =>
           void handleConfirmMergeStudents(primaryId, duplicateId)
         }
+      />
+
+      <CheckStuckEmailModal
+        open={stuckEmailOpen}
+        getIdToken={getIdToken}
+        onClose={() => setStuckEmailOpen(false)}
+        onSetNewPassword={(target) => setDirectResetTarget(target)}
+        onDeleted={(msg) => {
+          setToast(msg);
+          invalidateSwrPrefix("grand-records");
+          invalidateSwrPrefix("admin-overview");
+          invalidateSwrPrefix("staff-classes");
+          void loadData();
+        }}
+      />
+
+      <DirectPasswordResetModal
+        target={directResetTarget}
+        getIdToken={getIdToken}
+        onClose={() => setDirectResetTarget(null)}
+        onSuccess={(msg) => setToast(msg)}
       />
     </AdminShell>
   );

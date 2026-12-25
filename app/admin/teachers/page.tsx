@@ -25,6 +25,10 @@ import {
   DeleteAccountModal,
   type DeleteAccountTarget,
 } from "@/components/admin/delete-account-modal";
+import {
+  DirectPasswordResetModal,
+  type DirectPasswordResetTarget,
+} from "@/components/admin/direct-password-reset-modal";
 import { useAuth } from "@/components/providers/auth-provider";
 import { PasswordInput } from "@/components/shared/password-input";
 import { PhoneInputField } from "@/components/shared/phone-input-field";
@@ -158,6 +162,10 @@ export default function AdminTeachersPage() {
   const [deleteTarget, setDeleteTarget] = React.useState<DeleteAccountTarget | null>(null);
   const [deletingAccount, setDeletingAccount] = React.useState(false);
   const [deleteError, setDeleteError] = React.useState<string | null>(null);
+
+  // Direct instant password reset state (Admin only)
+  const [directResetTarget, setDirectResetTarget] =
+    React.useState<DirectPasswordResetTarget | null>(null);
 
   const fetchTeachersSnapshot = React.useCallback(
     async (force = false): Promise<AdminTeachersSnapshot | null> => {
@@ -535,9 +543,7 @@ export default function AdminTeachersPage() {
       setDeleteTarget(null);
       setToast(
         `Permanently deleted ${deletedName}. Authored exams were preserved with ownership detached.${
-          data.firebaseAuthNotice
-            ? " If they signed in via Firebase Auth, remove them in Firebase Console to free their email."
-            : ""
+          data.firebaseAuthNotice ? ` ${data.firebaseAuthNotice}` : ""
         }`
       );
     } catch (err) {
@@ -783,6 +789,25 @@ export default function AdminTeachersPage() {
                       className="min-h-[38px]">
                       <Edit3 className="h-3.5 w-3.5"/>
                       Inspect &amp; Edit
+                    </Button>
+
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={isBusy}
+                      onClick={() =>
+                        setDirectResetTarget({
+                          uid: t.uid,
+                          name: t.name,
+                          email: t.email,
+                          role: "teacher",
+                        })
+                      }
+                      className="min-h-[38px] border-blue-200 text-blue-700 hover:bg-blue-50 dark:border-blue-500/30 dark:text-sky-400 dark:hover:bg-blue-950/40"
+                    >
+                      <KeyRound className="h-3.5 w-3.5" />
+                      Set New Password
                     </Button>
 
                     {st !== "approved" && (
@@ -1041,6 +1066,23 @@ export default function AdminTeachersPage() {
                     )}
                     Trigger Password Reset
                   </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      setDirectResetTarget({
+                        uid: editingTeacher.uid,
+                        name: editingTeacher.name,
+                        email: editingTeacher.email,
+                        role: "teacher",
+                      })
+                    }
+                    className="border-blue-200 text-blue-700 hover:bg-blue-50 dark:border-blue-500/30 dark:text-sky-400 dark:hover:bg-blue-950/40"
+                  >
+                    <KeyRound className="h-3.5 w-3.5" />
+                    Set New Password
+                  </Button>
                   {(editingTeacher.approvalStatus ?? "approved") === "approved" && (
                     <Button asChild variant="outline" size="sm">
                       <Link
@@ -1223,6 +1265,13 @@ export default function AdminTeachersPage() {
           }
         }}
         onConfirm={() => void handleConfirmDeleteTeacher()}
+      />
+
+      <DirectPasswordResetModal
+        target={directResetTarget}
+        getIdToken={getIdToken}
+        onClose={() => setDirectResetTarget(null)}
+        onSuccess={(msg) => setToast(msg)}
       />
     </AdminShell>
   );

@@ -313,13 +313,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const resetPassword = React.useCallback(async (email: string) => {
-    const trimmed = email.trim();
-    if (!trimmed) {
+    const normalized = email.trim().toLowerCase();
+    if (!normalized) {
       throw new Error("Please enter your email address first.");
     }
     const auth = getFirebaseAuth();
     try {
-      await sendPasswordResetEmail(auth, trimmed);
+      const continueUrl =
+        typeof window !== "undefined" && window.location?.origin
+          ? window.location.origin
+          : undefined;
+      if (continueUrl) {
+        await sendPasswordResetEmail(auth, normalized, {
+          url: continueUrl,
+          handleCodeInApp: false,
+        });
+      } else {
+        await sendPasswordResetEmail(auth, normalized);
+      }
     } catch (err) {
       throw new Error(formatAuthError(err));
     }
