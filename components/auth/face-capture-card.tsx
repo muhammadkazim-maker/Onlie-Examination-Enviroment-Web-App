@@ -5,8 +5,12 @@ import {
   AlertCircle,
   ArrowDown,
   Camera,
+  CameraOff,
   Check,
   CheckCircle2,
+  Copy,
+  ExternalLink,
+  ImagePlus,
   Loader2,
   RefreshCw,
   ShieldAlert,
@@ -38,7 +42,6 @@ import {
   isFiniteDescriptor128,
   isMobileFaceDevice,
   releaseSharedFaceCanvases,
-  requestFastCameraStream,
   saveLocalEnrolledFace,
   startAdaptiveFaceLoop,
   stepIdToPoseKey,
@@ -52,6 +55,14 @@ import {
   saveStudentFaceProfileSync,
   transitionRegistrationPhase,
 } from "@/lib/proctoring/face-registration-store";
+import {
+  type CameraEnvironment,
+  type CameraRecoveryErrorKind,
+  DEFAULT_CAMERA_ENVIRONMENT,
+  buildAndroidChromeIntentUrl,
+  classifyCameraRecoveryError,
+  readClientCameraEnvironment,
+} from "@/lib/utils/browser-env";
 
 export interface FaceCaptureResult {
   photoDataUrl: string;
@@ -73,7 +84,77 @@ interface FaceCaptureCardProps {
   continuing?: boolean;
 }
 
-type CameraPermState = "granted"| "denied"| "prompt"| "unknown";
+type CameraPermState = "granted" | "denied" | "prompt" | "unknown";
+
+/**
+ * Progressive front-camera request preserving raw DOMException names
+ * (`NotAllowedError`, `NotReadableError`, `AbortError`, `TrackStartError`,
+ * `NotFoundError`) so the setup UI can display the exact recovery card.
+ */
+async function requestCameraStreamWithRawError(): Promise<MediaStream> {
+  if (typeof window !== "undefined" && !window.isSecureContext) {
+    const err = new Error(
+      "Camera requires a secure HTTPS connection. Open this page over https:// in Chrome or Safari."
+    ) as Error & { code?: string };
+    err.name = "SecurityError";
+    err.code = "INSECURE_CONTEXT";
+    throw err;
+  }
+
+  if (
+    typeof navigator === "undefined" ||
+    !navigator.mediaDevices ||
+    typeof navigator.mediaDevices.getUserMedia !== "function"
+  ) {
+    const err = new Error(
+      "Live camera streaming is unavailable in this browser."
+    ) as Error & { code?: string };
+    err.code = "CAMERA_UNAVAILABLE";
+    throw err;
+  }
+
+  const attempts: MediaStreamConstraints[] = [
+    {
+      video: {
+        facingMode: "user",
+        width: { ideal: 640 },
+        height: { ideal: 480 },
+      },
+      audio: false,
+    },
+    { video: { facingMode: "user" }, audio: false },
+    { video: true, audio: false },
+  ];
+
+  let lastError: unknown;
+  for (const constraints of attempts) {
+    try {
+      return await navigator.mediaDevices.getUserMedia(constraints);
+    } catch (err) {
+      lastError = err;
+      const errName =
+        err && typeof err === "object" && "name" in err
+          ? String((err as { name?: unknown }).name ?? "")
+          : "";
+      if (
+        errName === "NotAllowedError" ||
+        errName === "PermissionDeniedError" ||
+        errName === "NotReadableError" ||
+        errName === "AbortError" ||
+        errName === "TrackStartError" ||
+        errName === "NotFoundError" ||
+        errName === "DevicesNotFoundError" ||
+        errName === "SecurityError"
+      ) {
+        throw err;
+      }
+    }
+  }
+
+  throw lastError instanceof Error
+    ? lastError
+    : new Error("Could not start the live camera.");
+}
 
 function MiniHeadIcon({ pose, active, done }: { pose: RegistrationStepId; active?: boolean; done?: boolean }) {
   const stroke = done
@@ -197,6 +278,8 @@ export function FaceCaptureCard({
   const videoRef = React.useRef<HTMLVideoElement | null>(null);
   const streamRef = React.useRef<MediaStream | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const uploadInputRef = React.useRef<HTMLInputElement | null>(null);
+  const copyTimerRef = React.useRef<number | null>(null);
   const mountedRef = React.useRef(true);
   const progressCircleRef = React.useRef<SVGCircleElement | null>(null);
   const targetPctRef = React.useRef(0);
@@ -223,6 +306,13 @@ export function FaceCaptureCard({
   const [processingSelfie, setProcessingSelfie] = React.useState(false);
   const [permissionState, setPermissionState] =
     React.useState<CameraPermState>("unknown");
+  const [cameraEnv, setCameraEnv] = React.useState<CameraEnvironment>(
+    DEFAULT_CAMERA_ENVIRONMENT
+  );
+  const [currentHref, setCurrentHref] = React.useState("");
+  const [cameraErrorKind, setCameraErrorKind] =
+    React.useState<CameraRecoveryErrorKind>("none");
+  const [copiedLink, setCopiedLink] = React.useState(false);
   const [detectorReady, setDetectorReady] = React.useState(false);
   const [detectorStatus, setDetectorStatus] = React.useState(
     "Preparing fast face scanner..."
@@ -326,6 +416,15 @@ export function FaceCaptureCard({
         }
       });
 
+    // Detect browser / in-app WebView / standalone PWA strictly client-side (zero SSR mismatch)
+    const detectedEnv = readClientCameraEnvironment();
+    const detectedHref = typeof window !== "undefined" ? window.location.href : "";
+    queueMicrotask(() => {
+      if (!active) return;
+      setCameraEnv(detectedEnv);
+      setCurrentHref(detectedHref);
+    });
+
     (async () => {
       try {
         if (typeof navigator !== "undefined" && navigator.permissions?.query) {
@@ -333,15 +432,28 @@ export function FaceCaptureCard({
             name: "camera" as PermissionName,
           });
           if (!active) return;
-          setPermissionState(permStatusObj.state as CameraPermState);
+          const initialState = permStatusObj.state as CameraPermState;
+          setPermissionState(initialState);
+          if (initialState === "granted") {
+            setCameraErrorKind((prev) =>
+              prev === "permission_pwa" || prev === "permission_browser" ? "none" : prev
+            );
+          }
           permStatusObj.onchange = () => {
             if (active && permStatusObj) {
-              setPermissionState(permStatusObj.state as CameraPermState);
+              const nextState = permStatusObj.state as CameraPermState;
+              setPermissionState(nextState);
+              if (nextState === "granted") {
+                setCameraErrorKind((prev) =>
+                  prev === "permission_pwa" || prev === "permission_browser" ? "none" : prev
+                );
+                setError(null);
+              }
             }
           };
         }
       } catch {
-        // Safari does not always implement camera permissions query
+        // Safari and older WebViews may reject camera permissions query
       }
     })();
 
@@ -349,6 +461,10 @@ export function FaceCaptureCard({
       active = false;
       clearWatchdog();
       clearNoFrameTimer();
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
       if (typeof document !== "undefined") {
         delete document.documentElement.dataset.cameraActive;
       }
@@ -492,17 +608,69 @@ export function FaceCaptureCard({
     setInTargetZone(false);
     setCoachHint("Center your face in the oval");
     setLocalContinuing(false);
+    setCameraErrorKind("none");
     setError(null);
   }, [clearNoFrameTimer, clearWatchdog]);
 
+  const handleCopyLink = async () => {
+    const hrefToCopy =
+      currentHref || (typeof window !== "undefined" ? window.location.href : "");
+    if (!hrefToCopy) return;
+
+    let copied = false;
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(hrefToCopy);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+
+    if (!copied && typeof document !== "undefined") {
+      try {
+        const textarea = document.createElement("textarea");
+        textarea.value = hrefToCopy;
+        textarea.setAttribute("readonly", "true");
+        textarea.style.position = "fixed";
+        textarea.style.left = "-9999px";
+        textarea.style.opacity = "0";
+        document.body.appendChild(textarea);
+        textarea.select();
+        textarea.setSelectionRange(0, hrefToCopy.length);
+        copied = document.execCommand("copy");
+        document.body.removeChild(textarea);
+      } catch {
+        copied = false;
+      }
+    }
+
+    if (copied && mountedRef.current) {
+      setCopiedLink(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) setCopiedLink(false);
+        copyTimerRef.current = null;
+      }, 2200);
+    }
+  };
+
   const handleStartCamera = async () => {
+    // Always clear previous error and refresh environment before a fresh getUserMedia attempt
+    const freshEnv = readClientCameraEnvironment();
+    setCameraEnv(freshEnv);
+    if (typeof window !== "undefined") {
+      setCurrentHref(window.location.href);
+    }
     resetEnrollmentBuffers();
     setCompletedPreview(null);
     setStartingCamera(true);
     setLoadProgress(FACE_SCANNER_STAGES.CAMERA);
     try {
       // Open live camera IMMEDIATELY — never block preview on AI model download!
-      const stream = await requestFastCameraStream();
+      const stream = await requestCameraStreamWithRawError();
       if (!mountedRef.current || hasCompletedRegistrationRef.current) {
         stopMediaStream(stream);
         return;
@@ -519,11 +687,20 @@ export function FaceCaptureCard({
       );
       setPermissionState("granted");
     } catch (err) {
-      const classified = classifyFaceScannerError(err);
-      if (classified.kind === "permission") {
+      const kind = classifyCameraRecoveryError(err, freshEnv);
+      setCameraErrorKind(kind);
+      if (kind === "permission_pwa" || kind === "permission_browser") {
         setPermissionState("denied");
+        setError(null);
+      } else if (kind === "generic") {
+        setError(
+          err instanceof Error && err.message.trim()
+            ? err.message.trim()
+            : "Could not start the live camera. Please retry or use Take Selfie / Upload Photo below."
+        );
+      } else {
+        setError(null);
       }
-      setError(classified.message);
     } finally {
       if (mountedRef.current) setStartingCamera(false);
     }
@@ -1186,6 +1363,22 @@ export function FaceCaptureCard({
     capturedPreview && phase !== "saving" && phase !== "error" ? "completed" : phase;
   const isContinueBusy = continuing || localContinuing;
 
+  // Strictly ONE recovery state at a time (never stack yellow warning + red error boxes)
+  const effectiveRecoveryKind: CameraRecoveryErrorKind = cameraEnv.isInAppBrowser
+    ? "in_app"
+    : cameraErrorKind !== "none"
+      ? cameraErrorKind
+      : permissionState === "denied"
+        ? cameraEnv.isStandalonePwa
+          ? "permission_pwa"
+          : "permission_browser"
+        : "none";
+  const chromeIntentUrl = React.useMemo(
+    () => (currentHref ? buildAndroidChromeIntentUrl(currentHref) : null),
+    [currentHref]
+  );
+  const inAppLabel = cameraEnv.inAppName || "In-App Browser";
+
   // PHASE:"saving"(camera stopped cleanly; never bounce back to Start Camera)
   if (effectivePhase === "saving") {
     return (
@@ -1289,17 +1482,31 @@ export function FaceCaptureCard({
     <div className="space-y-4">
       <input
         ref={fileInputRef}
-        type="file" accept="image/*" capture="user" onChange={handleSelfieFileChange}
-        className="hidden" aria-label="Capture selfie with phone camera app"/>
+        type="file"
+        accept="image/*"
+        capture="user"
+        onChange={handleSelfieFileChange}
+        className="hidden"
+        aria-label="Take selfie with phone camera app"
+      />
+      <input
+        ref={uploadInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handleSelfieFileChange}
+        className="hidden"
+        aria-label="Upload selfie photo from gallery"
+      />
 
       {/* PHASE:"intro"(Step 0 Guided Start Screen — strictly controlled by phase!) */}
       {effectivePhase === "intro" ? (
-        <div className="space-y-5 rounded-[14px] border border-border bg-card p-5 shadow-[var(--shadow-resting)] sm:p-6">
+        <div className="space-y-5 rounded-[14px] border border-border bg-card p-5 pb-6 shadow-[var(--shadow-resting)] sm:p-6">
           <div className="grid grid-cols-5 gap-1.5 sm:gap-2">
             {REGISTRATION_STEPS.map((step, idx) => (
               <div
                 key={step.id}
-                className="flex flex-col items-center gap-1 rounded-[10px] border border-border bg-muted/60 px-1 py-2.5 text-center">
+                className="flex flex-col items-center gap-1 rounded-[10px] border border-border bg-muted/60 px-1 py-2.5 text-center"
+              >
                 <MiniHeadIcon pose={step.id} active={idx === 0} />
                 <span className="truncate max-w-full text-xs font-semibold text-foreground">
                   {idx + 1}. {step.shortLabel}
@@ -1308,69 +1515,232 @@ export function FaceCaptureCard({
             ))}
           </div>
 
-          <div className="flex flex-col items-center gap-2 text-center">
-            <div className="inline-flex items-center gap-1.5 rounded-[8px] border border-primary-border bg-primary-soft px-3 py-1 text-xs font-semibold text-primary">
-              <ArrowDown className="h-3.5 w-3.5 shrink-0"/>
-              Step 1: Press the button below to turn on your camera
-            </div>
-            <p className="max-w-xs text-xs leading-relaxed text-muted-foreground">
-              {detectorReady
-                ? "Takes ~4 seconds — we automatically capture your face from 5 quick angles." : detectorStatus}
-            </p>
-          </div>
-
-          {permissionState === "denied" && (
-            <div className="flex items-start gap-2.5 rounded-[10px] border border-warning-border bg-warning-soft px-3.5 py-3 text-left text-xs text-warning-text">
-              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0"/>
-              <p className="leading-relaxed">
-                <strong>Camera permission is blocked.</strong> Tap the lock icon in
-                your browser address bar, set <strong>Camera → Allow</strong>, then
-                press the button below.
+          {effectiveRecoveryKind === "none" && (
+            <div className="flex flex-col items-center gap-2 text-center">
+              <div className="inline-flex items-center gap-1.5 rounded-[8px] border border-primary-border bg-primary-soft px-3 py-1 text-xs font-semibold text-primary">
+                <ArrowDown className="h-3.5 w-3.5 shrink-0" />
+                Step 1: Press the button below to turn on your camera
+              </div>
+              <p className="max-w-xs text-xs leading-relaxed text-muted-foreground">
+                {detectorReady
+                  ? "Takes ~4 seconds — we automatically capture your face from 5 quick angles."
+                  : detectorStatus}
               </p>
             </div>
           )}
 
-          {error && (
-            <div className="flex items-start gap-2 rounded-[10px] border border-danger-border bg-danger-soft px-3.5 py-2.5 text-left text-xs text-danger-text">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0"/>
-              <span>{error}</span>
+          {/* Case A — Real In-App Browser Detected (Immediate, single card) */}
+          {effectiveRecoveryKind === "in_app" && (
+            <div className="space-y-3 rounded-[12px] border border-danger-border bg-danger-soft p-4 text-left text-xs text-danger-text">
+              <div className="flex items-start gap-2.5">
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+                <div className="space-y-1">
+                  <p className="text-sm font-bold leading-snug">
+                    You opened this link inside {inAppLabel}, which blocks camera access.
+                  </p>
+                  <p className="leading-relaxed opacity-90">
+                    {cameraEnv.isAndroid
+                      ? "Open this exact page in Google Chrome for the live 5-step scan, or finish immediately using Take Selfie or Upload Photo below."
+                      : "Copy this link and open it in Safari for the live 5-step scan, or finish immediately using Take Selfie or Upload Photo below."}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-2 pt-0.5">
+                {cameraEnv.isAndroid && chromeIntentUrl && (
+                  <a
+                    href={chromeIntentUrl}
+                    className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 text-sm font-semibold text-primary-foreground shadow-sm transition-opacity hover:opacity-95 active:opacity-90 touch-manipulation"
+                  >
+                    <ExternalLink className="h-4 w-4 shrink-0" />
+                    Open in Google Chrome
+                  </a>
+                )}
+
+                <Button
+                  type="button"
+                  variant={cameraEnv.isAndroid && chromeIntentUrl ? "outline" : "default"}
+                  onClick={() => void handleCopyLink()}
+                  className="min-h-[44px] w-full bg-card text-foreground hover:bg-muted dark:bg-[#0a0a0a]"
+                >
+                  {copiedLink ? (
+                    <>
+                      <Check className="h-4 w-4 text-success" />
+                      Copied!
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-4 w-4" />
+                      {cameraEnv.isIOS ? "Copy Link for Safari" : "Copy Link"}
+                    </>
+                  )}
+                </Button>
+              </div>
             </div>
           )}
 
-          <div className="flex flex-col gap-2.5">
-            <Button
-              type="button" size="lg" onClick={handleStartCamera}
-              disabled={startingCamera}
-              className="animate-face-cta-glow min-h-[48px] w-full text-sm sm:text-[15px]">
-              {startingCamera ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin"/>
-                  Turning on Camera...
-                </>
-              ) : (
-                <>
-                  <Camera className="h-4 w-4"/>
-                  Start Camera &amp; Begin Setup
-                </>
-              )}
-            </Button>
+          {/* Case B — Camera Busy by Active Call / Screen Share / Floating Overlay */}
+          {effectiveRecoveryKind === "busy" && (
+            <div className="flex items-start gap-2.5 rounded-[12px] border border-warning-border bg-warning-soft p-4 text-left text-xs text-warning-text">
+              <CameraOff className="mt-0.5 h-4 w-4 shrink-0" />
+              <div className="space-y-1">
+                <p className="text-sm font-bold leading-snug">
+                  Camera is currently busy or blocked by another app
+                </p>
+                <p className="leading-relaxed">
+                  End any active WhatsApp/video call or screen share and close floating bubbles, then tap{" "}
+                  <strong>Retry Camera</strong> — or use <strong>Take Selfie</strong> /{" "}
+                  <strong>Upload Photo</strong> below.
+                </p>
+              </div>
+            </div>
+          )}
 
-            <Button
-              type="button" variant="outline" onClick={() => fileInputRef.current?.click()}
-              disabled={processingSelfie}
-              className="min-h-[44px] w-full text-xs sm:text-sm">
-              {processingSelfie ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin"/>
-                  {selfieStatus}
-                </>
-              ) : (
-                <>
-                  <Smartphone className="h-4 w-4"/>
-                  Upload Selfie Instead
-                </>
-              )}
-            </Button>
+          {/* Case C1 — Permission Denied in Installed Standalone PWA (No Address Bar) */}
+          {effectiveRecoveryKind === "permission_pwa" && (
+            <div className="flex items-start gap-2.5 rounded-[12px] border border-warning-border bg-warning-soft p-4 text-left text-xs text-warning-text">
+              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+              <div className="space-y-1">
+                <p className="text-sm font-bold leading-snug">
+                  Camera permission is blocked
+                </p>
+                <p className="leading-relaxed">
+                  Open <strong>Phone Settings → Apps → Chrome / HES Exam → Permissions → Camera → Allow</strong>, close any floating call or screen-share overlays, then tap{" "}
+                  <strong>Retry Camera</strong>.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Case C2 — Permission Denied in Normal Browser */}
+          {effectiveRecoveryKind === "permission_browser" && (
+            <div className="flex items-start gap-2.5 rounded-[12px] border border-warning-border bg-warning-soft p-4 text-left text-xs text-warning-text">
+              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+              <div className="space-y-1">
+                <p className="text-sm font-bold leading-snug">
+                  Camera permission is blocked
+                </p>
+                <p className="leading-relaxed">
+                  Tap the <strong>lock/settings icon</strong> in your address bar →{" "}
+                  <strong>Permissions → Camera → Allow</strong> (and close any active call or floating screen bubble, as Android blocks camera popups while overlays are active), then tap{" "}
+                  <strong>Retry Camera</strong>.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Case D — No Camera Hardware Found */}
+          {effectiveRecoveryKind === "not_found" && (
+            <div className="flex items-start gap-2.5 rounded-[12px] border border-warning-border bg-warning-soft p-4 text-left text-xs text-warning-text">
+              <CameraOff className="mt-0.5 h-4 w-4 shrink-0" />
+              <div className="space-y-1">
+                <p className="text-sm font-bold leading-snug">
+                  No camera found on this device
+                </p>
+                <p className="leading-relaxed">
+                  Use <strong>Upload Photo</strong> below to select a clear front-facing selfie and complete Face Registration immediately.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Insecure HTTP Context or Generic Error */}
+          {(effectiveRecoveryKind === "insecure" || effectiveRecoveryKind === "generic") && (
+            <div className="flex items-start gap-2.5 rounded-[12px] border border-danger-border bg-danger-soft p-4 text-left text-xs text-danger-text">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span className="leading-relaxed">
+                {effectiveRecoveryKind === "insecure"
+                  ? "Camera access requires a secure HTTPS connection. Open this page over https:// in Chrome or Safari, or use Upload Photo below."
+                  : error || "Could not start the live camera. Tap Retry Camera or use Take Selfie / Upload Photo below."}
+              </span>
+            </div>
+          )}
+
+          <div className="flex flex-col gap-2.5 pb-1">
+            {/* Hide Start Camera inside in-app browsers so students aren't trapped */}
+            {effectiveRecoveryKind !== "in_app" && effectiveRecoveryKind !== "not_found" && (
+              <Button
+                type="button"
+                size="lg"
+                onClick={() => void handleStartCamera()}
+                disabled={startingCamera}
+                className={
+                  effectiveRecoveryKind === "none"
+                    ? "animate-face-cta-glow min-h-[48px] w-full text-sm sm:text-[15px]"
+                    : "min-h-[48px] w-full text-sm sm:text-[15px]"
+                }
+              >
+                {startingCamera ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Turning on Camera...
+                  </>
+                ) : effectiveRecoveryKind === "none" ? (
+                  <>
+                    <Camera className="h-4 w-4" />
+                    Start Camera &amp; Begin Setup
+                  </>
+                ) : (
+                  <>
+                    <RefreshCw className="h-4 w-4" />
+                    Retry Camera
+                  </>
+                )}
+              </Button>
+            )}
+
+            {/* High-contrast dual selfie fallback (always accessible, elevated when blocked) */}
+            {processingSelfie ? (
+              <Button
+                type="button"
+                variant="outline"
+                disabled
+                className="min-h-[48px] w-full text-xs sm:text-sm"
+              >
+                <Loader2 className="h-4 w-4 animate-spin" />
+                {selfieStatus}
+              </Button>
+            ) : (
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <Button
+                  type="button"
+                  variant={
+                    effectiveRecoveryKind === "in_app" ||
+                    effectiveRecoveryKind === "busy" ||
+                    effectiveRecoveryKind === "permission_pwa" ||
+                    effectiveRecoveryKind === "permission_browser"
+                      ? "default"
+                      : "outline"
+                  }
+                  onClick={() => fileInputRef.current?.click()}
+                  className={
+                    effectiveRecoveryKind === "in_app" ||
+                    effectiveRecoveryKind === "busy" ||
+                    effectiveRecoveryKind === "permission_pwa" ||
+                    effectiveRecoveryKind === "permission_browser"
+                      ? "min-h-[46px] w-full bg-slate-900 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-white dark:text-slate-950 dark:hover:bg-slate-100 sm:text-sm"
+                      : "min-h-[44px] w-full text-xs sm:text-sm"
+                  }
+                >
+                  <Smartphone className="h-4 w-4 shrink-0" />
+                  Take Selfie
+                </Button>
+
+                <Button
+                  type="button"
+                  variant={effectiveRecoveryKind === "not_found" ? "default" : "outline"}
+                  onClick={() => uploadInputRef.current?.click()}
+                  className={
+                    effectiveRecoveryKind === "not_found"
+                      ? "min-h-[48px] w-full text-xs font-semibold sm:text-sm"
+                      : "min-h-[46px] w-full text-xs font-medium sm:text-sm"
+                  }
+                >
+                  <ImagePlus className="h-4 w-4 shrink-0" />
+                  Upload Photo
+                </Button>
+              </div>
+            )}
           </div>
         </div>
       ) : (
