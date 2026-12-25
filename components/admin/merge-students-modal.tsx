@@ -37,6 +37,8 @@ function MergeCardAvatar({
       <img
         src={src}
         alt={`${name} profile photo`}
+        loading="lazy"
+        decoding="async"
         referrerPolicy="no-referrer"
         onError={() => setFailedSrc(src)}
         className="h-14 w-14 shrink-0 rounded-full object-cover ring-2 ring-blue-100 dark:ring-blue-500/30 bg-slate-100 dark:bg-slate-900"

@@ -79,8 +79,11 @@ export default function AdminExamDetailPage() {
         const headers = { Authorization: `Bearer ${token}` };
 
         const [exRes, grRes] = await Promise.all([
-          fetch("/api/admin/exams", { headers, cache: "no-store"}),
-          fetch("/api/teacher/grand-records", { headers, cache: "no-store"}),
+          fetch(
+            `/api/admin/exams?examId=${encodeURIComponent(examId)}&includeQuestions=1`,
+            { headers, cache: "no-store" }
+          ),
+          fetch("/api/teacher/grand-records", { headers, cache: "no-store" }),
         ]);
 
         if (!exRes.ok) {

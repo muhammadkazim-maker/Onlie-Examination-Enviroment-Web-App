@@ -13,6 +13,7 @@ import {
   type DirectoryClassOption,
   type StudentDirectoryItem,
 } from "@/lib/student-directory";
+import { toCachedAvatarUrl } from "@/lib/utils/avatar-url";
 import { dedupeById } from "@/lib/utils/duplicate-students";
 
 export const dynamic = "force-dynamic";
@@ -29,21 +30,12 @@ function isMissingColumnError(status: number, body: string): boolean {
   return status === 400 || body.includes("column") || body.includes("PGRST204");
 }
 
-function sanitizeSafePhotoUrl(raw: string | null | undefined): string | null {
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  // Guard against overly huge payloads or unsafe schemes
-  if (trimmed.length > 180_000) return null;
-  if (
-    trimmed.startsWith("https://") ||
-    trimmed.startsWith("http://") ||
-    trimmed.startsWith("data:image/") ||
-    trimmed.startsWith("/")
-  ) {
-    return trimmed;
-  }
-  return null;
+function sanitizeSafePhotoUrl(
+  userId: string,
+  raw: string | null | undefined,
+  version?: unknown
+): string | null {
+  return toCachedAvatarUrl(userId, raw, version);
 }
 
 export async function GET(req: Request) {
@@ -111,7 +103,11 @@ export async function GET(req: Request) {
           email: student.email,
           classId: resolvedClassId,
           className: resolvedClassName,
-          photoUrl: sanitizeSafePhotoUrl(student.photoUrl),
+          photoUrl: sanitizeSafePhotoUrl(
+            student.uid,
+            student.photoUrl,
+            student.updatedAt ?? student.createdAt
+          ),
           createdAt: String(
             student.createdAt ?? student.updatedAt ?? new Date().toISOString()
           ),

@@ -9,6 +9,7 @@ import {
   serverSupabaseRest,
   upsertServerProfile,
 } from "@/lib/server-auth";
+import { toCachedAvatarUrl } from "@/lib/utils/avatar-url";
 import { dedupeByUid } from "@/lib/utils/duplicate-students";
 import {
   normalizePhoneToE164,
@@ -50,8 +51,14 @@ export async function GET(req: Request) {
       users = users.filter((u) => (u.approvalStatus ?? "approved") === statusFilter);
     }
 
+    const optimizedUsers = users.map((u) => ({
+      ...u,
+      faceDescriptor: null,
+      photoUrl: toCachedAvatarUrl(u.uid, u.photoUrl, u.updatedAt ?? u.createdAt),
+    }));
+
     return NextResponse.json(
-      { users },
+      { users: optimizedUsers },
       { status: 200, headers: { "Cache-Control": "no-store, private" } }
     );
   } catch (err) {

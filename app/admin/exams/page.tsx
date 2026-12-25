@@ -346,8 +346,15 @@ export default function AdminExamsPage() {
                       {ex.subject || "General"}
                       {" · "}
                       {formatDurationReadable(ex.durationMinutes)}
-                      {" · "}
-                      {ex.questions.length} questions
+                      {(() => {
+                        const qCount =
+                          typeof (ex as { questionCount?: number | null }).questionCount === "number"
+                            ? (ex as { questionCount?: number | null }).questionCount
+                            : ex.questions.length > 0
+                              ? ex.questions.length
+                              : null;
+                        return qCount !== null ? ` · ${qCount} questions` : "";
+                      })()}
                     </p>
 
                     <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">

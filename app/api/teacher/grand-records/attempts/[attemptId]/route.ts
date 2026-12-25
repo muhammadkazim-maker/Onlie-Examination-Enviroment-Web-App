@@ -1,11 +1,12 @@
 import { NextResponse } from "next/server";
 import { getAuthorizedClassIdsForUser, isExamOwnedByTeacher } from "@/lib/exam-scheduling";
 import {
-  fetchAllServerProfiles,
   fetchServerClasses,
+  fetchServerProfile,
   requireAuthorizedProfile,
   serverSupabaseRest,
 } from "@/lib/server-auth";
+import { toCachedAvatarUrl } from "@/lib/utils/avatar-url";
 import type {
   AttemptStatus,
   ExamAttempt,
@@ -57,11 +58,14 @@ interface RawViolationRow {
   student_uid: string;
   student_name?: string | null;
   type: string;
-  details: unknown;
-  strike_number?: number | null;
-  snapshot_url?: string | null;
+  message?: string | null;
   created_at: string | null;
 }
+
+const ATTEMPT_DETAIL_COLUMNS =
+  "id,exam_id,student_uid,student_name,student_email,status,strikes,identity_strikes,answers,score,termination_reason,started_at,submitted_at,updated_at";
+const VIOLATION_META_COLUMNS =
+  "id,attempt_id,exam_id,student_uid,student_name,type,message,created_at";
 
 function mapExamRow(row: RawExamRow): ExamDoc {
   const rawList = Array.isArray(row.questions)
@@ -237,30 +241,16 @@ function mapAttemptRow(row: RawAttemptRow): ExamAttempt {
 }
 
 function mapViolationRow(row: RawViolationRow): ViolationDoc {
-  const details = isPlainObject(row.details) ? row.details : {};
-  const strike =
-    typeof row.strike_number === "number"
-      ? row.strike_number
-      : typeof details.strikeNumber === "number"
-        ? details.strikeNumber
-        : 1;
   const desc =
-    typeof details.description === "string"
-      ? details.description
-      : typeof details.reason === "string"
-        ? details.reason
-        : row.type.replace(/_/g, " ");
-  const sev =
-    details.severity === "critical" ||
-    details.severity === "high" ||
-    details.severity === "medium" ||
-    details.severity === "low"
-      ? details.severity
-      : strike >= 3
-        ? "critical"
-        : strike === 2
-          ? "high"
-          : "medium";
+    typeof row.message === "string" && row.message.trim()
+      ? row.message.trim()
+      : row.type.replace(/_/g, " ");
+  const isCritical =
+    row.type === "identity_mismatch" ||
+    row.type === "face_mismatch" ||
+    row.type === "multiple_faces" ||
+    row.type === "fullscreen_exit";
+  const sev = isCritical ? "high" : "medium";
   return {
     id: row.id,
     attemptId: row.attempt_id,
@@ -270,10 +260,7 @@ function mapViolationRow(row: RawViolationRow): ViolationDoc {
     type: row.type as ViolationType,
     description: desc,
     severity: sev,
-    snapshotUrl:
-      typeof row.snapshot_url === "string" && row.snapshot_url.trim()
-        ? row.snapshot_url.trim()
-        : null,
+    snapshotUrl: null,
     timestamp: row.created_at ?? Date.now(),
   };
 }
@@ -293,7 +280,8 @@ export async function GET(
     }
 
     const attemptRes = await serverSupabaseRest(
-      `attempts?id=eq.${encodeURIComponent(attemptId)}&select=*&limit=1`
+      `attempts?id=eq.${encodeURIComponent(attemptId)}&select=${ATTEMPT_DETAIL_COLUMNS}&limit=1`,
+      { signal: AbortSignal.timeout(12_000) }
     );
     const attemptRows = attemptRes.ok
       ? ((await attemptRes.json()) as RawAttemptRow[])
@@ -303,19 +291,22 @@ export async function GET(
       return NextResponse.json({ error: "Attempt not found." }, { status: 404 });
     }
 
-    const [{ classes }, studentProfiles, examRes, vioRes] = await Promise.all([
+    const studentUid = attemptRow.student_uid;
+    const [{ classes }, stuProfile, examRes, vioRes] = await Promise.all([
       fetchServerClasses(),
-      fetchAllServerProfiles("student"),
+      fetchServerProfile(studentUid, {
+        includeBiometrics: false,
+        includePhoto: true,
+      }),
       serverSupabaseRest(
-        `exams?id=eq.${encodeURIComponent(attemptRow.exam_id)}&select=id,title,description,duration_minutes,questions,created_by,created_at,updated_at&limit=1`
+        `exams?id=eq.${encodeURIComponent(attemptRow.exam_id)}&select=id,title,description,duration_minutes,questions,created_by,created_at,updated_at&limit=1`,
+        { signal: AbortSignal.timeout(12_000) }
       ),
       serverSupabaseRest(
-        `violations?attempt_id=eq.${encodeURIComponent(attemptId)}&select=*&order=created_at.asc&limit=200`
+        `violations?attempt_id=eq.${encodeURIComponent(attemptId)}&select=${VIOLATION_META_COLUMNS}&order=created_at.asc&limit=200`,
+        { signal: AbortSignal.timeout(12_000) }
       ),
     ]);
-
-    const studentUid = attemptRow.student_uid;
-    const stuProfile = studentProfiles.find((s) => s.uid === studentUid) ?? null;
 
     if (profile.role !== "admin") {
       const allowedClassIds = getAuthorizedClassIdsForUser(profile, classes);
@@ -364,7 +355,11 @@ export async function GET(
       dob: stuProfile?.dob ?? null,
       classId: matchedClass?.id ?? stuProfile?.classId ?? "",
       className: matchedClass?.name ?? stuProfile?.className ?? "Unassigned",
-      photoUrl: stuProfile?.photoUrl ?? null,
+      photoUrl: toCachedAvatarUrl(
+        studentUid,
+        stuProfile?.photoUrl,
+        stuProfile?.updatedAt ?? stuProfile?.createdAt
+      ),
       createdAt: String(stuProfile?.createdAt ?? new Date().toISOString()),
     };
 

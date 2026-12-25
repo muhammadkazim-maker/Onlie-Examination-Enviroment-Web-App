@@ -632,7 +632,17 @@ export default function PublishedExamsListPage() {
                     <span>Pass: {exam.passingScorePercent}%</span>
                     <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
                     <span>
-                      {exam.questions.length} Q ({exam.totalMarks} marks)
+                      {(() => {
+                        const qCount =
+                          typeof (exam as { questionCount?: number | null }).questionCount === "number"
+                            ? (exam as { questionCount?: number | null }).questionCount
+                            : exam.questions.length > 0
+                              ? exam.questions.length
+                              : null;
+                        return qCount !== null
+                          ? `${qCount} Q (${exam.totalMarks} marks)`
+                          : `${exam.totalMarks} marks`;
+                      })()}
                     </span>
                   </div>
 

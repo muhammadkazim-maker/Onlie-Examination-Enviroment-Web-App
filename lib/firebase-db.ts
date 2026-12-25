@@ -208,7 +208,6 @@ interface AttemptAnswersMeta {
 
 const VIOLATION_METADATA_COLUMNS =
   "id, attempt_id, exam_id, student_uid, student_name, type, message, created_at";
-const VIOLATION_DETAIL_COLUMNS = `${VIOLATION_METADATA_COLUMNS}, snapshot_url`;
 const ATTEMPT_SELECT_COLUMNS =
   "id, exam_id, student_uid, student_name, student_email, status, strikes, identity_strikes, answers, score, termination_reason, teacher_command, started_at, submitted_at, updated_at";
 const STUDENT_PROFILE_FULL_COLUMNS =
@@ -2309,9 +2308,34 @@ export async function saveAttemptBaselineLocation(
 }
 
 export async function getViolationSnapshot(
-  violationId: string
+  violationId: string,
+  idToken?: string | null
 ): Promise<string | null> {
   if (!violationId) return null;
+
+  // Prefer the authenticated private-cached media endpoint (binary + ETag + 7-day browser cache)
+  if (idToken && typeof window !== "undefined") {
+    try {
+      const res = await fetch(
+        `/api/media/violation/${encodeURIComponent(violationId)}`,
+        {
+          method: "GET",
+          headers: { Authorization: `Bearer ${idToken}` },
+        }
+      );
+      if (res.status === 404) return null;
+      if (res.ok) {
+        const blob = await res.blob();
+        if (blob.size > 0) {
+          return URL.createObjectURL(blob);
+        }
+        return null;
+      }
+    } catch {
+      // Fall through to single-row lookup only if media route request fails
+    }
+  }
+
   try {
     const rawUrl = await withExponentialBackoff(async () => {
       const { data, error } = await supabase
@@ -2348,7 +2372,7 @@ export async function getAttemptViolations(
     const rows = await withExponentialBackoff(async () => {
       const { data, error } = await supabase
         .from("violations")
-        .select(VIOLATION_DETAIL_COLUMNS)
+        .select(VIOLATION_METADATA_COLUMNS)
         .eq("attempt_id", attemptId)
         .order("created_at", { ascending: false })
         .limit(100);
@@ -2371,7 +2395,7 @@ export async function getAttemptViolations(
 /* Real-Time Subscriptions via supabase.channel(...) (`postgres_changes`)     */
 /* -------------------------------------------------------------------------- */
 
-const FALLBACK_POLL_INTERVAL_MS = 12_000; // 12s fallback poll (paused when document.hidden === true)
+const FALLBACK_POLL_INTERVAL_MS = 15_000; // 15s fallback poll (paused when document.hidden === true)
 
 function createVisibilityAwareFallbackPoller(
   pollFn: () => void,

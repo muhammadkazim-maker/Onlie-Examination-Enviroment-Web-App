@@ -7,9 +7,11 @@ import {
   BookOpenCheck,
   CheckCircle2,
   Clock,
+  Download,
   FolderKanban,
   GitPullRequest,
   GraduationCap,
+  Loader2,
   ShieldAlert,
   UserCheck,
   Users,
@@ -69,10 +71,52 @@ export default function AdminOverviewPage() {
   const [logs, setLogs] = React.useState<AuditLogEntry[]>(
     () => cachedMeta?.logs ?? []
   );
+  const [exportingBackup, setExportingBackup] = React.useState(false);
+  const [backupToast, setBackupToast] = React.useState<string | null>(null);
 
   const studentsCount = students.length;
   const loading = grandLoading || metaLoading;
   const error = grandError ?? metaError;
+
+  const handleDownloadBackup = React.useCallback(async () => {
+    if (exportingBackup) return;
+    setExportingBackup(true);
+    setBackupToast(null);
+    setMetaError(null);
+    try {
+      const token = await getIdToken();
+      if (!token) throw new Error("Your admin session expired. Please sign in again.");
+
+      const res = await fetch("/api/admin/backup/export", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${token}` },
+        cache: "no-store",
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(body.error || `Backup export failed (${res.status}).`);
+      }
+
+      const blob = await res.blob();
+      const dateStamp = new Date().toISOString().slice(0, 10);
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `hes-exam-backup-${dateStamp}.json`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+
+      setBackupToast(`Backup downloaded: hes-exam-backup-${dateStamp}.json`);
+    } catch (err) {
+      setMetaError(
+        err instanceof Error ? err.message : "Failed to download backup."
+      );
+    } finally {
+      setExportingBackup(false);
+    }
+  }, [exportingBackup, getIdToken]);
 
   React.useEffect(() => {
     if (!uidScope) return;
@@ -83,10 +127,13 @@ export default function AdminOverviewPage() {
       ADMIN_OVERVIEW_META_KEY
     );
     if (cached) {
-      setTeachers(cached.teachers);
-      setRequests(cached.requests);
-      setLogs(cached.logs);
-      setMetaLoading(false);
+      queueMicrotask(() => {
+        if (!active) return;
+        setTeachers(cached.teachers);
+        setRequests(cached.requests);
+        setLogs(cached.logs);
+        setMetaLoading(false);
+      });
     }
 
     fetchSwrDeduped<AdminOverviewMetaSnapshot>(
@@ -177,6 +224,21 @@ export default function AdminOverviewPage() {
       subtitle="Institutional governance, user approvals, scheduling oversight, and school-wide records."
       actions={
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={exportingBackup}
+            onClick={() => void handleDownloadBackup()}
+            className="min-h-[36px] text-xs"
+          >
+            {exportingBackup ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Download className="h-3.5 w-3.5" />
+            )}
+            Download Backup (JSON)
+          </Button>
           <Button asChild variant="outline" size="sm" className="min-h-[36px] text-xs">
             <Link href="/admin/teachers">
               <UserCheck className="h-3.5 w-3.5" />
@@ -195,6 +257,15 @@ export default function AdminOverviewPage() {
       {error && (
         <div className="rounded-[14px] border border-danger-border bg-danger-soft px-4 py-3 text-sm text-danger-text">
           {error}
+        </div>
+      )}
+
+      {backupToast && (
+        <div
+          role="status"
+          className="rounded-[14px] border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-900 dark:border-emerald-500/30 dark:bg-emerald-950/40 dark:text-emerald-200"
+        >
+          {backupToast}
         </div>
       )}
 

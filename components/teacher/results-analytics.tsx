@@ -37,6 +37,7 @@ import { AnimatedSelect } from "@/components/ui/animated-select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   getAttemptViolations,
+  getViolationSnapshot,
   subscribeExamAttempts,
   subscribeTeacherExams,
 } from "@/lib/firebase-db";
@@ -60,7 +61,43 @@ function csvEscape(value: unknown): string {
 export function ResultsAnalyticsContent() {
   const searchParams = useSearchParams();
   const initialExamId = searchParams.get("examId") ?? "";
-  const { profile, isConfigured } = useAuth();
+  const { profile, isConfigured, getIdToken } = useAuth();
+  const [snapshotMap, setSnapshotMap] = React.useState<Record<string, string | null>>({});
+  const [loadingSnapId, setLoadingSnapId] = React.useState<string | null>(null);
+  const blobUrlsRef = React.useRef<string[]>([]);
+
+  React.useEffect(() => {
+    const urls = blobUrlsRef.current;
+    return () => {
+      urls.forEach((u) => {
+        try {
+          URL.revokeObjectURL(u);
+        } catch {
+          // ignore
+        }
+      });
+    };
+  }, []);
+
+  const handleLoadSnapshot = React.useCallback(
+    async (violationId: string) => {
+      if (loadingSnapId === violationId) return;
+      setLoadingSnapId(violationId);
+      try {
+        const token = await getIdToken().catch(() => null);
+        const url = await getViolationSnapshot(violationId, token);
+        if (url && url.startsWith("blob:")) {
+          blobUrlsRef.current.push(url);
+        }
+        setSnapshotMap((prev) => ({ ...prev, [violationId]: url }));
+      } catch {
+        setSnapshotMap((prev) => ({ ...prev, [violationId]: null }));
+      } finally {
+        setLoadingSnapId((curr) => (curr === violationId ? null : curr));
+      }
+    },
+    [getIdToken, loadingSnapId]
+  );
 
   const [exams, setExams] = React.useState<ExamDoc[]>([]);
   const [selectedExamId, setSelectedExamId] = React.useState(initialExamId);
@@ -493,37 +530,59 @@ export function ResultsAnalyticsContent() {
                   No violations recorded for this attempt.
                 </p>
               ) : (
-                attemptViolations.map((v) => (
-                  <div
-                    key={v.id}
-                    className="flex flex-col gap-3 rounded-xl border border-slate-200 p-3.5 sm:flex-row dark:border-slate-800">
-                    {v.snapshotUrl && (
-                      <Image
-                        src={v.snapshotUrl}
-                        alt={v.type}
-                        width={128}
-                        height={96}
-                        unoptimized
-                        className="h-24 w-32 rounded-lg border border-slate-200 object-cover dark:border-slate-700"/>
-                    )}
-                    <div className="space-y-1 text-xs">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Badge
-                          variant={
-                            v.severity === "critical" || v.severity === "high" ? "destructive" : "warning"}
+                attemptViolations.map((v) => {
+                  const hasLoaded = v.id in snapshotMap;
+                  const resolvedSnap = v.snapshotUrl ?? (hasLoaded ? snapshotMap[v.id] : null);
+                  const isSnapLoading = loadingSnapId === v.id;
+
+                  return (
+                    <div
+                      key={v.id}
+                      className="flex flex-col gap-3 rounded-xl border border-slate-200 p-3.5 sm:flex-row dark:border-slate-800">
+                      {resolvedSnap ? (
+                        <Image
+                          src={resolvedSnap}
+                          alt={v.type}
+                          width={128}
+                          height={96}
+                          unoptimized
+                          className="h-24 w-32 rounded-lg border border-slate-200 object-cover dark:border-slate-700"/>
+                      ) : hasLoaded ? null : (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={isSnapLoading}
+                          onClick={() => void handleLoadSnapshot(v.id)}
+                          className="h-9 shrink-0 self-start text-xs"
                         >
-                          {VIOLATION_LABELS[v.type] ?? v.type}
-                        </Badge>
-                        <span className="text-slate-400">
-                          {formatDateTime(v.timestamp)}
-                        </span>
+                          {isSnapLoading ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Eye className="h-3.5 w-3.5" />
+                          )}
+                          View Snapshot
+                        </Button>
+                      )}
+                      <div className="space-y-1 text-xs">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Badge
+                            variant={
+                              v.severity === "critical" || v.severity === "high" ? "destructive" : "warning"}
+                          >
+                            {VIOLATION_LABELS[v.type] ?? v.type}
+                          </Badge>
+                          <span className="text-slate-400">
+                            {formatDateTime(v.timestamp)}
+                          </span>
+                        </div>
+                        <p className="text-slate-700 dark:text-slate-300">
+                          {v.description}
+                        </p>
                       </div>
-                      <p className="text-slate-700 dark:text-slate-300">
-                        {v.description}
-                      </p>
                     </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </TabsContent>
           </Tabs>

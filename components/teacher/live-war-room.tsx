@@ -350,7 +350,7 @@ function resolveTracksForAttempt(
 export function LiveWarRoomContent() {
   const searchParams = useSearchParams();
   const initialExamId = searchParams.get("examId") ?? "";
-  const { profile, isConfigured } = useAuth();
+  const { profile, isConfigured, getIdToken } = useAuth();
 
   const [exams, setExams] = React.useState<ExamDoc[]>([]);
   const [selectedExamId, setSelectedExamId] = React.useState(initialExamId);
@@ -782,7 +782,8 @@ export function LiveWarRoomContent() {
       setSnapshotPreview(violation);
       setLoadingSnapshotId(violation.id);
       try {
-        const fetchedUrl = await getViolationSnapshot(violation.id);
+        const token = await getIdToken().catch(() => null);
+        const fetchedUrl = await getViolationSnapshot(violation.id, token);
         setSnapshotCache((prev) => ({ ...prev, [violation.id]: fetchedUrl }));
         setSnapshotPreview((prev) =>
           prev && prev.id === violation.id
@@ -800,7 +801,7 @@ export function LiveWarRoomContent() {
         );
       }
     },
-    [snapshotCache]
+    [snapshotCache, getIdToken]
   );
 
   const handleSendWarning = async () => {

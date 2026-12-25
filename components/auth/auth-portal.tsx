@@ -29,6 +29,7 @@ import {
   FaceCaptureCard,
   type FaceCaptureResult,
 } from "@/components/auth/face-capture-card";
+import { compressAvatarForStorage } from "@/lib/utils/compress-avatar";
 import { HelpSupportButton } from "@/components/shared/help-support-button";
 import { PasswordInput } from "@/components/shared/password-input";
 import { PhoneInputField } from "@/components/shared/phone-input-field";
@@ -481,6 +482,11 @@ export function AuthPortal() {
     setError(null);
     setNotice(null);
     try {
+      // Descriptor extraction already ran on the clean canvas; compress only the saved avatar.
+      const compressedPhotoDataUrl = capturedFace.photoDataUrl
+        ? await compressAvatarForStorage(capturedFace.photoDataUrl, 256, 0.72)
+        : "";
+
       const created = await register({
         role: "student",
         name: studentName.trim(),
@@ -494,22 +500,23 @@ export function AuthPortal() {
         className: matchedClass?.name,
         email: normalizedEmail,
         password,
-        photoDataUrl: capturedFace.photoDataUrl,
+        photoDataUrl: compressedPhotoDataUrl || capturedFace.photoDataUrl,
         faceDescriptor: capturedFace.faceDescriptor,
       });
 
-      if (capturedFace.photoDataUrl) {
+      const savedPhoto = compressedPhotoDataUrl || capturedFace.photoDataUrl;
+      if (savedPhoto) {
         const registeredAt = capturedFace.registeredAt ?? Date.now();
         saveLocalEnrolledFace(created.uid, {
-          photoDataUrl: capturedFace.photoDataUrl,
+          photoDataUrl: savedPhoto,
           faceDescriptor: capturedFace.faceDescriptor,
           confidence: capturedFace.confidence,
           poses: capturedFace.poses,
           neutralBaseline: capturedFace.neutralBaseline,
         });
         saveStudentFaceProfileSync(created.uid, {
-          photoDataUrl: capturedFace.photoDataUrl,
-          referenceFacePhoto: capturedFace.photoDataUrl,
+          photoDataUrl: savedPhoto,
+          referenceFacePhoto: savedPhoto,
           faceDescriptor:
             capturedFace.faceDescriptor.length === 128
               ? capturedFace.faceDescriptor

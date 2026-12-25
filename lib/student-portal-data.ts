@@ -81,9 +81,23 @@ export function useStudentPortalData(
 
   React.useEffect(() => {
     const id = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
       setNowMs(Date.now());
     }, 60_000);
-    return () => window.clearInterval(id);
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && !document.hidden) {
+        setNowMs(Date.now());
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibility);
+    }
+    return () => {
+      window.clearInterval(id);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibility);
+      }
+    };
   }, []);
 
   const activeKey = studentUid && isConfigured ? studentUid : "";
@@ -98,10 +112,14 @@ export function useStudentPortalData(
       studentUid,
       STUDENT_ATTEMPTS_KEY
     );
+    let active = true;
     if (cachedExams !== undefined && cachedAttempts !== undefined) {
-      setRemoteExams(cachedExams);
-      setRemoteAttempts(cachedAttempts);
-      setReadyKey(studentUid);
+      queueMicrotask(() => {
+        if (!active) return;
+        setRemoteExams(cachedExams);
+        setRemoteAttempts(cachedAttempts);
+        setReadyKey(studentUid);
+      });
     }
 
     let gotExams = false;
@@ -132,6 +150,7 @@ export function useStudentPortalData(
     });
 
     return () => {
+      active = false;
       unsubExams();
       unsubAttempts();
     };

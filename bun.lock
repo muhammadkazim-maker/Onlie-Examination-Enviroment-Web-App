@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "ai-proctored-exam",
+      "name": "onlie-examination-enviroment-web-app",
       "dependencies": {
         "@google/genai": "^3.6.1",
         "@mediapipe/tasks-vision": "^1.2.3",

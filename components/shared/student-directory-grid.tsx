@@ -49,6 +49,7 @@ function StudentCardAvatar({
         src={src}
         alt={`${name} profile photo`}
         loading="lazy"
+        decoding="async"
         referrerPolicy="no-referrer"
         onError={() => setFailedSrc(src)}
         className="h-20 w-20 sm:h-24 sm:w-24 rounded-full object-cover object-center ring-2 ring-blue-100 dark:ring-blue-500/25 bg-slate-100 dark:bg-slate-900"

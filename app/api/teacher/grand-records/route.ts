@@ -20,7 +20,9 @@ interface RawExamRow {
   title: string;
   description: string | null;
   duration_minutes: number | null;
-  questions: unknown;
+  questions?: unknown;
+  questions_meta_obj?: unknown;
+  questions_meta_arr?: unknown;
   created_by: string | null;
   created_at: string | null;
   updated_at: string | null;
@@ -43,7 +45,10 @@ interface RawAttemptRow {
   updated_at: string | null;
 }
 
-function mapExamRowBasic(row: RawExamRow): ExamDoc {
+function mapExamRowBasic(
+  row: RawExamRow,
+  includeQuestions = false
+): ExamDoc & { questionCount?: number | null } {
   const rawList = Array.isArray(row.questions)
     ? row.questions
     : isPlainObject(row.questions) && Array.isArray(row.questions.questions)
@@ -52,22 +57,40 @@ function mapExamRowBasic(row: RawExamRow): ExamDoc {
   let meta: Record<string, unknown> = {};
   if (isPlainObject(row.questions) && isPlainObject(row.questions._examMeta)) {
     meta = row.questions._examMeta;
-  } else if (rawList.length > 0 && isPlainObject(rawList[0]) && isPlainObject(rawList[0]._examMeta)) {
+  } else if (
+    rawList.length > 0 &&
+    isPlainObject(rawList[0]) &&
+    isPlainObject(rawList[0]._examMeta)
+  ) {
     meta = rawList[0]._examMeta;
+  } else if (isPlainObject(row.questions_meta_obj)) {
+    meta = row.questions_meta_obj;
+  } else if (isPlainObject(row.questions_meta_arr)) {
+    meta = row.questions_meta_arr;
   }
 
-  const questions: ExamQuestion[] = rawList.filter(isPlainObject).map((q, idx) => {
-    const cleaned = { ...q };
-    delete cleaned._examMeta;
-    return {
-      ...cleaned,
-      id: typeof cleaned.id === "string" && cleaned.id ? cleaned.id : `q_${idx + 1}`,
-      text: typeof cleaned.text === "string" ? cleaned.text : "",
-      options: Array.isArray(cleaned.options) ? cleaned.options.map(String) : [],
-      correctOptionIndex:
-        typeof cleaned.correctOptionIndex === "number" ? cleaned.correctOptionIndex : 0,
-    } as ExamQuestion;
-  });
+  const questions: ExamQuestion[] = includeQuestions
+    ? rawList.filter(isPlainObject).map((q, idx) => {
+        const cleaned = { ...q };
+        delete cleaned._examMeta;
+        return {
+          ...cleaned,
+          id: typeof cleaned.id === "string" && cleaned.id ? cleaned.id : `q_${idx + 1}`,
+          text: typeof cleaned.text === "string" ? cleaned.text : "",
+          options: Array.isArray(cleaned.options) ? cleaned.options.map(String) : [],
+          correctOptionIndex:
+            typeof cleaned.correctOptionIndex === "number" ? cleaned.correctOptionIndex : 0,
+        } as ExamQuestion;
+      })
+    : [];
+
+  const questionCount = includeQuestions
+    ? questions.length
+    : typeof meta.questionCount === "number"
+      ? meta.questionCount
+      : rawList.length > 0
+        ? rawList.length
+        : null;
 
   const createdBy = row.created_by ?? "";
   return {
@@ -112,6 +135,7 @@ function mapExamRowBasic(row: RawExamRow): ExamDoc {
     gracePeriodSec: typeof meta.gracePeriodSec === "number" ? meta.gracePeriodSec : 12,
     status: (typeof meta.status === "string" ? meta.status : "published") as ExamDoc["status"],
     questions,
+    questionCount,
     createdAt: row.created_at ?? Date.now(),
     updatedAt: row.updated_at ?? row.created_at ?? Date.now(),
   };
@@ -209,20 +233,33 @@ export async function GET(req: Request) {
     const { profile } = await requireAuthorizedProfile(req, {
       allowedRoles: ["admin", "teacher"],
     });
+    const url = new URL(req.url);
+    const includeQuestions = url.searchParams.get("includeQuestions") === "1";
 
-    const [{ classes }, allUsers, examsRes, attemptsRes] = await Promise.all([
+    const examQuery = includeQuestions
+      ? "exams?select=id,title,description,duration_minutes,questions,created_by,created_at,updated_at&order=created_at.desc"
+      : "exams?select=id,title,description,duration_minutes,created_by,created_at,updated_at,questions_meta_obj:questions->_examMeta,questions_meta_arr:questions->0->_examMeta&order=created_at.desc";
+
+    const [{ classes }, allUsers, initialExamsRes, attemptsRes] = await Promise.all([
       fetchServerClasses(),
       fetchAllServerProfiles("student", {
         includeBiometrics: false,
         includePhoto: false,
       }),
+      serverSupabaseRest(examQuery, { signal: AbortSignal.timeout(12_000) }),
       serverSupabaseRest(
-        "exams?select=id,title,description,duration_minutes,questions,created_by,created_at,updated_at&order=created_at.desc"
-      ),
-      serverSupabaseRest(
-        "attempts?select=id,exam_id,student_uid,student_name,student_email,status,strikes,identity_strikes,answers,score,termination_reason,started_at,submitted_at&order=started_at.desc"
+        "attempts?select=id,exam_id,student_uid,student_name,student_email,status,strikes,identity_strikes,answers,score,termination_reason,started_at,submitted_at&order=started_at.desc",
+        { signal: AbortSignal.timeout(12_000) }
       ),
     ]);
+
+    let examsRes = initialExamsRes;
+    if (!includeQuestions && !examsRes.ok && examsRes.status === 400) {
+      examsRes = await serverSupabaseRest(
+        "exams?select=id,title,description,duration_minutes,questions,created_by,created_at,updated_at&order=created_at.desc",
+        { signal: AbortSignal.timeout(12_000) }
+      );
+    }
 
     const scopedClasses = classes;
 
@@ -250,7 +287,9 @@ export async function GET(req: Request) {
 
     const allowedStudentSet = new Set(scopedStudents.map((s) => s.id));
     const rawExams = examsRes.ok ? ((await examsRes.json()) as RawExamRow[]) : [];
-    const allExams = (Array.isArray(rawExams) ? rawExams : []).map(mapExamRowBasic);
+    const allExams = (Array.isArray(rawExams) ? rawExams : []).map((row) =>
+      mapExamRowBasic(row, includeQuestions)
+    );
 
     const rawAttempts = attemptsRes.ok ? ((await attemptsRes.json()) as RawAttemptRow[]) : [];
     const scopedAttempts = (Array.isArray(rawAttempts) ? rawAttempts : [])

@@ -20,14 +20,19 @@ interface RawExamRow {
   title: string;
   description: string | null;
   duration_minutes: number | null;
-  questions: unknown;
+  questions?: unknown;
+  questions_meta_obj?: unknown;
+  questions_meta_arr?: unknown;
   created_by: string | null;
   created_at: string | null;
   updated_at: string | null;
   target_class_ids?: unknown;
 }
 
-function unpackAdminExam(row: RawExamRow): ExamDoc {
+function unpackAdminExam(
+  row: RawExamRow,
+  includeQuestions = true
+): ExamDoc & { questionCount?: number | null } {
   const rawList = Array.isArray(row.questions)
     ? row.questions
     : isPlainObject(row.questions) && Array.isArray(row.questions.questions)
@@ -37,22 +42,40 @@ function unpackAdminExam(row: RawExamRow): ExamDoc {
   let meta: Record<string, unknown> = {};
   if (isPlainObject(row.questions) && isPlainObject(row.questions._examMeta)) {
     meta = row.questions._examMeta;
-  } else if (rawList.length > 0 && isPlainObject(rawList[0]) && isPlainObject(rawList[0]._examMeta)) {
+  } else if (
+    rawList.length > 0 &&
+    isPlainObject(rawList[0]) &&
+    isPlainObject(rawList[0]._examMeta)
+  ) {
     meta = rawList[0]._examMeta;
+  } else if (isPlainObject(row.questions_meta_obj)) {
+    meta = row.questions_meta_obj;
+  } else if (isPlainObject(row.questions_meta_arr)) {
+    meta = row.questions_meta_arr;
   }
 
-  const questions: ExamQuestion[] = rawList.filter(isPlainObject).map((q, idx) => {
-    const cleaned = { ...q };
-    delete cleaned._examMeta;
-    return {
-      ...cleaned,
-      id: typeof cleaned.id === "string" && cleaned.id ? cleaned.id : `q_${idx + 1}`,
-      text: typeof cleaned.text === "string" ? cleaned.text : "",
-      options: Array.isArray(cleaned.options) ? cleaned.options.map(String) : [],
-      correctOptionIndex:
-        typeof cleaned.correctOptionIndex === "number" ? cleaned.correctOptionIndex : 0,
-    } as ExamQuestion;
-  });
+  const questions: ExamQuestion[] = includeQuestions
+    ? rawList.filter(isPlainObject).map((q, idx) => {
+        const cleaned = { ...q };
+        delete cleaned._examMeta;
+        return {
+          ...cleaned,
+          id: typeof cleaned.id === "string" && cleaned.id ? cleaned.id : `q_${idx + 1}`,
+          text: typeof cleaned.text === "string" ? cleaned.text : "",
+          options: Array.isArray(cleaned.options) ? cleaned.options.map(String) : [],
+          correctOptionIndex:
+            typeof cleaned.correctOptionIndex === "number" ? cleaned.correctOptionIndex : 0,
+        } as ExamQuestion;
+      })
+    : [];
+
+  const questionCount = includeQuestions
+    ? questions.length
+    : typeof meta.questionCount === "number"
+      ? meta.questionCount
+      : rawList.length > 0
+        ? rawList.length
+        : null;
 
   const createdBy = row.created_by ?? "";
   const ownerTeacherId =
@@ -132,6 +155,7 @@ function unpackAdminExam(row: RawExamRow): ExamDoc {
     shuffleOptions:
       typeof meta.shuffleOptions === "boolean" ? meta.shuffleOptions : true,
     questions,
+    questionCount,
     createdAt: row.created_at ?? Date.now(),
     updatedAt: row.updated_at ?? row.created_at ?? Date.now(),
   };
@@ -140,14 +164,44 @@ function unpackAdminExam(row: RawExamRow): ExamDoc {
 export async function GET(req: Request) {
   try {
     await requireAuthorizedProfile(req, { allowedRoles: ["admin"] });
-    const res = await serverSupabaseRest(
-      "exams?select=id,title,description,duration_minutes,questions,created_by,created_at,updated_at,target_class_ids&order=created_at.desc"
-    );
+    const url = new URL(req.url);
+    const examIdParam = url.searchParams.get("examId")?.trim() || "";
+    const includeQuestions =
+      url.searchParams.get("includeQuestions") === "1" || Boolean(examIdParam);
+
+    const safeExamFilter =
+      examIdParam && /^[a-zA-Z0-9_.:@-]{1,128}$/.test(examIdParam)
+        ? `id=eq.${encodeURIComponent(examIdParam)}&`
+        : "";
+    const limitClause = safeExamFilter ? "&limit=1" : "";
+
+    let res: Response;
+    if (includeQuestions) {
+      res = await serverSupabaseRest(
+        `exams?${safeExamFilter}select=id,title,description,duration_minutes,questions,created_by,created_at,updated_at,target_class_ids&order=created_at.desc${limitClause}`,
+        { signal: AbortSignal.timeout(12_000) }
+      );
+    } else {
+      // Lightweight PostgREST JSON path projection: fetch ONLY _examMeta, never heavy question arrays
+      res = await serverSupabaseRest(
+        `exams?select=id,title,description,duration_minutes,created_by,created_at,updated_at,target_class_ids,questions_meta_obj:questions->_examMeta,questions_meta_arr:questions->0->_examMeta&order=created_at.desc`,
+        { signal: AbortSignal.timeout(12_000) }
+      );
+      if (!res.ok && res.status === 400) {
+        res = await serverSupabaseRest(
+          "exams?select=id,title,description,duration_minutes,questions,created_by,created_at,updated_at,target_class_ids&order=created_at.desc",
+          { signal: AbortSignal.timeout(12_000) }
+        );
+      }
+    }
+
     if (!res.ok) {
       throw new Error(`Unable to load exams (${res.status}).`);
     }
     const rows = (await res.json()) as RawExamRow[];
-    const exams = (Array.isArray(rows) ? rows : []).map(unpackAdminExam);
+    const exams = (Array.isArray(rows) ? rows : []).map((row) =>
+      unpackAdminExam(row, includeQuestions)
+    );
     return NextResponse.json(
       { exams },
       { status: 200, headers: { "Cache-Control": "no-store, private" } }
@@ -250,6 +304,7 @@ export async function POST(req: Request) {
         ? exam.assignedStudentIds.map(String)
         : [],
       totalMarks: typeof exam.totalMarks === "number" ? exam.totalMarks : undefined,
+      questionCount: rawQuestions.length,
       resultReleasePolicy:
         exam.resultReleasePolicy === "auto_when_complete"
           ? "auto_when_complete"
