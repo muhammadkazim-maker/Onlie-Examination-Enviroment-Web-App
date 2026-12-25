@@ -30,6 +30,7 @@ import { useAuth } from "@/components/providers/auth-provider";
 import { PasswordInput } from "@/components/shared/password-input";
 import { PhoneInputField } from "@/components/shared/phone-input-field";
 import { StudentShell } from "@/components/student/student-shell";
+import { AnimatedSelect, type AnimatedSelectOption } from "@/components/ui/animated-select";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -56,6 +57,7 @@ import {
 } from "@/lib/proctoring/face-registration-store";
 import { useStudentPortalData } from "@/lib/student-portal-data";
 import { formatDateTime } from "@/lib/utils";
+import { getSchoolClassGroupLabel, sortSchoolClasses } from "@/lib/utils/class-order";
 import {
   inferPhoneCountryAndLocal,
   isValidEmailFormat,
@@ -568,8 +570,23 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
   const currentClassObj = classes.find((c) => c.id === profile?.classId);
   const currentClassName =
     currentClassObj?.name || profile?.className || "Unassigned";
-  const alternativeClasses = classes.filter(
-    (c) => c.isActive !== false && c.id !== profile?.classId
+  const alternativeClasses = React.useMemo(
+    () =>
+      sortSchoolClasses(
+        classes.filter(
+          (c) => c.isActive !== false && c.id !== profile?.classId
+        )
+      ),
+    [classes, profile?.classId]
+  );
+  const alternativeClassOptions = React.useMemo<AnimatedSelectOption[]>(
+    () =>
+      alternativeClasses.map((c) => ({
+        value: c.id,
+        label: c.section ? `${c.name} (${c.section})` : c.name,
+        group: getSchoolClassGroupLabel(c.name),
+      })),
+    [alternativeClasses]
   );
   const hasPendingClassRequest = requests.some((r) => r.status === "pending");
   const studentCode =
@@ -975,24 +992,30 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
 
                 <div className="space-y-1.5">
                   <Label htmlFor="target_class">Requested New Class</Label>
-                  <select
-                    id="target_class" value={targetClassId}
-                    onChange={(e) => setTargetClassId(e.target.value)}
-                    disabled={
-                      hasPendingClassRequest || alternativeClasses.length === 0
+                  <AnimatedSelect
+                    id="target_class"
+                    value={targetClassId}
+                    onChange={(val) => {
+                      setTargetClassId(val);
+                      setRequestError(null);
+                    }}
+                    options={alternativeClassOptions}
+                    placeholder={
+                      alternativeClasses.length === 0
+                        ? "No other active classes available"
+                        : "Select target class..."
                     }
-                    className="h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 focus:border-primary focus:outline-none focus:ring-2 focus:ring-ring/25 disabled:opacity-60 dark:border-zinc-700 dark:bg-black dark:text-white">
-                    <option value="">
-                      {alternativeClasses.length === 0
-                        ? "No other active classes available" : "Select target class..."}
-                    </option>
-                    {alternativeClasses.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                        {c.section ? ` (${c.section})` : ""}
-                      </option>
-                    ))}
-                  </select>
+                    ariaLabel="Requested New Class"
+                    icon={<GraduationCap className="h-4 w-4" />}
+                    disabled={
+                      hasPendingClassRequest ||
+                      alternativeClasses.length === 0 ||
+                      submittingRequest
+                    }
+                    required
+                    error={Boolean(requestError && !targetClassId)}
+                    fullWidth
+                  />
                 </div>
 
                 <div className="space-y-1.5">

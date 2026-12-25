@@ -5,13 +5,17 @@ import Link from "next/link";
 import {
   ArrowLeft,
   ArrowRight,
+  ArrowUpDown,
   Award,
   BookOpen,
+  Calendar,
   CheckCircle2,
   Clock,
   FileText,
+  Filter,
   Percent,
   Search,
+  SlidersHorizontal,
   Target,
   TrendingUp,
 } from "lucide-react";
@@ -28,6 +32,7 @@ import {
 } from "@/components/analytics/academic-charts";
 import { useAuth } from "@/components/providers/auth-provider";
 import { StudentShell } from "@/components/student/student-shell";
+import { AnimatedSelect, type AnimatedSelectOption } from "@/components/ui/animated-select";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -66,12 +71,59 @@ export default function StudentGrandRecordsPage() {
   const [historySort, setHistorySort] = React.useState<"date_desc"| "date_asc"| "score_desc">("date_desc");
 
   const subjects = React.useMemo(() => {
-    const set = new Set<string>();
+    const counts = new Map<string, number>();
     dataset.exams.forEach((e) => {
-      if (e.subject) set.add(e.subject);
+      if (e.subject) counts.set(e.subject, (counts.get(e.subject) ?? 0) + 1);
     });
-    return Array.from(set).sort();
+    return Array.from(counts.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([name, count]) => ({ name, count }));
   }, [dataset.exams]);
+
+  const subjectOptions = React.useMemo<AnimatedSelectOption[]>(
+    () => [
+      { value: "all", label: "All Subjects", count: dataset.exams.length },
+      ...subjects.map(({ name, count }) => ({
+        value: name,
+        label: name,
+        count,
+      })),
+    ],
+    [dataset.exams.length, subjects]
+  );
+
+  const dateRangeOptions = React.useMemo<AnimatedSelectOption[]>(
+    () => [
+      { value: "all", label: "All Time" },
+      { value: "7d", label: "Last 7 Days" },
+      { value: "30d", label: "Last 30 Days" },
+      { value: "90d", label: "Last 90 Days" },
+      { value: "365d", label: "Past Year" },
+    ],
+    []
+  );
+
+  const historyStatusOptions = React.useMemo<AnimatedSelectOption[]>(
+    () => [
+      { value: "all", label: "All Statuses" },
+      { value: "finalized", label: "Final Result Released" },
+      { value: "awaiting_grading", label: "Awaiting Teacher Grading" },
+      { value: "mcq_available", label: "MCQ Result Available" },
+      { value: "submitted", label: "Submitted" },
+      { value: "in_progress", label: "In Progress" },
+      { value: "not_attempted", label: "Not Attempted" },
+    ],
+    []
+  );
+
+  const historySortOptions = React.useMemo<AnimatedSelectOption[]>(
+    () => [
+      { value: "date_desc", label: "Newest First" },
+      { value: "date_asc", label: "Oldest First" },
+      { value: "score_desc", label: "Highest Final %" },
+    ],
+    []
+  );
 
   const { exams: studentExams } = dataset;
   const examMap = React.useMemo(() => {
@@ -219,29 +271,25 @@ export default function StudentGrandRecordsPage() {
           </p>
         </div>
 
-        <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto sm:shrink-0">
-          <select
+        <div className="grid w-full min-w-0 grid-cols-1 gap-2 sm:flex sm:w-auto sm:shrink-0 sm:items-center">
+          <AnimatedSelect
             value={subjectFilter}
-            onChange={(e) => setSubjectFilter(e.target.value)}
-            aria-label="Filter analytics by subject" className="min-h-[44px] min-w-0 max-w-full flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-ring dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 sm:flex-none">
-            <option value="all">All Subjects</option>
-            {subjects.map((subj) => (
-              <option key={subj} value={subj}>
-                {subj}
-              </option>
-            ))}
-          </select>
+            onChange={setSubjectFilter}
+            options={subjectOptions}
+            ariaLabel="Filter analytics by subject"
+            icon={<SlidersHorizontal className="h-3.5 w-3.5" />}
+            className="w-full sm:w-[190px]"
+          />
 
-          <select
+          <AnimatedSelect
             value={dateRange}
-            onChange={(e) => setDateRange(e.target.value as DateRangeKey)}
-            aria-label="Filter analytics by date range" className="min-h-[44px] min-w-0 max-w-full flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-ring dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 sm:flex-none">
-            <option value="all">All Time</option>
-            <option value="7d">Last 7 Days</option>
-            <option value="30d">Last 30 Days</option>
-            <option value="90d">Last 90 Days</option>
-            <option value="365d">Past Year</option>
-          </select>
+            onChange={(val) => setDateRange(val as DateRangeKey)}
+            options={dateRangeOptions}
+            ariaLabel="Filter analytics by date range"
+            icon={<Calendar className="h-3.5 w-3.5" />}
+            align="right"
+            className="w-full sm:w-[160px]"
+          />
         </div>
       </section>
 
@@ -497,32 +545,29 @@ export default function StudentGrandRecordsPage() {
               placeholder="Search examination history..." className="pl-9 min-h-[44px]" aria-label="Search examination history"/>
           </div>
 
-          <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto sm:shrink-0">
-            <select
+          <div className="grid w-full min-w-0 grid-cols-1 gap-2 sm:flex sm:w-auto sm:shrink-0 sm:items-center">
+            <AnimatedSelect
               value={historyStatus}
-              onChange={(e) =>
-                setHistoryStatus(e.target.value as "all"| StudentHistoryStatus)
+              onChange={(val) =>
+                setHistoryStatus(val as "all" | StudentHistoryStatus)
               }
-              aria-label="Filter history by status" className="min-h-[44px] min-w-0 max-w-full flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-ring dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 sm:flex-none">
-              <option value="all">All Statuses</option>
-              <option value="finalized">Final Result Released</option>
-              <option value="awaiting_grading">Awaiting Teacher Grading</option>
-              <option value="mcq_available">MCQ Result Available</option>
-              <option value="submitted">Submitted</option>
-              <option value="in_progress">In Progress</option>
-              <option value="not_attempted">Not Attempted</option>
-            </select>
+              options={historyStatusOptions}
+              ariaLabel="Filter history by status"
+              icon={<Filter className="h-3.5 w-3.5" />}
+              className="w-full sm:w-[215px]"
+            />
 
-            <select
+            <AnimatedSelect
               value={historySort}
-              onChange={(e) =>
-                setHistorySort(e.target.value as "date_desc"| "date_asc"| "score_desc")
+              onChange={(val) =>
+                setHistorySort(val as "date_desc" | "date_asc" | "score_desc")
               }
-              aria-label="Sort examination history" className="min-h-[44px] min-w-0 max-w-full flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-ring dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 sm:flex-none">
-              <option value="date_desc">Newest First</option>
-              <option value="date_asc">Oldest First</option>
-              <option value="score_desc">Highest Final %</option>
-            </select>
+              options={historySortOptions}
+              ariaLabel="Sort examination history"
+              icon={<ArrowUpDown className="h-3.5 w-3.5" />}
+              align="right"
+              className="w-full sm:w-[170px]"
+            />
           </div>
         </div>
 

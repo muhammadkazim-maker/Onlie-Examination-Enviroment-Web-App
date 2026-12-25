@@ -4,6 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import {
   ArrowRight,
+  ArrowUpDown,
   BookOpen,
   Calendar,
   Clock,
@@ -14,6 +15,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
 import { StudentShell } from "@/components/student/student-shell";
+import { AnimatedSelect, type AnimatedSelectOption } from "@/components/ui/animated-select";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -62,12 +64,37 @@ export default function StudentAvailableExamsPage() {
   const [sortBy, setSortBy] = React.useState<"date_desc"| "date_asc"| "title"| "duration">("date_desc");
 
   const subjects = React.useMemo(() => {
-    const s = new Set<string>();
+    const counts = new Map<string, number>();
     dataset.exams.forEach((e) => {
-      if (e.subject) s.add(e.subject);
+      const subj = e.subject || "";
+      if (subj) counts.set(subj, (counts.get(subj) ?? 0) + 1);
     });
-    return Array.from(s).sort();
+    return Array.from(counts.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([name, count]) => ({ name, count }));
   }, [dataset.exams]);
+
+  const subjectOptions = React.useMemo<AnimatedSelectOption[]>(
+    () => [
+      { value: "all", label: "All Subjects", count: dataset.exams.length },
+      ...subjects.map(({ name, count }) => ({
+        value: name,
+        label: name,
+        count,
+      })),
+    ],
+    [dataset.exams.length, subjects]
+  );
+
+  const sortOptions = React.useMemo<AnimatedSelectOption[]>(
+    () => [
+      { value: "date_desc", label: "Newest First" },
+      { value: "date_asc", label: "Earliest First" },
+      { value: "title", label: "Title (A–Z)" },
+      { value: "duration", label: "Duration" },
+    ],
+    []
+  );
 
   const enriched = React.useMemo(() => {
     return dataset.exams.map((exam) => ({
@@ -130,33 +157,27 @@ export default function StudentAvailableExamsPage() {
               placeholder="Search exams by title, subject, or syllabus..." className="pl-9 min-h-[44px]" aria-label="Search available exams"/>
           </div>
 
-          <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto sm:shrink-0">
-            <div className="flex min-w-0 flex-1 items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400 sm:flex-none">
-              <SlidersHorizontal className="h-3.5 w-3.5 shrink-0"/>
-              <select
-                value={subjectFilter}
-                onChange={(e) => setSubjectFilter(e.target.value)}
-                aria-label="Filter by subject" className="min-h-[44px] w-full min-w-0 max-w-full rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-ring dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 sm:w-auto">
-                <option value="all">All Subjects</option>
-                {subjects.map((subj) => (
-                  <option key={subj} value={subj}>
-                    {subj}
-                  </option>
-                ))}
-              </select>
-            </div>
+          <div className="grid w-full min-w-0 grid-cols-1 gap-2 sm:flex sm:w-auto sm:shrink-0 sm:items-center">
+            <AnimatedSelect
+              value={subjectFilter}
+              onChange={setSubjectFilter}
+              options={subjectOptions}
+              ariaLabel="Filter by subject"
+              icon={<SlidersHorizontal className="h-3.5 w-3.5" />}
+              className="w-full sm:w-[190px]"
+            />
 
-            <select
+            <AnimatedSelect
               value={sortBy}
-              onChange={(e) =>
-                setSortBy(e.target.value as "date_desc"| "date_asc"| "title"| "duration")
+              onChange={(val) =>
+                setSortBy(val as "date_desc" | "date_asc" | "title" | "duration")
               }
-              aria-label="Sort examinations" className="min-h-[44px] min-w-0 max-w-full flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-ring dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 sm:flex-none">
-              <option value="date_desc">Newest First</option>
-              <option value="date_asc">Earliest First</option>
-              <option value="title">Title (A–Z)</option>
-              <option value="duration">Duration</option>
-            </select>
+              options={sortOptions}
+              ariaLabel="Sort examinations"
+              icon={<ArrowUpDown className="h-3.5 w-3.5" />}
+              align="right"
+              className="w-full sm:w-[165px]"
+            />
           </div>
         </div>
 

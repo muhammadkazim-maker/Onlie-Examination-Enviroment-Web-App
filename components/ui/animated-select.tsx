@@ -32,6 +32,10 @@ export interface AnimatedSelectProps {
   selectedLabelOverride?: string;
   /** Show count badge inside the trigger button when selected option has a count. */
   showSelectedCount?: boolean;
+  /** Highlights the trigger border and sets aria-invalid for required/validation errors. */
+  error?: boolean;
+  /** Sets aria-required on the combobox trigger. */
+  required?: boolean;
 }
 
 /**
@@ -56,6 +60,8 @@ export function AnimatedSelect({
   fullWidth = false,
   selectedLabelOverride,
   showSelectedCount = true,
+  error = false,
+  required = false,
 }: AnimatedSelectProps) {
   const [open, setOpen] = React.useState(false);
   const [activeIndex, setActiveIndex] = React.useState<number>(-1);
@@ -227,6 +233,8 @@ export function AnimatedSelect({
         aria-haspopup="listbox"
         aria-controls={listboxId}
         aria-label={ariaLabel || placeholder}
+        aria-invalid={error || undefined}
+        aria-required={required || undefined}
         disabled={disabled}
         onClick={toggleMenu}
         onKeyDown={handleTriggerKeyDown}
@@ -235,7 +243,8 @@ export function AnimatedSelect({
           size === "sm"
             ? "min-h-[40px] sm:min-h-[36px] px-3 py-1.5 text-xs"
             : "min-h-[44px] sm:min-h-[40px] px-3.5 py-2 text-sm",
-          open && "border-blue-500 ring-2 ring-blue-500/30 dark:border-blue-500/70",
+          open && !error && "border-blue-500 ring-2 ring-blue-500/30 dark:border-blue-500/70",
+          error && "border-rose-500 ring-2 ring-rose-500/20 hover:border-rose-500 focus-visible:border-rose-500 focus-visible:ring-rose-500/25 dark:border-rose-500/70",
           triggerClassName
         )}
       >

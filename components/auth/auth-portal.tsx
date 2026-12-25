@@ -990,9 +990,13 @@ export function AuthPortal() {
                       />
 
                       <SearchableClassPicker
-                        id="reg-student-class" label="Student Class" classes={classes}
+                        id="reg-student-class"
+                        label="Student Class"
+                        classes={classes}
                         loading={classesLoading}
                         value={classId}
+                        disabled={submitting}
+                        error={Boolean(error && !classId.trim() && /class/i.test(error))}
                         onChange={(nextId) => {
                           setClassId(nextId);
                           setError(null);
