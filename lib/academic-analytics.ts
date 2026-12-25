@@ -5,6 +5,7 @@ import {
   resolveSelectedOptionId,
 } from "@/lib/exam-grading";
 import { evaluateExamScheduleWindow } from "@/lib/exam-scheduling";
+import { isExamProvenMcqOnly } from "@/lib/utils/exam-grading";
 import { isAttemptTerminated, type ExamAttempt, type ExamDoc } from "@/types/exam";
 import type {
   PortalAttempt,
@@ -777,6 +778,13 @@ export function getStudentHistoryStatus(
       status: "finalized",
       label: "Final Result Released",
       description: "All required grading is complete and your final result is released.",
+    };
+  }
+  if (exam && isExamProvenMcqOnly(exam)) {
+    return {
+      status: "finalized",
+      label: "Final Result Released",
+      description: "All objective questions have been automatically graded and finalized.",
     };
   }
   const hasWritten = exam

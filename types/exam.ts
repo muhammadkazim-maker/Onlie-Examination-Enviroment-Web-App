@@ -131,6 +131,10 @@ export interface ExamDoc {
   shuffleQuestions?: boolean;
   shuffleOptions?: boolean;
   questions: ExamQuestion[];
+  questionCount?: number | null;
+  mcqCount?: number | null;
+  writtenCount?: number | null;
+  isMcqOnly?: boolean | null;
   createdAt: unknown;
   updatedAt?: unknown;
 }

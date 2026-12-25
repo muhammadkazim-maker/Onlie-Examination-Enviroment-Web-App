@@ -7,6 +7,7 @@ import {
   serverSupabaseRest,
 } from "@/lib/server-auth";
 import { sanitizeForPostgres } from "@/lib/utils/sanitize-db-text";
+import { classifyExamComposition } from "@/lib/utils/exam-grading";
 import type { ExamDoc, ExamQuestion } from "@/types/exam";
 
 export const dynamic = "force-dynamic";
@@ -69,13 +70,24 @@ function unpackAdminExam(
       })
     : [];
 
+  const composition = includeQuestions
+    ? classifyExamComposition(questions)
+    : {
+        questionCount:
+          typeof meta.questionCount === "number"
+            ? meta.questionCount
+            : rawList.length > 0
+              ? rawList.length
+              : 0,
+        mcqCount: typeof meta.mcqCount === "number" ? meta.mcqCount : -1,
+        writtenCount: typeof meta.writtenCount === "number" ? meta.writtenCount : -1,
+        isMcqOnly: typeof meta.isMcqOnly === "boolean" ? meta.isMcqOnly : false,
+      };
   const questionCount = includeQuestions
     ? questions.length
-    : typeof meta.questionCount === "number"
-      ? meta.questionCount
-      : rawList.length > 0
-        ? rawList.length
-        : null;
+    : composition.questionCount > 0
+      ? composition.questionCount
+      : null;
 
   const createdBy = row.created_by ?? "";
   const ownerTeacherId =
@@ -156,6 +168,16 @@ function unpackAdminExam(
       typeof meta.shuffleOptions === "boolean" ? meta.shuffleOptions : true,
     questions,
     questionCount,
+    mcqCount: composition.mcqCount >= 0 ? composition.mcqCount : null,
+    writtenCount: composition.writtenCount >= 0 ? composition.writtenCount : null,
+    isMcqOnly:
+      includeQuestions || typeof meta.isMcqOnly === "boolean"
+        ? composition.isMcqOnly
+        : composition.mcqCount > 0 && composition.writtenCount === 0
+          ? true
+          : composition.writtenCount > 0
+            ? false
+            : null,
     createdAt: row.created_at ?? Date.now(),
     updatedAt: row.updated_at ?? row.created_at ?? Date.now(),
   };
@@ -304,7 +326,7 @@ export async function POST(req: Request) {
         ? exam.assignedStudentIds.map(String)
         : [],
       totalMarks: typeof exam.totalMarks === "number" ? exam.totalMarks : undefined,
-      questionCount: rawQuestions.length,
+      ...classifyExamComposition(rawQuestions as Array<Record<string, unknown>>),
       resultReleasePolicy:
         exam.resultReleasePolicy === "auto_when_complete"
           ? "auto_when_complete"

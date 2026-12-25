@@ -1,5 +1,7 @@
 "use client";
 
+import { resilientFetch } from "@/lib/utils/resilient-fetch";
+
 import * as React from "react";
 import Link from "next/link";
 import type { CountryCode } from "libphonenumber-js";
@@ -180,12 +182,12 @@ export default function AdminTeachersPage() {
           }
           const headers = { Authorization: `Bearer ${token}` };
           const [usersRes, staffClasses, examsRes] = await Promise.all([
-            fetch("/api/admin/users?role=teacher", { headers, cache: "no-store"}),
+            resilientFetch("/api/admin/users?role=teacher", { headers, cache: "no-store"}),
             fetchStaffClassesCached<SchoolClass>(uidScope, token, {
               force,
               ttlMs: 20_000,
             }).catch(() => null),
-            fetch("/api/admin/exams", { headers, cache: "no-store"}),
+            resilientFetch("/api/admin/exams", { headers, cache: "no-store"}),
           ]);
           if (!usersRes.ok) {
             const b = (await usersRes.json().catch(() => ({}))) as { error?: string };

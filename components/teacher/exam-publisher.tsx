@@ -1,5 +1,7 @@
 "use client";
 
+import { resilientFetch } from "@/lib/utils/resilient-fetch";
+
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -288,12 +290,12 @@ export function ExamPublisher({
 
         const classEndpoint = token ? "/api/teacher/classes" : "/api/classes";
         const [clsRes, grRes, tRes] = await Promise.all([
-          fetch(classEndpoint, { headers, cache: "no-store" }),
+          resilientFetch(classEndpoint, { headers, cache: "no-store" }),
           token
-            ? fetch("/api/teacher/grand-records", { headers, cache: "no-store" })
+            ? resilientFetch("/api/teacher/grand-records", { headers, cache: "no-store" })
             : Promise.resolve(null),
           adminDelegationMode && token
-            ? fetch("/api/admin/users?role=teacher&status=approved", {
+            ? resilientFetch("/api/admin/users?role=teacher&status=approved", {
                 headers,
                 cache: "no-store",
               })
@@ -314,7 +316,7 @@ export function ExamPublisher({
           setClasses(allCls);
         } else {
           // Graceful fallback to /api/classes if teacher endpoint returned an error
-          const fallbackRes = await fetch("/api/classes", { headers, cache: "no-store" }).catch(() => null);
+          const fallbackRes = await resilientFetch("/api/classes", { headers, cache: "no-store" }).catch(() => null);
           if (!active) return;
           if (fallbackRes && fallbackRes.ok) {
             const fbJson = (await fallbackRes.json()) as {

@@ -12,6 +12,7 @@ import {
 import { generateId, toEpochMs } from "@/lib/utils";
 import { sanitizeForPostgres } from "@/lib/utils/sanitize-db-text";
 import { normalizeSharedContextFields } from "@/lib/utils/shared-context";
+import { classifyExamComposition } from "@/lib/utils/exam-grading";
 import {
   evaluateAttempt,
   normalizeQuestionToPortal,
@@ -144,6 +145,10 @@ interface ExamMetaPayload {
   scheduledAt?: string | null;
   scheduledEndAt?: string | null;
   sourcePdfMeta?: ExamDoc["sourcePdfMeta"];
+  questionCount?: number;
+  mcqCount?: number;
+  writtenCount?: number;
+  isMcqOnly?: boolean;
 }
 
 interface AttemptRow {
@@ -644,6 +649,7 @@ function mapExamRowToExamDoc(row: ExamRow): ExamDoc {
     shuffleOptions:
       typeof meta.shuffleOptions === "boolean" ? meta.shuffleOptions : true,
     questions,
+    ...classifyExamComposition(questions),
     createdAt: row.created_at ?? Date.now(),
     updatedAt: row.updated_at ?? row.created_at ?? Date.now(),
   };
@@ -705,6 +711,7 @@ function packExamQuestionsJsonb(
     scheduledAt: exam.scheduledAt ?? null,
     scheduledEndAt: exam.scheduledEndAt ?? null,
     sourcePdfMeta: exam.sourcePdfMeta ?? null,
+    ...classifyExamComposition(exam.questions),
   };
 
   const cleanedQuestions = exam.questions.map((q, idx) => ({

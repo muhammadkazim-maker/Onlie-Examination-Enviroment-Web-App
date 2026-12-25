@@ -11,6 +11,8 @@ import type { AttemptStatus, ExamAttempt, ExamDoc, ExamQuestion } from "@/types/
 import { isAttemptTerminated } from "@/types/exam";
 
 import { cleanEnvString, normalizeSupabaseUrl } from "@/lib/env-sanitize";
+import { classifyExamComposition, shouldAutoHealMcqAttempt } from "@/lib/utils/exam-grading";
+import { resilientFetch } from "@/lib/utils/resilient-fetch";
 
 const SAFE_ID_RE = /^[a-zA-Z0-9_.-]{1,128}$/;
 
@@ -45,11 +47,15 @@ async function supabaseRest(
   if (init?.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
-  return fetch(`${cfg.url}/rest/v1/${pathAndQuery}`, {
+  const method = (init?.method ?? "GET").toUpperCase();
+  const isRead = method === "GET" || method === "HEAD";
+  return resilientFetch(`${cfg.url}/rest/v1/${pathAndQuery}`, {
     ...init,
     headers,
     cache: "no-store",
-    signal: init?.signal ?? AbortSignal.timeout(15_000),
+    timeoutMs: isRead ? 8_500 : 15_000,
+    retries: isRead ? 1 : 0,
+    retryDelaysMs: [300],
   });
 }
 
@@ -206,6 +212,7 @@ function unpackExamRow(row: RawExamRow): ExamDoc {
     shuffleOptions:
       typeof meta.shuffleOptions === "boolean" ? meta.shuffleOptions : true,
     questions,
+    ...classifyExamComposition(questions),
     createdAt: row.created_at ?? Date.now(),
     updatedAt: row.updated_at ?? row.created_at ?? Date.now(),
   };
@@ -628,10 +635,85 @@ export async function gradeAndSubmitStudentAttemptServer(params: {
   }
 
   // Idempotent protection: if already submitted/auto_submitted/terminated, return existing result safely
+  // AND auto-heal if this completed attempt belongs to an MCQ-only exam that got stuck outside finalized.
   if (row.status && row.status !== "in_progress") {
-    const { attempt: existingAttempt } = unpackAttemptRow(row);
-    const mcqCount = exam.questions.filter((q) => q.type !== "written").length;
-    const writtenCount = exam.questions.filter((q) => q.type === "written").length;
+    const { attempt: existingAttempt, meta: existingMeta } = unpackAttemptRow(row);
+    const composition = classifyExamComposition(exam.questions);
+    const mcqCount = composition.mcqCount;
+    const writtenCount = composition.writtenCount;
+
+    if (shouldAutoHealMcqAttempt(existingAttempt, exam)) {
+      const portalQuestions = exam.questions.map((q, idx) =>
+        normalizeQuestionToPortal(q, idx)
+      );
+      const healedSummary = evaluateAttempt({
+        questions: portalQuestions,
+        answersByOptionId: existingAttempt.answersByOptionId,
+        answersByIndex: existingAttempt.answers,
+        writtenAnswers: existingAttempt.writtenAnswers,
+        writtenGrades: {},
+        passingScorePercent: exam.passingScorePercent ?? 50,
+        isExplicitlyFinalized: true,
+        releasePolicy: "auto_when_complete",
+      });
+      const nowIso = new Date().toISOString();
+      const healedMeta: Record<string, unknown> = {
+        ...existingMeta,
+        correctCount: healedSummary.mcqCorrectCount,
+        totalQuestions: healedSummary.mcqCount || exam.questions.length,
+        passed: Boolean(healedSummary.passed),
+        mcqScore: healedSummary.mcqScore,
+        mcqMaxMarks: healedSummary.mcqMaxMarks,
+        mcqPercentage: healedSummary.mcqPercentage,
+        mcqCorrectCount: healedSummary.mcqCorrectCount,
+        mcqIncorrectCount: healedSummary.mcqIncorrectCount,
+        unansweredMcqCount: healedSummary.unansweredMcqCount ?? 0,
+        writtenMarksAwarded: 0,
+        writtenMaxMarks: 0,
+        gradingStatus: "finalized",
+        resultReleaseStatus: "released",
+        finalScore: healedSummary.mcqScore,
+        finalPercentage: healedSummary.mcqPercentage,
+        finalPassed: Boolean(healedSummary.passed),
+      };
+      const packedAnswers: Record<string, unknown> = { _meta: healedMeta };
+      for (const [k, v] of Object.entries(existingAttempt.answers ?? {})) {
+        if (typeof v === "number" && Number.isFinite(v)) {
+          packedAnswers[k] = v;
+        }
+      }
+      // Best-effort idempotent patch — never deletes or overwrites student answers
+      void supabaseRest(`attempts?id=eq.${encodeURIComponent(params.attemptId)}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          answers: packedAnswers,
+          score: healedSummary.mcqPercentage,
+          updated_at: nowIso,
+        }),
+      }).catch(() => {});
+
+      return {
+        score: healedSummary.mcqPercentage,
+        correctCount: healedSummary.mcqCorrectCount,
+        totalQuestions: healedSummary.mcqCount || exam.questions.length,
+        passed: Boolean(healedSummary.passed),
+        mcqScore: healedSummary.mcqScore,
+        mcqMaxMarks: healedSummary.mcqMaxMarks,
+        mcqPercentage: healedSummary.mcqPercentage,
+        mcqCorrectCount: healedSummary.mcqCorrectCount,
+        mcqIncorrectCount: healedSummary.mcqIncorrectCount,
+        unansweredMcqCount: healedSummary.unansweredMcqCount ?? 0,
+        writtenMaxMarks: 0,
+        hasWrittenQuestions: false,
+        gradingStatus: "finalized" as const,
+        resultReleaseStatus: "released" as const,
+        finalScore: healedSummary.mcqScore,
+        finalPercentage: healedSummary.mcqPercentage,
+        finalPassed: Boolean(healedSummary.passed),
+        alreadyFinalized: true,
+      };
+    }
+
     return {
       score: existingAttempt.mcqPercentage ?? existingAttempt.score ?? 0,
       correctCount: existingAttempt.correctCount ?? 0,
@@ -645,10 +727,18 @@ export async function gradeAndSubmitStudentAttemptServer(params: {
       unansweredMcqCount: existingAttempt.unansweredMcqCount ?? 0,
       writtenMaxMarks: existingAttempt.writtenMaxMarks ?? writtenCount,
       hasWrittenQuestions: writtenCount > 0,
-      gradingStatus: existingAttempt.gradingStatus ?? "mcq_available",
-      resultReleaseStatus: existingAttempt.resultReleaseStatus ?? "released",
-      finalScore: existingAttempt.finalScore ?? null,
-      finalPercentage: existingAttempt.finalPercentage ?? null,
+      gradingStatus:
+        existingAttempt.gradingStatus ??
+        (composition.isMcqOnly ? "finalized" : "awaiting_manual_grading"),
+      resultReleaseStatus:
+        existingAttempt.resultReleaseStatus ??
+        (composition.isMcqOnly ? "released" : "pending"),
+      finalScore:
+        existingAttempt.finalScore ??
+        (composition.isMcqOnly ? (existingAttempt.mcqScore ?? existingAttempt.score ?? 0) : null),
+      finalPercentage:
+        existingAttempt.finalPercentage ??
+        (composition.isMcqOnly ? (existingAttempt.mcqPercentage ?? existingAttempt.score ?? 0) : null),
       finalPassed: existingAttempt.finalPassed ?? Boolean(existingAttempt.passed),
       alreadyFinalized: true,
     };

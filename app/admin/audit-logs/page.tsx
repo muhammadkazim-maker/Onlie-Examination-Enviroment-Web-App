@@ -1,5 +1,7 @@
 "use client";
 
+import { formatResilientFetchError, resilientFetch } from "@/lib/utils/resilient-fetch";
+
 import * as React from "react";
 import { ScrollText, Search } from "lucide-react";
 import { AdminShell } from "@/components/admin/admin-shell";
@@ -48,7 +50,7 @@ export default function AdminAuditLogsPage() {
       async () => {
         const token = await getIdToken();
         if (!token) return [];
-        const res = await fetch("/api/admin/audit-logs?limit=250", {
+        const res = await resilientFetch("/api/admin/audit-logs?limit=250", {
           headers: { Authorization: `Bearer ${token}` },
           cache: "no-store",
         });
@@ -68,8 +70,7 @@ export default function AdminAuditLogsPage() {
       })
       .catch((err) => {
         if (active && !cached) {
-          setError(
-            err instanceof Error ? err.message : "Failed to load audit logs.");
+          setError(formatResilientFetchError(err, "Failed to load audit logs."));
         }
       })
       .finally(() => {

@@ -42,6 +42,8 @@ import {
 } from "@/lib/teacher-portal-repo";
 import { formatDateTime } from "@/lib/utils";
 import { sortSchoolClasses } from "@/lib/utils/class-order";
+import { isAttemptAwaitingGrading } from "@/lib/utils/exam-grading";
+import { resilientFetch } from "@/lib/utils/resilient-fetch";
 import type {
   PortalAttempt,
   PortalExam,
@@ -111,13 +113,13 @@ export default function ExamDetailsPage() {
         const [fetched, recordsRes, classesRes] = await Promise.all([
           loadPortalExamById(examId),
           token
-            ? fetch("/api/teacher/grand-records", {
+            ? resilientFetch("/api/teacher/grand-records", {
                 headers: { Authorization: `Bearer ${token}` },
                 cache: "no-store",
               })
             : Promise.resolve(null),
           token
-            ? fetch("/api/classes", {
+            ? resilientFetch("/api/classes", {
                 headers: { Authorization: `Bearer ${token}` },
                 cache: "no-store",
               })
@@ -226,9 +228,8 @@ export default function ExamDetailsPage() {
       if (attemptFilter === "mcq_available" && att.mcqMaxMarks <= 0) return false;
       if (
         attemptFilter === "awaiting_grading" &&
-        att.gradingStatus !== "awaiting_manual_grading" &&
-        att.gradingStatus !== "partially_graded" &&
-        att.gradingStatus !== "ready_for_finalization") {
+        !isAttemptAwaitingGrading(att, exam)
+      ) {
         return false;
       }
       if (attemptFilter === "finalized" && att.gradingStatus !== "finalized") {
@@ -248,7 +249,7 @@ export default function ExamDetailsPage() {
       return String(b.submittedAt ?? "").localeCompare(String(a.submittedAt ?? ""));
     });
     return list;
-  }, [enrichedAttempts, attemptFilter, attemptSearch, attemptSort]);
+  }, [enrichedAttempts, attemptFilter, attemptSearch, attemptSort, exam]);
 
   const filteredNotAttempted = React.useMemo(() => {
     if (attemptFilter !== "all" && attemptFilter !== "not_attempted") return [];

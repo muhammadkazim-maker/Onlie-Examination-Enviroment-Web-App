@@ -9,6 +9,10 @@ import {
 } from "@/lib/client-swr-cache";
 import { isExamOwnedByTeacher } from "@/lib/exam-scheduling";
 import {
+  formatResilientFetchError,
+  resilientFetch,
+} from "@/lib/utils/resilient-fetch";
+import {
   hydratePortalAttempt,
   mapExamDocToPortalExam,
   readLocalDevStore,
@@ -89,7 +93,7 @@ export function useTeacherGrandRecords(): TeacherGrandRecordsDataset {
           if (!token) {
             throw new Error("Authentication session missing.");
           }
-          const res = await fetch("/api/teacher/grand-records", {
+          const res = await resilientFetch("/api/teacher/grand-records", {
             headers: { Authorization: `Bearer ${token}` },
             cache: "no-store",
           });
@@ -138,9 +142,9 @@ export function useTeacherGrandRecords(): TeacherGrandRecordsDataset {
       setSwrEntry(uidScope, GRAND_RECORDS_KEY, snap);
       applySnapshot(snap);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to load grand records."
-      );
+      if (!hasCached) {
+        setError(formatResilientFetchError(err, "Failed to load grand records."));
+      }
     } finally {
       setLoading(false);
     }
@@ -153,10 +157,16 @@ export function useTeacherGrandRecords(): TeacherGrandRecordsDataset {
       : undefined;
 
     if (cached) {
-      applySnapshot(cached);
-      setLoading(false);
+      queueMicrotask(() => {
+        if (!active) return;
+        applySnapshot(cached);
+        setLoading(false);
+      });
     } else if (uidScope) {
-      setLoading(true);
+      queueMicrotask(() => {
+        if (!active) return;
+        setLoading(true);
+      });
     }
 
     // Background revalidation (uses in-flight deduping and updates live state)
@@ -167,9 +177,7 @@ export function useTeacherGrandRecords(): TeacherGrandRecordsDataset {
       })
       .catch((err) => {
         if (!active || cached) return;
-        setError(
-          err instanceof Error ? err.message : "Failed to load grand records."
-        );
+        setError(formatResilientFetchError(err, "Failed to load grand records."));
       })
       .finally(() => {
         if (active) setLoading(false);

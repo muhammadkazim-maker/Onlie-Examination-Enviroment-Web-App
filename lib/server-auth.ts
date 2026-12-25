@@ -2,6 +2,7 @@ import { randomBytes, scryptSync, timingSafeEqual } from "crypto";
 import { cleanEnvString, normalizeSupabaseUrl } from "@/lib/env-sanitize";
 import { parseFaceDescriptorVector } from "@/lib/face-vector";
 import { sortSchoolClasses } from "@/lib/utils/class-order";
+import { resilientFetch } from "@/lib/utils/resilient-fetch";
 import {
   normalizeSubjectList,
   validateDateOfBirth,
@@ -50,11 +51,16 @@ export async function serverSupabaseRest(
   if (init?.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
-  return fetch(`${cfg.url}/rest/v1/${pathAndQuery}`, {
+  const method = (init?.method ?? "GET").toUpperCase();
+  const isRead = method === "GET" || method === "HEAD";
+  return resilientFetch(`${cfg.url}/rest/v1/${pathAndQuery}`, {
     ...init,
     headers,
     cache: "no-store",
-    signal: init?.signal ?? AbortSignal.timeout(15_000),
+    // Keep total retry budget <= 18s for Cloudflare Workers
+    timeoutMs: isRead ? 8_500 : 15_000,
+    retries: isRead ? 1 : 0,
+    retryDelaysMs: [300],
   });
 }
 

@@ -1,5 +1,7 @@
 "use client";
 
+import { resilientFetch } from "@/lib/utils/resilient-fetch";
+
 import * as React from "react";
 import type { CountryCode } from "libphonenumber-js";
 import {
@@ -234,7 +236,7 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
               uidScope,
             "student-class-requests",
               async () => {
-                const reqRes = await fetch("/api/profile/class-change-requests", {
+                const reqRes = await resilientFetch("/api/profile/class-change-requests", {
                   headers: { Authorization: `Bearer ${token}` },
                   cache: "no-store",
                 });

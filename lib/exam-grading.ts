@@ -13,6 +13,7 @@ import {
   normalizeSharedContextFields,
   partitionIntoAtomicBlocks,
 } from "@/lib/utils/shared-context";
+import { isAutoGradableQuestion } from "@/lib/utils/exam-grading";
 
 /* -------------------------------------------------------------------------- */
 /* Option & Question Normalization Helpers                                    */
@@ -131,7 +132,7 @@ export function normalizeQuestionToPortal(
   index: number
 ): PortalQuestion {
   const id = q.id?.trim() || `q_${index + 1}`;
-  const rawType = q.type === "written" ? "written" : "mcq";
+  const rawType = isAutoGradableQuestion(q) ? "mcq" : "written";
 
   const optionObjects: ExamOptionItem[] =
     rawType === "mcq"

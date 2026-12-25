@@ -1,5 +1,7 @@
 "use client";
 
+import { resilientFetch } from "@/lib/utils/resilient-fetch";
+
 import * as React from "react";
 import Link from "next/link";
 import {
@@ -270,15 +272,15 @@ export default function AdminClassesPage() {
                 force,
                 ttlMs: 20_000,
               }),
-              fetch("/api/admin/users?role=teacher&status=approved", {
+              resilientFetch("/api/admin/users?role=teacher&status=approved", {
                 headers,
                 cache: "no-store",
               }),
-              fetch("/api/admin/users?role=student", {
+              resilientFetch("/api/admin/users?role=student", {
                 headers,
                 cache: "no-store",
               }),
-              fetch("/api/admin/exams", { headers, cache: "no-store"}),
+              resilientFetch("/api/admin/exams", { headers, cache: "no-store"}),
             ]);
 
           const tJson = teachersRes.ok

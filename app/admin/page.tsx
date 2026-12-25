@@ -30,7 +30,12 @@ import {
   getSwrEntry,
 } from "@/lib/client-swr-cache";
 import { useTeacherGrandRecords } from "@/lib/teacher-grand-records";
-import { isAttemptTerminated, type UserProfile } from "@/types/exam";
+import { isAttemptAwaitingGrading } from "@/lib/utils/exam-grading";
+import {
+  formatResilientFetchError,
+  resilientFetch,
+} from "@/lib/utils/resilient-fetch";
+import { type UserProfile } from "@/types/exam";
 import type {
   AuditLogEntry,
   ClassChangeRequest,
@@ -58,6 +63,7 @@ export default function AdminOverviewPage() {
     attempts,
     loading: grandLoading,
     error: grandError,
+    refresh: refreshGrandRecords,
   } = useTeacherGrandRecords();
 
   const [metaLoading, setMetaLoading] = React.useState(() => !cachedMeta);
@@ -146,9 +152,9 @@ export default function AdminOverviewPage() {
         }
         const headers = { Authorization: `Bearer ${token}` };
         const [teachersRes, reqsRes, logsRes] = await Promise.all([
-          fetch("/api/admin/users?role=teacher", { headers, cache: "no-store" }),
-          fetch("/api/admin/class-change-requests", { headers, cache: "no-store" }),
-          fetch("/api/admin/audit-logs?limit=8", { headers, cache: "no-store" }),
+          resilientFetch("/api/admin/users?role=teacher", { headers, cache: "no-store" }),
+          resilientFetch("/api/admin/class-change-requests", { headers, cache: "no-store" }),
+          resilientFetch("/api/admin/audit-logs?limit=8", { headers, cache: "no-store" }),
         ]);
 
         const teachersData = teachersRes.ok
@@ -178,7 +184,7 @@ export default function AdminOverviewPage() {
       .catch((err) => {
         if (active && !cached) {
           setMetaError(
-            err instanceof Error ? err.message : "Failed to load admin overview."
+            formatResilientFetchError(err, "Failed to load admin overview.")
           );
         }
       })
@@ -209,10 +215,14 @@ export default function AdminOverviewPage() {
     else if (win.windowState === "expired") completedOrExpiredExamsCount += 1;
   });
 
-  const awaitingGradingCount = attempts.filter(
-    (a) =>
-      a.gradingStatus !== "finalized" &&
-      (a.status === "submitted" || isAttemptTerminated(a.status))
+  const examById = React.useMemo(() => {
+    const map = new Map<string, (typeof exams)[number]>();
+    for (const ex of exams) map.set(ex.id, ex);
+    return map;
+  }, [exams]);
+
+  const awaitingGradingCount = attempts.filter((a) =>
+    isAttemptAwaitingGrading(a, examById.get(a.examId))
   ).length;
   const finalizedAttemptsCount = attempts.filter(
     (a) => a.gradingStatus === "finalized"
@@ -255,8 +265,19 @@ export default function AdminOverviewPage() {
       }
     >
       {error && (
-        <div className="rounded-[14px] border border-danger-border bg-danger-soft px-4 py-3 text-sm text-danger-text">
-          {error}
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-danger-border bg-danger-soft px-4 py-3 text-sm text-danger-text">
+          <span>{error}</span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setMetaError(null);
+              void refreshGrandRecords();
+            }}
+          >
+            Retry
+          </Button>
         </div>
       )}
 

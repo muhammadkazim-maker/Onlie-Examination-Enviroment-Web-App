@@ -24,6 +24,7 @@ import {
 } from "@/lib/exam-scheduling";
 import { generateId } from "@/lib/utils";
 import { sanitizeForPostgres } from "@/lib/utils/sanitize-db-text";
+import { isExamProvenMcqOnly } from "@/lib/utils/exam-grading";
 import {
   VIOLATION_LABELS,
   type ExamAttempt,
@@ -128,6 +129,22 @@ export function mapExamDocToPortalExam(doc: ExamDoc): PortalExam {
     normalizeQuestionToPortal(q, idx)
   );
   const totals = calculateExamTotals(questions);
+  const hasLoadedQuestions = questions.length > 0;
+  const resolvedMcqCount = hasLoadedQuestions
+    ? totals.mcqCount
+    : typeof doc.mcqCount === "number"
+      ? doc.mcqCount
+      : 0;
+  const resolvedWrittenCount = hasLoadedQuestions
+    ? totals.writtenCount
+    : typeof doc.writtenCount === "number"
+      ? doc.writtenCount
+      : 0;
+  const resolvedTotalMarks = hasLoadedQuestions
+    ? totals.totalMarks
+    : typeof doc.totalMarks === "number"
+      ? doc.totalMarks
+      : totals.totalMarks;
   const ownerTeacherId = resolveExamOwnerTeacherId(doc) || null;
   const ownerTeacherName = resolveExamOwnerTeacherName(doc);
 
@@ -143,9 +160,15 @@ export function mapExamDocToPortalExam(doc: ExamDoc): PortalExam {
         ? doc.assignedClassIds
         : [],
     assignedStudentIds: Array.isArray(doc.assignedStudentIds) ? doc.assignedStudentIds : [],
-    totalMarks: totals.totalMarks,
-    mcqCount: totals.mcqCount,
-    writtenCount: totals.writtenCount,
+    totalMarks: resolvedTotalMarks,
+    mcqCount: resolvedMcqCount,
+    writtenCount: resolvedWrittenCount,
+    isMcqOnly:
+      hasLoadedQuestions
+        ? totals.mcqCount > 0 && totals.writtenCount === 0
+        : typeof doc.isMcqOnly === "boolean"
+          ? doc.isMcqOnly
+          : resolvedMcqCount > 0 && resolvedWrittenCount === 0,
     needsReviewCount: totals.needsReviewCount,
     shuffleQuestions: Boolean(doc.shuffleQuestions),
     shuffleOptions: Boolean(doc.shuffleOptions),
@@ -269,6 +292,89 @@ export function hydratePortalAttempt(
           snapshotUrl: null,
           reviewStatus: entry.strikeNumber >= 2 ? "confirmed" : "needs_review",
         }));
+
+  // When full exam questions are omitted (egress-optimized list responses) OR answer keys
+  // are stripped (student sanitized views), preserve authoritative server scores & status
+  // instead of downgrading finalized attempts to mcq_available/pending.
+  const examHasNoLoadedQuestions = exam.questions.length === 0;
+  const mcqQuestions = exam.questions.filter((q) => q.type !== "written");
+  const keysStrippedForViewer =
+    mcqQuestions.length > 0 &&
+    mcqQuestions.every((q) => !q.correctOptionId && (q.correctOptionIndex ?? -1) < 0);
+  const preserveServerScores = examHasNoLoadedQuestions || keysStrippedForViewer;
+
+  if (preserveServerScores) {
+    const isCompleted = Boolean(attempt.status && attempt.status !== "in_progress");
+    const provenMcqOnly = isExamProvenMcqOnly(exam);
+    const hasManualWrittenGrades = Object.keys(savedGrades).length > 0;
+    const serverMcqScore = savedFin?.mcqScore ?? attempt.mcqScore ?? attempt.score ?? 0;
+    const serverMcqMax =
+      savedFin?.mcqMaxMarks ??
+      attempt.mcqMaxMarks ??
+      (exam.mcqCount > 0 ? exam.mcqCount : attempt.totalQuestions ?? 0);
+    const serverMcqPct =
+      savedFin?.mcqPercentage ?? attempt.mcqPercentage ?? attempt.score ?? 0;
+    const serverWrittenAwarded =
+      savedFin?.writtenMarksAwarded ?? attempt.writtenMarksAwarded ?? 0;
+    const serverWrittenMax =
+      savedFin?.writtenMaxMarks ?? attempt.writtenMaxMarks ?? exam.writtenCount ?? 0;
+    const shouldSurfaceFinalizedMcq =
+      isCompleted && provenMcqOnly && !hasManualWrittenGrades;
+
+    const resolvedGradingStatus =
+      savedFin?.gradingStatus ??
+      (attempt.gradingStatus === "finalized"
+        ? "finalized"
+        : shouldSurfaceFinalizedMcq
+          ? "finalized"
+          : attempt.gradingStatus ?? "mcq_available");
+    const resolvedReleaseStatus =
+      savedFin?.resultReleaseStatus ??
+      (resolvedGradingStatus === "finalized"
+        ? "released"
+        : attempt.resultReleaseStatus ?? "pending");
+    const resolvedFinalScore =
+      savedFin?.finalScore ??
+      attempt.finalScore ??
+      (resolvedGradingStatus === "finalized" ? serverMcqScore : null);
+    const resolvedFinalPercentage =
+      savedFin?.finalPercentage ??
+      attempt.finalPercentage ??
+      (resolvedGradingStatus === "finalized" ? serverMcqPct : null);
+    const resolvedFinalPassed =
+      savedFin?.finalPassed ??
+      attempt.finalPassed ??
+      (resolvedGradingStatus === "finalized"
+        ? serverMcqPct >= (exam.passingScorePercent ?? 50)
+        : null);
+
+    return {
+      ...attempt,
+      studentCode: matchedStudent?.studentCode ?? attempt.studentId.slice(0, 8).toUpperCase(),
+      classId: matchedStudent?.classId,
+      className: matchedStudent?.className ?? "Unassigned",
+      answersByOptionId: attempt.answersByOptionId ?? {},
+      writtenAnswers: attempt.writtenAnswers ?? {},
+      writtenGrades: savedGrades,
+      mcqScore: serverMcqScore,
+      mcqMaxMarks: serverMcqMax,
+      mcqPercentage: serverMcqPct,
+      mcqCorrectCount: attempt.mcqCorrectCount ?? attempt.correctCount ?? 0,
+      mcqIncorrectCount: attempt.mcqIncorrectCount ?? 0,
+      unansweredMcqCount: attempt.unansweredMcqCount ?? 0,
+      writtenMarksAwarded: serverWrittenAwarded,
+      writtenMaxMarks: serverWrittenMax,
+      gradingStatus: resolvedGradingStatus,
+      resultReleaseStatus: resolvedReleaseStatus,
+      finalScore: resolvedFinalScore,
+      finalPercentage: resolvedFinalPercentage,
+      finalPassed: resolvedFinalPassed,
+      finalizedBy: savedFin?.finalizedBy ?? attempt.finalizedBy ?? null,
+      finalizedByName: savedFin?.finalizedByName ?? attempt.finalizedByName ?? null,
+      finalizedAt: savedFin?.finalizedAt ?? attempt.finalizedAt ?? null,
+      securityEvents: events,
+    };
+  }
 
   return {
     ...attempt,

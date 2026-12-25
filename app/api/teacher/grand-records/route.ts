@@ -6,6 +6,12 @@ import {
   requireAuthorizedProfile,
   serverSupabaseRest,
 } from "@/lib/server-auth";
+import {
+  classifyExamComposition,
+  gradeMcqAttempt,
+  isExamProvenMcqOnly,
+  shouldAutoHealMcqAttempt,
+} from "@/lib/utils/exam-grading";
 import type { AttemptStatus, ExamAttempt, ExamDoc, ExamQuestion } from "@/types/exam";
 import type { StudentRecord } from "@/types/teacher-portal";
 
@@ -84,13 +90,24 @@ function mapExamRowBasic(
       })
     : [];
 
+  const composition = includeQuestions
+    ? classifyExamComposition(questions)
+    : {
+        questionCount:
+          typeof meta.questionCount === "number"
+            ? meta.questionCount
+            : rawList.length > 0
+              ? rawList.length
+              : 0,
+        mcqCount: typeof meta.mcqCount === "number" ? meta.mcqCount : -1,
+        writtenCount: typeof meta.writtenCount === "number" ? meta.writtenCount : -1,
+        isMcqOnly: typeof meta.isMcqOnly === "boolean" ? meta.isMcqOnly : false,
+      };
   const questionCount = includeQuestions
     ? questions.length
-    : typeof meta.questionCount === "number"
-      ? meta.questionCount
-      : rawList.length > 0
-        ? rawList.length
-        : null;
+    : composition.questionCount > 0
+      ? composition.questionCount
+      : null;
 
   const createdBy = row.created_by ?? "";
   return {
@@ -136,6 +153,16 @@ function mapExamRowBasic(
     status: (typeof meta.status === "string" ? meta.status : "published") as ExamDoc["status"],
     questions,
     questionCount,
+    mcqCount: composition.mcqCount >= 0 ? composition.mcqCount : null,
+    writtenCount: composition.writtenCount >= 0 ? composition.writtenCount : null,
+    isMcqOnly:
+      includeQuestions || typeof meta.isMcqOnly === "boolean"
+        ? composition.isMcqOnly
+        : composition.mcqCount > 0 && composition.writtenCount === 0
+          ? true
+          : composition.writtenCount > 0
+            ? false
+            : null,
     createdAt: row.created_at ?? Date.now(),
     updatedAt: row.updated_at ?? row.created_at ?? Date.now(),
   };
@@ -292,9 +319,217 @@ export async function GET(req: Request) {
     );
 
     const rawAttempts = attemptsRes.ok ? ((await attemptsRes.json()) as RawAttemptRow[]) : [];
+    const rawAttemptById = new Map<string, RawAttemptRow>();
+    for (const r of Array.isArray(rawAttempts) ? rawAttempts : []) {
+      rawAttemptById.set(r.id, r);
+    }
+
     const scopedAttempts = (Array.isArray(rawAttempts) ? rawAttempts : [])
       .map(mapAttemptRowBasic)
       .filter((a) => profile.role === "admin" || allowedStudentSet.has(a.studentId));
+
+    // For legacy exams missing compact composition metadata (mcqCount/writtenCount),
+    // fetch `id,questions` ONCE strictly for those exam IDs so we can classify them
+    // and safely auto-heal any stuck MCQ-only attempts WITHOUT shipping questions to the client.
+    const examsById = new Map(allExams.map((e) => [e.id, e]));
+    const fullQuestionsByExamId = new Map<string, ExamQuestion[]>();
+    if (includeQuestions) {
+      for (const ex of allExams) {
+        if (ex.questions.length > 0) fullQuestionsByExamId.set(ex.id, ex.questions);
+      }
+    } else {
+      const idsMissingMeta = allExams
+        .filter((ex) => typeof ex.mcqCount !== "number" || typeof ex.writtenCount !== "number")
+        .map((ex) => ex.id)
+        .filter((id) => /^[a-zA-Z0-9_.:@-]{1,128}$/.test(id));
+      if (idsMissingMeta.length > 0) {
+        try {
+          const inList = idsMissingMeta.map((id) => `"${id}"`).join(",");
+          const metaBackfillRes = await serverSupabaseRest(
+            `exams?id=in.(${encodeURIComponent(inList)})&select=id,questions`
+          );
+          if (metaBackfillRes.ok) {
+            const backfillRows = (await metaBackfillRes.json()) as Array<{
+              id: string;
+              questions: unknown;
+            }>;
+            for (const bRow of Array.isArray(backfillRows) ? backfillRows : []) {
+              const rawList = Array.isArray(bRow.questions)
+                ? bRow.questions
+                : isPlainObject(bRow.questions) && Array.isArray(bRow.questions.questions)
+                  ? bRow.questions.questions
+                  : [];
+              const parsedQs = rawList
+                .filter(isPlainObject)
+                .map((q, idx) => {
+                  const cleaned = { ...q };
+                  delete cleaned._examMeta;
+                  return {
+                    ...cleaned,
+                    id: typeof cleaned.id === "string" && cleaned.id ? cleaned.id : `q_${idx + 1}`,
+                    text: typeof cleaned.text === "string" ? cleaned.text : "",
+                    options: Array.isArray(cleaned.options) ? cleaned.options.map(String) : [],
+                    correctOptionIndex:
+                      typeof cleaned.correctOptionIndex === "number" ? cleaned.correctOptionIndex : -1,
+                  } as ExamQuestion;
+                });
+              fullQuestionsByExamId.set(bRow.id, parsedQs);
+              const comp = classifyExamComposition(parsedQs);
+              const ex = examsById.get(bRow.id);
+              if (ex) {
+                ex.questionCount = comp.questionCount;
+                ex.mcqCount = comp.mcqCount;
+                ex.writtenCount = comp.writtenCount;
+                ex.isMcqOnly = comp.isMcqOnly;
+              }
+            }
+          }
+        } catch {
+          // Non-fatal: continue with available metadata
+        }
+      }
+    }
+
+    // Safely auto-heal existing stuck MCQ-only attempts in DB (bounded batch <= 15 per load).
+    // Strictly skips any attempt with written/subjective questions or manually edited written grades.
+    const stuckAttempts = scopedAttempts.filter((att) => {
+      const ex = examsById.get(att.examId);
+      return Boolean(ex && shouldAutoHealMcqAttempt(att, ex));
+    });
+
+    if (stuckAttempts.length > 0) {
+      const batch = stuckAttempts.slice(0, 15);
+      // Fetch authoritative questions for any stuck MCQ exam not yet loaded (needed to verify exact MCQ score)
+      const neededExamIds = Array.from(
+        new Set(
+          batch
+            .map((a) => a.examId)
+            .filter((eid) => !fullQuestionsByExamId.has(eid) && /^[a-zA-Z0-9_.:@-]{1,128}$/.test(eid))
+        )
+      );
+      if (neededExamIds.length > 0) {
+        try {
+          const inList = neededExamIds.map((id) => `"${id}"`).join(",");
+          const qRes = await serverSupabaseRest(
+            `exams?id=in.(${encodeURIComponent(inList)})&select=id,questions`
+          );
+          if (qRes.ok) {
+            const qRows = (await qRes.json()) as Array<{ id: string; questions: unknown }>;
+            for (const qRow of Array.isArray(qRows) ? qRows : []) {
+              const rawList = Array.isArray(qRow.questions)
+                ? qRow.questions
+                : isPlainObject(qRow.questions) && Array.isArray(qRow.questions.questions)
+                  ? qRow.questions.questions
+                  : [];
+              const parsedQs = rawList
+                .filter(isPlainObject)
+                .map((q, idx) => {
+                  const cleaned = { ...q };
+                  delete cleaned._examMeta;
+                  return {
+                    ...cleaned,
+                    id: typeof cleaned.id === "string" && cleaned.id ? cleaned.id : `q_${idx + 1}`,
+                    text: typeof cleaned.text === "string" ? cleaned.text : "",
+                    options: Array.isArray(cleaned.options) ? cleaned.options.map(String) : [],
+                    correctOptionIndex:
+                      typeof cleaned.correctOptionIndex === "number" ? cleaned.correctOptionIndex : -1,
+                  } as ExamQuestion;
+                });
+              fullQuestionsByExamId.set(qRow.id, parsedQs);
+            }
+          }
+        } catch {
+          // Non-fatal
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      await Promise.allSettled(
+        batch.map(async (att) => {
+          const ex = examsById.get(att.examId);
+          if (!ex || !isExamProvenMcqOnly(ex)) return;
+          const rawRow = rawAttemptById.get(att.id);
+          if (!rawRow) return;
+          const qs = fullQuestionsByExamId.get(att.examId);
+
+          // Recompute deterministically when full questions are available; otherwise trust existing MCQ numbers
+          let nextMcqScore = att.mcqScore ?? 0;
+          let nextMcqMax = att.mcqMaxMarks ?? ex.mcqCount ?? att.totalQuestions ?? 0;
+          let nextMcqPct = att.mcqPercentage ?? att.score ?? 0;
+          let nextCorrect = att.mcqCorrectCount ?? att.correctCount ?? 0;
+          let nextIncorrect = att.mcqIncorrectCount ?? 0;
+          let nextUnanswered = att.unansweredMcqCount ?? 0;
+          let nextPassed = nextMcqPct >= (ex.passingScorePercent ?? 50);
+
+          if (Array.isArray(qs) && qs.length > 0) {
+            const graded = gradeMcqAttempt({
+              questions: qs,
+              answersByOptionId: att.answersByOptionId,
+              answersByIndex: att.answers,
+              passingScorePercent: ex.passingScorePercent ?? 50,
+            });
+            if (!graded.isMcqOnly) return;
+            nextMcqScore = graded.mcqScore;
+            nextMcqMax = graded.mcqMaxMarks;
+            nextMcqPct = graded.mcqPercentage;
+            nextCorrect = graded.mcqCorrectCount;
+            nextIncorrect = graded.mcqIncorrectCount;
+            nextUnanswered = graded.unansweredMcqCount;
+            nextPassed = graded.finalPassed;
+          } else if (nextMcqMax <= 0) {
+            // Do not guess a score if neither full questions nor persisted max marks exist
+            return;
+          }
+
+          // Mutate in-memory response immediately so this load returns healed state
+          att.mcqScore = nextMcqScore;
+          att.mcqMaxMarks = nextMcqMax;
+          att.mcqPercentage = nextMcqPct;
+          att.mcqCorrectCount = nextCorrect;
+          att.mcqIncorrectCount = nextIncorrect;
+          att.unansweredMcqCount = nextUnanswered;
+          att.correctCount = nextCorrect;
+          att.score = nextMcqPct;
+          att.passed = nextPassed;
+          att.gradingStatus = "finalized";
+          att.resultReleaseStatus = "released";
+          att.finalScore = nextMcqScore;
+          att.finalPercentage = nextMcqPct;
+          att.finalPassed = nextPassed;
+
+          // Patch ONLY grading metadata inside answers._meta — never overwrite student answers or photos
+          const existingAnswersObj = isPlainObject(rawRow.answers) ? { ...rawRow.answers } : {};
+          const existingMeta = isPlainObject(existingAnswersObj._meta)
+            ? { ...existingAnswersObj._meta }
+            : {};
+          existingAnswersObj._meta = {
+            ...existingMeta,
+            correctCount: nextCorrect,
+            mcqScore: nextMcqScore,
+            mcqMaxMarks: nextMcqMax,
+            mcqPercentage: nextMcqPct,
+            mcqCorrectCount: nextCorrect,
+            mcqIncorrectCount: nextIncorrect,
+            unansweredMcqCount: nextUnanswered,
+            passed: nextPassed,
+            gradingStatus: "finalized",
+            resultReleaseStatus: "released",
+            finalScore: nextMcqScore,
+            finalPercentage: nextMcqPct,
+            finalPassed: nextPassed,
+          };
+
+          await serverSupabaseRest(`attempts?id=eq.${encodeURIComponent(att.id)}`, {
+            method: "PATCH",
+            body: JSON.stringify({
+              answers: existingAnswersObj,
+              score: nextMcqPct,
+              updated_at: nowIso,
+            }),
+          });
+        })
+      );
+    }
 
     const referencedExamIds = new Set(scopedAttempts.map((a) => a.examId));
     const reportExams = allExams

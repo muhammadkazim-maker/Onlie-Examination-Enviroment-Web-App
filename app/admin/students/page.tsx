@@ -1,5 +1,7 @@
 "use client";
 
+import { formatResilientFetchError, resilientFetch } from "@/lib/utils/resilient-fetch";
+
 import * as React from "react";
 import { Suspense } from "react";
 import Link from "next/link";
@@ -177,13 +179,13 @@ function AdminStudentsContent() {
           const headers = { Authorization: `Bearer ${token}` };
 
           const [usersRes, staffClasses, reqRes, grandRes] = await Promise.all([
-            fetch("/api/admin/users?role=student", { headers, cache: "no-store"}),
+            resilientFetch("/api/admin/users?role=student", { headers, cache: "no-store"}),
             fetchStaffClassesCached<SchoolClass>(uidScope, token, {
               force,
               ttlMs: 20_000,
             }).catch(() => null),
-            fetch("/api/admin/class-change-requests", { headers, cache: "no-store"}),
-            fetch("/api/teacher/grand-records", { headers, cache: "no-store"}),
+            resilientFetch("/api/admin/class-change-requests", { headers, cache: "no-store"}),
+            resilientFetch("/api/teacher/grand-records", { headers, cache: "no-store"}),
           ]);
 
           if (!usersRes.ok) {
@@ -226,7 +228,9 @@ function AdminStudentsContent() {
       if (snap.requests) setRequests(snap.requests);
       if (snap.attempts) setAttempts(snap.attempts);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load student data.");
+      if (!getSwrEntry(uidScope, ADMIN_STUDENTS_KEY)) {
+        setError(formatResilientFetchError(err, "Failed to load student data."));
+      }
     } finally {
       setLoading(false);
     }

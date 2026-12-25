@@ -1,5 +1,7 @@
 "use client";
 
+import { formatResilientFetchError, resilientFetch } from "@/lib/utils/resilient-fetch";
+
 import * as React from "react";
 import { RefreshCw } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
@@ -33,7 +35,7 @@ export default function TeacherStudentsPage() {
     if (!token) {
       throw new Error("Your session has expired. Please sign in again.");
     }
-    const res = await fetch("/api/teacher/students", {
+    const res = await resilientFetch("/api/teacher/students", {
       headers: { Authorization: `Bearer ${token}` },
       cache: "no-store",
     });
@@ -57,7 +59,7 @@ export default function TeacherStudentsPage() {
       setClasses(data.classes);
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : "Failed to load enrolled students."
+        formatResilientFetchError(err, "Failed to load enrolled students.")
       );
     } finally {
       setLoading(false);

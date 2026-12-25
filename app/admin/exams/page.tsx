@@ -1,5 +1,7 @@
 "use client";
 
+import { resilientFetch } from "@/lib/utils/resilient-fetch";
+
 import * as React from "react";
 import Link from "next/link";
 import {
@@ -87,12 +89,12 @@ export default function AdminExamsPage() {
           const headers = { Authorization: `Bearer ${token}` };
 
           const [exRes, staffClasses, tRes] = await Promise.all([
-            fetch("/api/admin/exams", { headers, cache: "no-store"}),
+            resilientFetch("/api/admin/exams", { headers, cache: "no-store"}),
             fetchStaffClassesCached<SchoolClass>(uidScope, token, {
               force,
               ttlMs: 20_000,
             }).catch(() => null),
-            fetch("/api/admin/users?role=teacher", { headers, cache: "no-store"}),
+            resilientFetch("/api/admin/users?role=teacher", { headers, cache: "no-store"}),
           ]);
 
           if (!exRes.ok) {

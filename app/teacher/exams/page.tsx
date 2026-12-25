@@ -1,5 +1,8 @@
 "use client";
 
+import { resilientFetch } from "@/lib/utils/resilient-fetch";
+import { isAttemptAwaitingGrading } from "@/lib/utils/exam-grading";
+
 import * as React from "react";
 import Link from "next/link";
 import {
@@ -46,7 +49,7 @@ import {
   getSchoolClassGroupLabel,
   sortSchoolClasses,
 } from "@/lib/utils/class-order";
-import type { ExamAttempt } from "@/types/exam";
+import type { ExamAttempt, ExamDoc } from "@/types/exam";
 import type { ExtendedExamStatus, PortalExam, SchoolClass } from "@/types/teacher-portal";
 
 const STATUS_FILTERS: Array<{ value: "all"| ExtendedExamStatus; label: string }> = [
@@ -141,14 +144,14 @@ export default function PublishedExamsListPage() {
             uidScope,
           "grand-records",
             async () => {
-              const res = await fetch("/api/teacher/grand-records", {
+              const res = await resilientFetch("/api/teacher/grand-records", {
                 headers: { Authorization: `Bearer ${token}` },
                 cache: "no-store",
               });
               const json = (await res.json().catch(() => ({}))) as {
                 classes?: SchoolClass[];
                 students?: unknown[];
-                exams?: unknown[];
+                exams?: ExamDoc[];
                 attempts?: ExamAttempt[];
               };
               if (!res.ok) {
@@ -177,6 +180,10 @@ export default function PublishedExamsListPage() {
           setClasses(grandSnap.classes);
         }
 
+        const examMap = new Map<string, ExamDoc>();
+        for (const ex of (grandSnap as { rawExams?: ExamDoc[] })?.rawExams ?? []) {
+          examMap.set(ex.id, ex);
+        }
         const statsMap: Record<
           string,
           { attempted: number; finalized: number; pending: number }
@@ -188,8 +195,11 @@ export default function PublishedExamsListPage() {
             pending: 0,
           };
           cur.attempted += 1;
-          if (att.gradingStatus === "finalized") cur.finalized += 1;
-          else cur.pending += 1;
+          if (!isAttemptAwaitingGrading(att, examMap.get(att.examId))) {
+            cur.finalized += 1;
+          } else {
+            cur.pending += 1;
+          }
           statsMap[att.examId] = cur;
         }
         setAttemptStats(statsMap);

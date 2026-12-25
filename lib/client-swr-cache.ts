@@ -1,5 +1,7 @@
 "use client";
 
+import { resilientFetch } from "@/lib/utils/resilient-fetch";
+
 interface SwrRecord<T> {
   data: T;
   updatedAt: number;
@@ -132,7 +134,7 @@ export async function fetchPublicClassesPayloadCached(options?: {
     "public",
     "classes-payload",
     async () => {
-      const response = await fetch("/api/classes", { cache: "no-store" });
+      const response = await resilientFetch("/api/classes", { cache: "no-store" });
       const payload = (await response.json().catch(() => ({}))) as {
         classes?: PublicClassRecord[];
         subjects?: string[];
@@ -170,7 +172,7 @@ export async function fetchStaffClassesCached<T>(
     uidScope,
     "staff-classes",
     async () => {
-      const response = await fetch("/api/classes", {
+      const response = await resilientFetch("/api/classes", {
         headers: { Authorization: `Bearer ${token}` },
         cache: "no-store",
       });

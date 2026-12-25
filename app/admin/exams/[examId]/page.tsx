@@ -1,5 +1,7 @@
 "use client";
 
+import { resilientFetch } from "@/lib/utils/resilient-fetch";
+
 import * as React from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -79,11 +81,11 @@ export default function AdminExamDetailPage() {
         const headers = { Authorization: `Bearer ${token}` };
 
         const [exRes, grRes] = await Promise.all([
-          fetch(
+          resilientFetch(
             `/api/admin/exams?examId=${encodeURIComponent(examId)}&includeQuestions=1`,
             { headers, cache: "no-store" }
           ),
-          fetch("/api/teacher/grand-records", { headers, cache: "no-store" }),
+          resilientFetch("/api/teacher/grand-records", { headers, cache: "no-store" }),
         ]);
 
         if (!exRes.ok) {
