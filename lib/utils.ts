@@ -57,8 +57,22 @@ export function shuffleArray<T>(items: T[]): T[] {
 }
 
 export function generateId(prefix = "id"): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return `${prefix}_${crypto.randomUUID().slice(0, 12)}`;
+  try {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return `${prefix}_${crypto.randomUUID().slice(0, 12)}`;
+    }
+  } catch {
+    // Non-secure HTTP context or restricted browser — fall through
   }
-  return `${prefix}_${Math.random().toString(36).slice(2, 12)}`;
+  try {
+    if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+      const bytes = new Uint8Array(6);
+      crypto.getRandomValues(bytes);
+      const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+      return `${prefix}_${hex}`;
+    }
+  } catch {
+    // Fall through to timestamp + Math.random
+  }
+  return `${prefix}_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
 }

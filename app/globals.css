@@ -211,6 +211,8 @@ body {
   color: var(--foreground);
   font-family: var(--font-sans);
   line-height: 1.55;
+  overflow-x: hidden;
+  overflow-x: clip;
   -webkit-tap-highlight-color: transparent;
   transition: background-color 160ms ease, color 160ms ease;
 }
@@ -478,11 +480,11 @@ html[data-camera-active="true"] .hes-splash-halo {
   display: none;
 }
 
-/* Motion System — transform & opacity only */
+/* Motion System — transform only for entrance so WebKit never stalls content at opacity: 0 */
 @keyframes page-enter {
   from {
-    opacity: 0;
-    transform: translateY(6px);
+    opacity: 1;
+    transform: translateY(4px);
   }
   to {
     opacity: 1;
@@ -492,8 +494,8 @@ html[data-camera-active="true"] .hes-splash-halo {
 
 @keyframes stagger-item-enter {
   from {
-    opacity: 0;
-    transform: translateY(8px);
+    opacity: 1;
+    transform: translateY(6px);
   }
   to {
     opacity: 1;
@@ -503,8 +505,8 @@ html[data-camera-active="true"] .hes-splash-halo {
 
 @keyframes tab-enter {
   from {
-    opacity: 0;
-    transform: translateY(4px);
+    opacity: 1;
+    transform: translateY(3px);
   }
   to {
     opacity: 1;

@@ -51,6 +51,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { SafeErrorBoundary } from "@/components/ui/safe-error-boundary";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
 import {
   fetchPublicClassesPayloadCached,
@@ -553,7 +554,7 @@ export function AuthPortal() {
   const todayIso = getLocalTodayIso();
 
   return (
-    <div className="portal-shell min-h-[100dvh] flex flex-col bg-background pt-3 sm:pt-4 text-foreground portal-safe-bottom">
+    <div className="portal-shell min-h-screen min-h-[100dvh] flex flex-col bg-background pt-3 sm:pt-4 text-foreground portal-safe-bottom">
       {/* Curved Frosted Floating Pill Navbar */}
       <header className="pointer-events-none sticky top-[calc(env(safe-area-inset-top,0px)+0.75rem)] sm:top-[calc(env(safe-area-inset-top,0px)+1rem)] z-40 px-3 sm:px-6 lg:px-8 before:pointer-events-none before:absolute before:inset-x-0 before:top-[calc(-1*(env(safe-area-inset-top,0px)+1.5rem))] before:bottom-1/2 before:bg-gradient-to-b before:from-background before:via-background/92 before:to-transparent">
         <div className="pointer-events-auto relative mx-auto flex min-h-[58px] max-w-7xl items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white/85 px-4 py-2 shadow-[var(--shadow-floating)] floating-nav-glass dark:border-slate-800/80 dark:bg-[#0A101D]/85 sm:min-h-[62px] sm:px-5">
@@ -584,7 +585,7 @@ export function AuthPortal() {
         </div>
       </header>
 
-      <main className="page-enter mx-auto grid w-full min-w-0 max-w-7xl flex-1 grid-cols-1 gap-8 px-4 py-8 sm:px-6 lg:grid-cols-12 lg:items-stretch lg:gap-10 lg:px-8 lg:py-10">
+      <main className="mx-auto grid w-full min-w-0 max-w-7xl flex-1 grid-cols-1 gap-8 px-4 pt-8 pb-[calc(6rem+env(safe-area-inset-bottom,0px))] sm:px-6 sm:pb-12 lg:grid-cols-12 lg:items-stretch lg:gap-10 lg:px-8 lg:py-10">
         {/* Left Brand Panel (Midnight Navy Surface) */}
         <section className="flex min-w-0 flex-col justify-between gap-8 rounded-[20px] border border-blue-500/20 bg-nav p-6 text-nav-foreground shadow-[var(--shadow-floating)] sm:p-8 lg:col-span-6 lg:p-10">
           <div className="space-y-5">
@@ -605,7 +606,7 @@ export function AuthPortal() {
             </div>
           </div>
 
-          <div className="stagger-grid grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
             {[
               {
                 icon: BookOpenCheck,
@@ -652,16 +653,11 @@ export function AuthPortal() {
           <div className="mx-auto w-full max-w-lg space-y-4">
             {!isConfigured && <SetupBanner />}
 
-            {loading ? (
-              <Card>
-                <CardContent className="flex flex-col items-center justify-center py-16">
-                  <Loader2 className="h-8 w-8 animate-spin text-primary"/>
-                  <p className="mt-3 text-sm text-muted-foreground">
-                    Restoring your session...
-                  </p>
-                </CardContent>
-              </Card>
-            ) : profile ? (
+            <SafeErrorBoundary
+              title="Sign-In Screen Interrupted"
+              description="Something interrupted the sign-in form on your device. Please reload the page to try again."
+            >
+            {profile ? (
               <Card>
                 <CardHeader>
                   <CardTitle className="flex items-center gap-2">
@@ -811,7 +807,7 @@ export function AuthPortal() {
 
                   {mode === "login" ? (
                     forgotOpen ? (
-                      <form key="forgot-form" onSubmit={handleForgotPassword} className="tab-enter space-y-4">
+                      <form key="forgot-form" onSubmit={handleForgotPassword} className="space-y-4">
                         <div className="space-y-1.5">
                           <Label htmlFor="reset-email">
                             Registered Email Address <span className="text-danger-text">*</span>
@@ -820,6 +816,8 @@ export function AuthPortal() {
                             <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"/>
                             <Input
                               id="reset-email" type="email" required
+                              inputMode="email" autoCapitalize="none" autoCorrect="off" spellCheck={false}
+                              autoComplete="email"
                               placeholder="you@institute.edu" value={resetEmail || email}
                               onChange={(e) => setResetEmail(e.target.value)}
                               className="pl-9"/>
@@ -846,7 +844,7 @@ export function AuthPortal() {
                         </div>
                       </form>
                     ) : (
-                      <form key="login-form" onSubmit={handleLoginSubmit} className="tab-enter space-y-4">
+                      <form key="login-form" onSubmit={handleLoginSubmit} className="space-y-4">
                         <div className="space-y-1.5">
                           <Label htmlFor="login-email">
                             Email Address <span className="text-danger-text">*</span>
@@ -855,6 +853,7 @@ export function AuthPortal() {
                             <Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"/>
                             <Input
                               id="login-email" type="email" required
+                              inputMode="email" autoCapitalize="none" autoCorrect="off" spellCheck={false}
                               autoComplete="email" placeholder="you@institute.edu" value={email}
                               onChange={(e) => setEmail(e.target.value)}
                               className="pl-9"/>
@@ -898,10 +897,17 @@ export function AuthPortal() {
                             </>
                           )}
                         </Button>
+
+                        {loading && (
+                          <p className="flex items-center justify-center gap-1.5 text-xs text-muted-foreground" aria-live="polite">
+                            <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                            <span>Checking for an existing session...</span>
+                          </p>
+                        )}
                       </form>
                     )
                   ) : regRole === "teacher" ? (
-                    <form key="teacher-reg-form" onSubmit={handleTeacherRegister} className="tab-enter space-y-3.5">
+                    <form key="teacher-reg-form" onSubmit={handleTeacherRegister} className="space-y-3.5">
                       <p className="text-xs leading-relaxed text-muted-foreground">
                         New faculty accounts await administrator approval before access to exam creation and records is enabled.
                       </p>
@@ -936,6 +942,7 @@ export function AuthPortal() {
                         </Label>
                         <Input
                           id="reg-teacher-email" type="email" required
+                          inputMode="email" autoCapitalize="none" autoCorrect="off" spellCheck={false}
                           autoComplete="email" placeholder="faculty@institute.edu" value={email}
                           onChange={(e) => setEmail(e.target.value)}
                         />
@@ -970,7 +977,7 @@ export function AuthPortal() {
                       </Button>
                     </form>
                   ) : studentStep === 1 ? (
-                    <form key="student-step1-form" onSubmit={handleStudentStep1Continue} className="tab-enter space-y-3.5">
+                    <form key="student-step1-form" onSubmit={handleStudentStep1Continue} className="space-y-3.5">
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
                         <span className="font-semibold text-primary">
                           Step 1 of 2 · Student Details
@@ -1034,6 +1041,7 @@ export function AuthPortal() {
                         </Label>
                         <Input
                           id="reg-student-email" type="email" required
+                          inputMode="email" autoCapitalize="none" autoCorrect="off" spellCheck={false}
                           autoComplete="email" placeholder="student@gmail.com" value={email}
                           onChange={(e) => {
                             setEmail(e.target.value);
@@ -1081,7 +1089,7 @@ export function AuthPortal() {
                             max={todayIso}
                             value={dob}
                             onChange={(e) => setDob(e.target.value)}
-                            className="pl-9 font-mono text-sm tabular-nums"/>
+                            className="pl-9 font-mono text-base sm:text-sm tabular-nums"/>
                         </div>
                       </div>
 
@@ -1123,7 +1131,7 @@ export function AuthPortal() {
                       </Button>
                     </form>
                   ) : (
-                    <form key="student-step2-form" onSubmit={handleStudentRegister} className="tab-enter space-y-4">
+                    <form key="student-step2-form" onSubmit={handleStudentRegister} className="space-y-4">
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                         <button
                           type="button" onClick={() => setStudentStep(1)}
@@ -1197,6 +1205,7 @@ export function AuthPortal() {
                 </CardContent>
               </Card>
             )}
+            </SafeErrorBoundary>
           </div>
         </section>
       </main>

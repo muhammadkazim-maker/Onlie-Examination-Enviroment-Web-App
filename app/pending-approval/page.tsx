@@ -61,7 +61,7 @@ export default function PendingApprovalPage() {
   const isSuspended = status === "suspended";
 
   return (
-    <div className="min-h-[100dvh] flex items-center justify-center bg-background px-4 py-10 text-foreground">
+    <div className="min-h-screen min-h-[100dvh] flex items-center justify-center bg-background px-4 py-10 text-foreground">
       <Card className="modal-enter w-full max-w-lg min-w-0 shadow-[var(--shadow-floating)]">
         <CardHeader className="space-y-3 text-center">
           <div

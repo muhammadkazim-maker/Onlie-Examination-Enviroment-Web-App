@@ -3,8 +3,10 @@
 import * as React from "react";
 import {
   browserLocalPersistence,
+  browserSessionPersistence,
   createUserWithEmailAndPassword,
   EmailAuthProvider,
+  inMemoryPersistence,
   onAuthStateChanged,
   reauthenticateWithCredential,
   sendEmailVerification,
@@ -25,6 +27,7 @@ import {
 import { getPostAuthDestination } from "@/lib/auth-routing";
 import { clearSwrCache } from "@/lib/client-swr-cache";
 import { formatAuthError, getUserProfile } from "@/lib/firebase-db";
+import { safeStorageClear } from "@/lib/utils/safe-storage";
 import type { UserProfile, UserRole } from "@/types/exam";
 
 export interface RegisterInput {
@@ -160,27 +163,62 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!isFirebaseConfigured) {
       return;
     }
-    const auth = getFirebaseAuth();
-    // Persist user session across browser tab closes and restarts
-    void setPersistence(auth, browserLocalPersistence).catch(() => {});
 
-    const unsub = onAuthStateChanged(auth, async (user) => {
-      try {
-        const nextUid = user?.uid ?? null;
-        if (prevUidRef.current !== nextUid) {
-          clearSwrCache(true);
-          prevUidRef.current = nextUid;
-        }
-        setFirebaseUser(user);
-        if (authOpInFlightRef.current) {
-          return;
-        }
-        await loadProfile(user);
-      } finally {
+    let settled = false;
+    const markSettled = () => {
+      if (!settled) {
+        settled = true;
         setLoading(false);
       }
-    });
-    return () => unsub();
+    };
+
+    // Never leave the Sign In portal stuck on "Restoring your session..." in Safari Private Mode
+    const safetyTimer = window.setTimeout(() => {
+      markSettled();
+    }, 4_000);
+
+    let unsub: (() => void) | null = null;
+    try {
+      const auth = getFirebaseAuth();
+      // Graceful persistence fallback chain for restricted browsers / Safari Private Mode
+      void setPersistence(auth, browserLocalPersistence)
+        .catch(() => setPersistence(auth, browserSessionPersistence))
+        .catch(() => setPersistence(auth, inMemoryPersistence))
+        .catch(() => {});
+
+      unsub = onAuthStateChanged(
+        auth,
+        async (user) => {
+          try {
+            const nextUid = user?.uid ?? null;
+            if (prevUidRef.current !== nextUid) {
+              clearSwrCache(true);
+              prevUidRef.current = nextUid;
+            }
+            setFirebaseUser(user);
+            if (authOpInFlightRef.current) {
+              return;
+            }
+            await loadProfile(user);
+          } finally {
+            window.clearTimeout(safetyTimer);
+            markSettled();
+          }
+        },
+        () => {
+          window.clearTimeout(safetyTimer);
+          markSettled();
+        }
+      );
+    } catch {
+      window.clearTimeout(safetyTimer);
+      markSettled();
+    }
+
+    return () => {
+      window.clearTimeout(safetyTimer);
+      if (unsub) unsub();
+    };
   }, [loadProfile]);
 
   const signIn = React.useCallback(
@@ -499,12 +537,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setProfileError(null);
 
     if (typeof window !== "undefined") {
-      try {
-        window.localStorage.clear();
-        window.sessionStorage.clear();
-      } catch {
-        // Ignore storage errors
-      }
+      safeStorageClear("local");
+      safeStorageClear("session");
     }
   }, []);
 

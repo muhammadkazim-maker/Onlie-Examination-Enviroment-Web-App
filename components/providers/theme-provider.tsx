@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { safeStorageGet, safeStorageSet } from "@/lib/utils/safe-storage";
 
 type Theme = "light"| "dark";
 
@@ -16,10 +17,16 @@ const listeners = new Set<() => void>();
 
 function readClientTheme(): Theme {
   if (typeof window === "undefined") return "light";
-  const saved = window.localStorage.getItem("proctor-theme") as Theme | null;
+  const saved = safeStorageGet("proctor-theme", "local") as Theme | null;
   if (saved === "light" || saved === "dark") return saved;
-  return window.matchMedia("(prefers-color-scheme: dark)").matches
-    ? "dark" : "light";
+  try {
+    return typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-color-scheme: dark)").matches
+      ? "dark"
+      : "light";
+  } catch {
+    return "light";
+  }
 }
 
 function subscribeTheme(callback: () => void) {
@@ -45,7 +52,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   }, [theme]);
 
   const setTheme = React.useCallback((next: Theme) => {
-    window.localStorage.setItem("proctor-theme", next);
+    safeStorageSet("proctor-theme", next, "local");
     document.documentElement.classList.toggle("dark", next === "dark");
     listeners.forEach((cb) => cb());
   }, []);

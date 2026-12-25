@@ -69,7 +69,7 @@ export default function ForcePasswordChangePage() {
   }
 
   return (
-    <div className="min-h-[100dvh] flex items-center justify-center bg-background px-4 py-10 text-foreground">
+    <div className="min-h-screen min-h-[100dvh] flex items-center justify-center bg-background px-4 py-10 text-foreground">
       <Card className="modal-enter w-full max-w-md min-w-0 shadow-[var(--shadow-floating)]">
         <CardHeader className="space-y-2.5">
           <div className="flex h-12 w-12 items-center justify-center rounded-[14px] border border-primary-border bg-primary-soft text-primary">

@@ -73,12 +73,18 @@ async function firebaseAuthedBrowserFetch(
       // Proceed without token if Firebase Auth is not initialized yet
     }
   }
-  const signal =
-    init?.signal ??
-    (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
-      ? AbortSignal.timeout(15_000)
-      : undefined);
-  return fetch(input, { ...init, headers, signal });
+  if (init?.signal) {
+    return fetch(input, { ...init, headers });
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort();
+  }, 15_000);
+  try {
+    return await fetch(input, { ...init, headers, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export function getSupabaseClient(): SupabaseClient {

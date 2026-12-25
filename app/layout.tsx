@@ -5,6 +5,7 @@ import { ThemeProvider } from "@/components/providers/theme-provider";
 import { AppSplashScreen } from "@/components/shared/app-splash-screen";
 import { RouteBodyLockReset } from "@/components/shared/route-body-lock-reset";
 import { TactileRippleLayer } from "@/components/shared/tactile-ripple";
+import { SafeErrorBoundary } from "@/components/ui/safe-error-boundary";
 import "./globals.css";
 
 const geistMono = Geist_Mono({
@@ -114,13 +115,13 @@ export default function RootLayout({
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
         <script dangerouslySetInnerHTML={{ __html: SPLASH_INIT_SCRIPT }} />
       </head>
-      <body className="min-h-[100dvh] flex flex-col overflow-x-clip bg-background text-foreground selection:bg-primary/20 selection:text-foreground">
+      <body className="min-h-screen min-h-[100dvh] flex flex-col overflow-x-hidden bg-background text-foreground selection:bg-primary/20 selection:text-foreground">
         <AppSplashScreen />
         <ThemeProvider>
           <AuthProvider>
             <RouteBodyLockReset />
             <TactileRippleLayer />
-            {children}
+            <SafeErrorBoundary>{children}</SafeErrorBoundary>
           </AuthProvider>
         </ThemeProvider>
       </body>

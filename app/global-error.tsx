@@ -16,7 +16,7 @@ export default function GlobalError({
 
   return (
     <html lang="en">
-      <body className="min-h-[100dvh] flex items-center justify-center bg-[#f4f7fc] px-4 py-12 font-sans text-[#0f172a] dark:bg-[#000000] dark:text-[#f8fafc]">
+      <body className="min-h-screen min-h-[100dvh] flex items-center justify-center bg-[#f4f7fc] px-4 py-12 font-sans text-[#0f172a] dark:bg-[#000000] dark:text-[#f8fafc]">
         <div className="w-full max-w-md space-y-4 rounded-[14px] border border-[#e2e8f0] bg-white p-6 text-center shadow-[0_14px_36px_-12px_rgba(37,99,235,0.15)] dark:border-[#1e293b] dark:bg-[#0a101d]">
           <h1 className="text-xl font-bold tracking-tight">Application Recovery</h1>
           <p className="text-sm leading-relaxed text-[#475569] dark:text-[#94a3b8]">

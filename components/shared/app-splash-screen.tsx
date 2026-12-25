@@ -9,6 +9,7 @@ import {
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
+import { safeStorageGet, safeStorageSet } from "@/lib/utils/safe-storage";
 
 const SPLASH_SESSION_KEY = "hes_splash_shown";
 const LINE_1 = "Welcome to";
@@ -22,11 +23,7 @@ const HOLD_AFTER_COMPLETE_MS = 2000;
 const EXIT_DURATION_MS = 450;
 
 function markSplashSkip() {
-  try {
-    window.sessionStorage.setItem(SPLASH_SESSION_KEY, "1");
-  } catch {
-    // Ignore restricted storage contexts
-  }
+  safeStorageSet(SPLASH_SESSION_KEY, "1", "session");
   if (typeof document !== "undefined") {
     document.documentElement.dataset.hesSplash = "skip";
   }
@@ -86,12 +83,7 @@ export function AppSplashScreen() {
 
     const pathname = window.location.pathname || "";
     const isActiveExamRoute = pathname.startsWith("/student/exams/");
-    let alreadyShown = false;
-    try {
-      alreadyShown = window.sessionStorage.getItem(SPLASH_SESSION_KEY) === "1";
-    } catch {
-      alreadyShown = false;
-    }
+    const alreadyShown = safeStorageGet(SPLASH_SESSION_KEY, "session") === "1";
 
     if (
       isActiveExamRoute ||
@@ -148,6 +140,11 @@ export function AppSplashScreen() {
       intervalsRef.current.push(intervalId);
     }, CREST_ENTRANCE_MS);
 
+    // Guaranteed safety exit in case an older phone suspends interval ticks
+    scheduleTimeout(() => {
+      triggerExit();
+    }, 6_000);
+
     return () => {
       clearAllTimers();
     };
@@ -179,7 +176,7 @@ export function AppSplashScreen() {
       aria-live="off"
       aria-label="Hadi Education System Exam Environment launch screen"
       data-exiting={exiting ? "true" : "false"}
-      className="fixed inset-0 z-[99999] flex min-h-[100dvh] w-full select-none flex-col items-center justify-between overflow-hidden px-6 pt-[calc(env(safe-area-inset-top,0px)+1.5rem)] pb-[calc(env(safe-area-inset-bottom,0px)+1.5rem)]"
+      className="fixed inset-0 z-[99999] flex min-h-screen min-h-[100dvh] w-full select-none flex-col items-center justify-between overflow-hidden px-6 pt-[calc(env(safe-area-inset-top,0px)+1.5rem)] pb-[calc(env(safe-area-inset-bottom,0px)+1.5rem)]"
       style={{
         position: "fixed",
         inset: 0,
@@ -188,7 +185,6 @@ export function AppSplashScreen() {
         flexDirection: "column",
         alignItems: "center",
         justifyContent: "space-between",
-        minHeight: "100dvh",
         width: "100%",
         overflow: "hidden",
         backgroundColor: "#061024",

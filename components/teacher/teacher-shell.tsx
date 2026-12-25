@@ -259,7 +259,7 @@ export function TeacherShell({
 
   if (isConfigured && (loading || !profile || !isApprovedTeacher)) {
     return (
-      <div className="min-h-[100dvh] flex items-center justify-center bg-background">
+      <div className="min-h-screen min-h-[100dvh] flex items-center justify-center bg-background">
         <Loader2 className="h-8 w-8 animate-spin text-primary"/>
       </div>
     );

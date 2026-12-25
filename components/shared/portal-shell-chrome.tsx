@@ -137,11 +137,11 @@ export function PortalShellChrome({
       : "pb-[env(safe-area-inset-bottom,0px)]";
 
   return (
-    <div className="portal-shell min-h-[100dvh] flex bg-background text-foreground">
+    <div className="portal-shell min-h-screen min-h-[100dvh] flex bg-background text-foreground">
       {/* Desktop Ink Sidebar */}
       <aside
         className={cn(
-          "print-hide hidden lg:flex flex-col shrink-0 bg-nav text-nav-foreground border-r border-nav-border transition-[width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] sticky top-0 h-[100dvh]",
+          "print-hide hidden lg:flex flex-col shrink-0 bg-nav text-nav-foreground border-r border-nav-border transition-[width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] sticky top-0 h-screen h-[100dvh]",
           collapsed ? "w-[76px]" : "w-[248px]"
         )}
       >
@@ -264,7 +264,7 @@ export function PortalShellChrome({
               aria-label={drawerAriaLabel}
               onClick={(e) => e.stopPropagation()}
               className={cn(
-                "print-hide fixed inset-y-0 left-0 z-[100] flex h-[100dvh] w-[280px] max-w-[85vw] flex-col bg-nav text-nav-foreground border-r border-nav-border shadow-[var(--shadow-floating)] pointer-events-auto portal-safe-top lg:hidden",
+                "print-hide fixed inset-y-0 left-0 z-[100] flex h-screen h-[100dvh] w-[280px] max-w-[85vw] flex-col bg-nav text-nav-foreground border-r border-nav-border shadow-[var(--shadow-floating)] pointer-events-auto portal-safe-top lg:hidden",
                 drawerExiting ? "drawer-exit" : "drawer-enter"
               )}
             >

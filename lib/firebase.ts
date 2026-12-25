@@ -1,5 +1,13 @@
 import { getApp, getApps, initializeApp, type FirebaseApp } from "firebase/app";
-import { getAuth, type Auth } from "firebase/auth";
+import {
+  browserLocalPersistence,
+  browserSessionPersistence,
+  getAuth,
+  indexedDBLocalPersistence,
+  initializeAuth,
+  inMemoryPersistence,
+  type Auth,
+} from "firebase/auth";
 import { cleanEnvString } from "@/lib/env-sanitize";
 
 export const firebaseConfig = {
@@ -44,7 +52,24 @@ export function getFirebaseApp(): FirebaseApp {
 
 export function getFirebaseAuth(): Auth {
   if (!globalForFirebase.__sentinelAuth) {
-    globalForFirebase.__sentinelAuth = getAuth(getFirebaseApp());
+    const app = getFirebaseApp();
+    if (typeof window !== "undefined") {
+      try {
+        globalForFirebase.__sentinelAuth = initializeAuth(app, {
+          persistence: [
+            indexedDBLocalPersistence,
+            browserLocalPersistence,
+            browserSessionPersistence,
+            inMemoryPersistence,
+          ],
+        });
+      } catch {
+        // Already initialized (HMR / fast refresh) or restricted storage environment
+        globalForFirebase.__sentinelAuth = getAuth(app);
+      }
+    } else {
+      globalForFirebase.__sentinelAuth = getAuth(app);
+    }
   }
   return globalForFirebase.__sentinelAuth;
 }
