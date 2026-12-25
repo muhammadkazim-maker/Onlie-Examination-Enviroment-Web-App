@@ -5,33 +5,13 @@ import {
   requireAuthorizedProfile,
 } from "@/lib/server-auth";
 
+import { getCanonicalSchoolClassRank } from "@/lib/utils/class-order";
+
 export const dynamic = "force-dynamic";
 
 const NO_STORE_HEADERS = {
   "Cache-Control": "no-store, max-age=0",
 };
-
-/** Canonical HES grade ordering requested for teacher & admin selectors. */
-const HES_CLASS_ORDER = [
-  "grade 6th",
-  "grade 7th",
-  "pre 9th",
-  "9th a",
-  "9th b",
-  "10th",
-  "11th",
-  "12th",
-] as const;
-
-function getClassSortRank(name: string): number {
-  const norm = name.toLowerCase().replace(/\s+/g, " ").trim();
-  const exactIdx = HES_CLASS_ORDER.indexOf(norm as (typeof HES_CLASS_ORDER)[number]);
-  if (exactIdx >= 0) return exactIdx;
-  const fuzzyIdx = HES_CLASS_ORDER.findIndex(
-    (label) => norm === label || norm.startsWith(label) || norm.includes(label)
-  );
-  return fuzzyIdx >= 0 ? fuzzyIdx : HES_CLASS_ORDER.length + 100;
-}
 
 export async function GET(req: Request) {
   try {
@@ -82,10 +62,13 @@ export async function GET(req: Request) {
       if (a.isAssigned !== b.isAssigned) {
         return a.isAssigned ? -1 : 1;
       }
-      const rankA = getClassSortRank(a.name);
-      const rankB = getClassSortRank(b.name);
+      const rankA = getCanonicalSchoolClassRank(a.name);
+      const rankB = getCanonicalSchoolClassRank(b.name);
       if (rankA !== rankB) return rankA - rankB;
-      return a.name.localeCompare(b.name);
+      return a.name.localeCompare(b.name, undefined, {
+        numeric: true,
+        sensitivity: "base",
+      });
     });
 
     return NextResponse.json(

@@ -19,6 +19,7 @@ import {
 import { useAuth } from "@/components/providers/auth-provider";
 import { DeleteExamDialog } from "@/components/teacher/delete-exam-dialog";
 import { TeacherShell } from "@/components/teacher/teacher-shell";
+import { AnimatedSelect } from "@/components/ui/animated-select";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatDurationReadable } from "@/lib/exam-grading";
@@ -41,6 +42,10 @@ import {
   toEpochTimestamp,
 } from "@/lib/teacher-portal-repo";
 import { cn } from "@/lib/utils";
+import {
+  getSchoolClassGroupLabel,
+  sortSchoolClasses,
+} from "@/lib/utils/class-order";
 import type { ExamAttempt } from "@/types/exam";
 import type { ExtendedExamStatus, PortalExam, SchoolClass } from "@/types/teacher-portal";
 
@@ -120,8 +125,11 @@ export default function PublishedExamsListPage() {
       ? getSwrEntry<PortalExam[]>(uidScope, "teacher-exams-list")
       : undefined;
     if (cachedExams) {
-      setExams(cachedExams);
-      setLoading(false);
+      queueMicrotask(() => {
+        if (!active) return;
+        setExams(cachedExams);
+        setLoading(false);
+      });
     }
 
     const loadContext = async () => {
@@ -222,11 +230,16 @@ export default function PublishedExamsListPage() {
     return Array.from(set).sort();
   }, [exams]);
 
+  const sortedClasses = React.useMemo(
+    () => sortSchoolClasses(classes),
+    [classes]
+  );
+
   const classMap = React.useMemo(() => {
     const m = new Map<string, SchoolClass>();
-    for (const c of classes) m.set(c.id, c);
+    for (const c of sortedClasses) m.set(c.id, c);
     return m;
-  }, [classes]);
+  }, [sortedClasses]);
 
   const activeFilterCount =
     (subjectFilter !== "all" ? 1 : 0) +
@@ -371,41 +384,57 @@ export default function PublishedExamsListPage() {
             "grid-cols-1 gap-2 sm:grid-cols-3 md:flex md:flex-wrap md:items-center",
               mobileFiltersOpen ? "grid" : "hidden md:flex")}
           >
-            <select
+            <AnimatedSelect
               value={subjectFilter}
-              onChange={(e) => setSubjectFilter(e.target.value)}
-              aria-label="Filter by subject" className="h-11 md:h-10 w-full md:w-auto rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-primary focus:outline-none focus:ring-2 focus:ring-ring/25 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200">
-              <option value="all">All Subjects</option>
-              {subjects.map((sub) => (
-                <option key={sub} value={sub}>
-                  {sub}
-                </option>
-              ))}
-            </select>
+              onChange={setSubjectFilter}
+              ariaLabel="Filter by subject"
+              size="sm"
+              className="w-full md:w-40"
+              fullWidth
+              options={[
+                { value: "all", label: "All Subjects" },
+                ...subjects.map((sub) => ({ value: sub, label: sub })),
+              ]}
+            />
 
-            <select
+            <AnimatedSelect
               value={classFilter}
-              onChange={(e) => setClassFilter(e.target.value)}
-              aria-label="Filter by class" className="h-11 md:h-10 w-full md:w-auto rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-primary focus:outline-none focus:ring-2 focus:ring-ring/25 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200">
-              <option value="all">All Classes</option>
-              {classes.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
+              onChange={setClassFilter}
+              ariaLabel="Filter by class"
+              size="sm"
+              className="w-full md:w-48"
+              fullWidth
+              options={[
+                {
+                  value: "all",
+                  label: "All Classes",
+                  count: sortedClasses.length,
+                },
+                ...sortedClasses.map((c) => ({
+                  value: c.id,
+                  label: c.name,
+                  group: getSchoolClassGroupLabel(c.name),
+                })),
+              ]}
+            />
 
-            <select
+            <AnimatedSelect
               value={sortBy}
-              onChange={(e) =>
-                setSortBy(e.target.value as "newest"| "title"| "attempted"| "pending")
+              onChange={(val) =>
+                setSortBy(val as "newest" | "title" | "attempted" | "pending")
               }
-              aria-label="Sort exams" className="h-11 md:h-10 w-full md:w-auto rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-primary focus:outline-none focus:ring-2 focus:ring-ring/25 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200">
-              <option value="newest">Sort: Newest</option>
-              <option value="title">Sort: Title A–Z</option>
-              <option value="attempted">Sort: Most Attempted</option>
-              <option value="pending">Sort: Pending Grading</option>
-            </select>
+              ariaLabel="Sort exams"
+              size="sm"
+              align="right"
+              className="w-full md:w-44"
+              fullWidth
+              options={[
+                { value: "newest", label: "Sort: Newest" },
+                { value: "title", label: "Sort: Title A–Z" },
+                { value: "attempted", label: "Sort: Most Attempted" },
+                { value: "pending", label: "Sort: Pending Grading" },
+              ]}
+            />
 
             <span className="hidden md:inline-block px-2 text-xs font-semibold text-slate-500 dark:text-slate-400 tabular-nums whitespace-nowrap">
               {filtered.length} exam{filtered.length === 1 ? "" : "s"}
@@ -499,9 +528,11 @@ export default function PublishedExamsListPage() {
         <div className="grid grid-cols-1 gap-4 sm:gap-5 md:grid-cols-2 xl:grid-cols-3">
           {filtered.map((exam) => {
             const scheduleBadge = getExamAvailabilityBadge(exam);
-            const assignedClasses = exam.assignedClassIds
-              .map((cid) => classMap.get(cid)?.name)
-              .filter(Boolean) as string[];
+            const assignedClasses = sortSchoolClasses(
+              exam.assignedClassIds
+                .map((cid) => classMap.get(cid))
+                .filter(Boolean) as SchoolClass[]
+            ).map((c) => c.name);
             const assignedCount =
               exam.assignedStudentIds.length > 0
                 ? exam.assignedStudentIds.length

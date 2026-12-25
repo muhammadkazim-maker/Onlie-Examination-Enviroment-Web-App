@@ -22,6 +22,7 @@ import { DeleteExamDialog } from "@/components/teacher/delete-exam-dialog";
 import { ExamPublisher } from "@/components/teacher/exam-publisher";
 import { ExamAnalyticsPanel } from "@/components/teacher/teacher-analytics-panels";
 import { TeacherShell } from "@/components/teacher/teacher-shell";
+import { AnimatedSelect } from "@/components/ui/animated-select";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { normalizeExamRetakePolicy } from "@/lib/academic-analytics";
@@ -40,6 +41,7 @@ import {
   subscribePortalExamAttempts,
 } from "@/lib/teacher-portal-repo";
 import { formatDateTime } from "@/lib/utils";
+import { sortSchoolClasses } from "@/lib/utils/class-order";
 import type {
   PortalAttempt,
   PortalExam,
@@ -460,8 +462,12 @@ export default function ExamDetailsPage() {
             {exam.assignedClassIds.length > 0 && (
               <p className="text-slate-500">
                 Classes:{" "}
-                {exam.assignedClassIds
-                  .map((cid) => classMap.get(cid)?.name || cid)
+                {sortSchoolClasses(
+                  exam.assignedClassIds.map((cid) => ({
+                    name: classMap.get(cid)?.name || cid,
+                  }))
+                )
+                  .map((c) => c.name)
                   .join(" · ")}
               </p>
             )}
@@ -526,26 +532,37 @@ export default function ExamDetailsPage() {
                 onChange={(e) => setAttemptSearch(e.target.value)}
                 placeholder="Search student..." aria-label="Search student attempts" className="h-11 md:h-9 w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 md:pl-8 pr-3 text-xs dark:border-slate-700 dark:bg-slate-950"/>
             </div>
-            <select
+            <AnimatedSelect
               value={attemptFilter}
-              onChange={(e) => setAttemptFilter(e.target.value as typeof attemptFilter)}
-              aria-label="Filter student attempts" className="h-11 md:h-9 w-full md:w-auto rounded-xl border border-slate-200 bg-white px-3 md:px-2.5 text-xs font-medium dark:border-slate-700 dark:bg-slate-950">
-              <option value="all">All</option>
-              <option value="attempted">Attempted</option>
-              <option value="not_attempted">Not Attempted</option>
-              <option value="mcq_available">MCQ Available</option>
-              <option value="awaiting_grading">Awaiting Grading</option>
-              <option value="finalized">Final Result Released</option>
-            </select>
-            <select
+              onChange={(val) => setAttemptFilter(val as typeof attemptFilter)}
+              ariaLabel="Filter student attempts"
+              size="sm"
+              className="w-full md:w-44"
+              fullWidth
+              options={[
+                { value: "all", label: "All" },
+                { value: "attempted", label: "Attempted" },
+                { value: "not_attempted", label: "Not Attempted" },
+                { value: "mcq_available", label: "MCQ Available" },
+                { value: "awaiting_grading", label: "Awaiting Grading" },
+                { value: "finalized", label: "Final Result Released" },
+              ]}
+            />
+            <AnimatedSelect
               value={attemptSort}
-              onChange={(e) => setAttemptSort(e.target.value as typeof attemptSort)}
-              aria-label="Sort student attempts" className="h-11 md:h-9 w-full md:w-auto rounded-xl border border-slate-200 bg-white px-3 md:px-2.5 text-xs font-medium dark:border-slate-700 dark:bg-slate-950">
-              <option value="submitted">Sort: Latest</option>
-              <option value="name">Sort: Name</option>
-              <option value="mcq">Sort: MCQ Score</option>
-              <option value="final">Sort: Final Score</option>
-            </select>
+              onChange={(val) => setAttemptSort(val as typeof attemptSort)}
+              ariaLabel="Sort student attempts"
+              size="sm"
+              align="right"
+              className="w-full md:w-40"
+              fullWidth
+              options={[
+                { value: "submitted", label: "Sort: Latest" },
+                { value: "name", label: "Sort: Name" },
+                { value: "mcq", label: "Sort: MCQ Score" },
+                { value: "final", label: "Sort: Final Score" },
+              ]}
+            />
           </div>
         </div>
 

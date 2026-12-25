@@ -26,6 +26,7 @@ import {
   type RetakePolicyValue,
 } from "@/components/teacher/retake-policy-control";
 import { SharedContextEditor } from "@/components/teacher/shared-context-editor";
+import { AnimatedSelect } from "@/components/ui/animated-select";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -56,6 +57,7 @@ import {
 } from "@/lib/exam-availability";
 import { savePortalExam } from "@/lib/teacher-portal-repo";
 import { generateId } from "@/lib/utils";
+import { sortSchoolClasses } from "@/lib/utils/class-order";
 import { sanitizeDbString, sanitizeForPostgres } from "@/lib/utils/sanitize-db-text";
 import type { UserProfile } from "@/types/exam";
 import type {
@@ -1515,21 +1517,25 @@ export function ExamPublisher({
                       <UserCheck className="h-4 w-4 text-primary"/>
                       Responsible Approved Teacher *
                     </Label>
-                    <select
-                      id="exam-owner-teacher" required
+                    <AnimatedSelect
+                      id="exam-owner-teacher"
                       value={ownerTeacherId}
-                      onChange={(e) => setOwnerTeacherId(e.target.value)}
-                      className="h-11 sm:h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 dark:border-white/[0.12] dark:bg-card dark:text-white">
-                      <option value="">Select responsible teacher...</option>
-                      {approvedTeachers.map((t) => (
-                        <option key={t.uid} value={t.uid}>
-                          {t.name} ({t.email})
-                          {t.subjects && t.subjects.length > 0
-                            ? ` — ${t.subjects.join(", ")}`
-                            : ""}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={setOwnerTeacherId}
+                      ariaLabel="Responsible Approved Teacher"
+                      placeholder="Select responsible teacher..."
+                      fullWidth
+                      options={[
+                        { value: "", label: "Select responsible teacher..." },
+                        ...approvedTeachers.map((t) => ({
+                          value: t.uid,
+                          label: t.name,
+                          description:
+                            t.subjects && t.subjects.length > 0
+                              ? `${t.email} — ${t.subjects.join(", ")}`
+                              : t.email,
+                        })),
+                      ]}
+                    />
                     <p className="text-xs text-slate-500 dark:text-slate-400">
                       This exam will appear exclusively in the selected teacher&apos;s Published Exams portal with a &ldquo;Published by Admin&rdquo; attribution badge.
                     </p>
@@ -1726,7 +1732,7 @@ export function ExamPublisher({
                   </p>
                 ) : (
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    {classes.map((cls) => {
+                    {sortSchoolClasses(classes).map((cls) => {
                       const checked = assignedClassIds.includes(cls.id);
                       const studentCount = Array.isArray(cls.studentIds)
                         ? cls.studentIds.length

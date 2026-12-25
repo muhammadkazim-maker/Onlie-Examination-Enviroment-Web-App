@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { CohortAnalyticsPanel } from "@/components/teacher/teacher-analytics-panels";
 import { TeacherShell } from "@/components/teacher/teacher-shell";
+import { AnimatedSelect } from "@/components/ui/animated-select";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -328,15 +329,19 @@ export default function ClassRecordPage() {
             </div>
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 md:hidden flex-1">
-                <select
+                <AnimatedSelect
                   value={sortBy}
-                  onChange={(e) => setSortBy(e.target.value as SortKey)}
-                  aria-label="Sort students" className="h-11 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 dark:border-white/[0.12] dark:bg-card dark:text-slate-200">
-                  <option value="name">Sort: Name</option>
-                  <option value="code">Sort: Student ID</option>
-                  <option value="attempts">Sort: Attempts</option>
-                  <option value="average">Sort: Final Avg</option>
-                </select>
+                  onChange={(val) => setSortBy(val as SortKey)}
+                  ariaLabel="Sort students"
+                  className="flex-1 min-w-0"
+                  fullWidth
+                  options={[
+                    { value: "name", label: "Sort: Name" },
+                    { value: "code", label: "Sort: Student ID" },
+                    { value: "attempts", label: "Sort: Attempts" },
+                    { value: "average", label: "Sort: Final Avg" },
+                  ]}
+                />
                 <button
                   type="button" onClick={() => setSortAsc((v) => !v)}
                   aria-label={sortAsc ? "Sort descending" : "Sort ascending"}

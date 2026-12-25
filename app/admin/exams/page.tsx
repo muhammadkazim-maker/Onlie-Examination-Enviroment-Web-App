@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { AdminShell } from "@/components/admin/admin-shell";
 import { useAuth } from "@/components/providers/auth-provider";
+import { AnimatedSelect } from "@/components/ui/animated-select";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -30,6 +31,7 @@ import {
 } from "@/lib/exam-scheduling";
 import { formatPktDateTime } from "@/lib/exam-availability";
 import { formatDurationReadable } from "@/lib/exam-grading";
+import { sortSchoolClasses } from "@/lib/utils/class-order";
 import type { ExamDoc, UserProfile } from "@/types/exam";
 import type { SchoolClass } from "@/types/teacher-portal";
 
@@ -120,10 +122,13 @@ export default function AdminExamsPage() {
     let active = true;
     const cached = getSwrEntry<AdminExamsSnapshot>(uidScope, ADMIN_EXAMS_KEY);
     if (cached) {
-      setExams(cached.exams);
-      if (cached.classes) setClasses(cached.classes);
-      if (cached.teachers) setTeachers(cached.teachers);
-      setLoading(false);
+      queueMicrotask(() => {
+        if (!active) return;
+        setExams(cached.exams);
+        if (cached.classes) setClasses(cached.classes);
+        if (cached.teachers) setTeachers(cached.teachers);
+        setLoading(false);
+      });
     }
 
     fetchExamsSnapshot(Boolean(cached))
@@ -257,29 +262,31 @@ export default function AdminExamsPage() {
               placeholder="Search exam title, subject, or teacher..." className="pl-9"/>
           </div>
           <div className="md:col-span-3">
-            <select
+            <AnimatedSelect
               value={teacherFilter}
-              onChange={(e) => setTeacherFilter(e.target.value)}
-              className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 dark:border-white/[0.12] dark:bg-card dark:text-white">
-              <option value="all">All Teachers</option>
-              {teachers.map((t) => (
-                <option key={t.uid} value={t.uid}>
-                  {t.name}
-                </option>
-              ))}
-            </select>
+              onChange={setTeacherFilter}
+              ariaLabel="Filter exams by teacher"
+              fullWidth
+              options={[
+                { value: "all", label: "All Teachers", count: teachers.length },
+                ...teachers.map((t) => ({ value: t.uid, label: t.name })),
+              ]}
+            />
           </div>
           <div className="md:col-span-3">
-            <select
+            <AnimatedSelect
               value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 dark:border-white/[0.12] dark:bg-card dark:text-white">
-              <option value="all">All Schedule States</option>
-              <option value="available">Open / Available</option>
-              <option value="scheduled">Scheduled (Upcoming)</option>
-              <option value="expired">Expired / Completed</option>
-              <option value="draft">Draft</option>
-            </select>
+              onChange={setStatusFilter}
+              ariaLabel="Filter exams by schedule state"
+              fullWidth
+              options={[
+                { value: "all", label: "All Schedule States" },
+                { value: "available", label: "Open / Available" },
+                { value: "scheduled", label: "Scheduled (Upcoming)" },
+                { value: "expired", label: "Expired / Completed" },
+                { value: "draft", label: "Draft" },
+              ]}
+            />
           </div>
         </div>
       </div>
@@ -352,8 +359,12 @@ export default function AdminExamsPage() {
                         ? `Expires ${formatPktDateTime(ex.scheduledEndAt)}`
                         : "No expiry"}
                       {ex.assignedClassIds && ex.assignedClassIds.length > 0
-                        ? ` · Classes: ${ex.assignedClassIds
-                            .map((cid) => classMap.get(cid)?.name || cid)
+                        ? ` · Classes: ${sortSchoolClasses(
+                            ex.assignedClassIds.map((cid) => ({
+                              name: classMap.get(cid)?.name || cid,
+                            }))
+                          )
+                            .map((c) => c.name)
                             .join(", ")}`
                         : ""}
                     </p>

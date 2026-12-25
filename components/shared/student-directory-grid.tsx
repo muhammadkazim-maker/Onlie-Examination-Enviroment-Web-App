@@ -14,16 +14,20 @@ import {
   Users,
   X,
 } from "lucide-react";
+import { AnimatedSelect, type AnimatedSelectOption } from "@/components/ui/animated-select";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   formatJoinDate,
   getStudentInitials,
   matchesStudentDirectoryQuery,
-  sortClassesCanonically,
   type DirectoryClassOption,
   type StudentDirectoryItem,
 } from "@/lib/student-directory";
+import {
+  getSchoolClassGroupLabel,
+  sortSchoolClasses,
+} from "@/lib/utils/class-order";
 import { dedupeById } from "@/lib/utils/duplicate-students";
 import { cn } from "@/lib/utils";
 
@@ -128,7 +132,7 @@ export function StudentDirectoryGrid({
   const [selectedClassId, setSelectedClassId] = React.useState<string>("all");
 
   const sortedClasses = React.useMemo(
-    () => sortClassesCanonically(classes),
+    () => sortSchoolClasses(classes),
     [classes]
   );
 
@@ -157,6 +161,25 @@ export function StudentDirectoryGrid({
     });
   }, [uniqueStudents, selectedClassId, search]);
 
+  const classSelectOptions = React.useMemo<AnimatedSelectOption[]>(() => {
+    const items: AnimatedSelectOption[] = [
+      {
+        value: "all",
+        label: "All Classes",
+        count: uniqueStudents.length,
+      },
+    ];
+    for (const cls of sortedClasses) {
+      items.push({
+        value: cls.id,
+        label: cls.section ? `${cls.name} (${cls.section})` : cls.name,
+        count: classCounts.get(cls.id) ?? cls.studentCount ?? 0,
+        group: getSchoolClassGroupLabel(cls.name),
+      });
+    }
+    return items;
+  }, [sortedClasses, uniqueStudents.length, classCounts]);
+
   const hasActiveFilters =
     selectedClassId !== "all" || search.trim().length > 0 || externalFilterActive;
 
@@ -168,9 +191,9 @@ export function StudentDirectoryGrid({
 
   return (
     <div className="space-y-5">
-      {/* Toolbar: Search, Desktop Class Selector, Optional Extra Filter & Live Count */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-white/[0.10] dark:bg-[#0A0A0D]">
-        <div className="flex flex-col gap-3 md:flex-row md:items-center">
+      {/* Compact Single-Row Toolbar: Search, Animated Class Dropdown, Optional Extra Filter, Summary & Reset */}
+      <div className="relative z-20 rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-4 shadow-xs dark:border-white/[0.10] dark:bg-[#0A0A0D]">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
           <div className="relative flex-1 min-w-0">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <Input
@@ -178,157 +201,55 @@ export function StudentDirectoryGrid({
               onChange={(e) => setSearch(e.target.value)}
               placeholder={searchPlaceholder}
               aria-label="Search students"
-              className="h-10 pl-9 pr-9 rounded-xl border-slate-200 bg-slate-50/70 focus-visible:bg-white dark:border-white/[0.12] dark:bg-[#121218] dark:focus-visible:bg-[#15151E]"
+              className="h-11 sm:h-10 pl-9 pr-9 rounded-xl border-slate-200 bg-slate-50/70 focus-visible:bg-white dark:border-white/[0.12] dark:bg-[#121218] dark:focus-visible:bg-[#15151E]"
             />
             {search.trim().length > 0 && (
               <button
                 type="button"
                 onClick={() => setSearch("")}
                 aria-label="Clear search"
-                className="absolute right-2.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
+                className="absolute right-2.5 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 dark:hover:bg-white/10 dark:hover:text-white cursor-pointer"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
             )}
           </div>
 
-          <div className="hidden md:flex md:items-center md:gap-2.5 shrink-0">
-            <select
+          <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center lg:shrink-0">
+            <AnimatedSelect
               value={selectedClassId}
-              onChange={(e) => setSelectedClassId(e.target.value)}
-              aria-label="Filter students by class"
-              className="h-10 min-w-[180px] rounded-xl border border-slate-200 bg-white px-3 text-sm font-medium text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary dark:border-white/[0.12] dark:bg-[#121218] dark:text-slate-100"
-            >
-              <option value="all">All Classes ({uniqueStudents.length})</option>
-              {sortedClasses.map((cls) => (
-                <option key={cls.id} value={cls.id}>
-                  {cls.name}
-                  {cls.section ? ` (${cls.section})` : ""} (
-                  {classCounts.get(cls.id) ?? cls.studentCount ?? 0})
-                </option>
-              ))}
-            </select>
-            {extraFilterSlot}
-          </div>
+              onChange={setSelectedClassId}
+              options={classSelectOptions}
+              ariaLabel="Filter students by class"
+              icon={<GraduationCap className="h-4 w-4" />}
+              className="w-full sm:min-w-[230px]"
+              menuClassName="sm:min-w-[270px]"
+            />
 
-          <div className="flex items-center justify-between gap-2 md:hidden">
-            {extraFilterSlot ? (
-              <div className="flex-1 min-w-0">{extraFilterSlot}</div>
-            ) : (
-              <div className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 tabular-nums">
-                <Users className="h-3.5 w-3.5 text-primary" />
-                <span>
-                  {filteredStudents.length}{" "}
-                  {filteredStudents.length === 1 ? "student" : "students"}
-                </span>
-              </div>
-            )}
-            {hasActiveFilters && (
-              <button
-                type="button"
-                onClick={resetFilters}
-                className="shrink-0 text-xs font-semibold text-primary hover:underline cursor-pointer"
-              >
-                Reset
-              </button>
+            {extraFilterSlot && (
+              <div className="w-full sm:w-auto min-w-0">{extraFilterSlot}</div>
             )}
           </div>
-        </div>
 
-        {/* Mobile Horizontally Scrollable Class Filter Buttons */}
-        <div
-          role="tablist"
-          aria-label="Filter students by class"
-          className="mt-3 flex gap-1.5 overflow-x-auto pb-1 -mx-1 px-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:hidden"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={selectedClassId === "all"}
-            onClick={() => setSelectedClassId("all")}
-            className={cn(
-              "shrink-0 min-h-[38px] rounded-xl px-3.5 text-xs font-semibold whitespace-nowrap transition-[transform,background-color,color] duration-150 active:scale-[0.97] cursor-pointer tabular-nums",
-              selectedClassId === "all"
-                ? "bg-primary text-white"
-                : "border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-white/[0.12] dark:bg-[#14141B] dark:text-slate-200"
-            )}
-          >
-            All Classes ({uniqueStudents.length})
-          </button>
-          {sortedClasses.map((cls) => {
-            const active = selectedClassId === cls.id;
-            const count = classCounts.get(cls.id) ?? cls.studentCount ?? 0;
-            return (
-              <button
-                key={cls.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => setSelectedClassId(cls.id)}
-                className={cn(
-                  "shrink-0 min-h-[38px] rounded-xl px-3.5 text-xs font-semibold whitespace-nowrap transition-[transform,background-color,color] duration-150 active:scale-[0.97] cursor-pointer tabular-nums",
-                  active
-                    ? "bg-primary text-white"
-                    : "border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-white/[0.12] dark:bg-[#14141B] dark:text-slate-200"
-                )}
-              >
-                {cls.name} ({count})
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Desktop Subtle Meta Line & Class Quick-Tabs */}
-        <div className="mt-3 hidden items-center justify-between gap-3 border-t border-slate-100 pt-3 md:flex dark:border-white/[0.08]">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setSelectedClassId("all")}
-              className={cn(
-                "rounded-lg px-2.5 py-1 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer tabular-nums",
-                selectedClassId === "all"
-                  ? "bg-primary text-white"
-                  : "text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-white/[0.08] dark:hover:text-white"
-              )}
-            >
-              All ({uniqueStudents.length})
-            </button>
-            {sortedClasses.map((cls) => {
-              const active = selectedClassId === cls.id;
-              const count = classCounts.get(cls.id) ?? cls.studentCount ?? 0;
-              return (
-                <button
-                  key={cls.id}
-                  type="button"
-                  onClick={() => setSelectedClassId(cls.id)}
-                  className={cn(
-                    "rounded-lg px-2.5 py-1 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer tabular-nums",
-                    active
-                      ? "bg-primary text-white"
-                      : "text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-white/[0.08] dark:hover:text-white"
-                  )}
-                >
-                  {cls.name} ({count})
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="flex shrink-0 items-center gap-3 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-            <span>
-              Showing{" "}
-              <strong className="font-semibold text-slate-900 dark:text-white">
-                {filteredStudents.length}
-              </strong>{" "}
-              of {uniqueStudents.length}
+          <div className="flex items-center justify-between gap-3 border-t border-slate-100 pt-2.5 text-xs text-slate-500 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-3 dark:border-white/[0.08] dark:text-slate-400 tabular-nums lg:shrink-0">
+            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+              <Users className="h-3.5 w-3.5 text-primary shrink-0" />
+              <span>
+                Showing{" "}
+                <strong className="font-semibold text-slate-900 dark:text-white">
+                  {filteredStudents.length}
+                </strong>{" "}
+                of {uniqueStudents.length} students
+              </span>
             </span>
             {hasActiveFilters && (
               <button
                 type="button"
                 onClick={resetFilters}
-                className="font-semibold text-primary hover:underline cursor-pointer whitespace-nowrap"
+                className="inline-flex min-h-[30px] shrink-0 items-center gap-1 rounded-lg bg-blue-50 px-2.5 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100 dark:bg-blue-500/15 dark:text-sky-300 dark:hover:bg-blue-500/25 cursor-pointer whitespace-nowrap"
               >
-                Reset filters
+                <X className="h-3 w-3" />
+                Reset
               </button>
             )}
           </div>

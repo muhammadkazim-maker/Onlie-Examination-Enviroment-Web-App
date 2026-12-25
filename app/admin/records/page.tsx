@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { AdminShell } from "@/components/admin/admin-shell";
 import { CohortAnalyticsPanel } from "@/components/teacher/teacher-analytics-panels";
+import { AnimatedSelect } from "@/components/ui/animated-select";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -20,6 +21,10 @@ import {
   type DateRangeKey,
 } from "@/lib/academic-analytics";
 import { useTeacherGrandRecords } from "@/lib/teacher-grand-records";
+import {
+  getSchoolClassGroupLabel,
+  sortSchoolClasses,
+} from "@/lib/utils/class-order";
 import type { PortalExam, SchoolClass } from "@/types/teacher-portal";
 
 const TONE_STYLES: Record<
@@ -96,8 +101,13 @@ export default function AdminRecordsPage() {
     return Array.from(set).sort().reverse();
   }, [classes]);
 
+  const sortedClasses = React.useMemo(
+    () => sortSchoolClasses(classes),
+    [classes]
+  );
+
   const filteredClasses = React.useMemo(() => {
-    return classes.filter((cls) => {
+    return sortedClasses.filter((cls) => {
       if (selectedClassId !== "all" && cls.id !== selectedClassId) return false;
       if (selectedYear !== "all" && cls.academicYear !== selectedYear) return false;
       if (selectedSubject !== "all") {
@@ -126,7 +136,7 @@ export default function AdminRecordsPage() {
       return true;
     });
   }, [
-    classes,
+    sortedClasses,
     exams,
     students,
     selectedClassId,
@@ -252,49 +262,63 @@ export default function AdminRecordsPage() {
                 placeholder="Search classes, student names, IDs, or email..." className="pl-9"/>
             </div>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:flex lg:flex-wrap lg:items-center">
-              <select
+              <AnimatedSelect
                 value={selectedClassId}
-                onChange={(e) => setSelectedClassId(e.target.value)}
-                aria-label="Filter by class" className="h-11 sm:h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-white/[0.12] dark:bg-card dark:text-slate-200">
-                <option value="all">All Classes</option>
-                {classes.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-              <select
+                onChange={setSelectedClassId}
+                ariaLabel="Filter by class"
+                icon={<GraduationCap className="h-4 w-4" />}
+                className="w-full lg:w-52"
+                fullWidth
+                options={[
+                  {
+                    value: "all",
+                    label: "All Classes",
+                    count: sortedClasses.length,
+                  },
+                  ...sortedClasses.map((c) => ({
+                    value: c.id,
+                    label: c.name,
+                    group: getSchoolClassGroupLabel(c.name),
+                  })),
+                ]}
+              />
+              <AnimatedSelect
                 value={selectedSubject}
-                onChange={(e) => setSelectedSubject(e.target.value)}
-                aria-label="Filter by subject" className="h-11 sm:h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-white/[0.12] dark:bg-card dark:text-slate-200">
-                <option value="all">All Subjects</option>
-                {subjects.map((sub) => (
-                  <option key={sub} value={sub}>
-                    {sub}
-                  </option>
-                ))}
-              </select>
-              <select
+                onChange={setSelectedSubject}
+                ariaLabel="Filter by subject"
+                className="w-full lg:w-44"
+                fullWidth
+                options={[
+                  { value: "all", label: "All Subjects" },
+                  ...subjects.map((sub) => ({ value: sub, label: sub })),
+                ]}
+              />
+              <AnimatedSelect
                 value={selectedYear}
-                onChange={(e) => setSelectedYear(e.target.value)}
-                aria-label="Filter by academic year" className="h-11 sm:h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-white/[0.12] dark:bg-card dark:text-slate-200">
-                <option value="all">All Years</option>
-                {years.map((yr) => (
-                  <option key={yr} value={yr}>
-                    {yr}
-                  </option>
-                ))}
-              </select>
-              <select
+                onChange={setSelectedYear}
+                ariaLabel="Filter by academic year"
+                className="w-full lg:w-36"
+                fullWidth
+                options={[
+                  { value: "all", label: "All Years" },
+                  ...years.map((yr) => ({ value: yr, label: yr })),
+                ]}
+              />
+              <AnimatedSelect
                 value={dateRange}
-                onChange={(e) => setDateRange(e.target.value as DateRangeKey)}
-                aria-label="Filter analytics by date range" className="h-11 sm:h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-700 dark:border-white/[0.12] dark:bg-card dark:text-slate-200">
-                <option value="all">All Dates</option>
-                <option value="7d">Last 7 Days</option>
-                <option value="30d">Last 30 Days</option>
-                <option value="90d">Last 90 Days</option>
-                <option value="365d">Last 12 Months</option>
-              </select>
+                onChange={(val) => setDateRange(val as DateRangeKey)}
+                ariaLabel="Filter analytics by date range"
+                className="w-full lg:w-40"
+                fullWidth
+                align="right"
+                options={[
+                  { value: "all", label: "All Dates" },
+                  { value: "7d", label: "Last 7 Days" },
+                  { value: "30d", label: "Last 30 Days" },
+                  { value: "90d", label: "Last 90 Days" },
+                  { value: "365d", label: "Last 12 Months" },
+                ]}
+              />
             </div>
           </div>
 

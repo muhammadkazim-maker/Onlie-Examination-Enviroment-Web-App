@@ -1,3 +1,8 @@
+import {
+  getCanonicalSchoolClassRank,
+  sortSchoolClasses,
+} from "@/lib/utils/class-order";
+
 export interface DirectoryClassOption {
   id: string;
   name: string;
@@ -29,30 +34,18 @@ export const HES_CANONICAL_CLASS_ORDER = [
   "pre 9th",
   "9th a",
   "9th b",
+  "9th arts",
   "10th",
   "11th",
   "12th",
 ] as const;
 
 export function getCanonicalClassRank(name: string): number {
-  const norm = name.toLowerCase().replace(/\s+/g, " ").trim();
-  const exactIdx = HES_CANONICAL_CLASS_ORDER.indexOf(
-    norm as (typeof HES_CANONICAL_CLASS_ORDER)[number]
-  );
-  if (exactIdx >= 0) return exactIdx;
-  const fuzzyIdx = HES_CANONICAL_CLASS_ORDER.findIndex(
-    (label) => norm === label || norm.startsWith(label) || norm.includes(label)
-  );
-  return fuzzyIdx >= 0 ? fuzzyIdx : HES_CANONICAL_CLASS_ORDER.length + 100;
+  return getCanonicalSchoolClassRank(name);
 }
 
 export function sortClassesCanonically<T extends { name: string }>(classes: T[]): T[] {
-  return [...classes].sort((a, b) => {
-    const rankA = getCanonicalClassRank(a.name);
-    const rankB = getCanonicalClassRank(b.name);
-    if (rankA !== rankB) return rankA - rankB;
-    return a.name.localeCompare(b.name);
-  });
+  return sortSchoolClasses(classes);
 }
 
 export function parseJoinTimestamp(value: string | number | null | undefined): number {

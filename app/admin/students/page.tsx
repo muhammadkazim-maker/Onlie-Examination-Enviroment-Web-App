@@ -33,6 +33,7 @@ import { MergeStudentsModal } from "@/components/admin/merge-students-modal";
 import { useAuth } from "@/components/providers/auth-provider";
 import { PhoneInputField } from "@/components/shared/phone-input-field";
 import { StudentDirectoryGrid } from "@/components/shared/student-directory-grid";
+import { AnimatedSelect } from "@/components/ui/animated-select";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -52,6 +53,7 @@ import {
   type DirectoryClassOption,
   type StudentDirectoryItem,
 } from "@/lib/student-directory";
+import { getSchoolClassGroupLabel } from "@/lib/utils/class-order";
 import {
   dedupeByUid,
   findDuplicateStudentGroups,
@@ -904,16 +906,19 @@ function AdminStudentsContent() {
           externalFilterActive={phoneFilter !== "all"}
           onResetExternalFilters={() => setPhoneFilter("all")}
           extraFilterSlot={
-            <select
+            <AnimatedSelect
               value={phoneFilter}
-              onChange={(e) => setPhoneFilter(e.target.value as typeof phoneFilter)}
-              aria-label="Filter students by phone verification status"
-              className="h-10 w-full md:w-auto rounded-xl border border-slate-200 bg-white px-3 text-xs sm:text-sm font-medium text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary dark:border-white/[0.12] dark:bg-[#121218] dark:text-slate-100"
-            >
-              <option value="all">All Phone States</option>
-              <option value="verified">Phone Verified</option>
-              <option value="unverified">Phone Unverified</option>
-            </select>
+              onChange={(val) => setPhoneFilter(val as typeof phoneFilter)}
+              ariaLabel="Filter students by phone verification status"
+              className="w-full md:w-44 shrink-0"
+              fullWidth
+              align="right"
+              options={[
+                { value: "all", label: "All Phone States" },
+                { value: "verified", label: "Phone Verified" },
+                { value: "unverified", label: "Phone Unverified" },
+              ]}
+            />
           }
           renderCardMenu={(dirStudent) => {
             const fullProfile = studentProfileById.get(dirStudent.id);
@@ -1308,18 +1313,24 @@ function AdminStudentsContent() {
                     <Label htmlFor="edit-st-class" className="text-xs font-semibold">
                       Assigned Class
                     </Label>
-                    <select
-                      id="edit-st-class" value={editClassId}
-                      onChange={(e) => setEditClassId(e.target.value)}
-                      className="h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 dark:border-white/[0.12] dark:bg-card dark:text-white">
-                      <option value="">Unassigned</option>
-                      {classes.map((cls) => (
-                        <option key={cls.id} value={cls.id}>
-                          {cls.name}
-                          {cls.section ? ` (${cls.section})` : ""}
-                        </option>
-                      ))}
-                    </select>
+                    <AnimatedSelect
+                      id="edit-st-class"
+                      value={editClassId}
+                      onChange={setEditClassId}
+                      ariaLabel="Assigned Class"
+                      fullWidth
+                      align="right"
+                      options={[
+                        { value: "", label: "Unassigned" },
+                        ...sortClassesCanonically(classes).map((cls) => ({
+                          value: cls.id,
+                          label: cls.section
+                            ? `${cls.name} (${cls.section})`
+                            : cls.name,
+                          group: getSchoolClassGroupLabel(cls.name),
+                        })),
+                      ]}
+                    />
                   </div>
                 </div>
 

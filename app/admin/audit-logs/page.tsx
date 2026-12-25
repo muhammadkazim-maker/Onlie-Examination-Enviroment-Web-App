@@ -4,6 +4,7 @@ import * as React from "react";
 import { ScrollText, Search } from "lucide-react";
 import { AdminShell } from "@/components/admin/admin-shell";
 import { useAuth } from "@/components/providers/auth-provider";
+import { AnimatedSelect } from "@/components/ui/animated-select";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -30,13 +31,16 @@ export default function AdminAuditLogsPage() {
     if (!uidScope) return;
     let active = true;
     const cached = getSwrEntry<AuditLogEntry[]>(uidScope, AUDIT_LOGS_KEY);
-    if (cached) {
-      setLogs(cached);
-      setLoading(false);
-    } else {
-      setLoading(true);
-    }
-    setError(null);
+    queueMicrotask(() => {
+      if (!active) return;
+      if (cached) {
+        setLogs(cached);
+        setLoading(false);
+      } else {
+        setLoading(true);
+      }
+      setError(null);
+    });
 
     fetchSwrDeduped<AuditLogEntry[]>(
       uidScope,
@@ -111,15 +115,31 @@ export default function AdminAuditLogsPage() {
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search action, actor name, target ID, or summary..." className="pl-9"/>
           </div>
-          <select
+          <AnimatedSelect
             value={roleFilter}
-            onChange={(e) => setRoleFilter(e.target.value)}
-            className="h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900 dark:border-white/[0.12] dark:bg-card dark:text-white">
-            <option value="all">All Actor Roles</option>
-            <option value="admin">Admin Actions</option>
-            <option value="teacher">Teacher Actions</option>
-            <option value="student">Student Actions</option>
-          </select>
+            onChange={setRoleFilter}
+            ariaLabel="Filter audit logs by actor role"
+            className="w-full sm:w-52 shrink-0"
+            fullWidth
+            options={[
+              { value: "all", label: "All Actor Roles", count: logs.length },
+              {
+                value: "admin",
+                label: "Admin Actions",
+                count: logs.filter((l) => l.actorRole === "admin").length,
+              },
+              {
+                value: "teacher",
+                label: "Teacher Actions",
+                count: logs.filter((l) => l.actorRole === "teacher").length,
+              },
+              {
+                value: "student",
+                label: "Student Actions",
+                count: logs.filter((l) => l.actorRole === "student").length,
+              },
+            ]}
+          />
         </div>
       </div>
 

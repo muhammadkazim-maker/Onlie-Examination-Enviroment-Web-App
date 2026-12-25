@@ -12,6 +12,7 @@ import {
   Merge,
   X,
 } from "lucide-react";
+import { AnimatedSelect } from "@/components/ui/animated-select";
 import { Button } from "@/components/ui/button";
 import {
   formatJoinDate,
@@ -179,13 +180,15 @@ export function MergeStudentsModal({
 
           {members.length > 2 && (
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <label className="space-y-1 text-xs font-medium text-slate-600 dark:text-slate-300">
-                <span>Primary Profile (KEEP)</span>
-                <select
+              <div className="space-y-1 text-xs font-medium text-slate-600 dark:text-slate-300">
+                <span className="block">Primary Profile (KEEP)</span>
+                <AnimatedSelect
                   value={selectedPrimary.id}
                   disabled={merging}
-                  onChange={(e) => {
-                    const nextPrimary = e.target.value;
+                  size="sm"
+                  fullWidth
+                  ariaLabel="Primary profile to keep"
+                  onChange={(nextPrimary) => {
                     const nextDup =
                       nextPrimary === selectedDuplicate.id
                         ? members.find((m) => m.id !== nextPrimary)?.id ??
@@ -197,38 +200,38 @@ export function MergeStudentsModal({
                       duplicateId: nextDup,
                     });
                   }}
-                  className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900 dark:border-white/[0.12] dark:bg-[#14141B] dark:text-white"
-                >
-                  {members.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      #{m.joinNumber} {m.name} ({m.email})
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="space-y-1 text-xs font-medium text-slate-600 dark:text-slate-300">
-                <span>Duplicate Profile (MERGE &amp; DELETE)</span>
-                <select
+                  options={members.map((m) => ({
+                    value: m.id,
+                    label: `#${m.joinNumber} ${m.name}`,
+                    description: m.email,
+                  }))}
+                />
+              </div>
+              <div className="space-y-1 text-xs font-medium text-slate-600 dark:text-slate-300">
+                <span className="block">Duplicate Profile (MERGE &amp; DELETE)</span>
+                <AnimatedSelect
                   value={selectedDuplicate.id}
                   disabled={merging}
-                  onChange={(e) =>
+                  size="sm"
+                  align="right"
+                  fullWidth
+                  ariaLabel="Duplicate profile to merge and delete"
+                  onChange={(nextDup) =>
                     setSelection({
                       key: memberKey,
                       primaryId: selectedPrimary.id,
-                      duplicateId: e.target.value,
+                      duplicateId: nextDup,
                     })
                   }
-                  className="h-9 w-full rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-900 dark:border-white/[0.12] dark:bg-[#14141B] dark:text-white"
-                >
-                  {members
+                  options={members
                     .filter((m) => m.id !== selectedPrimary.id)
-                    .map((m) => (
-                      <option key={m.id} value={m.id}>
-                        #{m.joinNumber} {m.name} ({m.email})
-                      </option>
-                    ))}
-                </select>
-              </label>
+                    .map((m) => ({
+                      value: m.id,
+                      label: `#${m.joinNumber} ${m.name}`,
+                      description: m.email,
+                    }))}
+                />
+              </div>
             </div>
           )}
 

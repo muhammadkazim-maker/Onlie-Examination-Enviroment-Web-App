@@ -1,6 +1,7 @@
 import { randomBytes, scryptSync, timingSafeEqual } from "crypto";
 import { cleanEnvString, normalizeSupabaseUrl } from "@/lib/env-sanitize";
 import { parseFaceDescriptorVector } from "@/lib/face-vector";
+import { sortSchoolClasses } from "@/lib/utils/class-order";
 import {
   normalizeSubjectList,
   validateDateOfBirth,
@@ -711,7 +712,7 @@ export async function fetchServerClasses(): Promise<{
     };
   });
 
-    return { classes, schemaMissing: false };
+    return { classes: sortSchoolClasses(classes), schemaMissing: false };
   } catch (err) {
     console.warn(
       "[fetchServerClasses] Degraded class fetch:",

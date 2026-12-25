@@ -29,6 +29,7 @@ import {
   SubjectWiseScoreRings,
   TopicPerformanceBarChart,
 } from "@/components/analytics/academic-charts";
+import { AnimatedSelect } from "@/components/ui/animated-select";
 import { Button } from "@/components/ui/button";
 import {
   computeStudentAnalytics,
@@ -568,35 +569,47 @@ export default function AdminStudentRecordPage() {
               </p>
             </div>
             <div className="print-hide grid grid-cols-1 gap-2 sm:flex sm:flex-wrap sm:items-center">
-              <select
+              <AnimatedSelect
                 value={filterSubject}
-                onChange={(e) => setFilterSubject(e.target.value)}
-                aria-label="Filter exam history by subject" className="h-11 sm:h-9 w-full sm:w-auto rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 dark:border-white/[0.12] dark:bg-card dark:text-slate-200">
-                <option value="all">All Subjects</option>
-                {subjects.map((sub) => (
-                  <option key={sub} value={sub}>
-                    {sub}
-                  </option>
-                ))}
-              </select>
-              <select
+                onChange={setFilterSubject}
+                ariaLabel="Filter exam history by subject"
+                size="sm"
+                className="w-full sm:w-40"
+                fullWidth
+                options={[
+                  { value: "all", label: "All Subjects" },
+                  ...subjects.map((sub) => ({ value: sub, label: sub })),
+                ]}
+              />
+              <AnimatedSelect
                 value={filterStatus}
-                onChange={(e) => setFilterStatus(e.target.value)}
-                aria-label="Filter exam history by grading status" className="h-11 sm:h-9 w-full sm:w-auto rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 dark:border-white/[0.12] dark:bg-card dark:text-slate-200">
-                <option value="all">All Statuses</option>
-                <option value="finalized">Finalized</option>
-                <option value="pending">Pending Grading</option>
-              </select>
-              <select
+                onChange={setFilterStatus}
+                ariaLabel="Filter exam history by grading status"
+                size="sm"
+                className="w-full sm:w-40"
+                fullWidth
+                options={[
+                  { value: "all", label: "All Statuses" },
+                  { value: "finalized", label: "Finalized" },
+                  { value: "pending", label: "Pending Grading" },
+                ]}
+              />
+              <AnimatedSelect
                 value={dateRange}
-                onChange={(e) => setDateRange(e.target.value as DateRangeKey)}
-                aria-label="Filter analytics by date range" className="h-11 sm:h-9 w-full sm:w-auto rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 dark:border-white/[0.12] dark:bg-card dark:text-slate-200">
-                <option value="all">All Dates</option>
-                <option value="7d">Last 7 Days</option>
-                <option value="30d">Last 30 Days</option>
-                <option value="90d">Last 90 Days</option>
-                <option value="365d">Last 12 Months</option>
-              </select>
+                onChange={(val) => setDateRange(val as DateRangeKey)}
+                ariaLabel="Filter analytics by date range"
+                size="sm"
+                align="right"
+                className="w-full sm:w-40"
+                fullWidth
+                options={[
+                  { value: "all", label: "All Dates" },
+                  { value: "7d", label: "Last 7 Days" },
+                  { value: "30d", label: "Last 30 Days" },
+                  { value: "90d", label: "Last 90 Days" },
+                  { value: "365d", label: "Last 12 Months" },
+                ]}
+              />
             </div>
           </div>
 
