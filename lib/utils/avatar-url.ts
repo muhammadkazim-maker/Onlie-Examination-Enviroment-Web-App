@@ -1,7 +1,8 @@
 /**
- * Builds a lightweight, cache-busted edge-cached avatar API URL purely from
- * user metadata (id + updated_at/created_at) so list and dashboard queries
- * NEVER select `photo_url` Base64 blobs from Postgres.
+ * Builds a lightweight, edge-cached avatar API URL from user ID.
+ * Uses a stable default version (`v=1`) so unrelated `updated_at` changes
+ * (logins, status changes, profile edits) NEVER bust the 7-day Cloudflare Edge Cache.
+ * Only pass `version` when providing a dedicated photo-change token.
  */
 export function buildAvatarUrl(
   userId: string,

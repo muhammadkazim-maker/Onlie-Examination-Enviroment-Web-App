@@ -355,10 +355,7 @@ export async function GET(
       dob: stuProfile?.dob ?? null,
       classId: matchedClass?.id ?? stuProfile?.classId ?? "",
       className: matchedClass?.name ?? stuProfile?.className ?? "Unassigned",
-      photoUrl: buildAvatarUrl(
-        studentUid,
-        stuProfile?.updatedAt ?? stuProfile?.createdAt
-      ),
+      photoUrl: buildAvatarUrl(studentUid),
       createdAt: String(stuProfile?.createdAt ?? new Date().toISOString()),
     };
 

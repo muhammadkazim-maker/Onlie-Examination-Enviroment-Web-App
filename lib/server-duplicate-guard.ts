@@ -17,7 +17,6 @@ const DUPLICATE_CHECK_TIMEOUT_MS = 10_000;
 const FACE_DUPLICATE_THRESHOLD = 0.42;
 
 const PROFILE_CHECK_BASE_COLUMNS = "uid,email,display_name,role,class_id,class_name";
-const PROFILE_CHECK_FACE_COLUMNS = `${PROFILE_CHECK_BASE_COLUMNS},face_descriptor`;
 
 interface StudentDuplicateRow {
   uid?: string | null;
@@ -126,55 +125,31 @@ export async function checkForDuplicateStudentAccount(
 
   const selectCols = PROFILE_CHECK_BASE_COLUMNS;
 
-  let res: Response;
+  let rows: StudentDuplicateRow[] = [];
   try {
-    res = await serverSupabaseRest(
+    const res = await serverSupabaseRest(
       `student_profiles?select=${selectCols}&order=created_at.asc.nullslast`,
       { signal: AbortSignal.timeout(DUPLICATE_CHECK_TIMEOUT_MS) }
     );
-    if (shouldCheckFace && res.ok) {
-      // Only fetch face_descriptor for students in the EXACT target class (never school-wide blobs!)
-      const safeClassId = candidateClassId.replace(/[^a-zA-Z0-9_.:@-]/g, "");
-      if (safeClassId) {
-        const classFaceRes = await serverSupabaseRest(
-          `student_profiles?class_id=eq.${encodeURIComponent(safeClassId)}&select=${PROFILE_CHECK_FACE_COLUMNS}`,
-          { signal: AbortSignal.timeout(DUPLICATE_CHECK_TIMEOUT_MS) }
-        );
-        if (classFaceRes.ok) {
-          const baseRows = (await res.clone().json().catch(() => [])) as StudentDuplicateRow[];
-          const classFaceRows = (await classFaceRes.json().catch(() => [])) as StudentDuplicateRow[];
-          const faceByUid = new Map<string, unknown>();
-          for (const fr of Array.isArray(classFaceRows) ? classFaceRows : []) {
-            if (fr.uid && fr.face_descriptor) {
-              faceByUid.set(fr.uid, fr.face_descriptor);
-            }
-          }
-          const merged = (Array.isArray(baseRows) ? baseRows : []).map((br) => ({
-            ...br,
-            face_descriptor: br.uid ? faceByUid.get(br.uid) : undefined,
-          }));
-          res = new Response(JSON.stringify(merged), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          });
-        }
-      }
+    if (!res.ok) {
+      return { blocked: false, normalizedEmail };
     }
+    const parsed = (await res.json().catch(() => [])) as StudentDuplicateRow[];
+    rows = Array.isArray(parsed) ? parsed : [];
   } catch {
     return { blocked: false, normalizedEmail };
   }
 
-  if (!res.ok) {
-    return { blocked: false, normalizedEmail };
-  }
-
-  const rows = (await res.json().catch(() => [])) as StudentDuplicateRow[];
-  if (!Array.isArray(rows) || rows.length === 0) {
+  if (rows.length === 0) {
     return { blocked: false, normalizedEmail };
   }
 
   const excludeUid = (input.excludeUid ?? "").trim();
   const candidateParts = splitEmailParts(normalizedEmail);
+
+  // PASS 1 — Lightweight metadata duplicate checks (ZERO face_descriptor bytes downloaded!)
+  const sameClassStudentUids = new Set<string>();
+  const emailByUid = new Map<string, string>();
 
   for (const row of rows) {
     const uid = typeof row.uid === "string" ? row.uid.trim() : "";
@@ -223,6 +198,13 @@ export async function checkForDuplicateStudentAccount(
       row.class_name
     );
 
+    if (sameClass) {
+      sameClassStudentUids.add(uid);
+      if (existingEmail) {
+        emailByUid.set(uid, existingEmail);
+      }
+    }
+
     // 3. Same normalized full name + same class
     if (sameClass && candidateName && candidateName.length >= 3) {
       const existingName = normalizePersonName(row.display_name);
@@ -239,22 +221,46 @@ export async function checkForDuplicateStudentAccount(
         };
       }
     }
+  }
 
-    // 4. Optional biometric duplicate check within the same class (< 0.42 Euclidean distance)
-    if (shouldCheckFace && sameClass && row.face_descriptor) {
-      const existingVector = parseFaceDescriptorVector(row.face_descriptor);
-      const distance = computeEuclideanDistance(candidateVector, existingVector);
-      if (distance !== null && distance < FACE_DUPLICATE_THRESHOLD) {
-        const masked = existingEmail ? maskEmail(existingEmail) : undefined;
-        return {
-          blocked: true,
-          status: 409,
-          reason: "face_match",
-          maskedEmail: masked,
-          message: masked
-            ? `This face profile appears to already be registered in this class (${masked}). Please sign in to your existing account or contact the admin.`
-            : "This face profile appears to already be registered in this class. Please sign in to your existing account or contact the admin.",
-        };
+  // PASS 2 — Biometric check ONLY if metadata passed, class has students, AND excluding
+  // any legacy packed-photo JSON objects directly inside Postgres before transfer.
+  if (shouldCheckFace && sameClassStudentUids.size > 0) {
+    const safeClassId = candidateClassId.replace(/[^a-zA-Z0-9_.:@-]/g, "");
+    if (safeClassId) {
+      try {
+        const classFaceRes = await serverSupabaseRest(
+          `student_profiles?class_id=eq.${encodeURIComponent(safeClassId)}&face_descriptor=not.is.null&face_descriptor-%3EphotoUrl=is.null&select=uid,face_descriptor&limit=100`,
+          { signal: AbortSignal.timeout(DUPLICATE_CHECK_TIMEOUT_MS) }
+        );
+        if (classFaceRes.ok) {
+          const classFaceRows = (await classFaceRes
+            .json()
+            .catch(() => [])) as StudentDuplicateRow[];
+          for (const fr of Array.isArray(classFaceRows) ? classFaceRows : []) {
+            const fuid = typeof fr.uid === "string" ? fr.uid.trim() : "";
+            if (!fuid || !sameClassStudentUids.has(fuid)) continue;
+            // Skip any unexpected oversized/object legacy payloads defensively
+            if (!Array.isArray(fr.face_descriptor)) continue;
+            const existingVector = parseFaceDescriptorVector(fr.face_descriptor);
+            const distance = computeEuclideanDistance(candidateVector, existingVector);
+            if (distance !== null && distance < FACE_DUPLICATE_THRESHOLD) {
+              const existingEmail = emailByUid.get(fuid) ?? "";
+              const masked = existingEmail ? maskEmail(existingEmail) : undefined;
+              return {
+                blocked: true,
+                status: 409,
+                reason: "face_match",
+                maskedEmail: masked,
+                message: masked
+                  ? `This face profile appears to already be registered in this class (${masked}). Please sign in to your existing account or contact the admin.`
+                  : "This face profile appears to already be registered in this class. Please sign in to your existing account or contact the admin.",
+              };
+            }
+          }
+        }
+      } catch {
+        // Non-fatal: never block registration or fall back to transferring raw packed blobs
       }
     }
   }

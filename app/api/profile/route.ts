@@ -22,7 +22,7 @@ export async function GET(req: Request) {
   try {
     const identity = await verifyBearerRequest(req);
     const profile = await fetchServerProfile(identity.uid, {
-      includeBiometrics: true,
+      includeBiometrics: false,
       includePhoto: false,
     });
     if (!profile) {
@@ -36,10 +36,8 @@ export async function GET(req: Request) {
       {
         profile: {
           ...profile,
-          photoUrl: buildAvatarUrl(
-            profile.uid,
-            profile.updatedAt ?? profile.createdAt
-          ),
+          faceDescriptor: null,
+          photoUrl: buildAvatarUrl(profile.uid),
         },
       },
       { status: 200, headers: { "Cache-Control": "no-store, private" } }

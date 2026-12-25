@@ -6,6 +6,15 @@ import {
   isValidRecordId,
 } from "@/lib/server-student-exams";
 
+import {
+  buildEdgeCacheJsonResponse,
+  buildExamContentCacheRequest,
+  getCloudflareEdgeCache,
+} from "@/lib/utils/edge-cache";
+import { isStudentAssignedToExam } from "@/lib/exam-availability";
+import { fetchServerProfile } from "@/lib/server-auth";
+import type { ExamDoc } from "@/types/exam";
+
 export const dynamic = "force-dynamic";
 
 export async function GET(
@@ -42,6 +51,60 @@ export async function GET(
   }
 
   try {
+    const edgeCache = getCloudflareEdgeCache();
+    const cacheReq = edgeCache
+      ? buildExamContentCacheRequest(examId, "student")
+      : null;
+
+    let cachedStudentExam: ExamDoc | null = null;
+    if (edgeCache && cacheReq) {
+      try {
+        const hit = await edgeCache.match(cacheReq);
+        if (hit) {
+          const parsed = (await hit.json()) as { exam?: ExamDoc };
+          if (parsed?.exam && parsed.exam.id === examId) {
+            cachedStudentExam = parsed.exam;
+          }
+        }
+      } catch {
+        // Safe no-op in local Node/dev
+      }
+    }
+
+    if (cachedStudentExam) {
+      const studentProfile = await fetchServerProfile(uid).catch(() => null);
+      if (studentProfile) {
+        if (
+          studentProfile.approvalStatus === "suspended" ||
+          studentProfile.approvalStatus === "rejected"
+        ) {
+          return NextResponse.json(
+            {
+              error:
+                "Your account access has been suspended or disabled by an administrator.",
+            },
+            { status: 403 }
+          );
+        }
+        if (
+          studentProfile.role === "student" &&
+          !isStudentAssignedToExam(cachedStudentExam, {
+            uid: studentProfile.uid,
+            classId: studentProfile.classId,
+          })
+        ) {
+          return NextResponse.json(
+            { error: "You are not assigned to this examination." },
+            { status: 403 }
+          );
+        }
+      }
+      return NextResponse.json(
+        { exam: cachedStudentExam },
+        { status: 200, headers: { "Cache-Control": "no-store, private" } }
+      );
+    }
+
     const exam = await fetchSanitizedExamForStudent(examId, uid);
     if (!exam) {
       return NextResponse.json(
@@ -49,6 +112,15 @@ export async function GET(
         { status: 404 }
       );
     }
+
+    if (edgeCache && cacheReq) {
+      try {
+        await edgeCache.put(cacheReq, buildEdgeCacheJsonResponse({ exam }, 120));
+      } catch {
+        // Non-blocking edge cache store
+      }
+    }
+
     return NextResponse.json(
       { exam },
       {

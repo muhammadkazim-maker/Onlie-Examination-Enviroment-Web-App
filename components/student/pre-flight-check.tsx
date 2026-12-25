@@ -43,7 +43,7 @@ import {
   stopMediaStream,
   waitForVideoFrameReady,
 } from "@/lib/fast-face-engine";
-import { updateUserFaceProfile } from "@/lib/firebase-db";
+import { getUserBiometrics, updateUserFaceProfile } from "@/lib/firebase-db";
 import { computeTimeDomainRms } from "@/lib/proctoring/audio-monitor";
 import {
   extractSingleFaceDescriptorFromCanvas,
@@ -287,6 +287,35 @@ export function PreFlightCheck({
       }
     };
   }, []);
+
+  // Fetch single-student 128-D descriptor ONCE via cached opt-in helper (never during login/dashboard)
+  React.useEffect(() => {
+    let active = true;
+    const cachedLocalFace = loadLocalEnrolledFace(student.uid);
+    const hasLocalVector =
+      (student.faceDescriptor && student.faceDescriptor.length === 128) ||
+      (cachedLocalFace?.faceDescriptor && cachedLocalFace.faceDescriptor.length === 128);
+    if (hasLocalVector || !student.uid) return;
+
+    void getUserBiometrics(student.uid)
+      .then((bio) => {
+        if (!active || !bio.faceDescriptor || bio.faceDescriptor.length !== 128) return;
+        setLocalOverrideFace((prev) => ({
+          photoDataUrl: prev?.photoDataUrl ?? bio.photoUrl ?? student.photoUrl ?? null,
+          faceDescriptor: bio.faceDescriptor,
+        }));
+        saveLocalEnrolledFace(student.uid, {
+          photoDataUrl: bio.photoUrl ?? student.photoUrl ?? "",
+          faceDescriptor: bio.faceDescriptor,
+          confidence: 0.9,
+        });
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, [student.faceDescriptor, student.photoUrl, student.uid]);
 
   // Re-attach video preview whenever stream is granted
   React.useEffect(() => {

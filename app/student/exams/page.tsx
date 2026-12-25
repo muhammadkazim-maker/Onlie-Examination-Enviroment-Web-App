@@ -9,6 +9,7 @@ import {
   Calendar,
   Clock,
   FileText,
+  RefreshCw,
   RotateCcw,
   Search,
   SlidersHorizontal,
@@ -145,6 +146,20 @@ export default function StudentAvailableExamsPage() {
         { label: "New Exam Available"},
       ]}
       notifications={dataset.notifications}
+      actions={
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={dataset.refreshing || dataset.loading || !profile?.uid}
+          onClick={dataset.refresh}
+        >
+          <RefreshCw
+            className={`h-4 w-4 ${dataset.refreshing ? "animate-spin" : ""}`}
+          />
+          <span className="hidden sm:inline">Refresh</span>
+        </Button>
+      }
     >
       {/* Responsive Search & Filter Controls */}
       <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900 space-y-3">

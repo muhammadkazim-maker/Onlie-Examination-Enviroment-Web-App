@@ -24,6 +24,7 @@ import {
   MessageSquareWarning,
   OctagonX,
   Radio,
+  RefreshCw,
   ShieldAlert,
   Smartphone,
   Volume2,
@@ -392,12 +393,23 @@ export function LiveWarRoomContent() {
     string | null
   >(null);
   const [actionError, setActionError] = React.useState<string | null>(null);
+  const [refreshTick, setRefreshTick] = React.useState(0);
+  const [refreshing, setRefreshing] = React.useState(false);
+  const profileUid = profile?.uid ?? "";
 
-  // Load teacher's exams
+  const handleManualRefresh = React.useCallback(() => {
+    if (!profileUid || !isConfigured) return;
+    setActionError(null);
+    setRefreshing(true);
+    setRefreshTick((t) => t + 1);
+  }, [profileUid, isConfigured]);
+
+  // Load teacher's exams once (manual Refresh passes { force: true })
   React.useEffect(() => {
-    if (!profile || !isConfigured) return;
+    if (!profileUid || !isConfigured) return;
+    const force = refreshTick > 0;
     const unsub = subscribeTeacherExams(
-      profile.uid,
+      profileUid,
       (list) => {
         setExams(list);
         setSelectedExamId((prev) => {
@@ -405,17 +417,28 @@ export function LiveWarRoomContent() {
           const pub = list.find((e) => e.status === "published");
           return pub?.id ?? list[0]?.id ?? "";
         });
+        if (!list.length) setRefreshing(false);
       },
-      (err) => setActionError(err.message)
+      (err) => {
+        setActionError(err.message);
+        setRefreshing(false);
+      },
+      { force }
     );
     return () => unsub();
-  }, [profile, isConfigured]);
+  }, [profileUid, isConfigured, refreshTick]);
 
-  // Subscribe to real-time attempts & violations for selected exam
+  // Poll attempts & violations every 45s strictly inside the active Live War Room (paused when hidden)
   React.useEffect(() => {
     if (!selectedExamId || !isConfigured) {
       return;
     }
+    const force = refreshTick > 0;
+    let gotAttempts = false;
+    let gotViolations = false;
+    const checkRefreshDone = () => {
+      if (gotAttempts && gotViolations) setRefreshing(false);
+    };
     const unsubAttempts = subscribeExamAttempts(
       selectedExamId,
       (nextAttempts) => {
@@ -423,8 +446,15 @@ export function LiveWarRoomContent() {
         setActionError((prev) =>
           prev?.includes("War Room attempts") ? null : prev
         );
+        gotAttempts = true;
+        checkRefreshDone();
       },
-      (err) => setActionError(err.message)
+      (err) => {
+        setActionError(err.message);
+        gotAttempts = true;
+        checkRefreshDone();
+      },
+      { pollIntervalMs: 45_000, force }
     );
     const unsubViolations = subscribeExamViolations(
       selectedExamId,
@@ -433,14 +463,21 @@ export function LiveWarRoomContent() {
         setActionError((prev) =>
           prev?.includes("War Room violations") ? null : prev
         );
+        gotViolations = true;
+        checkRefreshDone();
       },
-      (err) => setActionError(err.message)
+      (err) => {
+        setActionError(err.message);
+        gotViolations = true;
+        checkRefreshDone();
+      },
+      { pollIntervalMs: 45_000, force }
     );
     return () => {
       unsubAttempts();
       unsubViolations();
     };
-  }, [selectedExamId, isConfigured]);
+  }, [selectedExamId, isConfigured, refreshTick]);
 
   const displayedAttempts = React.useMemo(
     () => (selectedExamId && isConfigured ? attempts : []),
@@ -845,23 +882,35 @@ export function LiveWarRoomContent() {
   return (
     <TeacherShell
       title="Live Proctoring War Room" subtitle="Monitor live WebRTC video/audio feeds, AI strikes, and send instant commands" actions={
-        <div className="w-52 sm:w-64">
-          <AnimatedSelect
-            value={selectedExamId}
-            onChange={(nextExamId) => {
-              setSelectedExamId(nextExamId);
-              setCurrentPage(1);
-            }}
-            ariaLabel="Select exam to monitor"
-            placeholder="Select an exam..."
+        <div className="flex items-center gap-2">
+          <div className="w-52 sm:w-64">
+            <AnimatedSelect
+              value={selectedExamId}
+              onChange={(nextExamId) => {
+                setSelectedExamId(nextExamId);
+                setCurrentPage(1);
+              }}
+              ariaLabel="Select exam to monitor"
+              placeholder="Select an exam..."
+              size="sm"
+              align="right"
+              fullWidth
+              options={exams.map((exam) => ({
+                value: exam.id,
+                label: exam.title,
+              }))}
+            />
+          </div>
+          <Button
+            type="button"
             size="sm"
-            align="right"
-            fullWidth
-            options={exams.map((exam) => ({
-              value: exam.id,
-              label: exam.title,
-            }))}
-          />
+            variant="outline"
+            disabled={refreshing || !profileUid}
+            onClick={handleManualRefresh}
+          >
+            <RefreshCw className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
+            <span className="hidden sm:inline">Refresh</span>
+          </Button>
         </div>
       }
     >
@@ -1037,8 +1086,9 @@ export function LiveWarRoomContent() {
                             {attempt.studentName || attempt.studentId}
                           </h3>
                           <p className="truncate text-xs text-slate-500 dark:text-slate-400">
-                            Q {qProgress}/{totalQuestions} •{" "}
-                            {Object.keys(attempt.answers ?? {}).length} answered
+                            {Object.keys(attempt.answers ?? {}).length > 0
+                              ? `Q ${qProgress}/${totalQuestions} • ${Object.keys(attempt.answers ?? {}).length} answered`
+                              : `${totalQuestions} Q • Live session`}
                           </p>
                         </div>
 

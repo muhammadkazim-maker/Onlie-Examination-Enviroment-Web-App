@@ -102,10 +102,7 @@ export async function GET(req: Request) {
           email: student.email,
           classId: resolvedClassId,
           className: resolvedClassName,
-          photoUrl: sanitizeSafePhotoUrl(
-            student.uid,
-            student.updatedAt ?? student.createdAt
-          ),
+          photoUrl: sanitizeSafePhotoUrl(student.uid),
           createdAt: String(
             student.createdAt ?? student.updatedAt ?? new Date().toISOString()
           ),

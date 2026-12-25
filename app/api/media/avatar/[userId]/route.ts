@@ -1,5 +1,6 @@
 import {
   getSupabaseServerCredentials,
+  requireAuthorizedProfile,
   serverSupabaseRest,
 } from "@/lib/server-auth";
 import { buildMediaImageResponse } from "@/lib/utils/media-response";
@@ -168,5 +169,59 @@ export async function GET(
         "Content-Type": "text/plain; charset=utf-8",
       },
     });
+  }
+}
+
+export async function DELETE(
+  req: Request,
+  context: { params: Promise<{ userId: string }> }
+) {
+  try {
+    const { profile } = await requireAuthorizedProfile(req, {
+      allowPendingTeacher: true,
+    });
+    const { userId } = await context.params;
+    const cleanId = sanitizeForPostgres(String(userId ?? "")).trim();
+    if (!cleanId || !SAFE_ID_RE.test(cleanId)) {
+      return new Response("Invalid user identifier", { status: 400 });
+    }
+    if (profile.role !== "admin" && profile.uid !== cleanId) {
+      return new Response("Forbidden", { status: 403 });
+    }
+
+    const edgeCache = getEdgeCache();
+    if (edgeCache) {
+      const reqUrl = new URL(req.url);
+      const stableUrl = new URL(
+        `/api/media/avatar/${encodeURIComponent(cleanId)}?v=1`,
+        reqUrl.origin
+      );
+      await Promise.allSettled([
+        edgeCache.delete(new Request(reqUrl.toString(), { method: "GET" })),
+        edgeCache.delete(new Request(stableUrl.toString(), { method: "GET" })),
+      ]);
+    }
+
+    return new Response(JSON.stringify({ purged: true }), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json",
+        "Cache-Control": "no-store",
+      },
+    });
+  } catch (err) {
+    const status =
+      err &&
+      typeof err === "object" &&
+      "status" in err &&
+      typeof (err as { status?: unknown }).status === "number"
+        ? (err as { status: number }).status
+        : 500;
+    return new Response(
+      JSON.stringify({
+        error: err instanceof Error ? err.message : "Unable to purge avatar cache.",
+      }),
+      { status, headers: { "Content-Type": "application/json" } }
+    );
   }
 }

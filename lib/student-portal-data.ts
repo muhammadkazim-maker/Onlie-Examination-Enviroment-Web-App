@@ -32,6 +32,8 @@ export interface StudentPortalDataset {
   attempts: PortalAttempt[];
   notifications: PortalNotification[];
   loading: boolean;
+  refreshing: boolean;
+  refresh: () => void;
   studentClassIds: string[];
   nowMs: number;
   error: string | null;
@@ -72,6 +74,15 @@ export function useStudentPortalData(
   const [localStore, setLocalStore] = React.useState(() => readLocalDevStore());
   const [error, setError] = React.useState<string | null>(null);
   const [nowMs, setNowMs] = React.useState<number>(() => Date.now());
+  const [refreshTick, setRefreshTick] = React.useState(0);
+  const [refreshing, setRefreshing] = React.useState(false);
+
+  const refresh = React.useCallback(() => {
+    if (!studentUid || !isConfigured) return;
+    setError(null);
+    setRefreshing(true);
+    setRefreshTick((t) => t + 1);
+  }, [studentUid, isConfigured]);
 
   React.useEffect(() => {
     const sync = () => setLocalStore(readLocalDevStore());
@@ -107,11 +118,13 @@ export function useStudentPortalData(
       return;
     }
 
-    const cachedExams = getSwrEntry<ExamDoc[]>(studentUid, STUDENT_EXAMS_KEY);
-    const cachedAttempts = getSwrEntry<ExamAttempt[]>(
-      studentUid,
-      STUDENT_ATTEMPTS_KEY
-    );
+    const isForced = refreshTick > 0;
+    const cachedExams = isForced
+      ? undefined
+      : getSwrEntry<ExamDoc[]>(studentUid, STUDENT_EXAMS_KEY);
+    const cachedAttempts = isForced
+      ? undefined
+      : getSwrEntry<ExamAttempt[]>(studentUid, STUDENT_ATTEMPTS_KEY);
     let active = true;
     if (cachedExams !== undefined && cachedAttempts !== undefined) {
       queueMicrotask(() => {
@@ -125,7 +138,10 @@ export function useStudentPortalData(
     let gotExams = false;
     let gotAttempts = false;
     const checkDone = () => {
-      if (gotExams && gotAttempts) setReadyKey(studentUid);
+      if (gotExams && gotAttempts) {
+        setReadyKey(studentUid);
+        setRefreshing(false);
+      }
     };
 
     const unsubExams = subscribePublishedExams(
@@ -139,22 +155,31 @@ export function useStudentPortalData(
         setError(err?.message || "Unable to load published examinations.");
         gotExams = true;
         checkDone();
-      }
+      },
+      { force: isForced }
     );
 
-    const unsubAttempts = subscribeStudentAttempts(studentUid, (list) => {
-      setSwrEntry(studentUid, STUDENT_ATTEMPTS_KEY, list);
-      setRemoteAttempts(list);
-      gotAttempts = true;
-      checkDone();
-    });
+    const unsubAttempts = subscribeStudentAttempts(
+      studentUid,
+      (list) => {
+        setSwrEntry(studentUid, STUDENT_ATTEMPTS_KEY, list);
+        setRemoteAttempts(list);
+        gotAttempts = true;
+        checkDone();
+      },
+      () => {
+        gotAttempts = true;
+        checkDone();
+      },
+      { force: isForced }
+    );
 
     return () => {
       active = false;
       unsubExams();
       unsubAttempts();
     };
-  }, [studentUid, isConfigured]);
+  }, [studentUid, isConfigured, refreshTick]);
 
   const loading = Boolean(activeKey && readyKey !== activeKey);
 
@@ -165,6 +190,8 @@ export function useStudentPortalData(
         attempts: [],
         notifications: [],
         loading: false,
+        refreshing: false,
+        refresh,
         studentClassIds: [],
         nowMs,
         error,
@@ -291,6 +318,8 @@ export function useStudentPortalData(
       attempts,
       notifications: notifications.slice(0, 10),
       loading,
+      refreshing,
+      refresh,
       studentClassIds,
       nowMs,
       error,
@@ -302,6 +331,8 @@ export function useStudentPortalData(
     remoteAttempts,
     localStore,
     loading,
+    refreshing,
+    refresh,
     nowMs,
     error,
   ]);

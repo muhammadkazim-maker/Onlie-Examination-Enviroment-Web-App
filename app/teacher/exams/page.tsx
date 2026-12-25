@@ -223,7 +223,8 @@ export default function PublishedExamsListPage() {
       (err) => {
         setError(err.message);
         setLoading(false);
-      }
+      },
+      { force: retryKey > 0 }
     );
 
     return () => {
@@ -346,14 +347,30 @@ export default function PublishedExamsListPage() {
         { label: "Published Exams"},
       ]}
       actions={
-        <Button
-          asChild
-          className="min-h-[44px] w-full sm:w-auto lg:h-9 lg:min-h-0 lg:px-3.5 lg:text-xs bg-primary hover:bg-primary-hover text-white whitespace-nowrap">
-          <Link href="/teacher/exams/new">
-            <Plus className="h-4 w-4"/>
-            <span>Publish New Exam</span>
-          </Link>
-        </Button>
+        <div className="flex w-full items-center gap-2 sm:w-auto">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={loading || !profile?.uid}
+            onClick={() => {
+              setError(null);
+              setLoading(true);
+              setRetryKey((k) => k + 1);
+            }}
+            className="min-h-[44px] lg:h-9 lg:min-h-0 lg:px-3 lg:text-xs whitespace-nowrap"
+          >
+            <RefreshCw className={cn("h-4 w-4", loading && "animate-spin")} />
+            <span className="hidden sm:inline">Refresh</span>
+          </Button>
+          <Button
+            asChild
+            className="min-h-[44px] flex-1 sm:flex-none sm:w-auto lg:h-9 lg:min-h-0 lg:px-3.5 lg:text-xs bg-primary hover:bg-primary-hover text-white whitespace-nowrap">
+            <Link href="/teacher/exams/new">
+              <Plus className="h-4 w-4"/>
+              <span>Publish New Exam</span>
+            </Link>
+          </Button>
+        </div>
       }
     >
       {/* Controls Toolbar */}

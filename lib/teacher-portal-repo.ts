@@ -567,7 +567,8 @@ export function subscribeAllPortalExams(
   teacherUid: string | null,
   isBackendConfigured: boolean,
   onData: (exams: PortalExam[]) => void,
-  onError?: (err: Error) => void
+  onError?: (err: Error) => void,
+  options?: { force?: boolean }
 ): () => void {
   if (!teacherUid || !isBackendConfigured) {
     onData([]);
@@ -585,7 +586,8 @@ export function subscribeAllPortalExams(
     },
     (err) => {
       onError?.(err);
-    }
+    },
+    options
   );
 }
 

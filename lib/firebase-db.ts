@@ -14,6 +14,12 @@ import { sanitizeForPostgres } from "@/lib/utils/sanitize-db-text";
 import { normalizeSharedContextFields } from "@/lib/utils/shared-context";
 import { classifyExamComposition } from "@/lib/utils/exam-grading";
 import { buildAvatarUrl } from "@/lib/utils/avatar-url";
+import { createTtlDedupCache } from "@/lib/utils/ttl-dedup-cache";
+import {
+  safeStorageGet,
+  safeStorageRemove,
+  safeStorageSet,
+} from "@/lib/utils/safe-storage";
 import {
   evaluateAttempt,
   normalizeQuestionToPortal,
@@ -58,7 +64,7 @@ interface StudentProfileRow {
   email: string | null;
   email_verified?: boolean | null;
   display_name: string | null;
-  face_descriptor: unknown;
+  face_descriptor?: unknown;
   updated_at: string | null;
   role?: string | null;
   approval_status?: string | null;
@@ -163,7 +169,7 @@ interface AttemptRow {
   status: string | null;
   strikes: number | null;
   identity_strikes: number | null;
-  answers: unknown;
+  answers?: unknown;
   score: number | string | null;
   termination_reason: string | null;
   teacher_command: string | null;
@@ -216,12 +222,122 @@ interface AttemptAnswersMeta {
 
 const VIOLATION_METADATA_COLUMNS =
   "id, attempt_id, exam_id, student_uid, student_name, type, message, created_at";
+// Full single-attempt detail columns (used ONLY when opening/grading/saving an individual attempt)
 const ATTEMPT_SELECT_COLUMNS =
   "id, exam_id, student_uid, student_name, student_email, status, strikes, identity_strikes, answers, score, termination_reason, teacher_command, started_at, submitted_at, updated_at";
+// Lightweight scalar-only columns for ALL polling loops & list views (ZERO answers/questions/photo/snapshot blobs!)
+const ATTEMPT_POLL_METADATA_COLUMNS =
+  "id, exam_id, student_uid, student_name, student_email, status, strikes, identity_strikes, score, termination_reason, teacher_command, started_at, submitted_at, updated_at";
+// Default profile columns strictly exclude face_descriptor (legacy packed Base64 photos) & photo_url
 const STUDENT_PROFILE_FULL_COLUMNS =
-  "uid, email, email_verified, display_name, face_descriptor, updated_at, role, approval_status, must_change_password, phone, phone_verified, father_name, father_phone, father_phone_verified, dob, class_id, class_name, student_code, subjects, authorized_class_ids, institute_id, created_at, last_login_at";
+  "uid, email, email_verified, display_name, updated_at, role, approval_status, must_change_password, phone, phone_verified, father_name, father_phone, father_phone_verified, dob, class_id, class_name, student_code, subjects, authorized_class_ids, institute_id, created_at, last_login_at";
 const STUDENT_PROFILE_LEGACY_COLUMNS =
   "uid, email, display_name, updated_at";
+
+const BIO_CACHE_PREFIX = "hes_bio_vec_";
+const bioMemoryCache = new Map<string, number[] | null>();
+
+const clientProfileCache = createTtlDedupCache<UserProfile | null>({
+  ttlMs: 60_000,
+  maxEntries: 200,
+});
+const examListDedupCache = createTtlDedupCache<ExamDoc[]>({
+  ttlMs: 30_000,
+  maxEntries: 50,
+});
+const attemptListDedupCache = createTtlDedupCache<ExamAttempt[]>({
+  ttlMs: 30_000,
+  maxEntries: 100,
+});
+
+function cloneClientProfile(profile: UserProfile | null): UserProfile | null {
+  if (!profile) return null;
+  return {
+    ...profile,
+    subjects: Array.isArray(profile.subjects) ? [...profile.subjects] : [],
+    authorizedClassIds: Array.isArray(profile.authorizedClassIds)
+      ? [...profile.authorizedClassIds]
+      : [],
+    faceDescriptor: null,
+    photoUrl: buildAvatarUrl(profile.uid),
+  };
+}
+
+export function clearClientProfileCache(uid?: string): void {
+  const clean = typeof uid === "string" ? uid.trim() : "";
+  if (clean) {
+    clientProfileCache.delete(clean);
+    clearCachedBioVector(clean);
+    return;
+  }
+  clientProfileCache.clear();
+  examListDedupCache.clear();
+  attemptListDedupCache.clear();
+  bioMemoryCache.clear();
+}
+
+export function invalidateExamListCache(): void {
+  examListDedupCache.clear();
+}
+
+function readCachedBioVector(uid: string): { hit: boolean; vector: number[] | null } {
+  const key = uid.trim();
+  if (!key) return { hit: false, vector: null };
+  if (bioMemoryCache.has(key)) {
+    return { hit: true, vector: bioMemoryCache.get(key) ?? null };
+  }
+  const raw = safeStorageGet(`${BIO_CACHE_PREFIX}${key}`, "session");
+  if (!raw) return { hit: false, vector: null };
+  if (raw === "none") {
+    bioMemoryCache.set(key, null);
+    return { hit: true, vector: null };
+  }
+  try {
+    const parsed = parseFaceDescriptorVector(JSON.parse(raw));
+    if (parsed && parsed.length === 128) {
+      bioMemoryCache.set(key, parsed);
+      return { hit: true, vector: parsed };
+    }
+  } catch {
+    // Ignore malformed cache entry
+  }
+  return { hit: false, vector: null };
+}
+
+function writeCachedBioVector(uid: string, vector: number[] | null): void {
+  const key = uid.trim();
+  if (!key) return;
+  const clean = vector && vector.length === 128 ? vector : null;
+  bioMemoryCache.set(key, clean);
+  safeStorageSet(
+    `${BIO_CACHE_PREFIX}${key}`,
+    clean ? JSON.stringify(clean) : "none",
+    "session"
+  );
+}
+
+function clearCachedBioVector(uid: string): void {
+  const key = uid.trim();
+  if (!key) return;
+  bioMemoryCache.delete(key);
+  safeStorageRemove(`${BIO_CACHE_PREFIX}${key}`, "session");
+}
+
+async function purgeEdgeResourceBestEffort(path: string): Promise<void> {
+  if (typeof window === "undefined") return;
+  try {
+    const { getFirebaseAuth } = await import("@/lib/firebase");
+    const token = await getFirebaseAuth().currentUser?.getIdToken().catch(() => null);
+    if (!token) return;
+    await fetch(path, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+    }).catch(() => {});
+  } catch {
+    // Non-blocking edge cache purge
+  }
+}
 
 interface ViolationRow {
   id: string;
@@ -939,7 +1055,13 @@ function mapAttemptRowToExamAttempt(row: AttemptRow): ExamAttempt {
     score: Number.isFinite(numericScore) ? numericScore : 0,
     correctCount: meta.correctCount ?? 0,
     totalQuestions: meta.totalQuestions ?? 0,
-    passed: meta.passed ?? false,
+    passed:
+      typeof meta.passed === "boolean"
+        ? meta.passed
+        : row.answers === undefined &&
+            Number.isFinite(numericScore) &&
+            numericScore >= 50 &&
+            effectiveStatus !== "in_progress",
     strikeCount: totalStrikes,
     strikes: totalStrikes,
     faceStrikes: meta.faceStrikes ?? 0,
@@ -1052,37 +1174,92 @@ export async function getUserProfile(
   _explicitIdToken?: string
 ): Promise<UserProfile | null> {
   void _explicitIdToken;
+  const cleanUid = (uid || "").trim();
+  if (!cleanUid) return null;
   try {
-    let { data, error } = await supabase
-      .from("student_profiles")
-      .select(STUDENT_PROFILE_FULL_COLUMNS)
-      .eq("uid", uid)
-      .maybeSingle();
+    const cached = await clientProfileCache.getOrLoad(cleanUid, async () => {
+      let { data, error } = await supabase
+        .from("student_profiles")
+        .select(STUDENT_PROFILE_FULL_COLUMNS)
+        .eq("uid", cleanUid)
+        .maybeSingle();
 
-    if (error) {
-      const msg = String((error as { message?: string }).message ?? "").toLowerCase();
-      if (msg.includes("column") || (error as { code?: string }).code === "PGRST204") {
-        const legacyRes = await supabase
-          .from("student_profiles")
-          .select(STUDENT_PROFILE_LEGACY_COLUMNS)
-          .eq("uid", uid)
-          .maybeSingle();
-        data = legacyRes.data as typeof data;
-        error = legacyRes.error;
+      if (error) {
+        const msg = String((error as { message?: string }).message ?? "").toLowerCase();
+        if (msg.includes("column") || (error as { code?: string }).code === "PGRST204") {
+          const legacyRes = await supabase
+            .from("student_profiles")
+            .select(STUDENT_PROFILE_LEGACY_COLUMNS)
+            .eq("uid", cleanUid)
+            .maybeSingle();
+          data = legacyRes.data as typeof data;
+          error = legacyRes.error;
+        }
       }
-    }
 
-    if (error) {
-      throw error;
-    }
-    if (!data) return null;
-    const mapped = mapStudentProfileRowToUserProfile(data as StudentProfileRow);
-    return {
-      ...mapped,
-      photoUrl: buildAvatarUrl(mapped.uid, mapped.updatedAt ?? mapped.createdAt),
-    };
+      if (error) {
+        throw error;
+      }
+      if (!data) return null;
+      const mapped = mapStudentProfileRowToUserProfile(data as StudentProfileRow);
+      return {
+        ...mapped,
+        faceDescriptor: null,
+        photoUrl: buildAvatarUrl(mapped.uid),
+      };
+    });
+    return cloneClientProfile(cached);
   } catch (err) {
     throw formatSupabaseError(err, "loading user profile");
+  }
+}
+
+/**
+ * Explicit opt-in loader for a SINGLE student's 128-D face descriptor.
+ * NEVER call during login, dashboard loads, or header renders — call ONLY inside
+ * Pre-Exam Face Verification. Caches the compact 128-D array in session memory so
+ * retries and subsequent exams never re-download legacy packed blobs from Postgres.
+ */
+export async function getUserBiometrics(
+  uid: string,
+  options?: { forceRefresh?: boolean }
+): Promise<{ faceDescriptor: number[] | null; photoUrl: string | null }> {
+  const cleanUid = (uid || "").trim();
+  if (!cleanUid) {
+    return { faceDescriptor: null, photoUrl: null };
+  }
+
+  if (!options?.forceRefresh) {
+    const cached = readCachedBioVector(cleanUid);
+    if (cached.hit) {
+      return {
+        faceDescriptor: cached.vector,
+        photoUrl: buildAvatarUrl(cleanUid),
+      };
+    }
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from("student_profiles")
+      .select("uid, face_descriptor")
+      .eq("uid", cleanUid)
+      .maybeSingle();
+
+    if (error || !data) {
+      writeCachedBioVector(cleanUid, null);
+      return { faceDescriptor: null, photoUrl: buildAvatarUrl(cleanUid) };
+    }
+
+    const row = data as { face_descriptor?: unknown };
+    const vector = parseFaceDescriptorVector(row.face_descriptor);
+    writeCachedBioVector(cleanUid, vector);
+    return {
+      faceDescriptor: vector,
+      photoUrl: buildAvatarUrl(cleanUid),
+    };
+  } catch {
+    return { faceDescriptor: null, photoUrl: buildAvatarUrl(cleanUid) };
   }
 }
 
@@ -1117,7 +1294,8 @@ export async function saveUserProfile(
       .upsert(fullRow, { onConflict: "uid" });
 
     if (error && (error.message?.includes("column") || error.code === "PGRST204")) {
-      const preservedDescriptor = parsedDescriptor ?? existing?.faceDescriptor ?? null;
+      const bio = parsedDescriptor ? null : await getUserBiometrics(profile.uid).catch(() => null);
+      const preservedDescriptor = parsedDescriptor ?? bio?.faceDescriptor ?? null;
       const legacyPayload = {
         uid: profile.uid,
         email: profile.email.trim().toLowerCase(),
@@ -1140,6 +1318,15 @@ export async function saveUserProfile(
 
     if (error) {
       throw error;
+    }
+    clientProfileCache.delete(profile.uid.trim());
+    if (parsedDescriptor) {
+      writeCachedBioVector(profile.uid, parsedDescriptor);
+    }
+    if (clampedPhoto) {
+      void purgeEdgeResourceBestEffort(
+        `/api/media/avatar/${encodeURIComponent(profile.uid)}?v=1`
+      );
     }
   } catch (err) {
     throw formatSupabaseError(err, "saving user profile");
@@ -1171,13 +1358,14 @@ export async function updateUserFaceProfile(
       .upsert(payload, { onConflict: "uid" });
 
     if (error && (error.message?.includes("column") || error.code === "PGRST204")) {
+      const bio = parsedDescriptor ? null : await getUserBiometrics(uid).catch(() => null);
       const legacyPayload = {
         uid,
         email: existing?.email ?? "",
         display_name: existing?.name ?? "Student",
         face_descriptor: packProfileFaceDescriptor({
           ...(existing ?? {}),
-          faceDescriptor: parsedDescriptor ?? existing?.faceDescriptor ?? null,
+          faceDescriptor: parsedDescriptor ?? bio?.faceDescriptor ?? null,
           role: existing?.role ?? "student",
           photoUrl: inlinePhotoUrl || existing?.photoUrl || null,
           createdAt: existing?.createdAt ?? nowIso,
@@ -1193,6 +1381,18 @@ export async function updateUserFaceProfile(
 
     if (error) {
       throw error;
+    }
+
+    clientProfileCache.delete(uid.trim());
+    if (parsedDescriptor) {
+      writeCachedBioVector(uid, parsedDescriptor);
+    } else {
+      clearCachedBioVector(uid);
+    }
+    if (inlinePhotoUrl) {
+      void purgeEdgeResourceBestEffort(
+        `/api/media/avatar/${encodeURIComponent(uid)}?v=1`
+      );
     }
     return inlinePhotoUrl;
   } catch (err) {
@@ -1242,6 +1442,8 @@ export async function createOrUpdateExam(
       }
     });
     invalidateCachedExam(id);
+    invalidateExamListCache();
+    void purgeEdgeResourceBestEffort(`/api/exams/${encodeURIComponent(id)}/content`);
     return id;
   } catch (err) {
     throw formatSupabaseError(err, "saving exam");
@@ -1303,6 +1505,8 @@ export async function deleteExam(examId: string): Promise<void> {
       }
     });
     invalidateCachedExam(examId);
+    invalidateExamListCache();
+    void purgeEdgeResourceBestEffort(`/api/exams/${encodeURIComponent(examId)}/content`);
   } catch (err) {
     throw formatSupabaseError(err, "deleting exam");
   }
@@ -1344,18 +1548,10 @@ export async function getExamById(
   }
 }
 
-export function subscribeTeacherExams(
-  teacherUid: string,
-  onData: (exams: ExamDoc[]) => void,
-  onError?: (err: Error) => void
-): Unsubscribe {
-  let active = true;
-  let inFlight = false;
-
-  const fetchExams = async () => {
-    if (!active || inFlight) return;
-    inFlight = true;
-    try {
+async function loadAllExamMetadataList(force = false): Promise<ExamDoc[]> {
+  return examListDedupCache.getOrLoad(
+    "all_exams_meta",
+    async () => {
       let { data, error } = await supabase
         .from("exams")
         .select(
@@ -1372,107 +1568,77 @@ export function subscribeTeacherExams(
         error = fallbackRes.error;
       }
 
-      if (!active) return;
       if (error) {
-        onError?.(formatSupabaseError(error, "loading teacher exams"));
-        return;
+        throw error;
       }
-      // Strictly show ONLY exams owned by this teacher (`ownerTeacherId` or legacy `createdBy`)
-      const mapped = ((data ?? []) as ExamRow[])
+      return ((data ?? []) as ExamRow[])
         .map(mapExamRowToExamDoc)
-        .filter((exam) => isExamOwnedByTeacher(exam, teacherUid))
         .sort((a, b) => toEpochMs(b.createdAt) - toEpochMs(a.createdAt));
+    },
+    { force }
+  );
+}
+
+export interface ListSubscriptionOptions {
+  force?: boolean;
+  pollIntervalMs?: number;
+}
+
+export function subscribeTeacherExams(
+  teacherUid: string,
+  onData: (exams: ExamDoc[]) => void,
+  onError?: (err: Error) => void,
+  options?: Pick<ListSubscriptionOptions, "force">
+): Unsubscribe {
+  let active = true;
+
+  // Fetch once with shared 30s dedup cache; manual Refresh passes { force: true }.
+  void (async () => {
+    try {
+      const allExams = await loadAllExamMetadataList(options?.force === true);
+      if (!active) return;
+      // Strictly show ONLY exams owned by this teacher (`ownerTeacherId` or legacy `createdBy`)
+      const mapped = allExams.filter((exam) => isExamOwnedByTeacher(exam, teacherUid));
       onData(mapped);
     } catch (err) {
       if (!active) return;
       onError?.(formatSupabaseError(err, "loading teacher exams"));
-    } finally {
-      inFlight = false;
     }
-  };
-
-  void fetchExams();
-
-  const stopPolling = createVisibilityAwareFallbackPoller(
-    () => {
-      if (active) void fetchExams();
-    },
-    () => false,
-    60_000
-  );
+  })();
 
   return () => {
     active = false;
-    stopPolling();
   };
 }
 
 export function subscribePublishedExams(
   onData: (exams: ExamDoc[]) => void,
-  onError?: (err: Error) => void
+  onError?: (err: Error) => void,
+  options?: Pick<ListSubscriptionOptions, "force">
 ): Unsubscribe {
   let active = true;
-  let inFlight = false;
 
-  const fetchPublished = async () => {
-    if (!active || inFlight) return;
-    inFlight = true;
+  // Fetch once with shared 30s dedup cache; manual Refresh passes { force: true }.
+  void (async () => {
     try {
-      let { data, error } = await supabase
-        .from("exams")
-        .select(
-          "id, title, description, duration_minutes, created_by, created_at, updated_at, questions_meta_obj:questions->_examMeta, questions_meta_arr:questions->0->_examMeta"
-        )
-        .order("created_at", { ascending: false });
-
-      if (error && (String(error.message ?? "").toLowerCase().includes("column") || error.code === "PGRST204")) {
-        const fallbackRes = await supabase
-          .from("exams")
-          .select("id, title, description, duration_minutes, created_by, created_at, updated_at")
-          .order("created_at", { ascending: false });
-        data = fallbackRes.data as typeof data;
-        error = fallbackRes.error;
-      }
-
+      const allExams = await loadAllExamMetadataList(options?.force === true);
       if (!active) return;
-      if (error) {
-        onError?.(formatSupabaseError(error, "loading published exams"));
-        return;
-      }
-
-      const mapped = ((data ?? []) as ExamRow[])
-        .map(mapExamRowToExamDoc)
-        .filter(
-          (exam) =>
-            exam.status === "published" ||
-            exam.status === "scheduled" ||
-            exam.status === "in_progress" ||
-            exam.status === "completed"
-        )
-        .sort((a, b) => toEpochMs(b.createdAt) - toEpochMs(a.createdAt));
-
+      const mapped = allExams.filter(
+        (exam) =>
+          exam.status === "published" ||
+          exam.status === "scheduled" ||
+          exam.status === "in_progress" ||
+          exam.status === "completed"
+      );
       onData(mapped);
     } catch (err) {
       if (!active) return;
       onError?.(formatSupabaseError(err, "loading published exams"));
-    } finally {
-      inFlight = false;
     }
-  };
-
-  void fetchPublished();
-
-  const stopPolling = createVisibilityAwareFallbackPoller(
-    () => {
-      if (active) void fetchPublished();
-    },
-    () => false,
-    60_000
-  );
+  })();
 
   return () => {
     active = false;
-    stopPolling();
   };
 }
 
@@ -1520,6 +1686,17 @@ async function getAttemptRowById(attemptId: string): Promise<AttemptRow | null> 
     throw error;
   }
   return (data as AttemptRow | null) ?? null;
+}
+
+/**
+ * Loads a SINGLE individual attempt WITH its full `answers` JSONB.
+ * Call ONLY when opening a student/teacher detailed review or grading screen.
+ */
+export async function getAttemptById(
+  attemptId: string
+): Promise<ExamAttempt | null> {
+  const row = await getAttemptRowById(attemptId);
+  return row ? mapAttemptRowToExamAttempt(row) : null;
 }
 
 export async function startOrResumeAttempt(params: {
@@ -2453,38 +2630,27 @@ export async function getAttemptViolations(
 /* Real-Time Subscriptions via supabase.channel(...) (`postgres_changes`)     */
 /* -------------------------------------------------------------------------- */
 
-const FALLBACK_POLL_INTERVAL_MS = 30_000; // 30s fallback poll (paused when document.hidden === true)
+const WAR_ROOM_POLL_INTERVAL_MS = 45_000; // 45s War Room poll (paused when document.hidden === true)
+const ACTIVE_EXAM_COMMAND_POLL_MS = 15_000; // 15s scalar-only teacher command poll
 
 function createVisibilityAwareFallbackPoller(
   pollFn: () => void,
   isRealtimeSubscribed: () => boolean,
-  intervalMs = FALLBACK_POLL_INTERVAL_MS
+  intervalMs = WAR_ROOM_POLL_INTERVAL_MS
 ): () => void {
   if (typeof window === "undefined") {
     return () => {};
   }
 
+  // Never fire an immediate burst refetch on visibilitychange — only tick while visible.
   const timer = window.setInterval(() => {
     if (isRealtimeSubscribed()) return;
     if (typeof document !== "undefined" && document.hidden) return;
     pollFn();
   }, intervalMs);
 
-  const handleVisibility = () => {
-    if (typeof document !== "undefined" && !document.hidden && !isRealtimeSubscribed()) {
-      pollFn();
-    }
-  };
-
-  if (typeof document !== "undefined") {
-    document.addEventListener("visibilitychange", handleVisibility);
-  }
-
   return () => {
     window.clearInterval(timer);
-    if (typeof document !== "undefined") {
-      document.removeEventListener("visibilitychange", handleVisibility);
-    }
   };
 }
 
@@ -2502,7 +2668,7 @@ export function subscribeAttempt(
     try {
       const { data, error } = await supabase
         .from("attempts")
-        .select(ATTEMPT_SELECT_COLUMNS)
+        .select(ATTEMPT_POLL_METADATA_COLUMNS)
         .eq("id", attemptId)
         .maybeSingle();
 
@@ -2532,7 +2698,7 @@ export function subscribeAttempt(
       if (active) void fetchSingleAttempt();
     },
     () => false,
-    6_000
+    ACTIVE_EXAM_COMMAND_POLL_MS
   );
 
   return () => {
@@ -2544,106 +2710,112 @@ export function subscribeAttempt(
 export function subscribeStudentAttempts(
   studentId: string,
   onData: (attempts: ExamAttempt[]) => void,
-  onError?: (err: Error) => void
+  onError?: (err: Error) => void,
+  options?: Pick<ListSubscriptionOptions, "force">
 ): Unsubscribe {
   let active = true;
-  let inFlight = false;
 
-  const fetchAttempts = async () => {
-    if (!active || inFlight) return;
-    inFlight = true;
+  // Fetch once with shared 30s dedup cache; manual Refresh passes { force: true }.
+  void (async () => {
     try {
-      const { data, error } = await supabase
-        .from("attempts")
-        .select(ATTEMPT_SELECT_COLUMNS)
-        .eq("student_uid", studentId)
-        .order("started_at", { ascending: false });
+      const items = await attemptListDedupCache.getOrLoad(
+        `student:${studentId}`,
+        async () => {
+          const { data, error } = await supabase
+            .from("attempts")
+            .select(ATTEMPT_POLL_METADATA_COLUMNS)
+            .eq("student_uid", studentId)
+            .order("started_at", { ascending: false });
 
+          if (error) {
+            throw error;
+          }
+          return ((data ?? []) as AttemptRow[])
+            .map(mapAttemptRowToExamAttempt)
+            .sort((a, b) => toEpochMs(b.startedAt) - toEpochMs(a.startedAt));
+        },
+        { force: options?.force === true }
+      );
       if (!active) return;
-      if (error) {
-        onError?.(formatSupabaseError(error, "loading student attempts"));
-        return;
-      }
-      const items = ((data ?? []) as AttemptRow[])
-        .map(mapAttemptRowToExamAttempt)
-        .sort((a, b) => toEpochMs(b.startedAt) - toEpochMs(a.startedAt));
       onData(items);
     } catch (err) {
       if (!active) return;
       onError?.(formatSupabaseError(err, "loading student attempts"));
-    } finally {
-      inFlight = false;
     }
-  };
-
-  void fetchAttempts();
-
-  const stopPolling = createVisibilityAwareFallbackPoller(
-    () => {
-      if (active) void fetchAttempts();
-    },
-    () => false,
-    30_000
-  );
+  })();
 
   return () => {
     active = false;
-    stopPolling();
   };
 }
 
 export function subscribeExamAttempts(
   examId: string,
   onData: (attempts: ExamAttempt[]) => void,
-  onError?: (err: Error) => void
+  onError?: (err: Error) => void,
+  options?: ListSubscriptionOptions
 ): Unsubscribe {
   let active = true;
   let inFlight = false;
 
-  const fetchExamAttempts = async () => {
+  const fetchExamAttempts = async (force: boolean) => {
     if (!active || inFlight) return;
     inFlight = true;
     try {
-      const rows = await withExponentialBackoff(
+      const items = await attemptListDedupCache.getOrLoad(
+        `exam:${examId}`,
         async () => {
-          const { data, error } = await supabase
-            .from("attempts")
-            .select(ATTEMPT_SELECT_COLUMNS)
-            .eq("exam_id", examId)
-            .order("started_at", { ascending: false });
+          const rows = await withExponentialBackoff(
+            async () => {
+              const { data, error } = await supabase
+                .from("attempts")
+                .select(ATTEMPT_POLL_METADATA_COLUMNS)
+                .eq("exam_id", examId)
+                .order("started_at", { ascending: false });
 
-          if (error) {
-            throw error;
-          }
-          return (data ?? []) as AttemptRow[];
+              if (error) {
+                throw error;
+              }
+              return (data ?? []) as AttemptRow[];
+            },
+            {
+              shouldRetry: (err) => active && isTransientNetworkError(err),
+            }
+          );
+
+          return rows
+            .map(mapAttemptRowToExamAttempt)
+            .sort((a, b) => toEpochMs(b.startedAt) - toEpochMs(a.startedAt));
         },
-        {
-          shouldRetry: (err) => active && isTransientNetworkError(err),
-        }
+        { force }
       );
 
       if (!active) return;
-      const items = rows
-        .map(mapAttemptRowToExamAttempt)
-        .sort((a, b) => toEpochMs(b.startedAt) - toEpochMs(a.startedAt));
       onData(items);
     } catch (err) {
       if (!active) return;
-      onError?.(formatSupabaseError(err, "loading War Room attempts"));
+      onError?.(formatSupabaseError(err, "loading exam attempts"));
     } finally {
       inFlight = false;
     }
   };
 
-  void fetchExamAttempts();
+  void fetchExamAttempts(options?.force === true);
 
-  const stopPolling = createVisibilityAwareFallbackPoller(
-    () => {
-      if (active) void fetchExamAttempts();
-    },
-    () => false,
-    30_000
-  );
+  const pollIntervalMs =
+    typeof options?.pollIntervalMs === "number" && options.pollIntervalMs > 0
+      ? options.pollIntervalMs
+      : 0;
+  const stopPolling =
+    pollIntervalMs > 0
+      ? createVisibilityAwareFallbackPoller(
+          () => {
+            if (active) void fetchExamAttempts(true);
+          },
+          () => false,
+          pollIntervalMs
+        )
+      : () => {};
 
   return () => {
     active = false;
@@ -2654,7 +2826,8 @@ export function subscribeExamAttempts(
 export function subscribeExamViolations(
   examId: string,
   onData: (violations: ViolationDoc[]) => void,
-  onError?: (err: Error) => void
+  onError?: (err: Error) => void,
+  options?: ListSubscriptionOptions
 ): Unsubscribe {
   let active = true;
   let inFlight = false;
@@ -2697,13 +2870,20 @@ export function subscribeExamViolations(
 
   void fetchExamViolations();
 
-  const stopPolling = createVisibilityAwareFallbackPoller(
-    () => {
-      if (active) void fetchExamViolations();
-    },
-    () => false,
-    30_000
-  );
+  const pollIntervalMs =
+    typeof options?.pollIntervalMs === "number" && options.pollIntervalMs > 0
+      ? options.pollIntervalMs
+      : 0;
+  const stopPolling =
+    pollIntervalMs > 0
+      ? createVisibilityAwareFallbackPoller(
+          () => {
+            if (active) void fetchExamViolations();
+          },
+          () => false,
+          pollIntervalMs
+        )
+      : () => {};
 
   return () => {
     active = false;

@@ -8,6 +8,7 @@ import {
   BookOpenCheck,
   Clock,
   Play,
+  RefreshCw,
   ScanFace,
   ShieldCheck,
   Sun,
@@ -196,6 +197,20 @@ export default function StudentDashboardPage() {
       title="Student Dashboard"
       subtitle="HES Examination System · Student Portal"
       notifications={dataset.notifications}
+      actions={
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={dataset.refreshing || dataset.loading || !profile?.uid}
+          onClick={dataset.refresh}
+        >
+          <RefreshCw
+            className={`h-4 w-4 ${dataset.refreshing ? "animate-spin" : ""}`}
+          />
+          <span className="hidden sm:inline">Refresh</span>
+        </Button>
+      }
     >
       {authLoading || dataset.loading ? (
         <div className="space-y-6">

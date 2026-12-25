@@ -55,7 +55,7 @@ export async function GET(req: Request) {
       photoUrl:
         u.role === "teacher"
           ? null
-          : buildAvatarUrl(u.uid, u.updatedAt ?? u.createdAt),
+          : buildAvatarUrl(u.uid),
     }));
 
     return NextResponse.json(

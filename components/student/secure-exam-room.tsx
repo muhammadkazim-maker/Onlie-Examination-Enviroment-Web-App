@@ -50,6 +50,7 @@ import {
   subscribeAttempt,
   syncAttemptProgress,
 } from "@/lib/firebase-db";
+import { loadLocalEnrolledFace } from "@/lib/fast-face-engine";
 import { getFirebaseAuth } from "@/lib/firebase";
 import { formatPktDateTime, parseIsoTimestampMs } from "@/lib/exam-availability";
 import {
@@ -2590,7 +2591,19 @@ export function SecureExamRoom({
   React.useEffect(() => {
     const unsub = subscribeAttempt(attempt.id, (liveAttempt) => {
       if (!liveAttempt) return;
-      setAttempt(liveAttempt);
+      setAttempt((prev) => ({
+        ...prev,
+        status: liveAttempt.status,
+        score: liveAttempt.score,
+        strikeCount: Math.max(prev.strikeCount ?? 0, liveAttempt.strikeCount ?? 0),
+        strikes: Math.max(prev.strikes ?? 0, liveAttempt.strikes ?? 0),
+        identityStrikes: Math.max(prev.identityStrikes ?? 0, liveAttempt.identityStrikes ?? 0),
+        teacherWarning: liveAttempt.teacherWarning ?? prev.teacherWarning,
+        terminationReason: liveAttempt.terminationReason ?? prev.terminationReason,
+        terminatedReason: liveAttempt.terminatedReason ?? prev.terminatedReason,
+        lastHeartbeatAt: liveAttempt.lastHeartbeatAt ?? prev.lastHeartbeatAt,
+        submittedAt: liveAttempt.submittedAt ?? prev.submittedAt,
+      }));
       if (
         (isAttemptTerminated(liveAttempt.status) ||
           liveAttempt.status === "submitted") &&
@@ -2828,7 +2841,10 @@ export function SecureExamRoom({
     initialCategoryStrikes:
       initialLocalBackup?.categoryStrikes ??
       (attempt.categoryStrikes as Partial<CategoryStrikeMap> | undefined),
-    enrolledDescriptor: student.faceDescriptor ?? null,
+    enrolledDescriptor:
+      student.faceDescriptor && student.faceDescriptor.length === 128
+        ? student.faceDescriptor
+        : (loadLocalEnrolledFace(student.uid)?.faceDescriptor ?? null),
     enrolledPhotoUrl: student.photoUrl || preFlightFaceSnapshot || null,
     activeQuestion: activeQuestionForProctoring,
     securitySettings: getSecuritySettingsFromExam(exam),

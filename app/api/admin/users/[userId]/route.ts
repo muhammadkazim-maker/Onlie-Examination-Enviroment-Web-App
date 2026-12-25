@@ -12,6 +12,7 @@ import {
   fetchServerClasses,
   fetchServerProfile,
   getSupabaseServerCredentials,
+  invalidateServerProfileCache,
   recordAuditLogServer,
   requireAuthorizedProfile,
   serverSupabaseRest,
@@ -322,6 +323,7 @@ export async function DELETE(
         { status: 502, headers: NO_STORE_PRIVATE }
       );
     }
+    invalidateServerProfileCache(targetUserId);
     cleanedTables.push("student_profiles");
 
     // 4. Stage 2 — Best-Effort Storage Cleanup (Non-Blocking)

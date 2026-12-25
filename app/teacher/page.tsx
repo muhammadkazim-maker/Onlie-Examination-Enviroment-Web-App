@@ -8,6 +8,7 @@ import {
   FolderKanban,
   Plus,
   Radio,
+  RefreshCw,
   Users,
 } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
@@ -34,9 +35,12 @@ export default function TeacherDashboardPage() {
 
   const [exams, setExams] = React.useState<PortalExam[]>(() => initialExams ?? []);
   const [loading, setLoading] = React.useState(() => !initialExams);
+  const [refreshTick, setRefreshTick] = React.useState(0);
+  const [refreshing, setRefreshing] = React.useState(false);
 
   React.useEffect(() => {
-    const cached = uidScope
+    const force = refreshTick > 0;
+    const cached = !force && uidScope
       ? getSwrEntry<PortalExam[]>(uidScope, TEACHER_EXAMS_KEY)
       : undefined;
     if (cached) {
@@ -53,13 +57,18 @@ export default function TeacherDashboardPage() {
         }
         setExams(list);
         setLoading(false);
+        setRefreshing(false);
       },
-      () => setLoading(false)
+      () => {
+        setLoading(false);
+        setRefreshing(false);
+      },
+      { force }
     );
     return () => {
       unsubExams();
     };
-  }, [profile?.uid, uidScope, isConfigured]);
+  }, [profile?.uid, uidScope, isConfigured, refreshTick]);
 
   const publishedCount = exams.filter(
     (e) =>
@@ -93,6 +102,19 @@ export default function TeacherDashboardPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={refreshing || !profile?.uid}
+            onClick={() => {
+              setRefreshing(true);
+              setRefreshTick((t) => t + 1);
+            }}
+            className="min-h-[44px] sm:h-9 sm:min-h-0 sm:px-3 sm:text-xs"
+          >
+            <RefreshCw className={`h-4 w-4 sm:h-3.5 sm:w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+            Refresh
+          </Button>
           <Button
             asChild
             variant="outline"

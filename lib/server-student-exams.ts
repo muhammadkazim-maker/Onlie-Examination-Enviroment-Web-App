@@ -11,6 +11,11 @@ import type { AttemptStatus, ExamAttempt, ExamDoc, ExamQuestion } from "@/types/
 import { isAttemptTerminated } from "@/types/exam";
 
 import { cleanEnvString, normalizeSupabaseUrl } from "@/lib/env-sanitize";
+import {
+  buildEdgeCacheJsonResponse,
+  buildExamContentCacheRequest,
+  getCloudflareEdgeCache,
+} from "@/lib/utils/edge-cache";
 import { classifyExamComposition, shouldAutoHealMcqAttempt } from "@/lib/utils/exam-grading";
 import { resilientFetch } from "@/lib/utils/resilient-fetch";
 
@@ -331,8 +336,29 @@ function unpackAttemptRow(row: RawAttemptRow): {
   return { attempt, meta };
 }
 
-export async function fetchAuthoritativeExamById(examId: string): Promise<ExamDoc | null> {
+export async function fetchAuthoritativeExamById(
+  examId: string,
+  options?: { skipEdgeCache?: boolean }
+): Promise<ExamDoc | null> {
   if (!isValidRecordId(examId)) return null;
+
+  const edgeCache = !options?.skipEdgeCache ? getCloudflareEdgeCache() : null;
+  const cacheReq = edgeCache ? buildExamContentCacheRequest(examId, "staff") : null;
+
+  if (edgeCache && cacheReq) {
+    try {
+      const hit = await edgeCache.match(cacheReq);
+      if (hit) {
+        const cachedExam = (await hit.json()) as ExamDoc;
+        if (cachedExam && cachedExam.id === examId) {
+          return cachedExam;
+        }
+      }
+    } catch {
+      // Safe no-op in local Node/dev or cache errors
+    }
+  }
+
   const res = await supabaseRest(
     `exams?id=eq.${encodeURIComponent(examId)}&select=id,title,description,duration_minutes,questions,created_by,created_at,updated_at,target_class_ids&limit=1`
   );
@@ -341,7 +367,17 @@ export async function fetchAuthoritativeExamById(examId: string): Promise<ExamDo
   }
   const rows = (await res.json()) as RawExamRow[];
   if (!Array.isArray(rows) || rows.length === 0) return null;
-  return unpackExamRow(rows[0]);
+  const exam = unpackExamRow(rows[0]);
+
+  if (edgeCache && cacheReq) {
+    try {
+      await edgeCache.put(cacheReq, buildEdgeCacheJsonResponse(exam, 120));
+    } catch {
+      // Non-blocking edge cache store
+    }
+  }
+
+  return exam;
 }
 
 export async function fetchSanitizedExamForStudent(

@@ -26,7 +26,11 @@ import {
 } from "@/lib/firebase";
 import { getPostAuthDestination } from "@/lib/auth-routing";
 import { clearSwrCache } from "@/lib/client-swr-cache";
-import { formatAuthError, getUserProfile } from "@/lib/firebase-db";
+import {
+  clearClientProfileCache,
+  formatAuthError,
+  getUserProfile,
+} from "@/lib/firebase-db";
 import { safeStorageClear } from "@/lib/utils/safe-storage";
 import type { UserProfile, UserRole } from "@/types/exam";
 
@@ -499,6 +503,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     authGenRef.current += 1;
     prevUidRef.current = null;
     clearSwrCache(true);
+    clearClientProfileCache();
     try {
       if (isFirebaseConfigured) {
         await Promise.race([
@@ -521,6 +526,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const clearLocalSession = React.useCallback(async () => {
     prevUidRef.current = null;
     clearSwrCache(false);
+    clearClientProfileCache();
     if (isFirebaseConfigured) {
       try {
         await Promise.race([

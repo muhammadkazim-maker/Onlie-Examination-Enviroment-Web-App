@@ -3,6 +3,7 @@ import { cleanEnvString, normalizeSupabaseUrl } from "@/lib/env-sanitize";
 import { parseFaceDescriptorVector } from "@/lib/face-vector";
 import { sortSchoolClasses } from "@/lib/utils/class-order";
 import { resilientFetch } from "@/lib/utils/resilient-fetch";
+import { createTtlDedupCache } from "@/lib/utils/ttl-dedup-cache";
 import {
   normalizeSubjectList,
   validateDateOfBirth,
@@ -428,11 +429,34 @@ function isMissingColumnResponse(status: number, text: string): boolean {
   );
 }
 
-export async function fetchServerProfile(
+const serverProfileCache = createTtlDedupCache<UserProfile | null>({
+  ttlMs: 60_000,
+  maxEntries: 500,
+});
+
+export function invalidateServerProfileCache(uid: string): void {
+  const clean = uid.trim();
+  if (!clean) return;
+  serverProfileCache.delete(clean);
+}
+
+function cloneSummaryProfile(profile: UserProfile | null): UserProfile | null {
+  if (!profile) return null;
+  return {
+    ...profile,
+    subjects: Array.isArray(profile.subjects) ? [...profile.subjects] : [],
+    authorizedClassIds: Array.isArray(profile.authorizedClassIds)
+      ? [...profile.authorizedClassIds]
+      : [],
+    faceDescriptor: null,
+    photoUrl: null,
+  };
+}
+
+async function loadServerProfileFromDb(
   uid: string,
   options?: ProfileQueryOptions
 ): Promise<UserProfile | null> {
-  if (!SAFE_ID_RE.test(uid)) return null;
   const selectCols = getProfileSelectColumns(options);
   let res = await serverSupabaseRest(
     `student_profiles?uid=eq.${encodeURIComponent(uid)}&select=${selectCols}&limit=1`
@@ -457,6 +481,26 @@ export async function fetchServerProfile(
   if (options?.includeBiometrics !== true) mapped.faceDescriptor = null;
   if (options?.includePhoto !== true) mapped.photoUrl = null;
   return mapped;
+}
+
+export async function fetchServerProfile(
+  uid: string,
+  options?: ProfileQueryOptions
+): Promise<UserProfile | null> {
+  const cleanUid = uid.trim();
+  if (!SAFE_ID_RE.test(cleanUid)) return null;
+  const wantsBlob =
+    options?.includeBiometrics === true || options?.includePhoto === true;
+  if (wantsBlob) {
+    return loadServerProfileFromDb(cleanUid, options);
+  }
+  const cached = await serverProfileCache.getOrLoad(cleanUid, () =>
+    loadServerProfileFromDb(cleanUid, {
+      includeBiometrics: false,
+      includePhoto: false,
+    })
+  );
+  return cloneSummaryProfile(cached);
 }
 
 export async function fetchAllServerProfiles(
@@ -603,6 +647,8 @@ export async function upsertServerProfile(
     const errText = await res.text().catch(() => "");
     throw new Error(`Unable to save user profile (status ${res.status}): ${errText}`);
   }
+
+  invalidateServerProfileCache(profile.uid);
 
   const rows = (await res.json()) as ServerProfileRow[];
   if (Array.isArray(rows) && rows.length > 0) {

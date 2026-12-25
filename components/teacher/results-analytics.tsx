@@ -10,6 +10,7 @@ import {
   Eye,
   FileSpreadsheet,
   Loader2,
+  RefreshCw,
   ShieldAlert,
   TrendingUp,
   Users,
@@ -36,6 +37,7 @@ import {
 import { AnimatedSelect } from "@/components/ui/animated-select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
+  getAttemptById,
   getAttemptViolations,
   getExamById,
   getViolationSnapshot,
@@ -112,13 +114,24 @@ export function ResultsAnalyticsContent() {
   >([]);
   const [loadingViolations, setLoadingViolations] = React.useState(false);
   const [actionError, setActionError] = React.useState<string | null>(null);
+  const [refreshTick, setRefreshTick] = React.useState(0);
+  const [refreshing, setRefreshing] = React.useState(false);
+  const profileUid = profile?.uid ?? "";
+
+  const handleRefresh = React.useCallback(() => {
+    if (!profileUid || !isConfigured) return;
+    setActionError(null);
+    setRefreshing(true);
+    setRefreshTick((t) => t + 1);
+  }, [profileUid, isConfigured]);
 
   React.useEffect(() => {
-    if (!profile || !isConfigured) {
+    if (!profileUid || !isConfigured) {
       return;
     }
+    const force = refreshTick > 0;
     const unsub = subscribeTeacherExams(
-      profile.uid,
+      profileUid,
       (list) => {
         setExams(list);
         setSelectedExamId((prev) => {
@@ -126,28 +139,39 @@ export function ResultsAnalyticsContent() {
           return list[0]?.id ?? "";
         });
         setLoading(false);
+        if (!list.length) setRefreshing(false);
       },
       (err) => {
         setActionError(err.message);
         setLoading(false);
-      }
+        setRefreshing(false);
+      },
+      { force }
     );
     return () => unsub();
-  }, [profile, isConfigured]);
+  }, [profileUid, isConfigured, refreshTick]);
 
   React.useEffect(() => {
     if (!selectedExamId || !isConfigured) {
       return;
     }
+    const force = refreshTick > 0;
     const unsub = subscribeExamAttempts(
       selectedExamId,
-      setAttempts,
-      (err) => setActionError(err.message)
+      (list) => {
+        setAttempts(list);
+        setRefreshing(false);
+      },
+      (err) => {
+        setActionError(err.message);
+        setRefreshing(false);
+      },
+      { force }
     );
     return () => unsub();
-  }, [selectedExamId, isConfigured]);
+  }, [selectedExamId, isConfigured, refreshTick]);
 
-  const effectiveLoading = Boolean(profile && isConfigured) && loading;
+  const effectiveLoading = Boolean(profileUid && isConfigured) && loading;
   const displayedAttempts =
     selectedExamId && isConfigured ? attempts : [];
   const selectedExam = exams.find((e) => e.id === selectedExamId);
@@ -177,15 +201,21 @@ export function ResultsAnalyticsContent() {
     setLoadingViolations(true);
     setActionError(null);
     try {
-      const [list, loadedExam] = await Promise.all([
+      const [list, loadedExam, fullAttempt] = await Promise.all([
         getAttemptViolations(attempt.id),
         selectedExam && selectedExam.questions.length === 0
           ? getExamById(selectedExam.id).catch(() => null)
+          : Promise.resolve(null),
+        Object.keys(attempt.answers ?? {}).length === 0
+          ? getAttemptById(attempt.id).catch(() => null)
           : Promise.resolve(null),
       ]);
       setAttemptViolations(list);
       if (loadedExam) {
         setFullExamDetails(loadedExam);
+      }
+      if (fullAttempt) {
+        setSelectedAttempt(fullAttempt);
       }
     } catch (err) {
       setAttemptViolations([]);
@@ -275,6 +305,16 @@ export function ResultsAnalyticsContent() {
               }))}
             />
           </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={refreshing || !profileUid}
+            onClick={handleRefresh}
+          >
+            <RefreshCw className={`h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
+            <span className="hidden sm:inline">Refresh</span>
+          </Button>
           <Button
             type="button" size="sm" variant="outline" disabled={displayedAttempts.length === 0}
             onClick={handleExportCsv}

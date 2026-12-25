@@ -5,6 +5,7 @@ import {
   fetchServerClasses,
   fetchServerProfile,
   getSupabaseServerCredentials,
+  invalidateServerProfileCache,
   recordAuditLogServer,
   requireAuthorizedProfile,
   serverSupabaseRest,
@@ -370,6 +371,7 @@ export async function POST(req: Request) {
         method: "PATCH",
         body: JSON.stringify({ created_at: earliestCreatedAt }),
       });
+      invalidateServerProfileCache(primaryUserId);
     }
 
     // 7. Reconcile school_classes.student_ids (remove duplicate everywhere; keep primary once)
@@ -432,6 +434,7 @@ export async function POST(req: Request) {
         { status: 502, headers: NO_STORE_PRIVATE }
       );
     }
+    invalidateServerProfileCache(duplicateUserId);
 
     // 9. Best-effort Supabase Auth admin deletion (404/400/422 non-UUID Firebase UIDs safe)
     let supabaseAuthStatus: "deleted" | "not_found" | "skipped_no_service_role" | "failed" =
