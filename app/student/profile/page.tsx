@@ -20,6 +20,7 @@ import {
   Send,
   ShieldAlert,
   ShieldCheck,
+  Sun,
   Trash2,
   UserCheck,
   X,
@@ -60,6 +61,12 @@ import {
 import { useStudentPortalData } from "@/lib/student-portal-data";
 import { formatDateTime } from "@/lib/utils";
 import { getSchoolClassGroupLabel, sortSchoolClasses } from "@/lib/utils/class-order";
+import {
+  DARK_PHOTO_BLOCK_MESSAGE,
+  LIGHTING_TIP_TEXT,
+  analyzeDataUrlLighting,
+} from "@/lib/utils/lighting-check";
+import { sanitizeUserError } from "@/lib/utils/safe-error-message";
 import {
   inferPhoneCountryAndLocal,
   isValidEmailFormat,
@@ -369,8 +376,7 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
       await updateMyProfile(patch);
       setProfileNotice("Your profile details were updated.");
     } catch (err) {
-      setProfileError(
-        err instanceof Error ? err.message : "Failed to save profile changes.");
+      setProfileError(sanitizeUserError(err, "auth"));
     } finally {
       setSavingProfile(false);
     }
@@ -405,10 +411,7 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
       setProfileNotice(
       "Email and profile updated. A verification link was sent to your new email address.");
     } catch (err) {
-      setConfirmModalError(
-        err instanceof Error
-          ? err.message
-          : "Unable to verify password and update your email.");
+      setConfirmModalError(sanitizeUserError(err, "auth"));
     } finally {
       setSavingProfile(false);
     }
@@ -430,8 +433,7 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
       setAvatarNotice(
       "Profile photo updated. Your 5-Pose Face ID baseline remains intact.");
     } catch (err) {
-      setAvatarError(
-        err instanceof Error ? err.message : "Failed to upload profile photo.");
+      setAvatarError(sanitizeUserError(err, "general"));
     } finally {
       setUploadingAvatar(false);
     }
@@ -446,8 +448,7 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
       setAvatarNotice(
       "Custom profile photo removed. Your 5-Pose Face ID baseline remains intact.");
     } catch (err) {
-      setAvatarError(
-        err instanceof Error ? err.message : "Failed to remove profile photo.");
+      setAvatarError(sanitizeUserError(err, "general"));
     } finally {
       setUploadingAvatar(false);
     }
@@ -459,6 +460,13 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
     setFaceError(null);
     setFaceMessage(null);
     try {
+      const lighting = await analyzeDataUrlLighting(pendingFace.photoDataUrl);
+      if (lighting.status === "too_dark") {
+        setPendingFace(null);
+        setFaceError(DARK_PHOTO_BLOCK_MESSAGE);
+        return;
+      }
+
       const uid = profile.uid.trim();
       saveLocalEnrolledFace(uid, {
         photoDataUrl: pendingFace.photoDataUrl,
@@ -508,8 +516,7 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
       setShowFaceUpdate(false);
       setFaceMessage("Biometric Face ID profile updated successfully.");
     } catch (err) {
-      setFaceError(
-        err instanceof Error ? err.message : "Unable to update biometric Face ID.");
+      setFaceError(sanitizeUserError(err, "face"));
     } finally {
       setSavingFace(false);
     }
@@ -557,10 +564,7 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
       setClasses(updated.classes);
       setRequests(updated.requests);
     } catch (err) {
-      setRequestError(
-        err instanceof Error
-          ? err.message
-          : "Failed to submit class change request.");
+      setRequestError(sanitizeUserError(err, "general"));
     } finally {
       setSubmittingRequest(false);
     }
@@ -893,19 +897,40 @@ function StudentProfileEditor({ profile }: { profile: UserProfile | null }) {
               )}
 
               {showFaceUpdate && profile ? (
-                <FaceCaptureCard
-                  userId={profile.uid}
-                  capturedPreview={pendingFace?.photoDataUrl ?? null}
-                  onCaptured={(res) => {
-                    setFaceError(null);
-                    setPendingFace(res);
-                  }}
-                  onReset={() => setPendingFace(null)}
-                  onContinue={
-                    pendingFace ? () => void handleSaveFaceUpdate() : undefined
-                  }
-                  continueLabel="Save Updated Face ID" continuing={savingFace}
-                />
+                <div className="space-y-3">
+                  <div className="flex w-full max-w-full items-start gap-2.5 overflow-hidden break-words rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs leading-relaxed text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/35 dark:text-amber-200">
+                    <Sun className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                    <span className="min-w-0 flex-1 break-words">{LIGHTING_TIP_TEXT}</span>
+                  </div>
+                  <FaceCaptureCard
+                    userId={profile.uid}
+                    capturedPreview={pendingFace?.photoDataUrl ?? null}
+                    onCaptured={(res) => {
+                      setFaceError(null);
+                      void analyzeDataUrlLighting(res.photoDataUrl).then(
+                        (lighting) => {
+                          if (lighting.status === "too_dark") {
+                            setPendingFace(null);
+                            setFaceError(DARK_PHOTO_BLOCK_MESSAGE);
+                            return;
+                          }
+                          setPendingFace(res);
+                        }
+                      );
+                    }}
+                    onReset={() => {
+                      setFaceError(null);
+                      setPendingFace(null);
+                    }}
+                    onContinue={
+                      pendingFace
+                        ? () => void handleSaveFaceUpdate()
+                        : undefined
+                    }
+                    continueLabel="Save Updated Face ID"
+                    continuing={savingFace}
+                  />
+                </div>
               ) : (
                 <p className="text-xs text-slate-500 dark:text-zinc-400">
                   {hasFace

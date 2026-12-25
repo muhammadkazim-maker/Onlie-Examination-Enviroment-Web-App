@@ -294,7 +294,7 @@ export default function StudentAvailableExamsPage() {
                     </span>
                     <span className="inline-flex items-center gap-1">
                       <FileText className="h-3.5 w-3.5 text-slate-400"/>
-                      {exam.questions.length} Qs
+                      {exam.questionCount ?? exam.questions.length} Qs
                     </span>
                     <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
                       ·

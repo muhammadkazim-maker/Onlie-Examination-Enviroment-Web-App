@@ -161,7 +161,7 @@ export default function StudentExamDetailsPage() {
                   </p>
                   <p className="mt-1 flex items-center gap-1.5 text-base font-bold text-slate-900 dark:text-white">
                     <FileText className="h-4 w-4 text-blue-500"/>
-                    {exam.questions.length}
+                    {exam.questionCount ?? exam.questions.length}
                   </p>
                 </div>
                 <div>

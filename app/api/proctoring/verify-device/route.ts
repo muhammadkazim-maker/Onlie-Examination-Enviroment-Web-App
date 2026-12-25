@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
+import { sanitizeUserError } from "@/lib/utils/safe-error-message";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -254,7 +255,7 @@ export async function POST(request: NextRequest) {
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey || apiKey.startsWith("your_")) {
       return NextResponse.json(
-        { error: "GEMINI_API_KEY is not configured on the server." },
+        { error: sanitizeUserError("Service unavailable", "exam") },
         { status: 503 }
       );
     }
@@ -402,11 +403,12 @@ export async function POST(request: NextRequest) {
     }
 
     if (!rawJsonText) {
+      console.warn(
+        "[/api/proctoring/verify-device] all models failed:",
+        modelErrors.join(" | ")
+      );
       return NextResponse.json(
-        {
-          error: `Gemini device verification failed across all models (${modelErrors.join(" | ")})`,
-          modelErrors,
-        },
+        { error: sanitizeUserError(modelErrors.join(" | "), "exam") },
         { status: 502 }
       );
     }
@@ -432,10 +434,7 @@ export async function POST(request: NextRequest) {
         cleaned.slice(0, 300)
       );
       return NextResponse.json(
-        {
-          error: "Malformed JSON returned by Gemini device verifier.",
-          rawSnippet: cleaned.slice(0, 200),
-        },
+        { error: sanitizeUserError("Invalid verification response", "exam") },
         { status: 502 }
       );
     }
@@ -480,12 +479,7 @@ export async function POST(request: NextRequest) {
   } catch (err) {
     console.warn("[/api/proctoring/verify-device] unexpected error:", err);
     return NextResponse.json(
-      {
-        error:
-          err instanceof Error
-            ? err.message
-            : "Failed to verify electronic device candidate.",
-      },
+      { error: sanitizeUserError(err, "exam") },
       { status: 500 }
     );
   }

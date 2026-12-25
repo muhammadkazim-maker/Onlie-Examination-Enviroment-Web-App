@@ -754,7 +754,8 @@ export function LiveWarRoomContent() {
 
   const activeTrackMap =
     tracksByAttempt.examId === selectedExamId ? tracksByAttempt.map : {};
-  const totalQuestions = selectedExam?.questions.length ?? 0;
+  const totalQuestions =
+    selectedExam?.questionCount ?? selectedExam?.questions.length ?? 0;
 
   const latestSnapshotByAttempt = React.useMemo(() => {
     const map = new Map<string, string>();

@@ -27,9 +27,11 @@ import {
   toEpochMs,
 } from "@/lib/academic-analytics";
 import { enforceTwoPhaseOnSavedOrder } from "@/lib/mcq-randomizer";
+import { getExamById } from "@/lib/firebase-db";
+import { mapExamDocToPortalExam } from "@/lib/teacher-portal-repo";
 import { useStudentPortalData } from "@/lib/student-portal-data";
 import { formatDateTime } from "@/lib/utils";
-import type { PortalQuestion } from "@/types/teacher-portal";
+import type { PortalExam, PortalQuestion } from "@/types/teacher-portal";
 
 export default function StudentAttemptReportPage() {
   const params = useParams<{ attemptId: string }>();
@@ -46,13 +48,42 @@ export default function StudentAttemptReportPage() {
     [dataset.attempts, attemptId, profile?.uid]
   );
 
-  const exam = React.useMemo(
+  const [hydratedExam, setHydratedExam] = React.useState<PortalExam | null>(null);
+
+  const listExam = React.useMemo(
     () =>
       attempt
         ? dataset.exams.find((e) => e.id === attempt.examId) ?? null
         : null,
     [dataset.exams, attempt]
   );
+
+  React.useEffect(() => {
+    const examId = attempt?.examId;
+    if (!examId || !isConfigured) return;
+    if (listExam && listExam.questions.length > 0) return;
+    if (hydratedExam && hydratedExam.id === examId && hydratedExam.questions.length > 0) {
+      return;
+    }
+    let active = true;
+    void getExamById(examId)
+      .then((loaded) => {
+        if (active && loaded) {
+          setHydratedExam(mapExamDocToPortalExam(loaded));
+        }
+      })
+      .catch(() => {
+        // Non-fatal: keep metadata summary visible
+      });
+    return () => {
+      active = false;
+    };
+  }, [attempt?.examId, isConfigured, listExam, hydratedExam]);
+
+  const exam =
+    hydratedExam && hydratedExam.id === attempt?.examId && hydratedExam.questions.length > 0
+      ? hydratedExam
+      : listExam;
 
   const sameExamAttempts = React.useMemo(
     () =>

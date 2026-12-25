@@ -45,7 +45,7 @@ export function buildMediaImageResponse(params: {
     return new Response("Not found", {
       status: 404,
       headers: {
-        "Cache-Control": "public, max-age=300, s-maxage=300",
+        "Cache-Control": "public, max-age=3600, s-maxage=3600",
         "Content-Type": "text/plain; charset=utf-8",
       },
     });
@@ -67,7 +67,7 @@ export function buildMediaImageResponse(params: {
     return new Response("Invalid or missing image", {
       status: 404,
       headers: {
-        "Cache-Control": "public, max-age=300, s-maxage=300",
+        "Cache-Control": "public, max-age=3600, s-maxage=3600",
         "Content-Type": "text/plain; charset=utf-8",
       },
     });

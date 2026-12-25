@@ -9,6 +9,7 @@ import {
   upsertServerProfile,
   verifyBearerRequest,
 } from "@/lib/server-auth";
+import { buildAvatarUrl } from "@/lib/utils/avatar-url";
 import {
   isValidEmailFormat,
   normalizePhoneToE164,
@@ -20,7 +21,10 @@ export const dynamic = "force-dynamic";
 export async function GET(req: Request) {
   try {
     const identity = await verifyBearerRequest(req);
-    const profile = await fetchServerProfile(identity.uid);
+    const profile = await fetchServerProfile(identity.uid, {
+      includeBiometrics: true,
+      includePhoto: false,
+    });
     if (!profile) {
       return NextResponse.json(
         { error: "Profile not found." },
@@ -29,7 +33,15 @@ export async function GET(req: Request) {
     }
 
     return NextResponse.json(
-      { profile },
+      {
+        profile: {
+          ...profile,
+          photoUrl: buildAvatarUrl(
+            profile.uid,
+            profile.updatedAt ?? profile.createdAt
+          ),
+        },
+      },
       { status: 200, headers: { "Cache-Control": "no-store, private" } }
     );
   } catch (err) {

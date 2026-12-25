@@ -13,7 +13,7 @@ import {
   type DirectoryClassOption,
   type StudentDirectoryItem,
 } from "@/lib/student-directory";
-import { toCachedAvatarUrl } from "@/lib/utils/avatar-url";
+import { buildAvatarUrl } from "@/lib/utils/avatar-url";
 import { dedupeById } from "@/lib/utils/duplicate-students";
 
 export const dynamic = "force-dynamic";
@@ -23,8 +23,8 @@ const NO_STORE_PRIVATE_HEADERS = {
 };
 
 const SAFE_STUDENT_COLUMNS =
-  "uid,email,display_name,role,approval_status,class_id,class_name,student_code,photo_url,created_at,updated_at";
-const LEGACY_STUDENT_COLUMNS = "uid,email,display_name,face_descriptor,updated_at";
+  "uid,email,display_name,role,approval_status,class_id,class_name,student_code,created_at,updated_at";
+const LEGACY_STUDENT_COLUMNS = "uid,email,display_name,updated_at";
 
 function isMissingColumnError(status: number, body: string): boolean {
   return status === 400 || body.includes("column") || body.includes("PGRST204");
@@ -32,10 +32,9 @@ function isMissingColumnError(status: number, body: string): boolean {
 
 function sanitizeSafePhotoUrl(
   userId: string,
-  raw: string | null | undefined,
   version?: unknown
 ): string | null {
-  return toCachedAvatarUrl(userId, raw, version);
+  return buildAvatarUrl(userId, version);
 }
 
 export async function GET(req: Request) {
@@ -105,7 +104,6 @@ export async function GET(req: Request) {
           className: resolvedClassName,
           photoUrl: sanitizeSafePhotoUrl(
             student.uid,
-            student.photoUrl,
             student.updatedAt ?? student.createdAt
           ),
           createdAt: String(

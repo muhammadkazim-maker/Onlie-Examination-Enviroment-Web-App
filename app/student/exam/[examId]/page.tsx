@@ -16,6 +16,7 @@ import {
   isStudentAssignedToExam,
 } from "@/lib/exam-availability";
 import { getExamById, startOrResumeAttempt } from "@/lib/firebase-db";
+import { sanitizeUserError } from "@/lib/utils/safe-error-message";
 import {
   clearExamSessionState,
   type BaselineLocation,
@@ -134,8 +135,7 @@ function StudentExamPageContent() {
         }
       } catch (err) {
         if (active) {
-          setError(
-            err instanceof Error ? err.message : "Failed to load exam details.");
+          setError(sanitizeUserError(err, "exam"));
         }
       } finally {
         if (active) setLoading(false);
@@ -245,8 +245,7 @@ function StudentExamPageContent() {
     } catch (err) {
       stream.getTracks().forEach((t) => t.stop());
       audioContext?.close().catch(() => {});
-      setError(
-        err instanceof Error ? err.message : "Unable to start exam attempt.");
+      setError(sanitizeUserError(err, "exam"));
     }
   };
 

@@ -124,9 +124,7 @@ export async function checkForDuplicateStudentAccount(
     candidateVector.length === 128 &&
     Boolean(candidateClassId || candidateClassName);
 
-  const selectCols = shouldCheckFace
-    ? PROFILE_CHECK_FACE_COLUMNS
-    : PROFILE_CHECK_BASE_COLUMNS;
+  const selectCols = PROFILE_CHECK_BASE_COLUMNS;
 
   let res: Response;
   try {
@@ -134,12 +132,33 @@ export async function checkForDuplicateStudentAccount(
       `student_profiles?select=${selectCols}&order=created_at.asc.nullslast`,
       { signal: AbortSignal.timeout(DUPLICATE_CHECK_TIMEOUT_MS) }
     );
-    if (!res.ok && shouldCheckFace) {
-      // Fallback safely if legacy schema rejects face_descriptor column in projection
-      res = await serverSupabaseRest(
-        `student_profiles?select=${PROFILE_CHECK_BASE_COLUMNS}`,
-        { signal: AbortSignal.timeout(DUPLICATE_CHECK_TIMEOUT_MS) }
-      );
+    if (shouldCheckFace && res.ok) {
+      // Only fetch face_descriptor for students in the EXACT target class (never school-wide blobs!)
+      const safeClassId = candidateClassId.replace(/[^a-zA-Z0-9_.:@-]/g, "");
+      if (safeClassId) {
+        const classFaceRes = await serverSupabaseRest(
+          `student_profiles?class_id=eq.${encodeURIComponent(safeClassId)}&select=${PROFILE_CHECK_FACE_COLUMNS}`,
+          { signal: AbortSignal.timeout(DUPLICATE_CHECK_TIMEOUT_MS) }
+        );
+        if (classFaceRes.ok) {
+          const baseRows = (await res.clone().json().catch(() => [])) as StudentDuplicateRow[];
+          const classFaceRows = (await classFaceRes.json().catch(() => [])) as StudentDuplicateRow[];
+          const faceByUid = new Map<string, unknown>();
+          for (const fr of Array.isArray(classFaceRows) ? classFaceRows : []) {
+            if (fr.uid && fr.face_descriptor) {
+              faceByUid.set(fr.uid, fr.face_descriptor);
+            }
+          }
+          const merged = (Array.isArray(baseRows) ? baseRows : []).map((br) => ({
+            ...br,
+            face_descriptor: br.uid ? faceByUid.get(br.uid) : undefined,
+          }));
+          res = new Response(JSON.stringify(merged), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+      }
     }
   } catch {
     return { blocked: false, normalizedEmail };

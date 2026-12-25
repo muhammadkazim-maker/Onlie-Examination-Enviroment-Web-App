@@ -401,7 +401,7 @@ const PROFILE_SUMMARY_COLUMNS =
   "uid,email,display_name,role,approval_status,must_change_password,phone,phone_verified,email_verified,father_name,father_phone,father_phone_verified,dob,class_id,class_name,student_code,subjects,authorized_class_ids,institute_id,created_at,updated_at,last_login_at";
 const PROFILE_WITH_PHOTO_COLUMNS = `${PROFILE_SUMMARY_COLUMNS},photo_url`;
 const PROFILE_FULL_COLUMNS = `${PROFILE_WITH_PHOTO_COLUMNS},face_descriptor`;
-const PROFILE_LEGACY_COLUMNS = "uid,email,display_name,face_descriptor,updated_at";
+const PROFILE_LEGACY_COLUMNS = "uid,email,display_name,updated_at";
 
 export interface ProfileQueryOptions {
   includeBiometrics?: boolean;
@@ -409,9 +409,13 @@ export interface ProfileQueryOptions {
 }
 
 function getProfileSelectColumns(options?: ProfileQueryOptions): string {
-  const includeBiometrics = options?.includeBiometrics !== false;
-  const includePhoto = options?.includePhoto !== false;
-  if (includeBiometrics) return PROFILE_FULL_COLUMNS;
+  // HARD EGRESS GUARD: Default strictly to lightweight summary columns.
+  // Callers must explicitly opt in to `includeBiometrics: true` or `includePhoto: true`
+  // ONLY for single-student biometric/merge operations.
+  const includeBiometrics = options?.includeBiometrics === true;
+  const includePhoto = options?.includePhoto === true;
+  if (includeBiometrics && includePhoto) return PROFILE_FULL_COLUMNS;
+  if (includeBiometrics) return `${PROFILE_SUMMARY_COLUMNS},face_descriptor`;
   if (includePhoto) return PROFILE_WITH_PHOTO_COLUMNS;
   return PROFILE_SUMMARY_COLUMNS;
 }
@@ -449,24 +453,9 @@ export async function fetchServerProfile(
   const rows = (await res.json()) as ServerProfileRow[];
   if (!Array.isArray(rows) || rows.length === 0) return null;
   const row = rows[0];
-  // Legacy packed row might lack dedicated `role` column even when `role` exists on newer rows
-  if (!row.role && options?.includeBiometrics === false) {
-    const fallbackRes = await serverSupabaseRest(
-      `student_profiles?uid=eq.${encodeURIComponent(uid)}&select=${PROFILE_FULL_COLUMNS}&limit=1`
-    );
-    if (fallbackRes.ok) {
-      const fbRows = (await fallbackRes.json()) as ServerProfileRow[];
-      if (Array.isArray(fbRows) && fbRows.length > 0) {
-        const mapped = mapServerProfileRow(fbRows[0]);
-        if (options?.includeBiometrics === false) mapped.faceDescriptor = null;
-        if (options?.includePhoto === false) mapped.photoUrl = null;
-        return mapped;
-      }
-    }
-  }
   const mapped = mapServerProfileRow(row);
-  if (options?.includeBiometrics === false) mapped.faceDescriptor = null;
-  if (options?.includePhoto === false) mapped.photoUrl = null;
+  if (options?.includeBiometrics !== true) mapped.faceDescriptor = null;
+  if (options?.includePhoto !== true) mapped.photoUrl = null;
   return mapped;
 }
 
@@ -474,10 +463,12 @@ export async function fetchAllServerProfiles(
   roleFilter?: UserRole,
   options?: ProfileQueryOptions
 ): Promise<UserProfile[]> {
+  // NEVER fetch photo_url or face_descriptor blobs in bulk list queries.
   const effectiveOpts: ProfileQueryOptions = {
-    includeBiometrics: options?.includeBiometrics ?? false,
-    includePhoto: options?.includePhoto ?? true,
+    includeBiometrics: false,
+    includePhoto: false,
   };
+  void options;
   const selectCols = getProfileSelectColumns(effectiveOpts);
   const roleClause = roleFilter
     ? `or=(role.eq.${encodeURIComponent(roleFilter)},role.is.null)&`

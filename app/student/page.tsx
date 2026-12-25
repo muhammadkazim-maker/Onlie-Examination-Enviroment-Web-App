@@ -10,6 +10,7 @@ import {
   Play,
   ScanFace,
   ShieldCheck,
+  Sun,
 } from "lucide-react";
 import {
   MiniTrendSparkline,
@@ -45,6 +46,12 @@ import {
   saveStudentFaceProfile,
 } from "@/lib/proctoring/face-registration-store";
 import { useStudentPortalData } from "@/lib/student-portal-data";
+import {
+  DARK_PHOTO_BLOCK_MESSAGE,
+  LIGHTING_TIP_TEXT,
+  analyzeDataUrlLighting,
+} from "@/lib/utils/lighting-check";
+import { sanitizeUserError } from "@/lib/utils/safe-error-message";
 
 export default function StudentDashboardPage() {
   const { profile, loading: authLoading, isConfigured, refreshProfile } = useAuth();
@@ -62,13 +69,26 @@ export default function StudentDashboardPage() {
     optimisticFaceEnrolled ||
     Boolean(profile && hasStudentFaceProfile(profile.uid, profile));
 
-  const handleSaveMissingFace = () => {
+  const handleSaveMissingFace = async () => {
     if (!profile || !pendingFace || savingFaceRef.current) return;
     savingFaceRef.current = true;
     setSavingFace(true);
     setFaceError(null);
 
     const captured = pendingFace;
+    try {
+      const lighting = await analyzeDataUrlLighting(captured.photoDataUrl);
+      if (lighting.status === "too_dark") {
+        setPendingFace(null);
+        setFaceError(DARK_PHOTO_BLOCK_MESSAGE);
+        savingFaceRef.current = false;
+        setSavingFace(false);
+        return;
+      }
+    } catch {
+      // Allow continue if lighting canvas check unavailable
+    }
+
     const registeredAt = captured.registeredAt ?? Date.now();
     const uid = profile.uid.trim();
 
@@ -192,7 +212,7 @@ export default function StudentDashboardPage() {
               Unable to load your dashboard data
             </p>
             <p className="text-xs text-muted-foreground">
-              {dataset.error}
+              {sanitizeUserError(dataset.error, "exam")}
             </p>
           </CardContent>
         </Card>
@@ -212,8 +232,12 @@ export default function StudentDashboardPage() {
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
+            <div className="flex w-full max-w-full items-start gap-2.5 overflow-hidden break-words rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs leading-relaxed text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/35 dark:text-amber-200">
+              <Sun className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span className="min-w-0 flex-1 break-words">{LIGHTING_TIP_TEXT}</span>
+            </div>
             {faceError && (
-              <div className="rounded-[10px] border border-danger-border bg-danger-soft p-3 text-xs text-danger-text">
+              <div className="w-full max-w-full overflow-hidden break-words rounded-2xl border border-danger-border bg-danger-soft p-3 text-xs leading-relaxed text-danger-text">
                 {faceError}
               </div>
             )}
@@ -222,13 +246,21 @@ export default function StudentDashboardPage() {
               capturedPreview={pendingFace?.photoDataUrl ?? null}
               onCaptured={(res) => {
                 setFaceError(null);
-                setPendingFace(res);
+                void analyzeDataUrlLighting(res.photoDataUrl).then((lighting) => {
+                  if (lighting.status === "too_dark") {
+                    setPendingFace(null);
+                    setFaceError(DARK_PHOTO_BLOCK_MESSAGE);
+                    return;
+                  }
+                  setPendingFace(res);
+                });
               }}
               onReset={() => {
                 savingFaceRef.current = false;
+                setFaceError(null);
                 setPendingFace(null);
               }}
-              onContinue={pendingFace ? handleSaveMissingFace : undefined}
+              onContinue={pendingFace ? () => void handleSaveMissingFace() : undefined}
               continueLabel="Save & Continue"
               continuing={savingFace}
             />

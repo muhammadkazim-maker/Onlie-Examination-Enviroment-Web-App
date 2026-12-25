@@ -122,6 +122,9 @@ function AdminStudentsContent() {
   const [selectedStudent, setSelectedStudent] = React.useState<UserProfile | null>(
     null
   );
+  const [failedModalAvatarSrc, setFailedModalAvatarSrc] = React.useState<
+    string | null
+  >(null);
   const [editName, setEditName] = React.useState("");
   const [editStudentCode, setEditStudentCode] = React.useState("");
   const [editPhone, setEditPhone] = React.useState("");
@@ -1229,11 +1232,15 @@ function AdminStudentsContent() {
             className="modal-enter flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-white/[0.12] dark:bg-background">
             <div className="flex shrink-0 items-start justify-between gap-4 border-b border-slate-200 px-5 py-4 dark:border-white/[0.08] sm:px-6">
               <div className="flex min-w-0 items-center gap-3">
-                {selectedStudent.photoUrl ? (
+                {selectedStudent.photoUrl &&
+                failedModalAvatarSrc !== selectedStudent.photoUrl ? (
                   // eslint-disable-next-line @next/next/no-img-element
                   <img
                     src={selectedStudent.photoUrl}
                     alt={selectedStudent.name}
+                    onError={() =>
+                      setFailedModalAvatarSrc(selectedStudent.photoUrl ?? null)
+                    }
                     className="h-14 w-14 shrink-0 rounded-xl object-cover border border-slate-200 dark:border-white/15"/>
                 ) : (
                   <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary">

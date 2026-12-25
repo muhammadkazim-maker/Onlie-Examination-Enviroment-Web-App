@@ -11,6 +11,7 @@ import {
   RefreshCw,
   ScanFace,
   ShieldCheck,
+  Sun,
   X,
 } from "lucide-react";
 import {
@@ -28,7 +29,6 @@ import {
 } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import {
-  buildSideBySideComposite,
   captureBestFrontalFrame,
   computePoseFromLandmarks,
   detectFacesFast,
@@ -43,6 +43,8 @@ import {
 import { updateUserFaceProfile } from "@/lib/firebase-db";
 import { computeTimeDomainRms } from "@/lib/proctoring/audio-monitor";
 import {
+  extractSingleFaceDescriptorFromCanvas,
+  isValidFaceDescriptor,
   loadFaceApiModels,
   verifyFaceAgainstStoredDescriptor,
 } from "@/lib/proctoring/face-recognition";
@@ -64,6 +66,15 @@ import {
   isMobileBrowser,
   requestMicrophoneStream,
 } from "@/lib/proctoring/media";
+import {
+  DARK_PHOTO_BLOCK_MESSAGE,
+  LIGHTING_TIP_TEXT,
+  PRE_EXAM_GOOD_LIGHT_MISMATCH_MESSAGE,
+  PRE_EXAM_TOO_DARK_MESSAGE,
+  analyzeDataUrlLighting,
+  analyzeFrameLighting,
+} from "@/lib/utils/lighting-check";
+import { sanitizeUserError } from "@/lib/utils/safe-error-message";
 import type { BaselineLocation, ExamDoc, UserProfile } from "@/types/exam";
 
 interface PreFlightCheckProps {
@@ -80,74 +91,48 @@ interface PreFlightCheckProps {
 }
 
 const MIC_SAMPLE_TICK_MS = 75;
-const VERIFY_TIMEOUT_MS = 12000;
+const VERIFY_TIMEOUT_MS = 18000;
 const VERIFY_MAX_CAPTURE_ATTEMPTS = 3;
-const VERIFY_RETRY_DELAY_MS = 750;
+const VERIFY_RETRY_DELAY_MS = 650;
 const LOCAL_VERIFY_DISTANCE_THRESHOLD = 0.58;
 
-async function callServerIdentityVerify(
-  compositeImageBase64: string,
-  signal: AbortSignal
-): Promise<{ isSamePerson: boolean; confidence: number; reason: string }> {
-  let lastError: Error | null = null;
-
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    if (signal.aborted) {
-      throw new Error("Verification timed out. Please retry in good lighting.");
-    }
-    try {
-      const res = await fetch("/api/proctoring/verify-identity", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({
-          compositeImageBase64,
-          triggerReason: "Pre-flight exam entry identity verification",
-        }),
-        signal,
-      });
-
-      if (res.status >= 500 && attempt === 0) {
-        await new Promise((r) => setTimeout(r, 450));
-        continue;
-      }
-
-      const data = (await res.json().catch(() => ({}))) as {
-        isSamePerson?: boolean;
-        confidence?: number;
-        reason?: string;
-        error?: string;
-      };
-
-      if (!res.ok) {
-        throw new Error(
-          data.error || `Identity check server returned status ${res.status}.`
-        );
-      }
-
-      return {
-        isSamePerson: data.isSamePerson !== false,
-        confidence:
-          typeof data.confidence === "number" ? data.confidence : 0.85,
-        reason:
-          typeof data.reason === "string" && data.reason.trim()
-            ? data.reason.trim()
-            : "Identity comparison completed.",
-      };
-    } catch (err) {
-      if (signal.aborted) {
-        throw new Error("Verification timed out after 12 seconds. Please retry.");
-      }
-      lastError =
-        err instanceof Error
-          ? err
-          : new Error("Network error while verifying identity.");
-      if (attempt === 0) {
-        await new Promise((r) => setTimeout(r, 450));
-      }
-    }
+async function extractDescriptorFromPhotoUrl(
+  photoUrl: string
+): Promise<number[] | null> {
+  if (typeof document === "undefined" || !photoUrl || !photoUrl.trim()) {
+    return null;
   }
 
-  throw lastError ?? new Error("Identity verification request failed.");
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.crossOrigin = "anonymous";
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Could not load profile photo."));
+      el.src = photoUrl;
+    });
+
+    const maxDim = 480;
+    const scale = Math.min(
+      1,
+      maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1)
+    );
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round((img.naturalWidth || 320) * scale));
+    canvas.height = Math.max(1, Math.round((img.naturalHeight || 240) * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+    const descriptor = await extractSingleFaceDescriptorFromCanvas(canvas, {
+      inferenceTimeoutMs: 6500,
+    });
+    canvas.width = 0;
+    canvas.height = 0;
+    return descriptor && isValidFaceDescriptor(descriptor) ? descriptor : null;
+  } catch {
+    return null;
+  }
 }
 
 export function PreFlightCheck({
@@ -179,9 +164,9 @@ export function PreFlightCheck({
   const [fullscreenSupported, setFullscreenSupported] = React.useState(true);
 
   const [detectorReady, setDetectorReady] = React.useState(false);
-  const [faceModelsReady, setFaceModelsReady] = React.useState(false);
   const [faceModelStatus, setFaceModelStatus] = React.useState(
-  "Preparing fast face scanner...");
+    "Preparing fast face scanner..."
+  );
   const [busyStep, setBusyStep] = React.useState<number | null>(null);
   const [error, setError] = React.useState<string | null>(null);
 
@@ -189,6 +174,9 @@ export function PreFlightCheck({
   const [reRegisterOpen, setReRegisterOpen] = React.useState(false);
   const [reRegisterPending, setReRegisterPending] =
     React.useState<FaceCaptureResult | null>(null);
+  const [reRegisterError, setReRegisterError] = React.useState<string | null>(
+    null
+  );
   const [savingReRegister, setSavingReRegister] = React.useState(false);
   const savingReRegisterRef = React.useRef(false);
   const freshFaceVerifiedRef = React.useRef(false);
@@ -218,7 +206,6 @@ export function PreFlightCheck({
           })
             .then(() => {
               if (active) {
-                setFaceModelsReady(true);
                 setFaceModelStatus("Face ID models ready");
               }
             })
@@ -439,9 +426,13 @@ export function PreFlightCheck({
     } catch (err) {
       if (!mountedRef.current) return;
       setError(
-        err instanceof Error
-          ? `Camera denied: ${err.message}`
-          : "Camera permission is required to proceed.");
+        sanitizeUserError(
+          err instanceof Error
+            ? `Camera denied: ${err.message}`
+            : "Camera permission is required to proceed.",
+          "face"
+        )
+      );
     } finally {
       if (mountedRef.current) setBusyStep(null);
     }
@@ -488,9 +479,13 @@ export function PreFlightCheck({
       if (!mountedRef.current) return;
       setMicGranted(false);
       setError(
-        err instanceof Error
-          ? `Microphone denied: ${err.message}`
-          : "Microphone permission is required and stays active during the exam.");
+        sanitizeUserError(
+          err instanceof Error
+            ? `Microphone denied: ${err.message}`
+            : "Microphone permission is required and stays active during the exam.",
+          "exam"
+        )
+      );
     } finally {
       if (mountedRef.current) setBusyStep(null);
     }
@@ -507,38 +502,98 @@ export function PreFlightCheck({
       return;
     }
 
-    const { descriptor: enrolledDescriptor, photoUrl: enrolledPhotoUrl } =
+    const { descriptor: initialDescriptor, photoUrl: enrolledPhotoUrl } =
       resolveEnrolledReference();
 
-    if (!enrolledDescriptor && !enrolledPhotoUrl) {
+    if (!initialDescriptor && !enrolledPhotoUrl) {
       setFaceFailed(true);
       setError(
-      "No registered Face ID photo or descriptor found. Click 'Re-Register Face' below to complete quick setup.");
+        "No registered Face ID photo found. Tap Re-Register Face below to complete quick setup."
+      );
       return;
     }
 
     setBusyStep(3);
-    setFaceStatusMessage("Waiting for clear camera frame...");
+    setFaceStatusMessage("Checking lighting and camera clarity...");
 
-    const abortController = new AbortController();
+    let aborted = false;
     const timeoutId = window.setTimeout(() => {
-      abortController.abort();
+      aborted = true;
     }, VERIFY_TIMEOUT_MS);
 
     try {
-      // 1. Wait for a REAL non-black camera frame (brightness >= 22)
+      // 1. Wait for a real non-black camera frame
       const frameStatus = await waitForVideoFrameReady(video, {
         timeoutMs: 4000,
         minBrightness: 22,
         requireNonBlack: true,
       });
       if (!frameStatus.ready) {
-        throw new Error(
-          frameStatus.brightness < 22
-            ? "Your camera image looks too dark or black. Uncover the camera, turn on a light, and retry." : "Camera video is still warming up. Wait a moment and tap Retry Verification.");
+        setFaceFailed(true);
+        setError(
+          frameStatus.brightness < 55
+            ? PRE_EXAM_TOO_DARK_MESSAGE
+            : "Camera video is still warming up. Wait a moment and tap Retry Verification."
+        );
+        return;
       }
 
-      // 2. Capture up to 3 automatic frontal attempts over ~2.5s
+      // 2. Real-time darkness / lighting check before matching
+      const initialLighting = analyzeFrameLighting(video);
+      if (initialLighting.status === "too_dark") {
+        verifiedFaceSnapshotRef.current = null;
+        setFaceVerified(false);
+        setFaceFailed(true);
+        setFaceStatusMessage("");
+        setError(PRE_EXAM_TOO_DARK_MESSAGE);
+        return;
+      }
+
+      // 3. Resolve 128-D descriptor strictly on-device (extract from saved photo for legacy profiles)
+      let activeDescriptor =
+        initialDescriptor && isValidFaceDescriptor(initialDescriptor)
+          ? initialDescriptor
+          : null;
+
+      if (!activeDescriptor && enrolledPhotoUrl) {
+        setFaceStatusMessage("Preparing your registered profile photo...");
+        const extracted = await extractDescriptorFromPhotoUrl(enrolledPhotoUrl);
+        if (extracted && isValidFaceDescriptor(extracted)) {
+          activeDescriptor = extracted;
+          setLocalOverrideFace({
+            photoDataUrl: enrolledPhotoUrl,
+            faceDescriptor: extracted,
+          });
+          const uid = student.uid.trim();
+          saveLocalEnrolledFace(uid, {
+            photoDataUrl: enrolledPhotoUrl,
+            faceDescriptor: extracted,
+            confidence: 0.9,
+          });
+          // Safely backfill descriptor only if the student profile had none stored
+          if (
+            !student.faceDescriptor ||
+            student.faceDescriptor.length !== 128
+          ) {
+            void updateUserFaceProfile(uid, enrolledPhotoUrl, extracted).catch(
+              () => {}
+            );
+          }
+        }
+      }
+
+      if (!activeDescriptor) {
+        verifiedFaceSnapshotRef.current = null;
+        setFaceVerified(false);
+        setFaceFailed(true);
+        setFaceStatusMessage("");
+        setError(
+          "Your registered photo could not be verified clearly. Please move to a well-lit area and tap Re-Register Face."
+        );
+        return;
+      }
+
+      // 4. Local-only on-device 128-D face descriptor verification (zero external quota calls)
       const detector = await getFastFaceDetector().catch(() => null);
       let bestLiveSnapshot: string | null = null;
       let lastLocalResult: {
@@ -549,17 +604,33 @@ export function PreFlightCheck({
       } | null = null;
       let lastFailureReason = "";
 
-      for (let attempt = 1; attempt <= VERIFY_MAX_CAPTURE_ATTEMPTS; attempt += 1) {
-        if (abortController.signal.aborted) {
-          throw new Error("Verification timed out after 12 seconds. Please retry.");
+      for (
+        let attempt = 1;
+        attempt <= VERIFY_MAX_CAPTURE_ATTEMPTS;
+        attempt += 1
+      ) {
+        if (aborted) {
+          throw new Error(
+            "Face verification took too long. Please check your lighting and tap Retry Verification."
+          );
+        }
+
+        const attemptLighting = analyzeFrameLighting(video);
+        if (attemptLighting.status === "too_dark") {
+          verifiedFaceSnapshotRef.current = null;
+          setFaceVerified(false);
+          setFaceFailed(true);
+          setFaceStatusMessage("");
+          setError(PRE_EXAM_TOO_DARK_MESSAGE);
+          return;
         }
 
         setFaceStatusMessage(
           attempt === 1
-            ? "Face Detected — Verifying Identity..." : `Adjusting scan (attempt ${attempt} of ${VERIFY_MAX_CAPTURE_ATTEMPTS})...`
+            ? "Face Detected — Verifying Identity..."
+            : `Adjusting scan (attempt ${attempt} of ${VERIFY_MAX_CAPTURE_ATTEMPTS})...`
         );
 
-        // Quick MediaPipe crop check if detector ready
         if (detector) {
           const det = await detectFacesFast(video, detector);
           const face = det?.faceLandmarks?.[0];
@@ -578,101 +649,59 @@ export function PreFlightCheck({
           }
         }
 
-        if (!bestLiveSnapshot) {
-          const fallbackCandidate = captureBestFrontalFrame(video, null);
-          if (fallbackCandidate?.dataUrl && fallbackCandidate.brightness >= 20) {
-            bestLiveSnapshot = fallbackCandidate.dataUrl;
+        try {
+          const res = await verifyFaceAgainstStoredDescriptor(
+            video,
+            activeDescriptor,
+            LOCAL_VERIFY_DISTANCE_THRESHOLD
+          );
+          lastLocalResult = res;
+          if (res.snapshotDataUrl) {
+            bestLiveSnapshot = res.snapshotDataUrl;
           }
+          if (res.matched) {
+            setSimilarityPercent(res.similarityPercent);
+            verifiedFaceSnapshotRef.current =
+              res.snapshotDataUrl || bestLiveSnapshot;
+            setFaceVerified(true);
+            setFaceFailed(false);
+            setFaceStatusMessage("Identity Verified!");
+            return;
+          }
+          lastFailureReason = PRE_EXAM_GOOD_LIGHT_MISMATCH_MESSAGE;
+        } catch (localErr) {
+          lastFailureReason = sanitizeUserError(localErr, "face");
         }
 
-        // 2a. Fast local descriptor check if available
-        if (enrolledDescriptor && enrolledDescriptor.length === 128) {
-          try {
-            const res = await verifyFaceAgainstStoredDescriptor(
-              video,
-              enrolledDescriptor,
-              LOCAL_VERIFY_DISTANCE_THRESHOLD
-            );
-            lastLocalResult = res;
-            if (res.snapshotDataUrl) {
-              bestLiveSnapshot = res.snapshotDataUrl;
-            }
-            if (res.matched) {
-              setSimilarityPercent(res.similarityPercent);
-              verifiedFaceSnapshotRef.current = res.snapshotDataUrl || bestLiveSnapshot;
-              setFaceVerified(true);
-              setFaceFailed(false);
-              setFaceStatusMessage("Identity Verified!");
-              return;
-            }
-            lastFailureReason = `Face match score was ${res.similarityPercent}% (lighting or angle differed).`;
-          } catch (localErr) {
-            lastFailureReason =
-              localErr instanceof Error
-                ? localErr.message
-                : "Could not read a clear face in the frame.";
-          }
-        }
-
-        // Wait briefly before retrying on blurry/startup frame
         if (attempt < VERIFY_MAX_CAPTURE_ATTEMPTS) {
           await new Promise((r) => setTimeout(r, VERIFY_RETRY_DELAY_MS));
         }
       }
 
-      // 2b. Lighting-equalized side-by-side AI check when reference photo exists
-      if (enrolledPhotoUrl && bestLiveSnapshot) {
-        setFaceStatusMessage("Confirming identity with reference photo...");
-        const composite = await buildSideBySideComposite(
-          enrolledPhotoUrl,
-          bestLiveSnapshot
-        );
-        const aiResult = await callServerIdentityVerify(
-          composite,
-          abortController.signal
-        );
-        const pct = Math.round(
-          Math.max(0, Math.min(100, aiResult.confidence * 100))
-        );
-        setSimilarityPercent(aiResult.isSamePerson ? Math.max(76, pct) : Math.min(55, 100 - pct));
-
-        if (aiResult.isSamePerson) {
-          verifiedFaceSnapshotRef.current = bestLiveSnapshot;
-          setFaceVerified(true);
-          setFaceFailed(false);
-          setFaceStatusMessage("Identity Verified!");
-          return;
-        }
-
-        verifiedFaceSnapshotRef.current = null;
-        setFaceVerified(false);
-        setFaceFailed(true);
-        setError(
-          `Identity mismatch: ${aiResult.reason} Try facing better light or click 'Re-Register Face'.`
-        );
-        return;
-      }
-
-      // No AI photo fallback possible — surface exact local reason
       if (lastLocalResult) {
         setSimilarityPercent(lastLocalResult.similarityPercent);
       }
+
+      const finalLighting = analyzeFrameLighting(video);
       verifiedFaceSnapshotRef.current = null;
       setFaceVerified(false);
       setFaceFailed(true);
-      setError(
-        lastFailureReason ||
-        "Could not verify your face. Move to brighter light, look straight at the camera, and tap Retry Verification.");
+      setFaceStatusMessage("");
+
+      if (finalLighting.status === "too_dark") {
+        setError(PRE_EXAM_TOO_DARK_MESSAGE);
+      } else if (lastLocalResult) {
+        setError(PRE_EXAM_GOOD_LIGHT_MISMATCH_MESSAGE);
+      } else {
+        setError(sanitizeUserError(lastFailureReason, "face"));
+      }
     } catch (err) {
       if (!mountedRef.current) return;
       verifiedFaceSnapshotRef.current = null;
       setFaceVerified(false);
       setFaceFailed(true);
       setFaceStatusMessage("");
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Face verification failed. Look directly at the camera and retry.");
+      setError(sanitizeUserError(err, "face"));
     } finally {
       window.clearTimeout(timeoutId);
       if (mountedRef.current) setBusyStep(null);
@@ -684,13 +713,22 @@ export function PreFlightCheck({
     savingReRegisterRef.current = true;
     setSavingReRegister(true);
     setError(null);
+    setReRegisterError(null);
     const pending = reRegisterPending;
-    const registeredAt = pending.registeredAt ?? Date.now();
-    const uid = student.uid.trim();
-    const validDesc =
-      pending.faceDescriptor.length === 128 ? pending.faceDescriptor : null;
 
     try {
+      const lighting = await analyzeDataUrlLighting(pending.photoDataUrl);
+      if (lighting.status === "too_dark") {
+        setReRegisterPending(null);
+        setReRegisterError(DARK_PHOTO_BLOCK_MESSAGE);
+        return;
+      }
+
+      const registeredAt = pending.registeredAt ?? Date.now();
+      const uid = student.uid.trim();
+      const validDesc =
+        pending.faceDescriptor.length === 128 ? pending.faceDescriptor : null;
+
       saveLocalEnrolledFace(uid, {
         photoDataUrl: pending.photoDataUrl,
         faceDescriptor: validDesc,
@@ -738,6 +776,7 @@ export function PreFlightCheck({
       const isFresh = isFreshFaceRegistration(registeredAt);
       setReRegisterOpen(false);
       setReRegisterPending(null);
+      setReRegisterError(null);
       setFaceFailed(false);
       setError(null);
 
@@ -754,6 +793,8 @@ export function PreFlightCheck({
       } else {
         await requestCamera();
       }
+    } catch (err) {
+      setReRegisterError(sanitizeUserError(err, "face"));
     } finally {
       savingReRegisterRef.current = false;
       if (mountedRef.current) setSavingReRegister(false);
@@ -767,6 +808,7 @@ export function PreFlightCheck({
     setCameraGranted(false);
     savingReRegisterRef.current = false;
     setReRegisterPending(null);
+    setReRegisterError(null);
     setReRegisterOpen(true);
   };
 
@@ -774,6 +816,7 @@ export function PreFlightCheck({
     savingReRegisterRef.current = false;
     setReRegisterOpen(false);
     setReRegisterPending(null);
+    setReRegisterError(null);
   };
 
   const enterFullscreen = async () => {
@@ -873,8 +916,7 @@ export function PreFlightCheck({
       });
     } catch (err) {
       unlockedRef.current = false;
-      setError(
-        err instanceof Error ? err.message : "Failed to unlock exam session.");
+      setError(sanitizeUserError(err, "exam"));
     } finally {
       setBusyStep(null);
     }
@@ -915,25 +957,37 @@ export function PreFlightCheck({
         <Progress value={(completedSteps / 4) * 100} />
       </div>
 
+      <div className="flex w-full max-w-full items-start gap-2.5 overflow-hidden break-words rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-xs leading-relaxed text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/35 dark:text-amber-200">
+        <Sun className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+        <span className="min-w-0 flex-1 break-words">{LIGHTING_TIP_TEXT}</span>
+      </div>
+
       {error && (
-        <div className="space-y-3 rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
-          <div className="flex items-start gap-2.5">
-            <AlertCircle className="mt-0.5 h-5 w-5 shrink-0"/>
-            <span>{error}</span>
+        <div className="w-full max-w-full space-y-3 overflow-hidden break-words rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+          <div className="flex min-w-0 items-start gap-2.5">
+            <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" />
+            <span className="min-w-0 flex-1 break-words">{error}</span>
           </div>
           {faceFailed && (
-            <div className="flex flex-wrap gap-2 pl-7">
+            <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:pl-7">
               <Button
-                type="button" size="sm" onClick={verifyFace}
+                type="button"
+                size="sm"
+                className="w-full sm:w-auto"
+                onClick={verifyFace}
                 disabled={busyStep === 3 || !cameraGranted || !micGranted}
               >
-                <RefreshCw className="h-3.5 w-3.5"/>
+                <RefreshCw className="h-3.5 w-3.5" />
                 Retry Verification
               </Button>
               <Button
-                type="button" size="sm" variant="outline" onClick={openReRegisterModal}
+                type="button"
+                size="sm"
+                variant="outline"
+                className="w-full sm:w-auto"
+                onClick={openReRegisterModal}
               >
-                <ScanFace className="h-3.5 w-3.5"/>
+                <ScanFace className="h-3.5 w-3.5" />
                 Re-Register Face
               </Button>
             </div>
@@ -1040,88 +1094,103 @@ export function PreFlightCheck({
         <div className="space-y-3 lg:col-span-7">
           {/* Step 1 */}
           <Card
-            className={
-              step1Satisfied ? "border-success-border" : undefined
-            }
+            className={step1Satisfied ? "border-success-border" : undefined}
           >
-            <CardContent className="flex items-center justify-between gap-4 p-4">
-              <div className="flex items-start gap-3">
+            <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex min-w-0 flex-1 items-start gap-3">
                 <div
                   className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] ${
                     step1Satisfied
-                      ? "bg-success-soft text-success-text" : "bg-primary/10 text-primary"}`}
+                      ? "bg-success-soft text-success-text"
+                      : "bg-primary/10 text-primary"
+                  }`}
                 >
                   {step1Satisfied ? (
-                    <CheckCircle2 className="h-5 w-5"/>
+                    <CheckCircle2 className="h-5 w-5" />
                   ) : (
-                    <Camera className="h-5 w-5"/>
+                    <Camera className="h-5 w-5" />
                   )}
                 </div>
-                <div>
+                <div className="min-w-0 flex-1">
                   <p className="text-sm font-semibold text-foreground">
                     1. Grant Camera Permission
                   </p>
-                  <p className="text-xs text-muted-foreground">
+                  <p className="break-words text-xs text-muted-foreground">
                     {freshFaceVerified && !cameraGranted
-                      ? "Camera ready — activates automatically on Enter Exam Now." : "Continuous AI face, gaze, and object monitoring."}
+                      ? "Camera ready — activates automatically on Enter Exam Now."
+                      : "Continuous face, gaze, and object monitoring."}
                   </p>
                 </div>
               </div>
-              <Button
-                type="button" size="sm" variant={step1Satisfied ? "outline" : "default"}
-                disabled={busyStep === 1 || step1Satisfied}
-                onClick={requestCamera}
-              >
-                {busyStep === 1 ? (
-                  <Loader2 className="h-4 w-4 animate-spin"/>
-                ) : cameraGranted ? (
-                "Granted") : freshFaceVerified ? (
-                "Ready") : (
-                "Allow Camera")}
-              </Button>
+              <div className="flex w-full shrink-0 flex-col gap-2 sm:w-auto sm:flex-row">
+                <Button
+                  type="button"
+                  size="sm"
+                  className="w-full sm:w-auto"
+                  variant={step1Satisfied ? "outline" : "default"}
+                  disabled={busyStep === 1 || step1Satisfied}
+                  onClick={requestCamera}
+                >
+                  {busyStep === 1 ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : cameraGranted ? (
+                    "Granted"
+                  ) : freshFaceVerified ? (
+                    "Ready"
+                  ) : (
+                    "Allow Camera"
+                  )}
+                </Button>
+              </div>
             </CardContent>
           </Card>
 
           {/* Step 2 */}
-          <Card
-            className={
-              micGranted ? "border-success-border" : undefined
-            }
-          >
-            <CardContent className="flex items-center justify-between gap-4 p-4">
-              <div className="flex items-start gap-3">
+          <Card className={micGranted ? "border-success-border" : undefined}>
+            <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex min-w-0 flex-1 items-start gap-3">
                 <div
                   className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] ${
                     micGranted
-                      ? "bg-success-soft text-success-text" : "bg-primary/10 text-primary"}`}
+                      ? "bg-success-soft text-success-text"
+                      : "bg-primary/10 text-primary"
+                  }`}
                 >
                   {micGranted ? (
-                    <CheckCircle2 className="h-5 w-5"/>
+                    <CheckCircle2 className="h-5 w-5" />
                   ) : (
-                    <Mic className="h-5 w-5"/>
+                    <Mic className="h-5 w-5" />
                   )}
                 </div>
-                <div>
+                <div className="min-w-0 flex-1">
                   <p className="text-sm font-semibold text-foreground">
                     2. Grant Microphone Permission
                   </p>
-                  <p className="text-xs text-muted-foreground">
+                  <p className="break-words text-xs text-muted-foreground">
                     {micGranted
-                      ? "Microphone live & ready • Context-Word Audio Guard active." : "Always-on context-word voice guard & War Room audio."}
+                      ? "Microphone live & ready • Context-Word Audio Guard active."
+                      : "Always-on context-word voice guard & War Room audio."}
                   </p>
                 </div>
               </div>
-              <Button
-                type="button" size="sm" variant={micGranted ? "outline" : "default"}
-                disabled={!step1Satisfied || busyStep === 2 || micGranted}
-                onClick={requestMicrophone}
-              >
-                {busyStep === 2 ? (
-                  <Loader2 className="h-4 w-4 animate-spin"/>
-                ) : micGranted ? (
-                "Granted") : (
-                "Allow Mic")}
-              </Button>
+              <div className="flex w-full shrink-0 flex-col gap-2 sm:w-auto sm:flex-row">
+                <Button
+                  type="button"
+                  size="sm"
+                  className="w-full sm:w-auto"
+                  variant={micGranted ? "outline" : "default"}
+                  disabled={!step1Satisfied || busyStep === 2 || micGranted}
+                  onClick={requestMicrophone}
+                >
+                  {busyStep === 2 ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : micGranted ? (
+                    "Granted"
+                  ) : (
+                    "Allow Mic"
+                  )}
+                </Button>
+              </div>
             </CardContent>
           </Card>
 
@@ -1129,68 +1198,86 @@ export function PreFlightCheck({
           <Card
             className={
               faceVerified
-                ? "border-success-border" : faceFailed
-                  ? "border-danger-border" : undefined
+                ? "border-success-border"
+                : faceFailed
+                  ? "border-danger-border"
+                  : undefined
             }
           >
-            <CardContent className="flex flex-wrap items-center justify-between gap-3 p-4">
+            <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex min-w-0 flex-1 items-start gap-3">
                 <div
                   className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] ${
                     faceVerified
-                      ? "bg-success-soft text-success-text" : faceFailed
-                        ? "bg-danger-soft text-danger-text" : "bg-primary/10 text-primary"}`}
+                      ? "bg-success-soft text-success-text"
+                      : faceFailed
+                        ? "bg-danger-soft text-danger-text"
+                        : "bg-primary/10 text-primary"
+                  }`}
                 >
                   {faceVerified ? (
-                    <CheckCircle2 className="h-5 w-5"/>
+                    <CheckCircle2 className="h-5 w-5" />
                   ) : (
-                    <ScanFace className="h-5 w-5"/>
+                    <ScanFace className="h-5 w-5" />
                   )}
                 </div>
-                <div className="min-w-0">
+                <div className="min-w-0 flex-1">
                   <p className="text-sm font-semibold text-foreground">
                     3. Facial Identity Verification
                   </p>
                   <p
-                    className={`text-xs ${
+                    className={`break-words text-xs ${
                       faceFailed && !faceVerified
-                        ? "text-danger-text font-medium" : "text-muted-foreground"}`}
+                        ? "font-medium text-danger-text"
+                        : "text-muted-foreground"
+                    }`}
                   >
                     {faceVerified
                       ? freshFaceVerified
-                        ? "Identity Verified — Ready to Begin" : "Identity Verified! You are cleared for Step 4." : faceStatusMessage ||
-                      "Matches live webcam against your registered Face ID."}
+                        ? "Identity Verified — Ready to Begin"
+                        : "Identity Verified! You are cleared for Step 4."
+                      : faceStatusMessage ||
+                        "Matches live webcam against your registered Face ID."}
                   </p>
                 </div>
               </div>
-              <div className="flex shrink-0 items-center gap-2">
+              <div className="flex w-full shrink-0 flex-col gap-2 sm:w-auto sm:flex-row">
                 {faceFailed && !faceVerified && (
                   <Button
-                    type="button" size="sm" variant="ghost" onClick={openReRegisterModal}
-                    className="text-xs">
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={openReRegisterModal}
+                    className="w-full text-xs sm:w-auto"
+                  >
                     Re-Register Face
                   </Button>
                 )}
                 <Button
-                  type="button" size="sm" variant={faceVerified ? "outline" : "default"}
+                  type="button"
+                  size="sm"
+                  className="w-full sm:w-auto"
+                  variant={faceVerified ? "outline" : "default"}
                   disabled={
                     !cameraGranted ||
                     !micGranted ||
                     busyStep === 3 ||
-                    faceVerified ||
-                    (!detectorReady && !faceModelsReady && !resolveEnrolledReference().photoUrl)
+                    faceVerified
                   }
                   onClick={verifyFace}
                 >
                   {busyStep === 3 ? (
                     <>
-                      <Loader2 className="h-4 w-4 animate-spin"/>
+                      <Loader2 className="h-4 w-4 animate-spin" />
                       Verifying...
                     </>
                   ) : faceVerified ? (
-                  "Verified") : faceFailed ? (
-                  "Retry Verification") : (
-                  "Verify Face")}
+                    "Verified"
+                  ) : faceFailed ? (
+                    "Retry Verification"
+                  ) : (
+                    "Verify Face"
+                  )}
                 </Button>
               </div>
             </CardContent>
@@ -1198,43 +1285,54 @@ export function PreFlightCheck({
 
           {/* Step 4 */}
           <Card
-            className={
-              fullscreenReady ? "border-success-border" : undefined
-            }
+            className={fullscreenReady ? "border-success-border" : undefined}
           >
-            <CardContent className="flex items-center justify-between gap-4 p-4">
-              <div className="flex items-start gap-3">
+            <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex min-w-0 flex-1 items-start gap-3">
                 <div
                   className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] ${
                     fullscreenReady
-                      ? "bg-success-soft text-success-text" : "bg-primary/10 text-primary"}`}
+                      ? "bg-success-soft text-success-text"
+                      : "bg-primary/10 text-primary"
+                  }`}
                 >
                   {fullscreenReady ? (
-                    <CheckCircle2 className="h-5 w-5"/>
+                    <CheckCircle2 className="h-5 w-5" />
                   ) : (
-                    <Maximize2 className="h-5 w-5"/>
+                    <Maximize2 className="h-5 w-5" />
                   )}
                 </div>
-                <div>
+                <div className="min-w-0 flex-1">
                   <p className="text-sm font-semibold text-foreground">
                     4. Enter Mandatory Fullscreen Mode
                   </p>
-                  <p className="text-xs text-muted-foreground">
+                  <p className="break-words text-xs text-muted-foreground">
                     Locks browser view and monitors tab switches or exits.
                   </p>
                 </div>
               </div>
-              <Button
-                type="button" size="sm" variant={fullscreenReady ? "outline" : "default"}
-                disabled={!faceVerified || busyStep === 4 || fullscreenReady}
-                onClick={enterFullscreen}
-              >
-                {busyStep === 4 ? (
-                  <Loader2 className="h-4 w-4 animate-spin"/>
-                ) : fullscreenReady ? (
-                  fullscreenSupported ? "Fullscreen On" : "Locked Mode") : (
-                "Go Fullscreen")}
-              </Button>
+              <div className="flex w-full shrink-0 flex-col gap-2 sm:w-auto sm:flex-row">
+                <Button
+                  type="button"
+                  size="sm"
+                  className="w-full sm:w-auto"
+                  variant={fullscreenReady ? "outline" : "default"}
+                  disabled={!faceVerified || busyStep === 4 || fullscreenReady}
+                  onClick={enterFullscreen}
+                >
+                  {busyStep === 4 ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : fullscreenReady ? (
+                    fullscreenSupported ? (
+                      "Fullscreen On"
+                    ) : (
+                      "Locked Mode"
+                    )
+                  ) : (
+                    "Go Fullscreen"
+                  )}
+                </Button>
+              </div>
             </CardContent>
           </Card>
 
@@ -1276,11 +1374,34 @@ export function PreFlightCheck({
                 Complete the quick 3-angle scan to update your reference photo.
               </p>
             </div>
+            <div className="mb-3 flex w-full max-w-full items-start gap-2.5 overflow-hidden break-words rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs leading-relaxed text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/35 dark:text-amber-200">
+              <Sun className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span className="min-w-0 flex-1 break-words">{LIGHTING_TIP_TEXT}</span>
+            </div>
+            {reRegisterError && (
+              <div className="mb-3 flex w-full max-w-full items-start gap-2 overflow-hidden break-words rounded-2xl border border-red-200 bg-red-50 p-3 text-xs leading-relaxed text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span className="min-w-0 flex-1 break-words">{reRegisterError}</span>
+              </div>
+            )}
             <FaceCaptureCard
               userId={student.uid}
               capturedPreview={reRegisterPending?.photoDataUrl ?? null}
-              onCaptured={(res) => setReRegisterPending(res)}
-              onReset={() => setReRegisterPending(null)}
+              onCaptured={(res) => {
+                setReRegisterError(null);
+                void analyzeDataUrlLighting(res.photoDataUrl).then((lighting) => {
+                  if (lighting.status === "too_dark") {
+                    setReRegisterPending(null);
+                    setReRegisterError(DARK_PHOTO_BLOCK_MESSAGE);
+                    return;
+                  }
+                  setReRegisterPending(res);
+                });
+              }}
+              onReset={() => {
+                setReRegisterError(null);
+                setReRegisterPending(null);
+              }}
               onContinue={reRegisterPending ? handleSaveReRegistration : undefined}
               continueLabel="Continue to Exam Check"
               continuing={savingReRegister}

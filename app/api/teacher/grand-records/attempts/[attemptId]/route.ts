@@ -6,7 +6,7 @@ import {
   requireAuthorizedProfile,
   serverSupabaseRest,
 } from "@/lib/server-auth";
-import { toCachedAvatarUrl } from "@/lib/utils/avatar-url";
+import { buildAvatarUrl } from "@/lib/utils/avatar-url";
 import type {
   AttemptStatus,
   ExamAttempt,
@@ -296,7 +296,7 @@ export async function GET(
       fetchServerClasses(),
       fetchServerProfile(studentUid, {
         includeBiometrics: false,
-        includePhoto: true,
+        includePhoto: false,
       }),
       serverSupabaseRest(
         `exams?id=eq.${encodeURIComponent(attemptRow.exam_id)}&select=id,title,description,duration_minutes,questions,created_by,created_at,updated_at&limit=1`,
@@ -355,9 +355,8 @@ export async function GET(
       dob: stuProfile?.dob ?? null,
       classId: matchedClass?.id ?? stuProfile?.classId ?? "",
       className: matchedClass?.name ?? stuProfile?.className ?? "Unassigned",
-      photoUrl: toCachedAvatarUrl(
+      photoUrl: buildAvatarUrl(
         studentUid,
-        stuProfile?.photoUrl,
         stuProfile?.updatedAt ?? stuProfile?.createdAt
       ),
       createdAt: String(stuProfile?.createdAt ?? new Date().toISOString()),

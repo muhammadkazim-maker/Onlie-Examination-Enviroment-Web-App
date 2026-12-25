@@ -19,6 +19,7 @@ import {
   RotateCcw,
   ScanFace,
   ShieldCheck,
+  Sun,
   UserCheck,
 } from "lucide-react";
 import {
@@ -62,6 +63,12 @@ import {
   normalizeEmail,
   validateAndCheckEmailTypo,
 } from "@/lib/utils/email-validation";
+import {
+  DARK_PHOTO_BLOCK_MESSAGE,
+  LIGHTING_TIP_TEXT,
+  analyzeDataUrlLighting,
+} from "@/lib/utils/lighting-check";
+import { sanitizeUserError } from "@/lib/utils/safe-error-message";
 import {
   isValidEmailFormat,
   normalizePhoneToE164,
@@ -431,10 +438,7 @@ export function AuthPortal() {
       });
       router.push(getPostAuthDestination(created));
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Teacher registration failed. Please check your details.");
+      setError(sanitizeUserError(err, "auth"));
     } finally {
       setSubmitting(false);
     }
@@ -482,6 +486,15 @@ export function AuthPortal() {
     setError(null);
     setNotice(null);
     try {
+      if (capturedFace.photoDataUrl) {
+        const lighting = await analyzeDataUrlLighting(capturedFace.photoDataUrl);
+        if (lighting.status === "too_dark") {
+          setCapturedFace(null);
+          setError(DARK_PHOTO_BLOCK_MESSAGE);
+          return;
+        }
+      }
+
       // Descriptor extraction already ran on the clean canvas; compress only the saved avatar.
       const compressedPhotoDataUrl = capturedFace.photoDataUrl
         ? await compressAvatarForStorage(capturedFace.photoDataUrl, 256, 0.72)
@@ -530,10 +543,7 @@ export function AuthPortal() {
 
       router.push(getPostAuthDestination(created));
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Student registration failed. Please try again.");
+      setError(sanitizeUserError(err, "auth"));
     } finally {
       studentSubmitLockRef.current = false;
       setSubmitting(false);
@@ -1130,13 +1140,30 @@ export function AuthPortal() {
                         Your verification baseline photo is stored securely for exam-day check-in.
                       </p>
 
+                      <div className="flex w-full max-w-full items-start gap-2.5 overflow-hidden break-words rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs leading-relaxed text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/35 dark:text-amber-200">
+                        <Sun className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                        <span className="min-w-0 flex-1 break-words">{LIGHTING_TIP_TEXT}</span>
+                      </div>
+
                       <FaceCaptureCard
                         capturedPreview={capturedFace?.photoDataUrl ?? null}
                         onCaptured={(res) => {
                           setError(null);
-                          setCapturedFace(res);
+                          void analyzeDataUrlLighting(res.photoDataUrl).then(
+                            (lighting) => {
+                              if (lighting.status === "too_dark") {
+                                setCapturedFace(null);
+                                setError(DARK_PHOTO_BLOCK_MESSAGE);
+                                return;
+                              }
+                              setCapturedFace(res);
+                            }
+                          );
                         }}
-                        onReset={() => setCapturedFace(null)}
+                        onReset={() => {
+                          setError(null);
+                          setCapturedFace(null);
+                        }}
                       />
 
                       <Button

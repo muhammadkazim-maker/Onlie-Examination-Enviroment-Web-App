@@ -9,7 +9,7 @@ import {
   serverSupabaseRest,
   upsertServerProfile,
 } from "@/lib/server-auth";
-import { toCachedAvatarUrl } from "@/lib/utils/avatar-url";
+import { buildAvatarUrl } from "@/lib/utils/avatar-url";
 import { dedupeByUid } from "@/lib/utils/duplicate-students";
 import {
   normalizePhoneToE164,
@@ -34,8 +34,6 @@ export async function GET(req: Request) {
     const roleFilter = url.searchParams.get("role") as UserRole | null;
     const statusFilter = url.searchParams.get("status");
 
-    const summaryOnly = url.searchParams.get("summary") === "1";
-
     let users = dedupeByUid(
       await fetchAllServerProfiles(
         roleFilter === "admin" || roleFilter === "teacher" || roleFilter === "student"
@@ -43,7 +41,7 @@ export async function GET(req: Request) {
           : undefined,
         {
           includeBiometrics: false,
-          includePhoto: roleFilter !== "teacher" && !summaryOnly,
+          includePhoto: false,
         }
       )
     );
@@ -54,7 +52,10 @@ export async function GET(req: Request) {
     const optimizedUsers = users.map((u) => ({
       ...u,
       faceDescriptor: null,
-      photoUrl: toCachedAvatarUrl(u.uid, u.photoUrl, u.updatedAt ?? u.createdAt),
+      photoUrl:
+        u.role === "teacher"
+          ? null
+          : buildAvatarUrl(u.uid, u.updatedAt ?? u.createdAt),
     }));
 
     return NextResponse.json(

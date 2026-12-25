@@ -13,6 +13,7 @@ import { generateId, toEpochMs } from "@/lib/utils";
 import { sanitizeForPostgres } from "@/lib/utils/sanitize-db-text";
 import { normalizeSharedContextFields } from "@/lib/utils/shared-context";
 import { classifyExamComposition } from "@/lib/utils/exam-grading";
+import { buildAvatarUrl } from "@/lib/utils/avatar-url";
 import {
   evaluateAttempt,
   normalizeQuestionToPortal,
@@ -108,7 +109,9 @@ interface ExamRow {
   title: string;
   description: string | null;
   duration_minutes: number | null;
-  questions: unknown;
+  questions?: unknown;
+  questions_meta_obj?: unknown;
+  questions_meta_arr?: unknown;
   created_by: string | null;
   created_at: string | null;
   updated_at: string | null;
@@ -216,9 +219,9 @@ const VIOLATION_METADATA_COLUMNS =
 const ATTEMPT_SELECT_COLUMNS =
   "id, exam_id, student_uid, student_name, student_email, status, strikes, identity_strikes, answers, score, termination_reason, teacher_command, started_at, submitted_at, updated_at";
 const STUDENT_PROFILE_FULL_COLUMNS =
-  "uid, email, email_verified, display_name, face_descriptor, updated_at, role, approval_status, must_change_password, phone, phone_verified, father_name, father_phone, father_phone_verified, dob, class_id, class_name, student_code, subjects, authorized_class_ids, institute_id, photo_url, created_at, last_login_at";
+  "uid, email, email_verified, display_name, face_descriptor, updated_at, role, approval_status, must_change_password, phone, phone_verified, father_name, father_phone, father_phone_verified, dob, class_id, class_name, student_code, subjects, authorized_class_ids, institute_id, created_at, last_login_at";
 const STUDENT_PROFILE_LEGACY_COLUMNS =
-  "uid, email, display_name, face_descriptor, updated_at";
+  "uid, email, display_name, updated_at";
 
 interface ViolationRow {
   id: string;
@@ -273,7 +276,7 @@ function clampInlineImageDataUrl(
 ): string | null {
   if (!dataUrl || typeof dataUrl !== "string") return null;
   const trimmed = dataUrl.trim();
-  if (!trimmed) return null;
+  if (!trimmed || trimmed.startsWith("/api/media/")) return null;
   return trimmed.length <= maxChars ? trimmed : null;
 }
 
@@ -539,6 +542,8 @@ function mapExamRowToExamDoc(row: ExamRow): ExamDoc {
   let questions: ExamQuestion[] = [];
   let meta: ExamMetaPayload = {};
 
+  const hasFullQuestions =
+    Array.isArray(row.questions) || isPlainObject(row.questions);
   if (Array.isArray(row.questions)) {
     if (row.questions.length > 0 && isPlainObject(row.questions[0])) {
       const firstObj = row.questions[0];
@@ -554,6 +559,15 @@ function mapExamRowToExamDoc(row: ExamRow): ExamDoc {
     }
     if (Array.isArray(wrapper.questions)) {
       questions = wrapper.questions.map((q, idx) => normalizeQuestionItem(q, idx));
+    }
+  } else {
+    const projectedMeta = isPlainObject(row.questions_meta_obj)
+      ? row.questions_meta_obj
+      : isPlainObject(row.questions_meta_arr)
+        ? row.questions_meta_arr
+        : null;
+    if (projectedMeta) {
+      meta = projectedMeta as ExamMetaPayload;
     }
   }
 
@@ -649,7 +663,22 @@ function mapExamRowToExamDoc(row: ExamRow): ExamDoc {
     shuffleOptions:
       typeof meta.shuffleOptions === "boolean" ? meta.shuffleOptions : true,
     questions,
-    ...classifyExamComposition(questions),
+    ...(hasFullQuestions
+      ? classifyExamComposition(questions)
+      : {
+          questionCount:
+            typeof meta.questionCount === "number" ? meta.questionCount : null,
+          mcqCount: typeof meta.mcqCount === "number" ? meta.mcqCount : null,
+          writtenCount:
+            typeof meta.writtenCount === "number" ? meta.writtenCount : null,
+          isMcqOnly:
+            typeof meta.isMcqOnly === "boolean"
+              ? meta.isMcqOnly
+              : typeof meta.mcqCount === "number" &&
+                  typeof meta.writtenCount === "number"
+                ? meta.mcqCount > 0 && meta.writtenCount === 0
+                : null,
+        }),
     createdAt: row.created_at ?? Date.now(),
     updatedAt: row.updated_at ?? row.created_at ?? Date.now(),
   };
@@ -1047,7 +1076,11 @@ export async function getUserProfile(
       throw error;
     }
     if (!data) return null;
-    return mapStudentProfileRowToUserProfile(data as StudentProfileRow);
+    const mapped = mapStudentProfileRowToUserProfile(data as StudentProfileRow);
+    return {
+      ...mapped,
+      photoUrl: buildAvatarUrl(mapped.uid, mapped.updatedAt ?? mapped.createdAt),
+    };
   } catch (err) {
     throw formatSupabaseError(err, "loading user profile");
   }
@@ -1323,12 +1356,21 @@ export function subscribeTeacherExams(
     if (!active || inFlight) return;
     inFlight = true;
     try {
-      const { data, error } = await supabase
+      let { data, error } = await supabase
         .from("exams")
         .select(
-          "id, title, description, duration_minutes, questions, created_by, created_at, updated_at"
+          "id, title, description, duration_minutes, created_by, created_at, updated_at, questions_meta_obj:questions->_examMeta, questions_meta_arr:questions->0->_examMeta"
         )
         .order("created_at", { ascending: false });
+
+      if (error && (String(error.message ?? "").toLowerCase().includes("column") || error.code === "PGRST204")) {
+        const fallbackRes = await supabase
+          .from("exams")
+          .select("id, title, description, duration_minutes, created_by, created_at, updated_at")
+          .order("created_at", { ascending: false });
+        data = fallbackRes.data as typeof data;
+        error = fallbackRes.error;
+      }
 
       if (!active) return;
       if (error) {
@@ -1356,7 +1398,7 @@ export function subscribeTeacherExams(
       if (active) void fetchExams();
     },
     () => false,
-    20_000
+    60_000
   );
 
   return () => {
@@ -1376,12 +1418,21 @@ export function subscribePublishedExams(
     if (!active || inFlight) return;
     inFlight = true;
     try {
-      const { data, error } = await supabase
+      let { data, error } = await supabase
         .from("exams")
         .select(
-          "id, title, description, duration_minutes, questions, created_by, created_at, updated_at"
+          "id, title, description, duration_minutes, created_by, created_at, updated_at, questions_meta_obj:questions->_examMeta, questions_meta_arr:questions->0->_examMeta"
         )
         .order("created_at", { ascending: false });
+
+      if (error && (String(error.message ?? "").toLowerCase().includes("column") || error.code === "PGRST204")) {
+        const fallbackRes = await supabase
+          .from("exams")
+          .select("id, title, description, duration_minutes, created_by, created_at, updated_at")
+          .order("created_at", { ascending: false });
+        data = fallbackRes.data as typeof data;
+        error = fallbackRes.error;
+      }
 
       if (!active) return;
       if (error) {
@@ -1416,7 +1467,7 @@ export function subscribePublishedExams(
       if (active) void fetchPublished();
     },
     () => false,
-    20_000
+    60_000
   );
 
   return () => {
@@ -2402,7 +2453,7 @@ export async function getAttemptViolations(
 /* Real-Time Subscriptions via supabase.channel(...) (`postgres_changes`)     */
 /* -------------------------------------------------------------------------- */
 
-const FALLBACK_POLL_INTERVAL_MS = 15_000; // 15s fallback poll (paused when document.hidden === true)
+const FALLBACK_POLL_INTERVAL_MS = 30_000; // 30s fallback poll (paused when document.hidden === true)
 
 function createVisibilityAwareFallbackPoller(
   pollFn: () => void,
@@ -2532,7 +2583,7 @@ export function subscribeStudentAttempts(
       if (active) void fetchAttempts();
     },
     () => false,
-    15_000
+    30_000
   );
 
   return () => {
@@ -2591,7 +2642,7 @@ export function subscribeExamAttempts(
       if (active) void fetchExamAttempts();
     },
     () => false,
-    8_000
+    30_000
   );
 
   return () => {
@@ -2651,7 +2702,7 @@ export function subscribeExamViolations(
       if (active) void fetchExamViolations();
     },
     () => false,
-    8_000
+    30_000
   );
 
   return () => {

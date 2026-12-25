@@ -211,7 +211,7 @@ export async function GET(req: Request) {
       );
       if (!res.ok && res.status === 400) {
         res = await serverSupabaseRest(
-          "exams?select=id,title,description,duration_minutes,questions,created_by,created_at,updated_at,target_class_ids&order=created_at.desc",
+          "exams?select=id,title,description,duration_minutes,created_by,created_at,updated_at,target_class_ids&order=created_at.desc",
           { signal: AbortSignal.timeout(12_000) }
         );
       }

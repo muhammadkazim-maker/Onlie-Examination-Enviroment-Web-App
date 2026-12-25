@@ -37,6 +37,7 @@ import { AnimatedSelect } from "@/components/ui/animated-select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   getAttemptViolations,
+  getExamById,
   getViolationSnapshot,
   subscribeExamAttempts,
   subscribeTeacherExams,
@@ -169,13 +170,23 @@ export function ResultsAnalyticsContent() {
     isAttemptTerminated(a.status)
   ).length;
 
+  const [fullExamDetails, setFullExamDetails] = React.useState<ExamDoc | null>(null);
+
   const inspectAttempt = async (attempt: ExamAttempt) => {
     setSelectedAttempt(attempt);
     setLoadingViolations(true);
     setActionError(null);
     try {
-      const list = await getAttemptViolations(attempt.id);
+      const [list, loadedExam] = await Promise.all([
+        getAttemptViolations(attempt.id),
+        selectedExam && selectedExam.questions.length === 0
+          ? getExamById(selectedExam.id).catch(() => null)
+          : Promise.resolve(null),
+      ]);
       setAttemptViolations(list);
+      if (loadedExam) {
+        setFullExamDetails(loadedExam);
+      }
     } catch (err) {
       setAttemptViolations([]);
       setActionError(
@@ -184,6 +195,11 @@ export function ResultsAnalyticsContent() {
       setLoadingViolations(false);
     }
   };
+
+  const detailExam =
+    fullExamDetails && fullExamDetails.id === selectedExamId
+      ? fullExamDetails
+      : selectedExam;
 
   const handleExportCsv = () => {
     if (!selectedExam || displayedAttempts.length === 0) return;
@@ -212,7 +228,9 @@ export function ResultsAnalyticsContent() {
       a.status,
       a.score ?? 0,
       a.correctCount ?? 0,
-      a.totalQuestions ?? selectedExam.questions.length,
+      a.totalQuestions ??
+        selectedExam.questionCount ??
+        selectedExam.questions.length,
       a.passed ? "Yes" : "No",
       a.strikeCount ?? 0,
       formatDateTime(a.startedAt),
@@ -378,6 +396,7 @@ export function ResultsAnalyticsContent() {
                           <span className="text-xs font-normal text-slate-400">
                             ({a.correctCount ?? 0}/
                             {a.totalQuestions ??
+                              selectedExam?.questionCount ??
                               selectedExam?.questions.length ??
                               0}
                             )
@@ -469,7 +488,7 @@ export function ResultsAnalyticsContent() {
           <Tabs defaultValue="answers" className="w-full">
             <TabsList className="grid w-full grid-cols-2">
               <TabsTrigger value="answers">
-                Answer Breakdown ({selectedExam?.questions.length ?? 0})
+                Answer Breakdown ({detailExam?.questionCount ?? detailExam?.questions.length ?? 0})
               </TabsTrigger>
               <TabsTrigger value="violations">
                 Violation History ({attemptViolations.length})
@@ -477,7 +496,7 @@ export function ResultsAnalyticsContent() {
             </TabsList>
 
             <TabsContent value="answers" className="space-y-3 pt-2">
-              {selectedExam?.questions.map((q, idx) => {
+              {detailExam?.questions.map((q, idx) => {
                 const chosenIdx = selectedAttempt?.answers?.[q.id];
                 const isCorrect = chosenIdx === q.correctOptionIndex;
                 return (

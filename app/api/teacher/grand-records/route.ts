@@ -283,7 +283,7 @@ export async function GET(req: Request) {
     let examsRes = initialExamsRes;
     if (!includeQuestions && !examsRes.ok && examsRes.status === 400) {
       examsRes = await serverSupabaseRest(
-        "exams?select=id,title,description,duration_minutes,questions,created_by,created_at,updated_at&order=created_at.desc",
+        "exams?select=id,title,description,duration_minutes,created_by,created_at,updated_at&order=created_at.desc",
         { signal: AbortSignal.timeout(12_000) }
       );
     }
@@ -329,8 +329,10 @@ export async function GET(req: Request) {
       .filter((a) => profile.role === "admin" || allowedStudentSet.has(a.studentId));
 
     // For legacy exams missing compact composition metadata (mcqCount/writtenCount),
-    // fetch `id,questions` ONCE strictly for those exam IDs so we can classify them
-    // and safely auto-heal any stuck MCQ-only attempts WITHOUT shipping questions to the client.
+    // fetch `id,questions` ONLY if that exam actually has at least 1 ungraded/stuck
+    // attempt (awaiting_grading/pending/submitted/terminated or missing final score/release)
+    // with no written responses/grades. Otherwise skip fetching `questions` completely
+    // to eliminate hidden Supabase JSONB egress.
     const examsById = new Map(allExams.map((e) => [e.id, e]));
     const fullQuestionsByExamId = new Map<string, ExamQuestion[]>();
     if (includeQuestions) {
@@ -338,8 +340,49 @@ export async function GET(req: Request) {
         if (ex.questions.length > 0) fullQuestionsByExamId.set(ex.id, ex.questions);
       }
     } else {
+      const examIdsWithPendingAutoHeal = new Set<string>();
+      for (const att of scopedAttempts) {
+        if (!att.status || att.status === "in_progress") continue;
+        const hasWrittenGradesObj =
+          att.writtenGrades !== null &&
+          att.writtenGrades !== undefined &&
+          typeof att.writtenGrades === "object" &&
+          Object.keys(att.writtenGrades).length > 0;
+        const hasWrittenMarks =
+          typeof att.writtenMarksAwarded === "number" && att.writtenMarksAwarded > 0;
+        const hasWrittenAnswers =
+          att.writtenAnswers !== null &&
+          att.writtenAnswers !== undefined &&
+          typeof att.writtenAnswers === "object" &&
+          Object.values(att.writtenAnswers).some((val) =>
+            typeof val === "string" ? val.trim().length > 0 : Boolean(val)
+          );
+        if (hasWrittenGradesObj || hasWrittenMarks || hasWrittenAnswers) continue;
+        const statusStr = String(att.status);
+        const isStuckStatus =
+          statusStr === "awaiting_grading" ||
+          statusStr === "pending" ||
+          statusStr === "submitted" ||
+          statusStr === "terminated" ||
+          statusStr === "terminated_violation" ||
+          statusStr === "auto_submitted" ||
+          statusStr === "forced_submit";
+        const isMissingFinal =
+          att.gradingStatus !== "finalized" ||
+          att.resultReleaseStatus !== "released" ||
+          typeof att.finalScore !== "number" ||
+          typeof att.finalPercentage !== "number";
+        if (isStuckStatus || isMissingFinal) {
+          examIdsWithPendingAutoHeal.add(att.examId);
+        }
+      }
+
       const idsMissingMeta = allExams
-        .filter((ex) => typeof ex.mcqCount !== "number" || typeof ex.writtenCount !== "number")
+        .filter(
+          (ex) =>
+            examIdsWithPendingAutoHeal.has(ex.id) &&
+            (typeof ex.mcqCount !== "number" || typeof ex.writtenCount !== "number")
+        )
         .map((ex) => ex.id)
         .filter((id) => /^[a-zA-Z0-9_.:@-]{1,128}$/.test(id));
       if (idsMissingMeta.length > 0) {

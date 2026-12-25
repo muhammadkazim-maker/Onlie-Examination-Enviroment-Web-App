@@ -9,6 +9,7 @@ import {
   stripAudioDataUrlPrefix,
   stripHtmlForVoiceGuard,
 } from "@/lib/proctoring/voice-guard-utils";
+import { sanitizeUserError } from "@/lib/utils/safe-error-message";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -104,7 +105,7 @@ export async function POST(request: NextRequest) {
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey || apiKey.startsWith("your_")) {
       return NextResponse.json(
-        { error: "GEMINI_API_KEY is not configured on the server." },
+        { error: sanitizeUserError("Service unavailable", "exam") },
         { status: 503 }
       );
     }
@@ -321,7 +322,7 @@ AUDIO RULES (gain-boosted burst clip, incl. Pakistani/South Asian English):
     console.warn("[VoiceGuard] /api/proctoring/check-speech error:", message);
     return NextResponse.json(
       {
-        error: message,
+        error: sanitizeUserError(message, "exam"),
         code: "SPEECH_CHECK_FAILED",
       },
       { status: 500 }

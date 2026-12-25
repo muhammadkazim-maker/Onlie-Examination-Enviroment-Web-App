@@ -48,6 +48,7 @@ import {
 } from "@/lib/pdf-client-chunker";
 import { generateId } from "@/lib/utils";
 import { sanitizeDbString, sanitizeForPostgres } from "@/lib/utils/sanitize-db-text";
+import { sanitizeUserError } from "@/lib/utils/safe-error-message";
 import type { ExamDoc, ExamQuestion } from "@/types/exam";
 
 interface PdfExamEditorProps {
@@ -301,10 +302,10 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
         setCurrentPage(1);
         setJumpPageInput("1");
         setSuccessMsg(
-          `Extracted ${result.questions.length.toLocaleString()} MCQs across ${result.totalChunks} chunks (${result.totalPages} pages) from ${file.name} via ${result.model}. Total unique questions ready: ${(finalCombinedCount || result.questions.length).toLocaleString()}.`
+          `Extracted ${result.questions.length.toLocaleString()} MCQs across ${result.totalChunks} chunks (${result.totalPages} pages) from ${file.name}. Total unique questions ready: ${(finalCombinedCount || result.questions.length).toLocaleString()}.`
         );
       } else {
-        setError("Gemini did not detect any MCQ items in this PDF.");
+        setError("No MCQ items were detected in this PDF. Please check the document clarity and try again.");
       }
     } catch (err) {
       if (
@@ -313,10 +314,7 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
       ) {
         setError("PDF extraction was cancelled.");
       } else {
-        setError(
-          err instanceof Error
-            ? err.message
-            : "Unable to parse PDF. Verify GEMINI_API_KEY in Settings > Secrets.");
+        setError(sanitizeUserError(err, "general"));
       }
     } finally {
       stopElapsedTimer();
