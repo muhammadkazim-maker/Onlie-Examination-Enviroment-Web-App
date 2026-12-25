@@ -13,6 +13,7 @@ import {
   type DirectoryClassOption,
   type StudentDirectoryItem,
 } from "@/lib/student-directory";
+import { dedupeById } from "@/lib/utils/duplicate-students";
 
 export const dynamic = "force-dynamic";
 
@@ -117,7 +118,9 @@ export async function GET(req: Request) {
         };
       });
 
-    const numberedStudents: StudentDirectoryItem[] = assignJoinNumbers(mappedStudents);
+    const numberedStudents: StudentDirectoryItem[] = assignJoinNumbers(
+      dedupeById(mappedStudents)
+    );
 
     // Count students per class based on the resolved directory roster
     const countByClassId = new Map<string, number>();

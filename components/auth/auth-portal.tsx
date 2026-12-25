@@ -58,6 +58,10 @@ import {
 import { saveLocalEnrolledFace } from "@/lib/fast-face-engine";
 import { saveStudentFaceProfileSync } from "@/lib/proctoring/face-registration-store";
 import {
+  normalizeEmail,
+  validateAndCheckEmailTypo,
+} from "@/lib/utils/email-validation";
+import {
   isValidEmailFormat,
   normalizePhoneToE164,
   normalizeSubjectList,
@@ -137,10 +141,17 @@ export function AuthPortal() {
   const [resetSending, setResetSending] = React.useState(false);
 
   const [submitting, setSubmitting] = React.useState(false);
+  const [checkingDuplicate, setCheckingDuplicate] = React.useState(false);
+  const studentSubmitLockRef = React.useRef(false);
   const [clearingSession, setClearingSession] = React.useState(false);
   const [retryingProfile, setRetryingProfile] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
+
+  const studentEmailCheck = React.useMemo(() => {
+    if (!email.trim()) return null;
+    return validateAndCheckEmailTypo(email);
+  }, [email]);
 
   React.useEffect(() => {
     let active = true;
@@ -277,8 +288,9 @@ export function AuthPortal() {
     }
   };
 
-  const handleStudentStep1Continue = (e: React.FormEvent) => {
+  const handleStudentStep1Continue = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (checkingDuplicate) return;
     setError(null);
     setNotice(null);
 
@@ -311,10 +323,15 @@ export function AuthPortal() {
       setError("Select your Student Class before continuing.");
       return;
     }
-    if (!isValidEmailFormat(email)) {
-      setError("Enter a valid Student Email Address.");
+
+    const normalizedEmail = normalizeEmail(email);
+    setEmail(normalizedEmail);
+    const emailCheck = validateAndCheckEmailTypo(normalizedEmail);
+    if (!emailCheck.valid) {
+      setError(emailCheck.error || "Enter a valid Student Email Address.");
       return;
     }
+
     const dobCheck = validateDateOfBirth(dob);
     if (!dobCheck.valid) {
       setError(dobCheck.error || "Enter a valid Date of Birth.");
@@ -323,6 +340,38 @@ export function AuthPortal() {
     if (password.length < 6) {
       setError("Create an Account Password of at least 6 characters.");
       return;
+    }
+
+    // Server-side pre-signup duplicate check (returns masked email only)
+    setCheckingDuplicate(true);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 10_000);
+    try {
+      const matchedClass = classes.find((c) => c.id === classId);
+      const res = await fetch("/api/auth/check-duplicate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: normalizedEmail,
+          name: studentName.trim(),
+          classId: classId.trim(),
+          className: matchedClass?.name ?? "",
+        }),
+        signal: controller.signal,
+      });
+      if (res.status === 400 || res.status === 409) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        setError(
+          body.error ||
+            "An account with similar details already exists. Please sign in instead."
+        );
+        return;
+      }
+    } catch {
+      // Allow continuing on transient network timeout; register-profile re-validates server-side.
+    } finally {
+      window.clearTimeout(timeoutId);
+      setCheckingDuplicate(false);
     }
 
     setStudentStep(2);
@@ -384,12 +433,21 @@ export function AuthPortal() {
 
   const handleStudentRegister = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (studentSubmitLockRef.current || submitting) return;
     if (!isConfigured) {
       setError("Please configure Firebase environment variables first.");
       return;
     }
     if (!capturedFace) {
       setError("Complete 5-pose live Face ID verification before submitting.");
+      return;
+    }
+
+    const normalizedEmail = normalizeEmail(email);
+    setEmail(normalizedEmail);
+    const emailCheck = validateAndCheckEmailTypo(normalizedEmail);
+    if (!emailCheck.valid) {
+      setError(emailCheck.error || "Enter a valid Student Email Address.");
       return;
     }
 
@@ -410,6 +468,7 @@ export function AuthPortal() {
       return;
     }
 
+    studentSubmitLockRef.current = true;
     setSubmitting(true);
     setError(null);
     setNotice(null);
@@ -425,7 +484,7 @@ export function AuthPortal() {
         dob: dobRes.isoDate,
         classId,
         className: matchedClass?.name,
-        email: email.trim().toLowerCase(),
+        email: normalizedEmail,
         password,
         photoDataUrl: capturedFace.photoDataUrl,
         faceDescriptor: capturedFace.faceDescriptor,
@@ -461,6 +520,7 @@ export function AuthPortal() {
           ? err.message
           : "Student registration failed. Please try again.");
     } finally {
+      studentSubmitLockRef.current = false;
       setSubmitting(false);
     }
   };
@@ -945,9 +1005,40 @@ export function AuthPortal() {
                         </Label>
                         <Input
                           id="reg-student-email" type="email" required
-                          autoComplete="email" placeholder="student@institute.edu" value={email}
-                          onChange={(e) => setEmail(e.target.value)}
+                          autoComplete="email" placeholder="student@gmail.com" value={email}
+                          onChange={(e) => {
+                            setEmail(e.target.value);
+                            setError(null);
+                          }}
+                          onBlur={() => {
+                            if (email.trim()) setEmail(normalizeEmail(email));
+                          }}
                         />
+                        {studentEmailCheck &&
+                          !studentEmailCheck.valid &&
+                          (studentEmailCheck.reason === "typo_domain" ||
+                            studentEmailCheck.reason === "double_domain") && (
+                            <div
+                              role="alert"
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/40 dark:bg-amber-950/40 dark:text-amber-200"
+                            >
+                              <span className="min-w-0 leading-snug">
+                                {studentEmailCheck.error}
+                              </span>
+                              {studentEmailCheck.suggestedEmail && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEmail(studentEmailCheck.suggestedEmail!);
+                                    setError(null);
+                                  }}
+                                  className="shrink-0 rounded-md bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-700 cursor-pointer"
+                                >
+                                  Fix to @{studentEmailCheck.suggestedDomain || "gmail.com"}
+                                </button>
+                              )}
+                            </div>
+                          )}
                       </div>
 
                       <div className="space-y-1.5">
@@ -978,10 +1069,28 @@ export function AuthPortal() {
                       </div>
 
                       <Button
-                        type="submit" disabled={classes.length === 0}
+                        type="submit"
+                        disabled={
+                          classes.length === 0 ||
+                          checkingDuplicate ||
+                          Boolean(
+                            studentEmailCheck &&
+                              (studentEmailCheck.reason === "typo_domain" ||
+                                studentEmailCheck.reason === "double_domain")
+                          )
+                        }
                         className="w-full" size="lg">
-                        Continue to Live Face ID Setup
-                        <ArrowRight className="h-4 w-4"/>
+                        {checkingDuplicate ? (
+                          <>
+                            <Loader2 className="h-4 w-4 animate-spin"/>
+                            Checking Account Details...
+                          </>
+                        ) : (
+                          <>
+                            Continue to Live Face ID Setup
+                            <ArrowRight className="h-4 w-4"/>
+                          </>
+                        )}
                       </Button>
                     </form>
                   ) : (

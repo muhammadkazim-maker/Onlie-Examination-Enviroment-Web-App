@@ -9,6 +9,7 @@ import {
   serverSupabaseRest,
   upsertServerProfile,
 } from "@/lib/server-auth";
+import { dedupeByUid } from "@/lib/utils/duplicate-students";
 import {
   normalizePhoneToE164,
   normalizeSubjectList,
@@ -34,14 +35,16 @@ export async function GET(req: Request) {
 
     const summaryOnly = url.searchParams.get("summary") === "1";
 
-    let users = await fetchAllServerProfiles(
-      roleFilter === "admin" || roleFilter === "teacher" || roleFilter === "student"
-        ? roleFilter
-        : undefined,
-      {
-        includeBiometrics: false,
-        includePhoto: roleFilter !== "teacher" && !summaryOnly,
-      }
+    let users = dedupeByUid(
+      await fetchAllServerProfiles(
+        roleFilter === "admin" || roleFilter === "teacher" || roleFilter === "student"
+          ? roleFilter
+          : undefined,
+        {
+          includeBiometrics: false,
+          includePhoto: roleFilter !== "teacher" && !summaryOnly,
+        }
+      )
     );
     if (statusFilter) {
       users = users.filter((u) => (u.approvalStatus ?? "approved") === statusFilter);

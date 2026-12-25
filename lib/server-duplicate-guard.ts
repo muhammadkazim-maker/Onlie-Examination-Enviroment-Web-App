@@ -1,0 +1,244 @@
+import { parseFaceDescriptorVector } from "@/lib/face-vector";
+import { getSupabaseServerCredentials, serverSupabaseRest } from "@/lib/server-auth";
+import {
+  computeEuclideanDistance,
+  normalizeClassKey,
+  normalizePersonName,
+} from "@/lib/utils/duplicate-students";
+import {
+  areTypoDomainPair,
+  maskEmail,
+  normalizeEmail,
+  splitEmailParts,
+  validateAndCheckEmailTypo,
+} from "@/lib/utils/email-validation";
+
+const DUPLICATE_CHECK_TIMEOUT_MS = 10_000;
+const FACE_DUPLICATE_THRESHOLD = 0.42;
+
+const PROFILE_CHECK_BASE_COLUMNS = "uid,email,display_name,role,class_id,class_name";
+const PROFILE_CHECK_FACE_COLUMNS = `${PROFILE_CHECK_BASE_COLUMNS},face_descriptor`;
+
+interface StudentDuplicateRow {
+  uid?: string | null;
+  email?: string | null;
+  display_name?: string | null;
+  role?: string | null;
+  class_id?: string | null;
+  class_name?: string | null;
+  face_descriptor?: unknown;
+}
+
+export interface DuplicateStudentCheckInput {
+  email?: string | null;
+  name?: string | null;
+  classId?: string | null;
+  className?: string | null;
+  faceDescriptor?: unknown;
+  excludeUid?: string | null;
+  /** Skip format/typo validation (e.g. when checking a verified Firebase Auth email). */
+  skipEmailFormatCheck?: boolean;
+}
+
+export type DuplicateCheckResult =
+  | {
+      blocked: false;
+      normalizedEmail: string;
+    }
+  | {
+      blocked: true;
+      status: number;
+      reason:
+        | "invalid_email"
+        | "typo_domain"
+        | "double_domain"
+        | "exact_email"
+        | "typo_domain_match"
+        | "same_name_class"
+        | "face_match";
+      message: string;
+      maskedEmail?: string;
+      suggestedEmail?: string;
+      suggestedDomain?: string;
+    };
+
+function isSameClass(
+  inputClassId: string,
+  inputClassName: string,
+  rowClassId: string | null | undefined,
+  rowClassName: string | null | undefined
+): boolean {
+  const keyA = normalizeClassKey(inputClassId, inputClassName);
+  const keyB = normalizeClassKey(rowClassId, rowClassName);
+  if (keyA && keyB && keyA === keyB) return true;
+
+  const nameA = inputClassName.trim().toLowerCase().replace(/\s+/g, " ");
+  const nameB = (rowClassName ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+  return Boolean(nameA && nameB && nameA !== "unassigned" && nameA === nameB);
+}
+
+/**
+ * Shared server-side guard checking email format/typos, exact email conflicts,
+ * same-prefix typo-domain conflicts, same name + same class conflicts, and
+ * optional 128-D face descriptor conflicts (< 0.42 Euclidean distance) within
+ * the same class.
+ *
+ * Never exposes unmasked existing emails, phone numbers, roll IDs, or vectors.
+ */
+export async function checkForDuplicateStudentAccount(
+  input: DuplicateStudentCheckInput
+): Promise<DuplicateCheckResult> {
+  const rawEmail = typeof input.email === "string" ? input.email : "";
+  const normalizedEmail = normalizeEmail(rawEmail);
+
+  if (rawEmail.trim() && !input.skipEmailFormatCheck) {
+    const emailValidation = validateAndCheckEmailTypo(rawEmail);
+    if (!emailValidation.valid) {
+      const reason =
+        emailValidation.reason === "double_domain"
+          ? "double_domain"
+          : emailValidation.reason === "typo_domain"
+            ? "typo_domain"
+            : "invalid_email";
+      return {
+        blocked: true,
+        status: 400,
+        reason,
+        message: emailValidation.error || "Please enter a valid email address.",
+        suggestedEmail: emailValidation.suggestedEmail,
+        suggestedDomain: emailValidation.suggestedDomain,
+      };
+    }
+  }
+
+  if (!getSupabaseServerCredentials()) {
+    return { blocked: false, normalizedEmail };
+  }
+
+  const candidateName = normalizePersonName(input.name);
+  const candidateClassId = (input.classId ?? "").trim();
+  const candidateClassName = (input.className ?? "").trim();
+  const candidateVector = parseFaceDescriptorVector(input.faceDescriptor);
+  const shouldCheckFace =
+    Array.isArray(candidateVector) &&
+    candidateVector.length === 128 &&
+    Boolean(candidateClassId || candidateClassName);
+
+  const selectCols = shouldCheckFace
+    ? PROFILE_CHECK_FACE_COLUMNS
+    : PROFILE_CHECK_BASE_COLUMNS;
+
+  let res: Response;
+  try {
+    res = await serverSupabaseRest(
+      `student_profiles?select=${selectCols}&order=created_at.asc.nullslast`,
+      { signal: AbortSignal.timeout(DUPLICATE_CHECK_TIMEOUT_MS) }
+    );
+    if (!res.ok && shouldCheckFace) {
+      // Fallback safely if legacy schema rejects face_descriptor column in projection
+      res = await serverSupabaseRest(
+        `student_profiles?select=${PROFILE_CHECK_BASE_COLUMNS}`,
+        { signal: AbortSignal.timeout(DUPLICATE_CHECK_TIMEOUT_MS) }
+      );
+    }
+  } catch {
+    return { blocked: false, normalizedEmail };
+  }
+
+  if (!res.ok) {
+    return { blocked: false, normalizedEmail };
+  }
+
+  const rows = (await res.json().catch(() => [])) as StudentDuplicateRow[];
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return { blocked: false, normalizedEmail };
+  }
+
+  const excludeUid = (input.excludeUid ?? "").trim();
+  const candidateParts = splitEmailParts(normalizedEmail);
+
+  for (const row of rows) {
+    const uid = typeof row.uid === "string" ? row.uid.trim() : "";
+    if (!uid || (excludeUid && uid === excludeUid)) continue;
+
+    const existingEmail = normalizeEmail(row.email ?? "");
+    const existingParts = existingEmail ? splitEmailParts(existingEmail) : null;
+
+    // 1. Exact normalized email match (across all roles)
+    if (normalizedEmail && existingEmail && existingEmail === normalizedEmail) {
+      const masked = maskEmail(existingEmail);
+      return {
+        blocked: true,
+        status: 409,
+        reason: "exact_email",
+        maskedEmail: masked,
+        message: `An account with email ${masked} is already registered. Please sign in instead or reset your password.`,
+      };
+    }
+
+    // 2. Same email prefix + typo domain pair
+    if (
+      candidateParts &&
+      existingParts &&
+      candidateParts.local === existingParts.local &&
+      areTypoDomainPair(candidateParts.domain, existingParts.domain)
+    ) {
+      const masked = maskEmail(existingEmail);
+      return {
+        blocked: true,
+        status: 409,
+        reason: "typo_domain_match",
+        maskedEmail: masked,
+        message: `A very similar account (${masked}) is already registered. Please sign in using your original email instead of creating a duplicate account.`,
+      };
+    }
+
+    // Only compare name+class and biometrics against existing student accounts
+    const rowRole = typeof row.role === "string" ? row.role.trim().toLowerCase() : "";
+    if (rowRole && rowRole !== "student") continue;
+
+    const sameClass = isSameClass(
+      candidateClassId,
+      candidateClassName,
+      row.class_id,
+      row.class_name
+    );
+
+    // 3. Same normalized full name + same class
+    if (sameClass && candidateName && candidateName.length >= 3) {
+      const existingName = normalizePersonName(row.display_name);
+      if (existingName && existingName === candidateName) {
+        const masked = existingEmail ? maskEmail(existingEmail) : undefined;
+        return {
+          blocked: true,
+          status: 409,
+          reason: "same_name_class",
+          maskedEmail: masked,
+          message: masked
+            ? `A student with the same name is already enrolled in this class (${masked}). Please sign in instead or contact the admin if this is an error.`
+            : "A student with the same name is already enrolled in this class. Please sign in instead or contact the admin.",
+        };
+      }
+    }
+
+    // 4. Optional biometric duplicate check within the same class (< 0.42 Euclidean distance)
+    if (shouldCheckFace && sameClass && row.face_descriptor) {
+      const existingVector = parseFaceDescriptorVector(row.face_descriptor);
+      const distance = computeEuclideanDistance(candidateVector, existingVector);
+      if (distance !== null && distance < FACE_DUPLICATE_THRESHOLD) {
+        const masked = existingEmail ? maskEmail(existingEmail) : undefined;
+        return {
+          blocked: true,
+          status: 409,
+          reason: "face_match",
+          maskedEmail: masked,
+          message: masked
+            ? `This face profile appears to already be registered in this class (${masked}). Please sign in to your existing account or contact the admin.`
+            : "This face profile appears to already be registered in this class. Please sign in to your existing account or contact the admin.",
+        };
+      }
+    }
+  }
+
+  return { blocked: false, normalizedEmail };
+}

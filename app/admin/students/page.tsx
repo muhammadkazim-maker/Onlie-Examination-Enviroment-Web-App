@@ -6,13 +6,17 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import type { CountryCode } from "libphonenumber-js";
 import {
+  AlertTriangle,
   ArrowRightLeft,
   Ban,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Edit3,
   ExternalLink,
   KeyRound,
   Loader2,
+  Merge,
   MoreVertical,
   ShieldCheck,
   Trash2,
@@ -25,6 +29,7 @@ import {
   DeleteAccountModal,
   type DeleteAccountTarget,
 } from "@/components/admin/delete-account-modal";
+import { MergeStudentsModal } from "@/components/admin/merge-students-modal";
 import { useAuth } from "@/components/providers/auth-provider";
 import { PhoneInputField } from "@/components/shared/phone-input-field";
 import { StudentDirectoryGrid } from "@/components/shared/student-directory-grid";
@@ -47,6 +52,11 @@ import {
   type DirectoryClassOption,
   type StudentDirectoryItem,
 } from "@/lib/student-directory";
+import {
+  dedupeByUid,
+  findDuplicateStudentGroups,
+  type DuplicateStudentGroup,
+} from "@/lib/utils/duplicate-students";
 import {
   normalizePhoneToE164,
   validateDateOfBirth,
@@ -123,6 +133,14 @@ function AdminStudentsContent() {
   const [deleteTarget, setDeleteTarget] = React.useState<DeleteAccountTarget | null>(null);
   const [deletingAccount, setDeletingAccount] = React.useState(false);
   const [deleteError, setDeleteError] = React.useState<string | null>(null);
+
+  // Duplicate detection & merge state (Admin only)
+  const [duplicatesExpanded, setDuplicatesExpanded] = React.useState(false);
+  const [activeMergeGroup, setActiveMergeGroup] = React.useState<
+    DuplicateStudentGroup<StudentDirectoryItem> | null
+  >(null);
+  const [mergingDuplicate, setMergingDuplicate] = React.useState(false);
+  const [mergeError, setMergeError] = React.useState<string | null>(null);
 
   // Request review state
   const [requestFilter, setRequestFilter] = React.useState<
@@ -206,11 +224,14 @@ function AdminStudentsContent() {
     let active = true;
     const cached = getSwrEntry<AdminStudentsSnapshot>(uidScope, ADMIN_STUDENTS_KEY);
     if (cached) {
-      setStudents(cached.students);
-      if (cached.classes) setClasses(cached.classes);
-      if (cached.requests) setRequests(cached.requests);
-      if (cached.attempts) setAttempts(cached.attempts);
-      setLoading(false);
+      queueMicrotask(() => {
+        if (!active) return;
+        setStudents(cached.students);
+        if (cached.classes) setClasses(cached.classes);
+        if (cached.requests) setRequests(cached.requests);
+        if (cached.attempts) setAttempts(cached.attempts);
+        setLoading(false);
+      });
     }
 
     fetchStudentsSnapshot(Boolean(cached))
@@ -438,6 +459,80 @@ function AdminStudentsContent() {
     }
   };
 
+  const handleConfirmMergeStudents = async (
+    primaryUserId: string,
+    duplicateUserId: string
+  ) => {
+    if (mergingDuplicate) return;
+    setMergingDuplicate(true);
+    setMergeError(null);
+    try {
+      const token = await getIdToken();
+      if (!token) throw new Error("Session expired.");
+      const res = await fetch("/api/admin/users/merge", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ primaryUserId, duplicateUserId }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        migratedAttempts?: number;
+        migratedViolations?: number;
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || "Failed to merge student accounts.");
+      }
+
+      const primaryStudent = students.find((s) => s.uid === primaryUserId);
+      const nextStudents = dedupeByUid(
+        students.filter((s) => s.uid !== duplicateUserId)
+      );
+      const nextRequests = requests.map((r) =>
+        r.studentUid === duplicateUserId ? { ...r, studentUid: primaryUserId } : r
+      );
+      const nextAttempts = attempts.map((a) =>
+        a.studentId === duplicateUserId ? { ...a, studentId: primaryUserId } : a
+      );
+
+      setStudents(nextStudents);
+      setRequests(nextRequests);
+      setAttempts(nextAttempts);
+      if (selectedStudent?.uid === duplicateUserId) {
+        setSelectedStudent(null);
+      }
+      if (uidScope) {
+        setSwrEntry(uidScope, ADMIN_STUDENTS_KEY, {
+          students: nextStudents,
+          classes,
+          requests: nextRequests,
+          attempts: nextAttempts,
+        });
+      }
+      invalidateSwrPrefix("grand-records");
+      invalidateSwrPrefix("admin-overview");
+      invalidateSwrPrefix("staff-classes");
+      setActiveMergeGroup(null);
+
+      const migratedAttempts = data.migratedAttempts ?? 0;
+      const attemptLabel = migratedAttempts === 1 ? "attempt" : "attempts";
+      const targetLabel = primaryStudent
+        ? `${primaryStudent.name} (${primaryStudent.email})`
+        : "the primary student account";
+      setToast(`Merged ${migratedAttempts} exam ${attemptLabel} into ${targetLabel}.`);
+      void loadData();
+    } catch (err) {
+      setMergeError(
+        err instanceof Error ? err.message : "Failed to merge duplicate accounts."
+      );
+    } finally {
+      setMergingDuplicate(false);
+    }
+  };
+
   const handleSaveStudent = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedStudent || savingStudent) return;
@@ -604,7 +699,7 @@ function AdminStudentsContent() {
 
   // Assign permanent overall school join numbers BEFORE phone filtering so #1, #2, ... never shift
   const directoryStudentsAll = React.useMemo<StudentDirectoryItem[]>(() => {
-    const mapped = students.map((s) => {
+    const mapped = dedupeByUid(students).map((s) => {
       const matchedClass =
         (s.classId ? classMap.get(s.classId) : undefined) ??
         classes.find((c) => c.studentIds.includes(s.uid));
@@ -624,6 +719,26 @@ function AdminStudentsContent() {
     });
     return assignJoinNumbers(mapped);
   }, [students, classes, classMap]);
+
+  const duplicateGroups = React.useMemo(
+    () => findDuplicateStudentGroups(directoryStudentsAll),
+    [directoryStudentsAll]
+  );
+
+  const duplicateGroupByStudentId = React.useMemo(() => {
+    const map = new Map<string, DuplicateStudentGroup<StudentDirectoryItem>>();
+    for (const group of duplicateGroups) {
+      for (const member of group.members) {
+        map.set(member.id, group);
+      }
+    }
+    return map;
+  }, [duplicateGroups]);
+
+  const duplicateAffectedCount = React.useMemo(
+    () => duplicateGroups.reduce((sum, g) => sum + g.members.length, 0),
+    [duplicateGroups]
+  );
 
   const directoryStudents = React.useMemo(() => {
     if (phoneFilter === "verified") {
@@ -695,8 +810,89 @@ function AdminStudentsContent() {
       )}
 
       {tab === "directory" ? (
-        <StudentDirectoryGrid
-          students={directoryStudents}
+        <div className="space-y-4">
+          {duplicateGroups.length > 0 && (
+            <div
+              role="region"
+              aria-label="Possible duplicate student accounts"
+              className="rounded-2xl border border-amber-300 bg-amber-50/90 dark:border-amber-500/40 dark:bg-amber-950/30"
+            >
+              <div className="flex flex-col gap-3 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+                <button
+                  type="button"
+                  onClick={() => setDuplicatesExpanded((prev) => !prev)}
+                  aria-expanded={duplicatesExpanded}
+                  className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
+                >
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700 dark:text-amber-300" />
+                  <span className="text-sm font-semibold text-amber-950 dark:text-amber-100">
+                    {duplicateAffectedCount} possible duplicate student accounts detected
+                    <span className="ml-1.5 font-normal text-amber-800 dark:text-amber-300">
+                      ({duplicateGroups.length}{" "}
+                      {duplicateGroups.length === 1 ? "pair" : "groups"})
+                    </span>
+                  </span>
+                  {duplicatesExpanded ? (
+                    <ChevronUp className="h-4 w-4 shrink-0 text-amber-700 dark:text-amber-300" />
+                  ) : (
+                    <ChevronDown className="h-4 w-4 shrink-0 text-amber-700 dark:text-amber-300" />
+                  )}
+                </button>
+                <div className="flex shrink-0 items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => {
+                      setMergeError(null);
+                      setActiveMergeGroup(duplicateGroups[0]);
+                    }}
+                    className="gap-1.5 bg-amber-600 text-white hover:bg-amber-700"
+                  >
+                    <Merge className="h-3.5 w-3.5" />
+                    Review &amp; Merge
+                  </Button>
+                </div>
+              </div>
+
+              {duplicatesExpanded && (
+                <div className="divide-y divide-amber-200/80 border-t border-amber-200/80 px-4 py-2 dark:divide-amber-500/20 dark:border-amber-500/20">
+                  {duplicateGroups.map((group) => (
+                    <div
+                      key={group.groupKey}
+                      className="flex flex-col gap-2 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div className="min-w-0 space-y-0.5 text-xs">
+                        <p className="font-semibold text-amber-950 dark:text-amber-100 break-words">
+                          {group.members
+                            .map((m) => `#${m.joinNumber} ${m.name} (${m.email})`)
+                            .join("  ↔  ")}
+                        </p>
+                        <p className="text-amber-800 dark:text-amber-300">
+                          {group.reasons.join(" · ")}
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setMergeError(null);
+                          setActiveMergeGroup(group);
+                        }}
+                        className="shrink-0 gap-1.5 border-amber-300 bg-white text-amber-900 hover:bg-amber-100 dark:border-amber-500/40 dark:bg-amber-950/60 dark:text-amber-100 dark:hover:bg-amber-900/50"
+                      >
+                        <Merge className="h-3.5 w-3.5" />
+                        Review &amp; Merge
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          <StudentDirectoryGrid
+            students={directoryStudents}
           classes={directoryClasses}
           loading={loading}
           error={null}
@@ -805,6 +1001,25 @@ function AdminStudentsContent() {
                       Trigger Password Reset
                     </button>
 
+                    {duplicateGroupByStudentId.has(fullProfile.uid) && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          const grp = duplicateGroupByStudentId.get(fullProfile.uid);
+                          setOpenMenuUid(null);
+                          if (grp) {
+                            setMergeError(null);
+                            setActiveMergeGroup(grp);
+                          }
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-amber-700 hover:bg-amber-50 dark:text-amber-300 dark:hover:bg-amber-950/40 cursor-pointer"
+                      >
+                        <Merge className="h-3.5 w-3.5" />
+                        Merge Duplicate
+                      </button>
+                    )}
+
                     <div className="my-1 border-t border-slate-100 dark:border-white/[0.08]" />
 
                     <button
@@ -833,6 +1048,7 @@ function AdminStudentsContent() {
           emptyTitle="No students match these filters"
           emptyDescription="Students appear here automatically upon completing portal registration."
         />
+        </div>
       ) : (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1255,6 +1471,24 @@ function AdminStudentsContent() {
           }
         }}
         onConfirm={() => void handleConfirmDeleteStudent()}
+      />
+
+      <MergeStudentsModal
+        open={Boolean(activeMergeGroup)}
+        members={activeMergeGroup?.members ?? []}
+        recommendedPrimaryId={activeMergeGroup?.recommendedPrimaryId ?? ""}
+        reasons={activeMergeGroup?.reasons ?? []}
+        merging={mergingDuplicate}
+        error={mergeError}
+        onCancel={() => {
+          if (!mergingDuplicate) {
+            setActiveMergeGroup(null);
+            setMergeError(null);
+          }
+        }}
+        onConfirm={(primaryId, duplicateId) =>
+          void handleConfirmMergeStudents(primaryId, duplicateId)
+        }
       />
     </AdminShell>
   );

@@ -9,6 +9,12 @@ import {
   upsertServerProfile,
   verifyBearerRequest,
 } from "@/lib/server-auth";
+import { checkForDuplicateStudentAccount } from "@/lib/server-duplicate-guard";
+import {
+  normalizeEmail,
+  validateAndCheckEmailTypo,
+} from "@/lib/utils/email-validation";
+import { sanitizeForPostgres } from "@/lib/utils/sanitize-db-text";
 import {
   normalizePhoneToE164,
   normalizeSubjectList,
@@ -38,7 +44,8 @@ export async function POST(req: Request) {
       );
     }
 
-    const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+    const rawBody = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+    const body = sanitizeForPostgres(rawBody);
     const requestedRole = typeof body.role === "string" ? body.role.trim() : "";
 
     if (requestedRole === "admin") {
@@ -204,14 +211,48 @@ export async function POST(req: Request) {
         ? body.className.trim()
         : null);
 
+    const normalizedEmail = normalizeEmail(identity.email);
+    const emailCheck = validateAndCheckEmailTypo(normalizedEmail);
+    if (!emailCheck.valid) {
+      return NextResponse.json(
+        {
+          error: emailCheck.error || "Please enter a valid student email address.",
+          suggestedEmail: emailCheck.suggestedEmail,
+          suggestedDomain: emailCheck.suggestedDomain,
+        },
+        { status: 400 }
+      );
+    }
+
     const faceDescriptor = parseFaceDescriptorVector(body.faceDescriptor);
+    const dupCheck = await checkForDuplicateStudentAccount({
+      email: normalizedEmail,
+      name,
+      classId: matchedClass?.id ?? requestedClassId,
+      className,
+      faceDescriptor,
+      excludeUid: identity.uid,
+    });
+    if (dupCheck.blocked) {
+      return NextResponse.json(
+        {
+          error: dupCheck.message,
+          reason: dupCheck.reason,
+          maskedEmail: dupCheck.maskedEmail,
+          suggestedEmail: dupCheck.suggestedEmail,
+          suggestedDomain: dupCheck.suggestedDomain,
+        },
+        { status: dupCheck.status }
+      );
+    }
+
     const photoUrl = typeof body.photoUrl === "string" ? body.photoUrl : null;
     const studentCode = generateStudentCode(identity.uid);
 
-    const studentProfile: Omit<UserProfile, "updatedAt"> = {
+    const studentProfile: Omit<UserProfile, "updatedAt"> = sanitizeForPostgres({
       uid: identity.uid,
       name,
-      email: identity.email,
+      email: normalizedEmail,
       role: "student",
       approvalStatus: "approved",
       mustChangePassword: false,
@@ -231,7 +272,7 @@ export async function POST(req: Request) {
       instituteId: null,
       createdAt: nowIso,
       lastLoginAt: nowIso,
-    };
+    });
 
     const saved = await upsertServerProfile(studentProfile);
 

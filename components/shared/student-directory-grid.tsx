@@ -24,6 +24,7 @@ import {
   type DirectoryClassOption,
   type StudentDirectoryItem,
 } from "@/lib/student-directory";
+import { dedupeById } from "@/lib/utils/duplicate-students";
 import { cn } from "@/lib/utils";
 
 function StudentCardAvatar({
@@ -131,25 +132,30 @@ export function StudentDirectoryGrid({
     [classes]
   );
 
-  // Derive accurate per-class counts from the passed students list
+  const uniqueStudents = React.useMemo(
+    () => dedupeById(students),
+    [students]
+  );
+
+  // Derive accurate per-class counts from the deduplicated students list
   const classCounts = React.useMemo(() => {
     const counts = new Map<string, number>();
-    for (const s of students) {
+    for (const s of uniqueStudents) {
       if (s.classId) {
         counts.set(s.classId, (counts.get(s.classId) ?? 0) + 1);
       }
     }
     return counts;
-  }, [students]);
+  }, [uniqueStudents]);
 
   const filteredStudents = React.useMemo(() => {
-    return students.filter((student) => {
+    return uniqueStudents.filter((student) => {
       if (selectedClassId !== "all" && student.classId !== selectedClassId) {
         return false;
       }
       return matchesStudentDirectoryQuery(student, search);
     });
-  }, [students, selectedClassId, search]);
+  }, [uniqueStudents, selectedClassId, search]);
 
   const hasActiveFilters =
     selectedClassId !== "all" || search.trim().length > 0 || externalFilterActive;
@@ -193,7 +199,7 @@ export function StudentDirectoryGrid({
               aria-label="Filter students by class"
               className="h-10 min-w-[180px] rounded-xl border border-slate-200 bg-white px-3 text-sm font-medium text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary dark:border-white/[0.12] dark:bg-[#121218] dark:text-slate-100"
             >
-              <option value="all">All Classes ({students.length})</option>
+              <option value="all">All Classes ({uniqueStudents.length})</option>
               {sortedClasses.map((cls) => (
                 <option key={cls.id} value={cls.id}>
                   {cls.name}
@@ -247,7 +253,7 @@ export function StudentDirectoryGrid({
                 : "border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-white/[0.12] dark:bg-[#14141B] dark:text-slate-200"
             )}
           >
-            All Classes ({students.length})
+            All Classes ({uniqueStudents.length})
           </button>
           {sortedClasses.map((cls) => {
             const active = selectedClassId === cls.id;
@@ -285,7 +291,7 @@ export function StudentDirectoryGrid({
                   : "text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-white/[0.08] dark:hover:text-white"
               )}
             >
-              All ({students.length})
+              All ({uniqueStudents.length})
             </button>
             {sortedClasses.map((cls) => {
               const active = selectedClassId === cls.id;
@@ -314,7 +320,7 @@ export function StudentDirectoryGrid({
               <strong className="font-semibold text-slate-900 dark:text-white">
                 {filteredStudents.length}
               </strong>{" "}
-              of {students.length}
+              of {uniqueStudents.length}
             </span>
             {hasActiveFilters && (
               <button
