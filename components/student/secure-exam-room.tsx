@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   Bookmark,
   BookOpenText,
+  Camera,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -24,6 +25,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Smartphone,
+  Sun,
   UserCheck,
   Users,
   WifiOff,
@@ -4110,6 +4112,33 @@ export function SecureExamRoom({
           />
           </div>
         </div>
+
+        {/* Sticky Non-Strike Framing & Lighting Reminder Bar (0 strikes, auto-dismisses when resolved) */}
+        {proctoring.proctoringReminder && !proctoring.isBlurred && !finalResult && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="border-t border-amber-300/80 bg-amber-50/95 text-amber-950 dark:border-amber-500/30 dark:bg-amber-950/90 dark:text-amber-100"
+          >
+            <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-3 py-1.5 sm:px-6 sm:py-2">
+              <div className="flex items-center gap-2 min-w-0">
+                {proctoring.proctoringReminder.kind === "lighting" ? (
+                  <Sun className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                ) : proctoring.proctoringReminder.kind === "edge" ? (
+                  <Camera className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                ) : (
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                )}
+                <p className="text-xs font-medium leading-snug sm:text-[13px]">
+                  {proctoring.proctoringReminder.message}
+                </p>
+              </div>
+              <span className="hidden shrink-0 text-[11px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300 sm:inline">
+                No strike
+              </span>
+            </div>
+          </div>
+        )}
       </header>
 
       {/* Immediate Microphone Permission Banner (only when SpeechRecognition needs permission) */}

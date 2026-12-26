@@ -2,7 +2,11 @@ import type {
   FaceLandmarker,
   NormalizedLandmark,
 } from "@mediapipe/tasks-vision";
-import { evaluateFaceFrameVisibility } from "@/lib/proctoring/face-absence-guard";
+import {
+  evaluateFaceFraming,
+  type FaceFrameBounds,
+  type FaceFramingResult,
+} from "@/lib/proctoring/face-absence-guard";
 
 let landmarkerInstance: FaceLandmarker | null = null;
 let landmarkerPromise: Promise<FaceLandmarker> | null = null;
@@ -154,6 +158,8 @@ export interface GazeTelemetry {
   headPoseDirection?: HeadPoseDirection;
   poseGate?: FacePoseQualityGate;
   primaryLandmarks?: NormalizedLandmark[];
+  primaryFaceBox?: FaceFrameBounds;
+  framing?: FaceFramingResult;
   inferenceDurationMs?: number;
 }
 
@@ -431,11 +437,6 @@ export function closeHeadGazeTracker(): void {
   }
   landmarkerPromise = null;
   landmarkerRunningMode = "VIDEO";
-}
-
-function isNearFrameBorder(pt?: NormalizedLandmark): boolean {
-  if (!pt) return true;
-  return pt.x < 0.035 || pt.x > 0.965 || pt.y < 0.035 || pt.y > 0.965;
 }
 
 interface AspectPoint3D {
@@ -1026,22 +1027,22 @@ export function evaluateLandmarksForFrame(
     emaState
   );
 
-  const faceCenterOutOfSafeBounds =
-    poseGate.faceCenterX < 0.08 ||
-    poseGate.faceCenterX > 0.92 ||
-    poseGate.faceCenterY < 0.08 ||
-    poseGate.faceCenterY > 0.92;
-  const noseOutHorizontally = noseTip.x < 0.06 || noseTip.x > 0.94;
-  const noseOutVertically = noseTip.y < 0.05 || noseTip.y > 0.95;
-  const bothEyesCutOff =
-    isNearFrameBorder(leftEye) && isNearFrameBorder(rightEye);
+  const faceHalfW = poseGate.faceBoxWidth * 0.5;
+  const faceHalfH = poseGate.faceBoxHeight * 0.5;
+  const framing = evaluateFaceFraming(
+    {
+      minX: poseGate.faceCenterX - faceHalfW,
+      minY: poseGate.faceCenterY - faceHalfH,
+      maxX: poseGate.faceCenterX + faceHalfW,
+      maxY: poseGate.faceCenterY + faceHalfH,
+    },
+    videoWidth,
+    videoHeight
+  );
 
-  if (
-    faceCenterOutOfSafeBounds ||
-    noseOutHorizontally ||
-    noseOutVertically ||
-    bothEyesCutOff
-  ) {
+  // Strict >=60% disappeared rule: slight chin/forehead edge clipping (<60% disappeared)
+  // NEVER emits FACE_MISSING (it surfaces as a non-strike amber Reminder instead).
+  if (framing.state === "OUT_OF_FRAME_VIOLATION") {
     return {
       faceCount: 1,
       status: "no_face",
@@ -1065,6 +1066,7 @@ export function evaluateLandmarksForFrame(
       used3DMatrix: poseGate.used3DMatrix,
       headPoseDirection: null,
       poseGate,
+      framing,
     };
   }
 
@@ -1802,14 +1804,16 @@ interface LandmarkBox {
  *    mouth above chin, and nose horizontally between outer cheeks).
  */
 function computeValidatedHumanLandmarkBox(
-  landmarks: NormalizedLandmark[]
+  landmarks: NormalizedLandmark[],
+  frameWidth = 1,
+  frameHeight = 1
 ): LandmarkBox | null {
   if (!landmarks || landmarks.length < 400) return null;
 
   // Core anatomical anchors must exist and be finite.
-  // Allow natural edge tolerance when forehead/chin/cheeks approach the viewport border
-  // while the student reads downward on mobile — real framing enforcement is evaluated
-  // via visible area ratio (>= 50% visible & face center inside viewport).
+  // Allow natural edge tolerance when chin/forehead/cheeks extend slightly past the viewport
+  // border on portrait mobile cameras — strict framing enforcement is evaluated below via
+  // evaluateFaceFraming (>=60% disappeared -> OUT_OF_FRAME_VIOLATION; <60% -> non-strike reminder).
   const coreIndices = [1, 33, 263, 61, 291, 10, 152, 234, 454];
   for (const idx of coreIndices) {
     const pt = landmarks[idx];
@@ -1817,10 +1821,10 @@ function computeValidatedHumanLandmarkBox(
       !pt ||
       !Number.isFinite(pt.x) ||
       !Number.isFinite(pt.y) ||
-      pt.x < -0.35 ||
-      pt.x > 1.35 ||
-      pt.y < -0.35 ||
-      pt.y > 1.35
+      pt.x < -0.55 ||
+      pt.x > 1.55 ||
+      pt.y < -0.55 ||
+      pt.y > 1.55
     ) {
       return null;
     }
@@ -1882,9 +1886,12 @@ function computeValidatedHumanLandmarkBox(
     area: w * h,
   };
 
-  // Enforce realistic framing bounds: face is valid if >= 50% of face box stays in frame
-  // and face center remains inside the visible frame.
-  if (!evaluateFaceFrameVisibility(candidateBox).isInFrame) {
+  // Strict >=60% disappeared rule: retain FULLY_IN_FRAME and PARTIAL_EDGE_REMINDER faces
+  // so chin/forehead edge clipping emits a non-strike amber Reminder instead of 0 faces.
+  if (
+    evaluateFaceFraming(candidateBox, frameWidth, frameHeight).state ===
+    "OUT_OF_FRAME_VIOLATION"
+  ) {
     return null;
   }
 
@@ -1969,13 +1976,18 @@ function runLandmarkerPass(
   return landmarker.detectForVideo(source, safeTs);
 }
 
+export interface AnalyzeHeadAndGazeOptions {
+  boostedLighting?: boolean;
+}
+
 export function analyzeHeadAndGaze(
   landmarker: FaceLandmarker,
   video: HTMLVideoElement,
   timestampMs: number,
   baseline?: HeadPoseBaseline | null,
   prevFaceCenter?: { x: number; y: number } | null,
-  emaState?: HeadPoseEmaState | null
+  emaState?: HeadPoseEmaState | null,
+  options?: AnalyzeHeadAndGazeOptions
 ): GazeTelemetry {
   if (
     video.readyState < 2 ||
@@ -1996,6 +2008,8 @@ export function analyzeHeadAndGaze(
       headPoseDirection: null,
     };
   }
+
+  const boostedLighting = Boolean(options?.boostedLighting);
 
   // Downscale larger video frames onto a reusable <=320px offscreen canvas so mobile stays fast
   let sourceFrame: HTMLVideoElement | HTMLCanvasElement = video;
@@ -2031,8 +2045,9 @@ export function analyzeHeadAndGaze(
   let result = runLandmarkerPass(landmarker, sourceFrame, timestampMs);
 
   // Secondary higher-sensitivity verification pass ONLY when primary pass reports 0 faces:
-  // Re-checks a higher-resolution brightness/contrast-normalized frame before counting a miss,
-  // eliminating false misses from glasses, dim backlighting, or slight downward mobile reading.
+  // Re-checks a higher-resolution brightness/contrast-normalized frame (boosted further in
+  // dim or strongly backlit rooms) before counting a miss, eliminating false misses from
+  // glasses, ceiling-bulb glare, dim rooms, or slight downward mobile reading.
   if (
     (!result.faceLandmarks || result.faceLandmarks.length === 0) &&
     typeof document !== "undefined"
@@ -2054,7 +2069,9 @@ export function analyzeHeadAndGaze(
       if (vCtx) {
         vCtx.save();
         if ("filter" in vCtx) {
-          vCtx.filter = "brightness(1.2) contrast(1.15)";
+          vCtx.filter = boostedLighting
+            ? "brightness(1.38) contrast(1.28)"
+            : "brightness(1.22) contrast(1.16)";
         }
         vCtx.drawImage(video, 0, 0, verifyW, verifyH);
         vCtx.restore();
@@ -2068,6 +2085,14 @@ export function analyzeHeadAndGaze(
           result = secondary;
           frameW = verifyW;
           frameH = verifyH;
+        } else if (boostedLighting && sourceFrame !== video) {
+          // Final boosted sensitivity fallback directly on native video frame in dim/backlit scenes
+          const direct = runLandmarkerPass(landmarker, video, timestampMs + 2);
+          if (direct.faceLandmarks && direct.faceLandmarks.length > 0) {
+            result = direct;
+            frameW = video.videoWidth;
+            frameH = video.videoHeight;
+          }
         }
       }
     } catch {
@@ -2110,7 +2135,7 @@ export function analyzeHeadAndGaze(
   for (let i = 0; i < allLandmarks.length; i += 1) {
     const lm = allLandmarks[i];
     if (!lm) continue;
-    const box = computeValidatedHumanLandmarkBox(lm);
+    const box = computeValidatedHumanLandmarkBox(lm, frameW, frameH);
     if (!box) continue;
     const mat = allMatrixes[i]?.data ?? null;
     candidatesWithBox.push({
@@ -2143,6 +2168,13 @@ export function analyzeHeadAndGaze(
   const primary = candidatesWithBox[0]!;
   const distinctValidFaces = filterDistinctValidFaces(candidatesWithBox);
   const significantFaceCount = distinctValidFaces.length;
+  const primaryFaceBox: FaceFrameBounds = {
+    minX: primary.box.minX,
+    minY: primary.box.minY,
+    maxX: primary.box.maxX,
+    maxY: primary.box.maxY,
+  };
+  const primaryFraming = evaluateFaceFraming(primaryFaceBox, frameW, frameH);
 
   return {
     ...evaluateLandmarksForFrame(
@@ -2158,6 +2190,8 @@ export function analyzeHeadAndGaze(
     rawFaceCount,
     significantFaceCount,
     primaryLandmarks: primary.landmarks,
+    primaryFaceBox,
+    framing: primaryFraming,
     inferenceDurationMs,
   };
 }

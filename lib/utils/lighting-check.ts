@@ -176,3 +176,207 @@ export async function analyzeDataUrlLighting(
     img.src = dataUrl;
   });
 }
+
+export type LiveProctoringLightingStatus =
+  | "good"
+  | "poor_lighting"
+  | "covered_lens";
+
+export const COVERED_LENS_LUMA_THRESHOLD = 15;
+export const COVERED_LENS_STDDEV_THRESHOLD = 12;
+export const DIM_ROOM_CENTER_LUMA_THRESHOLD = 48;
+export const BACKLIGHT_OUTER_LUMA_THRESHOLD = 165;
+export const BACKLIGHT_CONTRAST_DELTA_THRESHOLD = 55;
+export const BACKLIGHT_CENTER_MAX_LUMA = 115;
+
+export const LIVE_LIGHTING_REMINDER_MESSAGE =
+  "Lighting Reminder: Your face is hard to see due to low light or bright light behind you. Please move to a well-lit area so your face is clearly visible.";
+
+export interface LiveProctoringLightingResult {
+  status: LiveProctoringLightingStatus;
+  meanLuminance: number;
+  luminanceStdDev: number;
+  centerLuminance: number;
+  outerLuminance: number;
+  isCoveredLens: boolean;
+  isDimRoom: boolean;
+  isBacklit: boolean;
+  needsBoostedSensitivity: boolean;
+  reminderMessage: string | null;
+}
+
+const LIVE_LIGHTING_SAMPLE_W = 32;
+const LIVE_LIGHTING_SAMPLE_H = 24;
+
+/**
+ * Pure live-proctoring lighting analyzer that strictly separates:
+ * - `covered_lens`: pitch-black flat frame (`meanLuminance < 15` AND `luminanceStdDev < 12`)
+ *   -> triggers strict Face Out of Frame / Covered Camera violation (< 500ms).
+ * - `poor_lighting`: genuinely dim room (`meanLuminance` in ~15..54 or dark center face `< 48`)
+ *   OR strong overhead/window backlight (bright outer/top background `>= 165` with dark center
+ *   face `< 115` and contrast delta `>= 55`) -> triggers non-strike amber Lighting Reminder
+ *   AND activates boosted face-detection sensitivity.
+ * - `good`: normal balanced lighting -> no reminder.
+ */
+export function analyzeLiveProctoringLighting(
+  rgba: Uint8ClampedArray | number[],
+  width: number,
+  height: number
+): LiveProctoringLightingResult {
+  if (!rgba || width <= 0 || height <= 0 || rgba.length < width * height * 4) {
+    return {
+      status: "good",
+      meanLuminance: 128,
+      luminanceStdDev: 32,
+      centerLuminance: 128,
+      outerLuminance: 128,
+      isCoveredLens: false,
+      isDimRoom: false,
+      isBacklit: false,
+      needsBoostedSensitivity: false,
+      reminderMessage: null,
+    };
+  }
+
+  const centerMinX = width * 0.25;
+  const centerMaxX = width * 0.75;
+  const centerMinY = height * 0.22;
+  const centerMaxY = height * 0.82;
+
+  let totalSum = 0;
+  let totalSqSum = 0;
+  let totalCount = 0;
+  let centerSum = 0;
+  let centerCount = 0;
+  let outerSum = 0;
+  let outerCount = 0;
+
+  for (let y = 0; y < height; y += 1) {
+    const rowOffset = y * width * 4;
+    const inCenterY = y >= centerMinY && y <= centerMaxY;
+    const inTopBand = y < height * 0.25;
+    for (let x = 0; x < width; x += 1) {
+      const idx = rowOffset + x * 4;
+      const alpha = rgba[idx + 3] ?? 255;
+      if (alpha < 10) continue;
+
+      const r = rgba[idx] ?? 0;
+      const g = rgba[idx + 1] ?? 0;
+      const b = rgba[idx + 2] ?? 0;
+      const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+
+      totalSum += lum;
+      totalSqSum += lum * lum;
+      totalCount += 1;
+
+      if (inCenterY && x >= centerMinX && x <= centerMaxX) {
+        centerSum += lum;
+        centerCount += 1;
+      } else if (inTopBand || x < width * 0.2 || x > width * 0.8) {
+        outerSum += lum;
+        outerCount += 1;
+      }
+    }
+  }
+
+  if (totalCount <= 0) {
+    return {
+      status: "good",
+      meanLuminance: 128,
+      luminanceStdDev: 32,
+      centerLuminance: 128,
+      outerLuminance: 128,
+      isCoveredLens: false,
+      isDimRoom: false,
+      isBacklit: false,
+      needsBoostedSensitivity: false,
+      reminderMessage: null,
+    };
+  }
+
+  const meanLuminance = totalSum / totalCount;
+  const variance = Math.max(0, totalSqSum / totalCount - meanLuminance * meanLuminance);
+  const luminanceStdDev = Math.sqrt(variance);
+  const centerLuminance = centerCount > 0 ? centerSum / centerCount : meanLuminance;
+  const outerLuminance = outerCount > 0 ? outerSum / outerCount : meanLuminance;
+
+  const isCoveredLens =
+    meanLuminance < COVERED_LENS_LUMA_THRESHOLD &&
+    luminanceStdDev < COVERED_LENS_STDDEV_THRESHOLD;
+
+  const isDimRoom =
+    !isCoveredLens &&
+    (meanLuminance < DARK_BRIGHTNESS_THRESHOLD ||
+      centerLuminance < DIM_ROOM_CENTER_LUMA_THRESHOLD);
+
+  const isBacklit =
+    !isCoveredLens &&
+    outerLuminance >= BACKLIGHT_OUTER_LUMA_THRESHOLD &&
+    outerLuminance - centerLuminance >= BACKLIGHT_CONTRAST_DELTA_THRESHOLD &&
+    centerLuminance < BACKLIGHT_CENTER_MAX_LUMA;
+
+  const status: LiveProctoringLightingStatus = isCoveredLens
+    ? "covered_lens"
+    : isDimRoom || isBacklit
+      ? "poor_lighting"
+      : "good";
+
+  return {
+    status,
+    meanLuminance: Number(meanLuminance.toFixed(2)),
+    luminanceStdDev: Number(luminanceStdDev.toFixed(2)),
+    centerLuminance: Number(centerLuminance.toFixed(2)),
+    outerLuminance: Number(outerLuminance.toFixed(2)),
+    isCoveredLens,
+    isDimRoom,
+    isBacklit,
+    needsBoostedSensitivity: status === "poor_lighting",
+    reminderMessage:
+      status === "poor_lighting" ? LIVE_LIGHTING_REMINDER_MESSAGE : null,
+  };
+}
+
+/**
+ * Lightweight live-webcam lighting & covered-lens probe using a reusable 32x24 offscreen canvas.
+ * Returns `null` if video frame isn't decoded yet or canvas context is unavailable.
+ */
+export function analyzeLiveVideoLighting(
+  video: HTMLVideoElement | null | undefined,
+  reusableCanvas: HTMLCanvasElement | null
+): LiveProctoringLightingResult | null {
+  try {
+    if (
+      !video ||
+      video.readyState < 2 ||
+      video.videoWidth <= 0 ||
+      video.videoHeight <= 0 ||
+      video.paused ||
+      video.ended
+    ) {
+      return null;
+    }
+    const canvas =
+      reusableCanvas ??
+      (typeof document !== "undefined" ? document.createElement("canvas") : null);
+    if (!canvas) return null;
+    if (canvas.width !== LIVE_LIGHTING_SAMPLE_W) canvas.width = LIVE_LIGHTING_SAMPLE_W;
+    if (canvas.height !== LIVE_LIGHTING_SAMPLE_H) canvas.height = LIVE_LIGHTING_SAMPLE_H;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(video, 0, 0, LIVE_LIGHTING_SAMPLE_W, LIVE_LIGHTING_SAMPLE_H);
+    const { data } = ctx.getImageData(
+      0,
+      0,
+      LIVE_LIGHTING_SAMPLE_W,
+      LIVE_LIGHTING_SAMPLE_H
+    );
+    if (!data || data.length === 0) return null;
+    return analyzeLiveProctoringLighting(
+      data,
+      LIVE_LIGHTING_SAMPLE_W,
+      LIVE_LIGHTING_SAMPLE_H
+    );
+  } catch {
+    return null;
+  }
+}

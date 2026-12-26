@@ -6,13 +6,35 @@ import {
   createFaceAbsenceTracker,
   evaluateFaceAbsenceTick,
   evaluateFaceFrameVisibility,
+  evaluateFaceFraming,
   FACE_OUT_OF_FRAME_RAPID_BURST_MS,
+  resolveViolationSnapshotDataUrl,
 } from "../proctoring/face-absence-guard";
+import { analyzeLiveProctoringLighting } from "./lighting-check";
 import {
   canUserEditExam,
   canUserViewViolationsAndSnapshots,
   resolveAdminEditTeacherAttribution,
 } from "../exam-scheduling";
+
+function makeSyntheticRgba(
+  width: number,
+  height: number,
+  pixelAt: (x: number, y: number) => [number, number, number]
+): Uint8ClampedArray {
+  const buf = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const [r, g, b] = pixelAt(x, y);
+      const idx = (y * width + x) * 4;
+      buf[idx] = r;
+      buf[idx + 1] = g;
+      buf[idx + 2] = b;
+      buf[idx + 3] = 255;
+    }
+  }
+  return buf;
+}
 
 test("face absence guard: single-frame flicker resets cleanly with zero false violations", () => {
   let state = createFaceAbsenceTracker();
@@ -38,6 +60,7 @@ test("face absence guard: single-frame flicker resets cleanly with zero false vi
     nowPerfMs: 1000 + FACE_OUT_OF_FRAME_RAPID_BURST_MS,
   });
   assert.equal(tick2.isAbsent, false);
+  assert.equal(tick2.framingState, "FULLY_IN_FRAME");
   assert.equal(tick2.shouldTrigger, false);
   assert.equal(tick2.nextState.absentTicks, 0);
   assert.equal(tick2.nextState.absentSincePerfMs, null);
@@ -56,18 +79,59 @@ test("face absence guard: skips unready/paused video frames without incrementing
   assert.equal(res.nextState.absentTicks, 0);
 });
 
-test("realistic framing bounds: student reading slightly down near edge stays IN FRAME", () => {
-  // Chin extends slightly past bottom edge (maxY = 1.12), ~76% of face box visible, center inside [0,1]
-  const readingDown = evaluateFaceFrameVisibility({
-    minX: 0.3,
-    minY: 0.62,
-    maxX: 0.72,
-    maxY: 1.12,
-  });
-  assert.equal(readingDown.isInFrame, true);
-  assert.ok(readingDown.visibleAreaRatio >= 0.5);
+test("strict >=60% disappeared rule: slight/moderate chin or forehead edge clipping emits PARTIAL_EDGE_REMINDER with 0 strikes", () => {
+  // Real production case: ~82% face visible on 480x640 portrait camera, chin barely clips bottom edge (~18% disappeared)
+  const chinTouchUnclamped = evaluateFaceFraming(
+    { minX: 0.26, minY: 0.63, maxX: 0.70, maxY: 1.08 },
+    480,
+    640
+  );
+  assert.equal(chinTouchUnclamped.state, "PARTIAL_EDGE_REMINDER");
+  assert.ok(chinTouchUnclamped.disappearedRatio < 0.6);
+  assert.ok(chinTouchUnclamped.clippedEdges.includes("bottom"));
 
-  // Off-center right while clearly visible inside frame
+  // Clamped portrait box where chin touches bottom edge (480x640, ~80% of expected height visible)
+  const chinTouchClamped = evaluateFaceFraming(
+    { minX: 0.26, minY: 0.68, maxX: 0.70, maxY: 1.0 },
+    480,
+    640
+  );
+  assert.equal(chinTouchClamped.state, "PARTIAL_EDGE_REMINDER");
+  assert.ok(chinTouchClamped.disappearedRatio < 0.6);
+
+  // Even 50% face clipped at bottom stays < 60% -> PARTIAL_EDGE_REMINDER (0 strikes!)
+  const halfFaceClipped = evaluateFaceFraming(
+    { minX: 0.25, minY: 0.78, maxX: 0.70, maxY: 1.22 },
+    480,
+    640
+  );
+  assert.equal(halfFaceClipped.state, "PARTIAL_EDGE_REMINDER");
+  assert.ok(
+    halfFaceClipped.disappearedRatio >= 0.45 &&
+      halfFaceClipped.disappearedRatio < 0.6
+  );
+
+  // Sustained partial chin clipping over 5 consecutive ticks NEVER triggers a violation or strike
+  let state = createFaceAbsenceTracker();
+  for (let i = 0; i < 5; i += 1) {
+    const res = evaluateFaceAbsenceTick(state, {
+      faceCount: 1,
+      meanFrameLuma: 110,
+      isCameraCovered: false,
+      faceBox: { minX: 0.26, minY: 0.63, maxX: 0.70, maxY: 1.08 },
+      frameWidth: 480,
+      frameHeight: 640,
+      frameReady: true,
+      nowPerfMs: 3000 + i * 135,
+    });
+    state = res.nextState;
+    assert.equal(res.framingState, "PARTIAL_EDGE_REMINDER");
+    assert.equal(res.isAbsent, false);
+    assert.equal(res.shouldTrigger, false);
+    assert.equal(res.absentTicks, 0);
+  }
+
+  // Compatibility wrapper agrees: <60% clipped is IN FRAME; >=60% disappeared is OUT OF FRAME
   const slightlyOffCenter = evaluateFaceFrameVisibility({
     minX: 0.65,
     minY: 0.22,
@@ -75,8 +139,19 @@ test("realistic framing bounds: student reading slightly down near edge stays IN
     maxY: 0.72,
   });
   assert.equal(slightlyOffCenter.isInFrame, true);
+  assert.equal(slightlyOffCenter.state, "PARTIAL_EDGE_REMINDER");
 
-  // Genuinely exited frame (> 50% cut off & center outside frame)
+  // Exactly 60% disappeared -> strictly OUT_OF_FRAME_VIOLATION
+  const sixtyPctGone = evaluateFaceFraming({
+    minX: 0.25,
+    minY: 0.82,
+    maxX: 0.70,
+    maxY: 1.27,
+  });
+  assert.equal(sixtyPctGone.state, "OUT_OF_FRAME_VIOLATION");
+  assert.ok(sixtyPctGone.disappearedRatio >= 0.6);
+
+  // Genuinely exited right edge (62.5% gone) -> OUT_OF_FRAME_VIOLATION
   const exitedFrame = evaluateFaceFrameVisibility({
     minX: 0.85,
     minY: 0.2,
@@ -84,9 +159,10 @@ test("realistic framing bounds: student reading slightly down near edge stays IN
     maxY: 0.7,
   });
   assert.equal(exitedFrame.isInFrame, false);
+  assert.equal(exitedFrame.state, "OUT_OF_FRAME_VIOLATION");
 });
 
-test("face absence guard: genuine departure triggers strictly under 500ms on 3 consecutive live frames", () => {
+test("face absence guard: genuine departure (0 faces or >=60% disappeared) triggers strictly under 500ms on 3 consecutive live frames", () => {
   let state = createFaceAbsenceTracker();
   const start = 5000;
 
@@ -121,16 +197,28 @@ test("face absence guard: genuine departure triggers strictly under 500ms on 3 c
   assert.ok(t3.absentMs >= 260 && t3.absentMs < 500, `Expected <500ms trigger, got ${t3.absentMs}ms`);
 });
 
-test("face absence guard: covered/black lens and >50% clipped face trigger in <500ms", () => {
-  let blackState = createFaceAbsenceTracker();
+test("live lighting check: distinguishes dim/backlit room (non-strike reminder) from flat pitch-black covered lens (strict <500ms violation)", () => {
+  // 1. Flat pitch-black covered lens (mean luma ~4, stdDev ~1) -> covered_lens
+  const coveredRgba = makeSyntheticRgba(32, 24, (x, y) => {
+    const v = (x + y) % 2 === 0 ? 3 : 5;
+    return [v, v, v];
+  });
+  const coveredRes = analyzeLiveProctoringLighting(coveredRgba, 32, 24);
+  assert.equal(coveredRes.status, "covered_lens");
+  assert.equal(coveredRes.isCoveredLens, true);
+  assert.equal(coveredRes.reminderMessage, null);
+
+  // Covered lens MUST trigger Face Out of Frame strictly in <500ms
+  let coveredState = createFaceAbsenceTracker();
   for (let i = 0; i < 3; i += 1) {
-    const res = evaluateFaceAbsenceTick(blackState, {
+    const res = evaluateFaceAbsenceTick(coveredState, {
       faceCount: 1,
-      meanFrameLuma: 4,
+      meanFrameLuma: coveredRes.meanLuminance,
+      isCameraCovered: coveredRes.isCoveredLens,
       frameReady: true,
       nowPerfMs: 8000 + i * 135,
     });
-    blackState = res.nextState;
+    coveredState = res.nextState;
     if (i < 2) {
       assert.equal(res.shouldTrigger, false);
     } else {
@@ -140,11 +228,56 @@ test("face absence guard: covered/black lens and >50% clipped face trigger in <5
     }
   }
 
+  // 2. Dim room (mean luma ~34, real scene variation) -> poor_lighting (NOT covered_lens)
+  const dimRgba = makeSyntheticRgba(32, 24, (x, y) => {
+    const v = x >= 8 && x <= 24 && y >= 5 && y <= 19 ? 42 : 26;
+    return [v, v, v];
+  });
+  const dimRes = analyzeLiveProctoringLighting(dimRgba, 32, 24);
+  assert.equal(dimRes.status, "poor_lighting");
+  assert.equal(dimRes.isCoveredLens, false);
+  assert.equal(dimRes.isDimRoom, true);
+  assert.equal(dimRes.needsBoostedSensitivity, true);
+  assert.ok(dimRes.reminderMessage?.includes("Lighting Reminder:"));
+
+  // 3. Strong overhead ceiling-bulb backlight (bright outer/top ~220, dark center face ~70) -> poor_lighting
+  const backlitRgba = makeSyntheticRgba(32, 24, (x, y) => {
+    const isCenterFace = x >= 8 && x <= 24 && y >= 6 && y <= 20;
+    const v = isCenterFace ? 72 : 218;
+    return [v, v, v];
+  });
+  const backlitRes = analyzeLiveProctoringLighting(backlitRgba, 32, 24);
+  assert.equal(backlitRes.status, "poor_lighting");
+  assert.equal(backlitRes.isCoveredLens, false);
+  assert.equal(backlitRes.isBacklit, true);
+  assert.equal(backlitRes.needsBoostedSensitivity, true);
+  assert.ok(backlitRes.reminderMessage?.includes("Lighting Reminder:"));
+
+  // Dim/backlit room while face IS visible NEVER triggers a violation
+  let backlitState = createFaceAbsenceTracker();
+  for (let i = 0; i < 4; i += 1) {
+    const res = evaluateFaceAbsenceTick(backlitState, {
+      faceCount: 1,
+      meanFrameLuma: backlitRes.meanLuminance,
+      isCameraCovered: backlitRes.isCoveredLens,
+      faceBox: { minX: 0.28, minY: 0.22, maxX: 0.72, maxY: 0.78 },
+      frameWidth: 480,
+      frameHeight: 640,
+      frameReady: true,
+      nowPerfMs: 9500 + i * 135,
+    });
+    backlitState = res.nextState;
+    assert.equal(res.isAbsent, false);
+    assert.equal(res.shouldTrigger, false);
+  }
+
+  // 4. >=60% clipped face still triggers strictly in <500ms
   let clippedState = createFaceAbsenceTracker();
   for (let i = 0; i < 3; i += 1) {
     const res = evaluateFaceAbsenceTick(clippedState, {
       faceCount: 1,
       meanFrameLuma: 110,
+      isCameraCovered: false,
       faceBox: { minX: 0.88, minY: 0.2, maxX: 1.28, maxY: 0.7 },
       frameReady: true,
       nowPerfMs: 12000 + i * 135,
@@ -158,6 +291,41 @@ test("face absence guard: covered/black lens and >50% clipped face trigger in <5
       assert.ok(res.absentMs < 500);
     }
   }
+});
+
+test("instant frozen-frame snapshot binding: preserves exact offending frame and prevents late async overwrite", () => {
+  let lateCaptureCalled = false;
+  const offendingFrame = "data:image/jpeg;base64,OFFENDING_MOMENT_FRAME";
+  const resolved = resolveViolationSnapshotDataUrl(offendingFrame, () => {
+    lateCaptureCalled = true;
+    return "data:image/jpeg;base64,LATE_RECOVERY_FRAME";
+  });
+  assert.equal(resolved, offendingFrame);
+  assert.equal(lateCaptureCalled, false);
+
+  // When no pre-frozen frame was supplied, captures synchronously right away
+  let syncCaptureCalled = false;
+  const fallback = resolveViolationSnapshotDataUrl(null, () => {
+    syncCaptureCalled = true;
+    return "data:image/jpeg;base64,SYNC_INSTANT_FRAME";
+  });
+  assert.equal(fallback, "data:image/jpeg;base64,SYNC_INSTANT_FRAME");
+  assert.equal(syncCaptureCalled, true);
+
+  // Static production lock: use-proctoring.ts must never re-capture snapshots asynchronously inside setTimeout
+  const hookSrc = readFileSync(
+    path.join(process.cwd(), "hooks/use-proctoring.ts"),
+    "utf8"
+  );
+  assert.equal(
+    hookSrc.includes("captureSnapshotAsync"),
+    false,
+    "use-proctoring.ts must use synchronous frozen-frame snapshots, never async late re-capture"
+  );
+  assert.ok(
+    hookSrc.includes("resolveViolationSnapshotDataUrl("),
+    "commitCategoryStrike/logBrowserEvent must bind frozen snapshots synchronously"
+  );
 });
 
 test("RBAC: Admin can edit any teacher exam & view all violations; teachers isolated; students blocked", () => {

@@ -22,19 +22,22 @@ import {
   type MicStreamStatus,
 } from "@/lib/proctoring/audio-monitor";
 import {
-  computeFullFrameMeanLuma,
+  COMBINED_FRAMING_LIGHTING_REMINDER_MESSAGE,
   createFaceAbsenceTracker,
   evaluateFaceAbsenceTick,
   FACE_ABSENCE_RESUME_GRACE_MS,
   FACE_ABSENCE_STARTUP_GRACE_MS,
-  FACE_FRAME_BLACK_LUMA_THRESHOLD,
+  FACE_EDGE_REMINDER_MESSAGE,
   FACE_OUT_OF_FRAME_COOLDOWN_MS,
   FACE_OUT_OF_FRAME_MESSAGE,
   FACE_OUT_OF_FRAME_RAPID_BURST_MS,
   FACE_OUT_OF_FRAME_TITLE,
   isVideoFrameReadyForFaceCheck,
+  LIGHTING_REMINDER_MESSAGE,
+  resolveViolationSnapshotDataUrl,
   type FaceAbsenceTrackerState,
 } from "@/lib/proctoring/face-absence-guard";
+import { analyzeLiveVideoLighting } from "@/lib/utils/lighting-check";
 import {
   applyIsolatedCategoryStrike,
   buildReferenceFaceStorageKey,
@@ -49,7 +52,6 @@ import {
   loadLocalEnrolledFace,
 } from "@/lib/fast-face-engine";
 import {
-  captureVideoFrameBlobDataUrl,
   captureVideoFrameDataUrl,
   compareFaceDescriptors,
   detectFastFaceBoxesFallback,
@@ -704,6 +706,22 @@ export function useProctoring(options: UseProctoringOptions) {
   const activePreWarningsRef = React.useRef<
     Partial<Record<PreWarningAlertState["category"], string>>
   >({});
+
+  // Non-strike amber Framing & Lighting Reminder state (0 strikes, never logs a violation)
+  const [proctoringReminder, setProctoringReminder] = React.useState<{
+    kind: "edge" | "lighting" | "combined";
+    message: string;
+  } | null>(null);
+  const proctoringReminderRef = React.useRef<{
+    kind: "edge" | "lighting" | "combined";
+    message: string;
+  } | null>(null);
+  const edgeReminderStreakRef = React.useRef(0);
+  const edgeReminderClearStreakRef = React.useRef(0);
+  const edgeReminderActiveRef = React.useRef(false);
+  const lightingReminderStreakRef = React.useRef(0);
+  const lightingReminderClearStreakRef = React.useRef(0);
+  const lightingReminderActiveRef = React.useRef(false);
 
   // Synchronous strike, timer & high-frequency telemetry refs
   const faceStrikeCountRef = React.useRef(initialFaceStrikes);
@@ -1501,27 +1519,10 @@ export function useProctoring(options: UseProctoringOptions) {
     return null;
   }, [videoRef]);
 
-  const captureSnapshotAsync = React.useCallback(async () => {
-    if (
-      videoRef.current &&
-      videoRef.current.readyState >= 2 &&
-      videoRef.current.videoWidth > 0 &&
-      typeof document !== "undefined"
-    ) {
-      if (!snapshotCanvasRef.current) {
-        snapshotCanvasRef.current = document.createElement("canvas");
-      }
-      // Async canvas.toBlob evidence snapshot: max 480px width, JPEG quality 0.65, capped < 35 KB
-      return captureVideoFrameBlobDataUrl(
-        videoRef.current,
-        480,
-        0.65,
-        snapshotCanvasRef.current,
-        35_000
-      );
-    }
-    return null;
-  }, [videoRef]);
+  const captureSnapshotRef = React.useRef(captureSnapshot);
+  React.useEffect(() => {
+    captureSnapshotRef.current = captureSnapshot;
+  }, [captureSnapshot]);
 
   const computeHighestCategoryStrike = React.useCallback(
     (map: CategoryStrikeMap = categoryStrikesRef.current) => {
@@ -1546,6 +1547,7 @@ export function useProctoring(options: UseProctoringOptions) {
       description: string;
       overlay?: BrowserOverlayState | null;
       cooldownMs?: number;
+      frozenSnapshotDataUrl?: string | null;
     }) => {
       if (!enabled || maxStrikeTriggeredRef.current) return;
 
@@ -1557,6 +1559,12 @@ export function useProctoring(options: UseProctoringOptions) {
       }
       cooldownMapRef.current[params.type] = now;
 
+      // Synchronously freeze the offending frame BEFORE any state paint or await
+      const snapshotDataUrl = resolveViolationSnapshotDataUrl(
+        params.frozenSnapshotDataUrl,
+        captureSnapshot
+      );
+
       setRecentAlert(params.description);
       if (recentAlertTimerRef.current !== null) {
         window.clearTimeout(recentAlertTimerRef.current);
@@ -1566,7 +1574,6 @@ export function useProctoring(options: UseProctoringOptions) {
         setRecentAlert(null);
       }, 5000);
 
-      const snapshotDataUrl = await captureSnapshotAsync();
       await persistViolationResilient({
         attemptId,
         examId,
@@ -1581,7 +1588,7 @@ export function useProctoring(options: UseProctoringOptions) {
     },
     [
       attemptId,
-      captureSnapshotAsync,
+      captureSnapshot,
       enabled,
       examId,
       persistViolationResilient,
@@ -1609,7 +1616,8 @@ export function useProctoring(options: UseProctoringOptions) {
    * - Tracks 7 strictly independent category counters (`0/3 -> 1/3 -> 2/3 -> 3/3`).
    * - Never terminates the exam across mixed categories.
    * - Terminates ONLY when the single incremented category reaches `3 of 3`.
-   * - Opens the centered square `<ViolationOverlayCard />` with blurred screen on every strike.
+   * - Freezes the exact offending-moment snapshot SYNCHRONOUSLY before opening the warning card,
+   *   so the uploaded Admin evidence photo always reflects the exact moment of violation.
    */
   const commitCategoryStrike = React.useCallback(
     async (params: {
@@ -1619,9 +1627,24 @@ export function useProctoring(options: UseProctoringOptions) {
       logTypeLabel: string;
       requiresFullscreenRestore?: boolean;
       step1Code?: Step1ViolationCode;
+      frozenSnapshotDataUrl?: string | null;
     }) => {
       if (!enabled || maxStrikeTriggeredRef.current) {
         return;
+      }
+
+      // CRITICAL ZERO-DELAY EVIDENCE FREEZE:
+      // Synchronously capture (or bind an already-frozen) offending-frame JPEG BEFORE
+      // any overlay paint, React render, setTimeout, or network await!
+      const frozenSnapshotDataUrl = resolveViolationSnapshotDataUrl(
+        params.frozenSnapshotDataUrl,
+        captureSnapshot
+      );
+
+      // Dismiss any non-strike amber reminder while the violation card is open
+      if (proctoringReminderRef.current !== null) {
+        proctoringReminderRef.current = null;
+        setProctoringReminder(null);
       }
 
       const now = Date.now();
@@ -1708,7 +1731,7 @@ export function useProctoring(options: UseProctoringOptions) {
       const highestSingleCategoryStrike = computeHighestCategoryStrike(nextMap);
 
       // CRITICAL ZERO-AWAIT PATH (< 16ms):
-      // Open <ViolationOverlayCard /> SYNCHRONOUSLY before ANY snapshot, shutdown, DB write, or War Room broadcast!
+      // Open <ViolationOverlayCard /> SYNCHRONOUSLY right after freezing the snapshot!
       openViolationCard({
         id: generateId("vcard"),
         category: params.category,
@@ -1742,12 +1765,10 @@ export function useProctoring(options: UseProctoringOptions) {
           params.category === "face_out_of_frame"
             ? "face_out_of_frame_limit"
             : undefined;
-        // Defer snapshot encoding, hardware teardown, termination callback, and DB upload
-        // to the next macrotask so <ViolationOverlayCard /> paints immediately (< 16ms)!
+        // Defer hardware teardown, termination callback, and DB upload to the next macrotask
+        // using the ALREADY-FROZEN snapshot from the exact offending frame (never re-captured late!).
         window.setTimeout(() => {
           void (async () => {
-            const snapshotDataUrl =
-              (await captureSnapshotAsync()) ?? captureSnapshot();
             shutdownAllResources(true);
             onMaxStrikesReachedRef.current?.({
               reason: `Terminated: ${categoryTitle} (3/3) — ${params.detail}`,
@@ -1771,7 +1792,7 @@ export function useProctoring(options: UseProctoringOptions) {
               type: params.violationType,
               severity: "critical",
               description: fullDescription,
-              snapshotDataUrl: snapshotDataUrl || undefined,
+              snapshotDataUrl: frozenSnapshotDataUrl || undefined,
               incrementStrike: true,
               extraAttemptFields: {
                 faceStrikes: faceStrikeCountRef.current,
@@ -1792,11 +1813,9 @@ export function useProctoring(options: UseProctoringOptions) {
         return;
       }
 
-      // Defer non-terminal 320px JPEG compression & network sync inside setTimeout(..., 0)
-      // so the ViolationOverlayCard renders on the very next paint frame with zero delay
+      // Upload the ALREADY-FROZEN offending-frame snapshot in the background (never re-captured late!)
       window.setTimeout(() => {
         void (async () => {
-          const snapshotDataUrl = await captureSnapshotAsync();
           await persistViolationResilient({
             attemptId,
             examId,
@@ -1805,7 +1824,7 @@ export function useProctoring(options: UseProctoringOptions) {
             type: params.violationType,
             severity: "high",
             description: fullDescription,
-            snapshotDataUrl: snapshotDataUrl || undefined,
+            snapshotDataUrl: frozenSnapshotDataUrl || undefined,
             incrementStrike: true,
             extraAttemptFields: {
               faceStrikes: faceStrikeCountRef.current,
@@ -1823,7 +1842,6 @@ export function useProctoring(options: UseProctoringOptions) {
     [
       attemptId,
       captureSnapshot,
-      captureSnapshotAsync,
       computeHighestCategoryStrike,
       enabled,
       examId,
@@ -1839,7 +1857,10 @@ export function useProctoring(options: UseProctoringOptions) {
 
   // Category 1: Head Posture Violation (head_pose: 0/3 -> 1/3 -> 2/3 -> 3/3)
   const recordFaceViolationStrike = React.useCallback(
-    async (telemetry: GazeTelemetry) => {
+    async (
+      telemetry: GazeTelemetry,
+      frozenSnapshotDataUrl?: string | null
+    ) => {
       if (!enabled || maxStrikeTriggeredRef.current || hasAnyOverlayOpen()) {
         return;
       }
@@ -1883,6 +1904,7 @@ export function useProctoring(options: UseProctoringOptions) {
         detail: telemetry.reason,
         logTypeLabel: code,
         step1Code: code,
+        frozenSnapshotDataUrl,
       });
     },
     [commitCategoryStrike, enabled, hasAnyOverlayOpen, setPreWarningCategory]
@@ -1895,7 +1917,11 @@ export function useProctoring(options: UseProctoringOptions) {
 
   // Isolated Category: Face Out of Frame (face_out_of_frame: 0/3 -> 1/3 -> 2/3 -> 3/3)
   const recordFaceOutOfFrameStrike = React.useCallback(
-    (absentTicks: number, absentMs: number) => {
+    (
+      absentTicks: number,
+      absentMs: number,
+      frozenSnapshotDataUrl?: string | null
+    ) => {
       if (
         !enabled ||
         !securitySettingsRef.current.enableInFrameFace ||
@@ -1929,6 +1955,7 @@ export function useProctoring(options: UseProctoringOptions) {
         detail: FACE_OUT_OF_FRAME_MESSAGE,
         logTypeLabel: "FACE_OUT_OF_FRAME",
         step1Code: "FACE_MISSING",
+        frozenSnapshotDataUrl,
       });
     },
     [commitCategoryStrike, enabled, hasAnyOverlayOpen, setPreWarningCategory]
@@ -2041,6 +2068,7 @@ export function useProctoring(options: UseProctoringOptions) {
       description: string;
       cooldownMs?: number;
       requiresFullscreenRestore?: boolean;
+      frozenSnapshotDataUrl?: string | null;
     }) => {
       if (
         !enabled ||
@@ -2085,6 +2113,7 @@ export function useProctoring(options: UseProctoringOptions) {
         detail: params.description,
         logTypeLabel: params.type.toUpperCase(),
         requiresFullscreenRestore: params.requiresFullscreenRestore,
+        frozenSnapshotDataUrl: params.frozenSnapshotDataUrl,
       });
     },
     [commitCategoryStrike, enabled, hasAnyOverlayOpen, setPreWarningCategory]
@@ -2099,6 +2128,7 @@ export function useProctoring(options: UseProctoringOptions) {
 
   const reportTamperingViolation = React.useCallback(
     (detail = "Security overlay tampering detected") => {
+      const frozenFrame = captureSnapshot();
       triggerBlackout(2000);
       void recordScreenShieldViolationRef.current({
         type: "tampering_detected",
@@ -2106,9 +2136,10 @@ export function useProctoring(options: UseProctoringOptions) {
           "Security overlay tampering detected — modifying exam protection layers is strictly prohibited",
         description: detail,
         cooldownMs: SCREEN_SHIELD_COOLDOWN_MS,
+        frozenSnapshotDataUrl: frozenFrame,
       });
     },
-    [triggerBlackout]
+    [captureSnapshot, triggerBlackout]
   );
 
   // Category 2 (multiple_people) & Category 3 (unauthorized_person): Strictly Separated 3/3 Categories
@@ -2116,7 +2147,8 @@ export function useProctoring(options: UseProctoringOptions) {
     async (
       reason: "multiple_people" | "identity_mismatch",
       detail: string,
-      allowWhileIdentityOverlayOpen = false
+      allowWhileIdentityOverlayOpen = false,
+      frozenSnapshotDataUrl?: string | null
     ) => {
       if (!enabled || maxStrikeTriggeredRef.current) {
         return;
@@ -2169,6 +2201,7 @@ export function useProctoring(options: UseProctoringOptions) {
           reason === "multiple_people"
             ? "MULTIPLE_PEOPLE_DETECTED"
             : "FACE_MISMATCH",
+        frozenSnapshotDataUrl,
       });
     },
     [commitCategoryStrike, enabled, hasAnyOverlayOpen, setPreWarningCategory]
@@ -2557,6 +2590,8 @@ export function useProctoring(options: UseProctoringOptions) {
       }, 4500);
 
       try {
+        // Synchronously freeze the exact offending-device frame BEFORE any async composite/AI call
+        const frozenDeviceSnapshot = captureSnapshotRef.current();
         // Build 640x480 4-panel composite asynchronously via canvas.toBlob (JPEG 0.78, zero 60fps UI blocking)
         const compositeBase64 = await buildMultiViewCompositeSnapshotAsync(
           video,
@@ -2703,6 +2738,7 @@ export function useProctoring(options: UseProctoringOptions) {
           bannerMessage: friendlyTitle,
           description: detailSummary,
           cooldownMs: PHONE_STRIKE_COOLDOWN_MS,
+          frozenSnapshotDataUrl: frozenDeviceSnapshot,
         });
       } catch (err) {
         // Zero false strikes on API timeout/error
@@ -2868,6 +2904,9 @@ export function useProctoring(options: UseProctoringOptions) {
         lastIdentityPriorityVerifyAtRef.current = nowMs;
       }
 
+      // Synchronously freeze the candidate frame BEFORE awaiting server AI verification
+      const frozenIdentitySnapshot = captureSnapshotRef.current();
+
       const abortCtrl = new AbortController();
       identityVerifyAbortRef.current = abortCtrl;
       const timeoutId = window.setTimeout(() => {
@@ -2999,7 +3038,9 @@ export function useProctoring(options: UseProctoringOptions) {
 
         void recordIdentityViolationStrikeRef.current(
           "identity_mismatch",
-          "Unauthorized Person Detected — Candidate does not match registered student"
+          "Unauthorized Person Detected — Candidate does not match registered student",
+          false,
+          frozenIdentitySnapshot
         );
       } catch (err) {
         console.warn(
@@ -3109,6 +3150,8 @@ export function useProctoring(options: UseProctoringOptions) {
       lastIdentityCheckAtRef.current = nowMs;
       forceImmediateIdentityCheckRef.current = false;
       faceApiCheckInFlightRef.current = true;
+      // Freeze the exact frame being evaluated BEFORE async face-descriptor inference
+      const frozenLocalIdentitySnapshot = captureSnapshotRef.current();
 
       void extractFastFaceDescriptor(video)
         .then((liveDesc) => {
@@ -3244,7 +3287,9 @@ export function useProctoring(options: UseProctoringOptions) {
               setIdentityGuardStatus("mismatch");
               void recordIdentityViolationStrikeRef.current(
                 "identity_mismatch",
-                "Unauthorized Person Detected — Candidate does not match registered student"
+                "Unauthorized Person Detected — Candidate does not match registered student",
+                false,
+                frozenLocalIdentitySnapshot
               );
             } else {
               // Schedule 1 rapid confirmation re-check 100ms later (< 0.28s total swap detection)
@@ -3363,6 +3408,7 @@ export function useProctoring(options: UseProctoringOptions) {
               pass: stage1.pass,
             }
           );
+          const frozenPhoneSnapshot = captureSnapshotRef.current();
           resetDeviceCandidateStreak(tracker);
           setPreWarningCategory("mobile_phone", null);
           void recordScreenShieldViolationRef.current({
@@ -3370,6 +3416,7 @@ export function useProctoring(options: UseProctoringOptions) {
             bannerMessage: "Mobile Phone Detected",
             description: stage1.instantLocalStrikeDescription,
             cooldownMs: PHONE_STRIKE_COOLDOWN_MS,
+            frozenSnapshotDataUrl: frozenPhoneSnapshot,
           });
           return;
         }
@@ -3622,13 +3669,24 @@ export function useProctoring(options: UseProctoringOptions) {
             );
             lastFaceMonoMs = monotonicMs;
 
+            // Live 32x24 lighting & covered-lens probe BEFORE face inference:
+            // Distinguishes flat pitch-black covered lenses (strict violation) from dim rooms
+            // or bright overhead backlight (non-strike amber Lighting Reminder + boosted detection).
+            const liveLighting = analyzeLiveVideoLighting(
+              video,
+              frameLumaCanvasRef.current
+            );
+            const meanFrameLuma = liveLighting?.meanLuminance ?? null;
+            const isFrameBlackOrCovered = Boolean(liveLighting?.isCoveredLens);
+
             const telemetry = analyzeHeadAndGaze(
               activeLandmarker,
               video,
               monotonicMs,
               headPoseBaselineRef.current,
               prevFaceCenterRef.current,
-              headPoseEmaRef.current
+              headPoseEmaRef.current,
+              { boostedLighting: Boolean(liveLighting?.needsBoostedSensitivity) }
             );
             faceConsecutiveErrorsRef.current = 0;
             const prev = gazeTelemetryRef.current;
@@ -3666,20 +3724,10 @@ export function useProctoring(options: UseProctoringOptions) {
             }
 
             const detectedFaceBox =
-              telemetry.faceCount >= 1 && telemetry.primaryLandmarks
+              telemetry.primaryFaceBox ??
+              (telemetry.faceCount >= 1 && telemetry.primaryLandmarks
                 ? computeFaceBoxFromLandmarks(telemetry.primaryLandmarks)
-                : null;
-
-            // Real 16x16 luma probe on every live frame to distinguish genuine covered/black cameras
-            // from normal bright frames (never fake luma=0 on a detection miss).
-            const meanFrameLuma = computeFullFrameMeanLuma(
-              video,
-              frameLumaCanvasRef.current
-            );
-            const isFrameBlackOrCovered =
-              typeof meanFrameLuma === "number" &&
-              Number.isFinite(meanFrameLuma) &&
-              meanFrameLuma < FACE_FRAME_BLACK_LUMA_THRESHOLD;
+                : null);
 
             // Track Face Absence Duration for Trigger 2 (Re-Entry After >= 200ms Absence)
             if (
@@ -3889,11 +3937,87 @@ export function useProctoring(options: UseProctoringOptions) {
               {
                 faceCount: telemetry.faceCount,
                 meanFrameLuma,
+                isCameraCovered: liveLighting ? liveLighting.isCoveredLens : undefined,
                 faceBox: detectedFaceBox,
+                frameWidth: video.videoWidth,
+                frameHeight: video.videoHeight,
                 frameReady: videoReady,
                 nowPerfMs: nowPerf,
               }
             );
+
+            // Non-Strike Framing & Lighting Reminder Hysteresis (0 strikes, never logs a violation)
+            const rawEdgeReminder =
+              !absenceEval.isAbsent &&
+              absenceEval.framingState === "PARTIAL_EDGE_REMINDER";
+            const rawLightingReminder = Boolean(
+              liveLighting && liveLighting.status === "poor_lighting"
+            );
+
+            if (rawEdgeReminder) {
+              edgeReminderStreakRef.current += 1;
+              edgeReminderClearStreakRef.current = 0;
+              if (edgeReminderStreakRef.current >= 2) {
+                edgeReminderActiveRef.current = true;
+              }
+            } else {
+              edgeReminderStreakRef.current = 0;
+              edgeReminderClearStreakRef.current += 1;
+              if (
+                absenceEval.isAbsent ||
+                edgeReminderClearStreakRef.current >= 2
+              ) {
+                edgeReminderActiveRef.current = false;
+              }
+            }
+
+            if (rawLightingReminder) {
+              lightingReminderStreakRef.current += 1;
+              lightingReminderClearStreakRef.current = 0;
+              if (lightingReminderStreakRef.current >= 3) {
+                lightingReminderActiveRef.current = true;
+              }
+            } else {
+              lightingReminderStreakRef.current = 0;
+              lightingReminderClearStreakRef.current += 1;
+              if (lightingReminderClearStreakRef.current >= 3) {
+                lightingReminderActiveRef.current = false;
+              }
+            }
+
+            const nextProctoringReminder: {
+              kind: "edge" | "lighting" | "combined";
+              message: string;
+            } | null =
+              hasAnyOverlayOpen() || maxStrikeTriggeredRef.current
+                ? null
+                : edgeReminderActiveRef.current &&
+                    lightingReminderActiveRef.current
+                  ? {
+                      kind: "combined",
+                      message: COMBINED_FRAMING_LIGHTING_REMINDER_MESSAGE,
+                    }
+                  : edgeReminderActiveRef.current
+                    ? {
+                        kind: "edge",
+                        message: FACE_EDGE_REMINDER_MESSAGE,
+                      }
+                    : lightingReminderActiveRef.current
+                      ? {
+                          kind: "lighting",
+                          message: LIGHTING_REMINDER_MESSAGE,
+                        }
+                      : null;
+
+            if (
+              nextProctoringReminder?.kind !==
+                proctoringReminderRef.current?.kind ||
+              nextProctoringReminder?.message !==
+                proctoringReminderRef.current?.message
+            ) {
+              proctoringReminderRef.current = nextProctoringReminder;
+              setProctoringReminder(nextProctoringReminder);
+            }
 
             if (absenceEval.isAbsent) {
               // Immediately wipe all other visual streaks so no cross-category double fire occurs
@@ -3923,10 +4047,13 @@ export function useProctoring(options: UseProctoringOptions) {
               ) {
                 faceAbsenceTrackerRef.current = absenceEval.nextState;
                 if (absenceEval.shouldTrigger) {
+                  // Freeze exact offending frame SYNCHRONOUSLY at the trigger moment
+                  const frozenAbsentSnapshot = captureSnapshotRef.current();
                   faceAbsenceTrackerRef.current = createFaceAbsenceTracker();
                   recordFaceOutOfFrameStrikeRef.current(
                     absenceEval.absentTicks,
-                    absenceEval.absentMs
+                    absenceEval.absentMs,
+                    frozenAbsentSnapshot
                   );
                 }
               } else {
@@ -3981,13 +4108,16 @@ export function useProctoring(options: UseProctoringOptions) {
                     MULTI_PERSON_CONSECUTIVE_TICKS &&
                   holdMs >= MULTI_PERSON_HOLD_MIN_MS
                 ) {
+                  const frozenMultiFaceSnapshot = captureSnapshotRef.current();
                   multiPersonConsecutiveTicksRef.current = 0;
                   multiPersonStartPerfRef.current = null;
                   setPreWarningCategory("multiple_faces", null);
                   setIdentityGuardStatus("multiple_people");
                   void recordIdentityViolationStrikeRef.current(
                     "multiple_people",
-                    "Multiple People Detected — Only the registered candidate may be in view"
+                    "Multiple People Detected — Only the registered candidate may be in view",
+                    false,
+                    frozenMultiFaceSnapshot
                   );
                 }
               }
@@ -4303,13 +4433,17 @@ export function useProctoring(options: UseProctoringOptions) {
                         yawViolationStreakRef.current >= requiredYawTicks &&
                         yawHoldElapsedMs >= requiredYawHoldMs
                       ) {
+                        const frozenYawSnapshot = captureSnapshotRef.current();
                         yawViolationStartRef.current = null;
                         yawViolationStreakRef.current = 0;
                         yawDirectionRef.current = null;
                         headPoseHoldStartPerfRef.current = null;
                         headPoseConsecutiveTicksRef.current = 0;
                         setPreWarningCategory("gaze_away", null);
-                        void recordFaceViolationStrikeRef.current(telemetry);
+                        void recordFaceViolationStrikeRef.current(
+                          telemetry,
+                          frozenYawSnapshot
+                        );
                       }
                     }
                   } else {
@@ -4330,10 +4464,14 @@ export function useProctoring(options: UseProctoringOptions) {
                         FACE_VIOLATION_CONSECUTIVE_TICKS &&
                       pitchHoldElapsedMs >= HEAD_POSE_PITCH_HOLD_MS
                     ) {
+                      const frozenPitchSnapshot = captureSnapshotRef.current();
                       headPoseHoldStartPerfRef.current = null;
                       headPoseConsecutiveTicksRef.current = 0;
                       setPreWarningCategory("gaze_away", null);
-                      void recordFaceViolationStrikeRef.current(telemetry);
+                      void recordFaceViolationStrikeRef.current(
+                        telemetry,
+                        frozenPitchSnapshot
+                      );
                     }
                   }
                 } else if (telemetry.status === "no_face") {
@@ -4516,6 +4654,7 @@ export function useProctoring(options: UseProctoringOptions) {
           lastFaceApiFallbackMultiAtRef.current = nowMs;
           const fallbackStartPerf =
             typeof performance !== "undefined" ? performance.now() : nowMs;
+          const frozenFallbackMultiSnapshot = captureSnapshotRef.current();
           void detectFastFaceBoxesFallback(video)
             .then((rawBoxes) => {
               if (cancelled || maxStrikeTriggeredRef.current || hasAnyOverlayOpen()) {
@@ -4550,7 +4689,9 @@ export function useProctoring(options: UseProctoringOptions) {
                   setIdentityGuardStatus("multiple_people");
                   void recordIdentityViolationStrikeRef.current(
                     "multiple_people",
-                    "Multiple People Detected — Only the registered candidate may be in view"
+                    "Multiple People Detected — Only the registered candidate may be in view",
+                    false,
+                    frozenFallbackMultiSnapshot
                   );
                 }
               } else if (
@@ -5296,6 +5437,7 @@ export function useProctoring(options: UseProctoringOptions) {
     violationLog,
     recentAlert,
     yellowPreWarning,
+    proctoringReminder,
     continueFromFaceViolation,
     continueFromAudioViolation,
     continueFromDeviceViolation,
