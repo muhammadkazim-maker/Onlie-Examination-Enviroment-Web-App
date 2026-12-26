@@ -63,7 +63,7 @@ export default function AdminAuditLogsPage() {
         }
         return body.logs ?? [];
       },
-      { force: Boolean(cached), ttlMs: 12_000 }
+      { force: false, ttlMs: 45_000 }
     )
       .then((next) => {
         if (active) setLogs(next);

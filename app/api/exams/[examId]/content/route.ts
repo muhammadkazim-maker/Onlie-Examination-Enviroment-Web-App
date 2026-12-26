@@ -54,9 +54,13 @@ export async function GET(
       try {
         const hit = await edgeCache.match(audienceCacheReq);
         if (hit) {
-          const parsed = (await hit.json()) as { exam?: ExamDoc };
-          if (parsed?.exam && parsed.exam.id === examId) {
-            examPayload = parsed.exam;
+          const parsed = (await hit.json()) as ExamDoc | { exam?: ExamDoc };
+          const candidate =
+            parsed && typeof parsed === "object" && "exam" in parsed && parsed.exam
+              ? parsed.exam
+              : (parsed as ExamDoc);
+          if (candidate && candidate.id === examId) {
+            examPayload = candidate;
           }
         }
       } catch {
@@ -115,7 +119,7 @@ export async function GET(
         try {
           await edgeCache.put(
             audienceCacheReq,
-            buildEdgeCacheJsonResponse({ exam: examPayload }, EXAM_CONTENT_CACHE_TTL_SEC)
+            buildEdgeCacheJsonResponse(examPayload, EXAM_CONTENT_CACHE_TTL_SEC)
           );
         } catch {
           // Non-blocking edge cache store

@@ -10,6 +10,7 @@ import {
   verifyBearerRequest,
 } from "@/lib/server-auth";
 import { buildAvatarUrl } from "@/lib/utils/avatar-url";
+import { purgeAvatarEdgeCache } from "@/lib/utils/edge-cache";
 import {
   isValidEmailFormat,
   normalizePhoneToE164,
@@ -174,9 +175,19 @@ export async function PATCH(req: Request) {
       next.mustChangePassword = false;
     }
 
+    const hasPhotoUpdate = "photoUrl" in body;
     const saved = await upsertServerProfile(next, {
       updateBiometrics: body.faceDescriptor !== undefined,
+      updatePhoto: hasPhotoUpdate,
     });
+
+    if (hasPhotoUpdate) {
+      try {
+        await purgeAvatarEdgeCache(profile.uid, new URL(req.url).origin);
+      } catch {
+        // Non-blocking edge cache purge
+      }
+    }
 
     await recordAuditLogServer({
       actorUid: profile.uid,
@@ -189,7 +200,13 @@ export async function PATCH(req: Request) {
     });
 
     return NextResponse.json(
-      { profile: saved },
+      {
+        profile: {
+          ...saved,
+          faceDescriptor: null,
+          photoUrl: buildAvatarUrl(saved.uid),
+        },
+      },
       { status: 200, headers: { "Cache-Control": "no-store, private" } }
     );
   } catch (err) {

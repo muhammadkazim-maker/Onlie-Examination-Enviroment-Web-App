@@ -131,7 +131,7 @@ export async function PATCH(req: Request) {
             classId: targetClass.id,
             className: targetClass.name,
           },
-          { updateBiometrics: false }
+          { updateBiometrics: false, updatePhoto: false }
         ),
       ]);
     }

@@ -43,12 +43,93 @@ interface RawAttemptRow {
   status: string | null;
   strikes: number | null;
   identity_strikes: number | null;
-  answers: unknown;
+  answers?: unknown;
   score: number | string | null;
   termination_reason: string | null;
   started_at: string | null;
   submitted_at: string | null;
-  updated_at: string | null;
+  updated_at?: string | null;
+  // Compact scalar JSON projections from answers->_meta (ZERO answer maps, written essays, or photos)
+  meta_exam_title?: string | null;
+  meta_attempt_number?: string | number | null;
+  meta_correct_count?: string | number | null;
+  meta_total_questions?: string | number | null;
+  meta_passed?: string | boolean | null;
+  meta_mcq_score?: string | number | null;
+  meta_mcq_max_marks?: string | number | null;
+  meta_mcq_percentage?: string | number | null;
+  meta_mcq_correct_count?: string | number | null;
+  meta_mcq_incorrect_count?: string | number | null;
+  meta_unanswered_mcq_count?: string | number | null;
+  meta_written_marks_awarded?: string | number | null;
+  meta_written_max_marks?: string | number | null;
+  meta_grading_status?: string | null;
+  meta_result_release_status?: string | null;
+  meta_final_score?: string | number | null;
+  meta_final_percentage?: string | number | null;
+  meta_final_passed?: string | boolean | null;
+  meta_finalized_by?: string | null;
+  meta_finalized_by_name?: string | null;
+  meta_finalized_at?: string | null;
+}
+
+const GRAND_RECORDS_ATTEMPT_SUMMARY_SELECT = [
+  "id",
+  "exam_id",
+  "student_uid",
+  "student_name",
+  "student_email",
+  "status",
+  "strikes",
+  "identity_strikes",
+  "score",
+  "termination_reason",
+  "started_at",
+  "submitted_at",
+  "meta_exam_title:answers->_meta->>examTitle",
+  "meta_attempt_number:answers->_meta->>attemptNumber",
+  "meta_correct_count:answers->_meta->>correctCount",
+  "meta_total_questions:answers->_meta->>totalQuestions",
+  "meta_passed:answers->_meta->>passed",
+  "meta_mcq_score:answers->_meta->>mcqScore",
+  "meta_mcq_max_marks:answers->_meta->>mcqMaxMarks",
+  "meta_mcq_percentage:answers->_meta->>mcqPercentage",
+  "meta_mcq_correct_count:answers->_meta->>mcqCorrectCount",
+  "meta_mcq_incorrect_count:answers->_meta->>mcqIncorrectCount",
+  "meta_unanswered_mcq_count:answers->_meta->>unansweredMcqCount",
+  "meta_written_marks_awarded:answers->_meta->>writtenMarksAwarded",
+  "meta_written_max_marks:answers->_meta->>writtenMaxMarks",
+  "meta_grading_status:answers->_meta->>gradingStatus",
+  "meta_result_release_status:answers->_meta->>resultReleaseStatus",
+  "meta_final_score:answers->_meta->>finalScore",
+  "meta_final_percentage:answers->_meta->>finalPercentage",
+  "meta_final_passed:answers->_meta->>finalPassed",
+  "meta_finalized_by:answers->_meta->>finalizedBy",
+  "meta_finalized_by_name:answers->_meta->>finalizedByName",
+  "meta_finalized_at:answers->_meta->>finalizedAt",
+].join(",");
+
+const GRAND_RECORDS_ATTEMPT_SCALAR_FALLBACK_SELECT =
+  "id,exam_id,student_uid,student_name,student_email,status,strikes,identity_strikes,score,termination_reason,started_at,submitted_at";
+
+function toOptionalNum(v: unknown): number | undefined {
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (typeof v === "string" && v.trim() !== "") {
+    const n = Number(v);
+    if (Number.isFinite(n)) return n;
+  }
+  return undefined;
+}
+
+function toOptionalBool(v: unknown): boolean | undefined {
+  if (typeof v === "boolean") return v;
+  if (v === "true") return true;
+  if (v === "false") return false;
+  return undefined;
+}
+
+function toOptionalStr(v: unknown): string | undefined {
+  return typeof v === "string" && v.trim() !== "" ? v : undefined;
 }
 
 function mapExamRowBasic(
@@ -180,11 +261,61 @@ function mapAttemptRowBasic(row: RawAttemptRow): ExamAttempt {
       }
     }
   }
+  const examTitle = toOptionalStr(meta.examTitle) ?? toOptionalStr(row.meta_exam_title);
+  const attemptNumber =
+    toOptionalNum(meta.attemptNumber) ?? toOptionalNum(row.meta_attempt_number) ?? 1;
+  const correctCount =
+    toOptionalNum(meta.correctCount) ?? toOptionalNum(row.meta_correct_count) ?? 0;
+  const totalQuestions =
+    toOptionalNum(meta.totalQuestions) ?? toOptionalNum(row.meta_total_questions) ?? 0;
+  const passed =
+    toOptionalBool(meta.passed) ?? toOptionalBool(row.meta_passed) ?? false;
+  const mcqScore = toOptionalNum(meta.mcqScore) ?? toOptionalNum(row.meta_mcq_score);
+  const mcqMaxMarks =
+    toOptionalNum(meta.mcqMaxMarks) ?? toOptionalNum(row.meta_mcq_max_marks);
+  const mcqPercentage =
+    toOptionalNum(meta.mcqPercentage) ?? toOptionalNum(row.meta_mcq_percentage);
+  const mcqCorrectCount =
+    toOptionalNum(meta.mcqCorrectCount) ??
+    toOptionalNum(row.meta_mcq_correct_count) ??
+    toOptionalNum(meta.correctCount) ??
+    toOptionalNum(row.meta_correct_count);
+  const mcqIncorrectCount =
+    toOptionalNum(meta.mcqIncorrectCount) ?? toOptionalNum(row.meta_mcq_incorrect_count);
+  const unansweredMcqCount =
+    toOptionalNum(meta.unansweredMcqCount) ?? toOptionalNum(row.meta_unanswered_mcq_count);
+  const writtenMarksAwarded =
+    toOptionalNum(meta.writtenMarksAwarded) ?? toOptionalNum(row.meta_written_marks_awarded);
+  const writtenMaxMarks =
+    toOptionalNum(meta.writtenMaxMarks) ?? toOptionalNum(row.meta_written_max_marks);
+  const gradingStatus = (toOptionalStr(meta.gradingStatus) ??
+    toOptionalStr(row.meta_grading_status)) as ExamAttempt["gradingStatus"];
+  const resultReleaseStatus = (toOptionalStr(meta.resultReleaseStatus) ??
+    toOptionalStr(row.meta_result_release_status)) as ExamAttempt["resultReleaseStatus"];
+  const finalScore =
+    toOptionalNum(meta.finalScore) ??
+    toOptionalNum(row.meta_final_score) ??
+    (meta.finalScore === null ? null : undefined);
+  const finalPercentage =
+    toOptionalNum(meta.finalPercentage) ??
+    toOptionalNum(row.meta_final_percentage) ??
+    (meta.finalPercentage === null ? null : undefined);
+  const finalPassed =
+    toOptionalBool(meta.finalPassed) ??
+    toOptionalBool(row.meta_final_passed) ??
+    (meta.finalPassed === null ? null : undefined);
+  const finalizedBy =
+    toOptionalStr(meta.finalizedBy) ?? toOptionalStr(row.meta_finalized_by) ?? null;
+  const finalizedByName =
+    toOptionalStr(meta.finalizedByName) ?? toOptionalStr(row.meta_finalized_by_name) ?? null;
+  const finalizedAt =
+    toOptionalStr(meta.finalizedAt) ?? toOptionalStr(row.meta_finalized_at) ?? null;
+
   return {
     id: row.id,
     examId: row.exam_id,
-    examTitle: typeof meta.examTitle === "string" ? meta.examTitle : undefined,
-    attemptNumber: typeof meta.attemptNumber === "number" ? meta.attemptNumber : 1,
+    examTitle,
+    attemptNumber: attemptNumber > 0 ? Math.floor(attemptNumber) : 1,
     studentId: row.student_uid,
     studentName: row.student_name ?? "Student",
     studentEmail: row.student_email ?? "",
@@ -199,56 +330,35 @@ function mapAttemptRowBasic(row: RawAttemptRow): ExamAttempt {
     writtenGrades: isPlainObject(meta.writtenGrades)
       ? (meta.writtenGrades as ExamAttempt["writtenGrades"])
       : undefined,
-    mcqScore: typeof meta.mcqScore === "number" ? meta.mcqScore : undefined,
-    mcqMaxMarks: typeof meta.mcqMaxMarks === "number" ? meta.mcqMaxMarks : undefined,
-    mcqPercentage: typeof meta.mcqPercentage === "number" ? meta.mcqPercentage : undefined,
-    mcqCorrectCount:
-      typeof meta.mcqCorrectCount === "number"
-        ? meta.mcqCorrectCount
-        : typeof meta.correctCount === "number"
-          ? meta.correctCount
-          : undefined,
-    mcqIncorrectCount:
-      typeof meta.mcqIncorrectCount === "number" ? meta.mcqIncorrectCount : undefined,
-    unansweredMcqCount:
-      typeof meta.unansweredMcqCount === "number" ? meta.unansweredMcqCount : undefined,
-    writtenMarksAwarded:
-      typeof meta.writtenMarksAwarded === "number" ? meta.writtenMarksAwarded : undefined,
-    writtenMaxMarks:
-      typeof meta.writtenMaxMarks === "number" ? meta.writtenMaxMarks : undefined,
-    gradingStatus: meta.gradingStatus as ExamAttempt["gradingStatus"],
-    resultReleaseStatus: meta.resultReleaseStatus as ExamAttempt["resultReleaseStatus"],
-    finalScore:
-      typeof meta.finalScore === "number" || meta.finalScore === null
-        ? (meta.finalScore as number | null)
-        : undefined,
-    finalPercentage:
-      typeof meta.finalPercentage === "number" || meta.finalPercentage === null
-        ? (meta.finalPercentage as number | null)
-        : undefined,
-    finalPassed:
-      typeof meta.finalPassed === "boolean" || meta.finalPassed === null
-        ? (meta.finalPassed as boolean | null)
-        : undefined,
-    finalizedBy: typeof meta.finalizedBy === "string" ? meta.finalizedBy : null,
-    finalizedByName:
-      typeof meta.finalizedByName === "string" ? meta.finalizedByName : null,
-    finalizedAt: typeof meta.finalizedAt === "string" ? meta.finalizedAt : null,
+    mcqScore,
+    mcqMaxMarks,
+    mcqPercentage,
+    mcqCorrectCount,
+    mcqIncorrectCount,
+    unansweredMcqCount,
+    writtenMarksAwarded,
+    writtenMaxMarks,
+    gradingStatus,
+    resultReleaseStatus,
+    finalScore,
+    finalPercentage,
+    finalPassed,
+    finalizedBy,
+    finalizedByName,
+    finalizedAt,
     score:
       typeof row.score === "number"
         ? row.score
         : typeof row.score === "string" && row.score.trim()
           ? Number(row.score) || 0
           : 0,
-    correctCount: typeof meta.correctCount === "number" ? meta.correctCount : 0,
-    totalQuestions: typeof meta.totalQuestions === "number" ? meta.totalQuestions : 0,
-    passed: typeof meta.passed === "boolean" ? meta.passed : false,
+    correctCount,
+    totalQuestions,
+    passed,
     strikeCount: typeof row.strikes === "number" ? row.strikes : 0,
     strikes: typeof row.strikes === "number" ? row.strikes : 0,
     identityStrikes: typeof row.identity_strikes === "number" ? row.identity_strikes : 0,
-    violationLog: Array.isArray(meta.violationLog)
-      ? (meta.violationLog as ExamAttempt["violationLog"])
-      : [],
+    violationLog: [],
     terminationReason: row.termination_reason,
     startedAt: row.started_at ?? Date.now(),
     submittedAt: row.submitted_at,
@@ -267,7 +377,7 @@ export async function GET(req: Request) {
       ? "exams?select=id,title,description,duration_minutes,questions,created_by,created_at,updated_at&order=created_at.desc"
       : "exams?select=id,title,description,duration_minutes,created_by,created_at,updated_at,questions_meta_obj:questions->_examMeta,questions_meta_arr:questions->0->_examMeta&order=created_at.desc";
 
-    const [{ classes }, allUsers, initialExamsRes, attemptsRes] = await Promise.all([
+    const [{ classes }, allUsers, initialExamsRes, initialAttemptsRes] = await Promise.all([
       fetchServerClasses(),
       fetchAllServerProfiles("student", {
         includeBiometrics: false,
@@ -275,7 +385,7 @@ export async function GET(req: Request) {
       }),
       serverSupabaseRest(examQuery, { signal: AbortSignal.timeout(12_000) }),
       serverSupabaseRest(
-        "attempts?select=id,exam_id,student_uid,student_name,student_email,status,strikes,identity_strikes,answers,score,termination_reason,started_at,submitted_at&order=started_at.desc",
+        `attempts?select=${GRAND_RECORDS_ATTEMPT_SUMMARY_SELECT}&order=started_at.desc`,
         { signal: AbortSignal.timeout(12_000) }
       ),
     ]);
@@ -284,6 +394,14 @@ export async function GET(req: Request) {
     if (!includeQuestions && !examsRes.ok && examsRes.status === 400) {
       examsRes = await serverSupabaseRest(
         "exams?select=id,title,description,duration_minutes,created_by,created_at,updated_at&order=created_at.desc",
+        { signal: AbortSignal.timeout(12_000) }
+      );
+    }
+
+    let attemptsRes = initialAttemptsRes;
+    if (!attemptsRes.ok && attemptsRes.status === 400) {
+      attemptsRes = await serverSupabaseRest(
+        `attempts?select=${GRAND_RECORDS_ATTEMPT_SCALAR_FALLBACK_SELECT}&order=started_at.desc`,
         { signal: AbortSignal.timeout(12_000) }
       );
     }
@@ -442,6 +560,31 @@ export async function GET(req: Request) {
 
     if (stuckAttempts.length > 0) {
       const batch = stuckAttempts.slice(0, 15);
+      // Fetch full answers JSONB ONLY for this tiny bounded auto-heal batch (never on normal reads!)
+      const batchIds = batch
+        .map((a) => a.id)
+        .filter((id) => /^[a-zA-Z0-9_.:@-]{1,128}$/.test(id));
+      const fullAnswersByAttemptId = new Map<string, Record<string, unknown>>();
+      if (batchIds.length > 0) {
+        try {
+          const inAttemptList = batchIds.map((id) => `"${id}"`).join(",");
+          const ansRes = await serverSupabaseRest(
+            `attempts?id=in.(${encodeURIComponent(inAttemptList)})&select=id,answers`,
+            { signal: AbortSignal.timeout(12_000) }
+          );
+          if (ansRes.ok) {
+            const ansRows = (await ansRes.json()) as Array<{ id: string; answers?: unknown }>;
+            for (const aRow of Array.isArray(ansRows) ? ansRows : []) {
+              if (aRow && typeof aRow.id === "string" && isPlainObject(aRow.answers)) {
+                fullAnswersByAttemptId.set(aRow.id, aRow.answers);
+              }
+            }
+          }
+        } catch {
+          // Non-fatal: skip auto-heal if full answers cannot be fetched safely
+        }
+      }
+
       // Fetch authoritative questions for any stuck MCQ exam not yet loaded (needed to verify exact MCQ score)
       const neededExamIds = Array.from(
         new Set(
@@ -493,6 +636,36 @@ export async function GET(req: Request) {
           if (!ex || !isExamProvenMcqOnly(ex)) return;
           const rawRow = rawAttemptById.get(att.id);
           if (!rawRow) return;
+          const fullAnswersObj = fullAnswersByAttemptId.get(att.id);
+          // Safety lock: NEVER patch answers JSONB unless we loaded the authoritative row first
+          if (!fullAnswersObj) return;
+
+          const existingMeta = isPlainObject(fullAnswersObj._meta)
+            ? { ...fullAnswersObj._meta }
+            : {};
+
+          // Double-check against full answers._meta so written attempts/grades are NEVER touched
+          if (
+            (isPlainObject(existingMeta.writtenGrades) &&
+              Object.keys(existingMeta.writtenGrades).length > 0) ||
+            (isPlainObject(existingMeta.writtenAnswers) &&
+              Object.values(existingMeta.writtenAnswers).some((val) =>
+                typeof val === "string" ? val.trim().length > 0 : Boolean(val)
+              ))
+          ) {
+            return;
+          }
+
+          const numericAnswers: Record<string, number> = {};
+          for (const [k, v] of Object.entries(fullAnswersObj)) {
+            if (k !== "_meta" && typeof v === "number" && Number.isFinite(v)) {
+              numericAnswers[k] = v;
+            }
+          }
+          const answersByOptionId = isPlainObject(existingMeta.answersByOptionId)
+            ? (existingMeta.answersByOptionId as Record<string, string>)
+            : undefined;
+
           const qs = fullQuestionsByExamId.get(att.examId);
 
           // Recompute deterministically when full questions are available; otherwise trust existing MCQ numbers
@@ -507,8 +680,8 @@ export async function GET(req: Request) {
           if (Array.isArray(qs) && qs.length > 0) {
             const graded = gradeMcqAttempt({
               questions: qs,
-              answersByOptionId: att.answersByOptionId,
-              answersByIndex: att.answers,
+              answersByOptionId,
+              answersByIndex: numericAnswers,
               passingScorePercent: ex.passingScorePercent ?? 50,
             });
             if (!graded.isMcqOnly) return;
@@ -541,10 +714,7 @@ export async function GET(req: Request) {
           att.finalPassed = nextPassed;
 
           // Patch ONLY grading metadata inside answers._meta — never overwrite student answers or photos
-          const existingAnswersObj = isPlainObject(rawRow.answers) ? { ...rawRow.answers } : {};
-          const existingMeta = isPlainObject(existingAnswersObj._meta)
-            ? { ...existingAnswersObj._meta }
-            : {};
+          const existingAnswersObj = { ...fullAnswersObj };
           existingAnswersObj._meta = {
             ...existingMeta,
             correctCount: nextCorrect,

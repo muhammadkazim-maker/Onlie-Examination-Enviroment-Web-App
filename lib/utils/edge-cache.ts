@@ -52,3 +52,22 @@ export async function purgeExamContentEdgeCache(examId: string): Promise<void> {
     cache.delete(buildExamContentCacheRequest(examId, "staff")),
   ]);
 }
+
+export async function purgeAvatarEdgeCache(
+  userId: string,
+  origin?: string
+): Promise<void> {
+  const cache = getCloudflareEdgeCache();
+  const cleanId = typeof userId === "string" ? userId.trim() : "";
+  if (!cache || !cleanId) return;
+  const baseOrigin =
+    typeof origin === "string" && /^https?:\/\//i.test(origin)
+      ? origin.replace(/\/+$/, "")
+      : "https://edge-cache.internal";
+  const encoded = encodeURIComponent(cleanId);
+  await Promise.allSettled([
+    cache.delete(new Request(`${baseOrigin}/api/media/avatar/${encoded}?v=1`, { method: "GET" })),
+    cache.delete(new Request(`${baseOrigin}/api/media/avatar/${encoded}`, { method: "GET" })),
+  ]);
+}
+

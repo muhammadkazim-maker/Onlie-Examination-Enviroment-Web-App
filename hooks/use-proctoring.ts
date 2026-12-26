@@ -3,7 +3,7 @@
 import * as React from "react";
 import type { FaceLandmarker, ObjectDetector } from "@mediapipe/tasks-vision";
 import {
-  getUserProfile,
+  getUserBiometrics,
   parseFaceDescriptorVector,
   recordViolation,
 } from "@/lib/firebase-db";
@@ -979,14 +979,14 @@ export function useProctoring(options: UseProctoringOptions) {
     if (!enabled || !studentId) return;
     if (enrolledFaceDescriptorRef.current && enrolledPhotoUrlRef.current) return;
     let active = true;
-    void getUserProfile(studentId)
-      .then((freshProfile) => {
-        if (!active || !freshProfile) return;
-        if (!enrolledPhotoUrlRef.current && freshProfile.photoUrl) {
-          enrolledPhotoUrlRef.current = freshProfile.photoUrl;
+    void getUserBiometrics(studentId)
+      .then((bio) => {
+        if (!active || !bio) return;
+        if (!enrolledPhotoUrlRef.current && bio.photoUrl) {
+          enrolledPhotoUrlRef.current = bio.photoUrl;
         }
         if (!enrolledFaceDescriptorRef.current) {
-          const parsedDb = parseFaceDescriptorVector(freshProfile.faceDescriptor);
+          const parsedDb = parseFaceDescriptorVector(bio.faceDescriptor);
           if (parsedDb && parsedDb.length === 128) {
             enrolledFaceDescriptorRef.current = parsedDb;
             enrolledPoseDescriptorsRef.current = getEnrolledPoseDescriptors(
@@ -994,7 +994,7 @@ export function useProctoring(options: UseProctoringOptions) {
               parsedDb
             );
             console.info(
-              `[Proctoring] Loaded student enrolled face_descriptor directly from Supabase student_profiles (poses=${enrolledPoseDescriptorsRef.current.length}).`
+              `[Proctoring] Loaded student enrolled face_descriptor via cached opt-in biometrics (poses=${enrolledPoseDescriptorsRef.current.length}).`
             );
           } else {
             console.warn(
@@ -1004,7 +1004,7 @@ export function useProctoring(options: UseProctoringOptions) {
         }
       })
       .catch((err) => {
-        console.warn("[Proctoring] Failed to fetch student profile from Supabase:", err);
+        console.warn("[Proctoring] Failed to fetch student biometrics from Supabase:", err);
       });
     return () => {
       active = false;

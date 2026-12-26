@@ -30,11 +30,8 @@ function isMissingColumnError(status: number, body: string): boolean {
   return status === 400 || body.includes("column") || body.includes("PGRST204");
 }
 
-function sanitizeSafePhotoUrl(
-  userId: string,
-  version?: unknown
-): string | null {
-  return buildAvatarUrl(userId, version);
+function sanitizeSafePhotoUrl(userId: string): string | null {
+  return buildAvatarUrl(userId);
 }
 
 export async function GET(req: Request) {

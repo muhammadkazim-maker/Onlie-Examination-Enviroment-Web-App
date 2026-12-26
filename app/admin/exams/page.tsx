@@ -113,7 +113,7 @@ export default function AdminExamsPage() {
             teachers: tJson?.users ?? null,
           };
         },
-        { force, ttlMs: 12_000 }
+        { force, ttlMs: 45_000 }
       );
     },
     [uidScope, getIdToken]
@@ -133,7 +133,7 @@ export default function AdminExamsPage() {
       });
     }
 
-    fetchExamsSnapshot(Boolean(cached))
+    fetchExamsSnapshot(false)
       .then((snap) => {
         if (!active || !snap) return;
         setExams(snap.exams);

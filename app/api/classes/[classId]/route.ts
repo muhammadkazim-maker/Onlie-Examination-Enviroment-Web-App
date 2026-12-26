@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import {
+  clearServerProfileCache,
   recordAuditLogServer,
   requireAuthorizedProfile,
   serverSupabaseRest,
@@ -101,6 +102,7 @@ export async function PATCH(
           }),
         }
       ).catch(() => {});
+      clearServerProfileCache();
     }
 
     await recordAuditLogServer({

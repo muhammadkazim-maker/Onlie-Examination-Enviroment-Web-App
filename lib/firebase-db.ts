@@ -176,6 +176,28 @@ interface AttemptRow {
   started_at: string | null;
   submitted_at: string | null;
   updated_at: string | null;
+  // Compact scalar JSON projections from answers->_meta (ZERO answer maps, written essays, or photos)
+  meta_exam_title?: string | null;
+  meta_attempt_number?: string | number | null;
+  meta_correct_count?: string | number | null;
+  meta_total_questions?: string | number | null;
+  meta_passed?: string | boolean | null;
+  meta_mcq_score?: string | number | null;
+  meta_mcq_max_marks?: string | number | null;
+  meta_mcq_percentage?: string | number | null;
+  meta_mcq_correct_count?: string | number | null;
+  meta_mcq_incorrect_count?: string | number | null;
+  meta_unanswered_mcq_count?: string | number | null;
+  meta_written_marks_awarded?: string | number | null;
+  meta_written_max_marks?: string | number | null;
+  meta_grading_status?: string | null;
+  meta_result_release_status?: string | null;
+  meta_final_score?: string | number | null;
+  meta_final_percentage?: string | number | null;
+  meta_final_passed?: string | boolean | null;
+  meta_finalized_by?: string | null;
+  meta_finalized_by_name?: string | null;
+  meta_finalized_at?: string | null;
 }
 
 interface AttemptAnswersMeta {
@@ -225,9 +247,34 @@ const VIOLATION_METADATA_COLUMNS =
 // Full single-attempt detail columns (used ONLY when opening/grading/saving an individual attempt)
 const ATTEMPT_SELECT_COLUMNS =
   "id, exam_id, student_uid, student_name, student_email, status, strikes, identity_strikes, answers, score, termination_reason, teacher_command, started_at, submitted_at, updated_at";
-// Lightweight scalar-only columns for ALL polling loops & list views (ZERO answers/questions/photo/snapshot blobs!)
+// Lightweight scalar-only columns for ALL live polling loops (ZERO answers/questions/photo/snapshot blobs!)
 const ATTEMPT_POLL_METADATA_COLUMNS =
   "id, exam_id, student_uid, student_name, student_email, status, strikes, identity_strikes, score, termination_reason, teacher_command, started_at, submitted_at, updated_at";
+// Compact scalar summary projection for one-shot Student/Teacher attempt list views (ZERO answer maps/written essays/order/photos!)
+const ATTEMPT_LIST_SUMMARY_COLUMNS = [
+  ATTEMPT_POLL_METADATA_COLUMNS,
+  "meta_exam_title:answers->_meta->>examTitle",
+  "meta_attempt_number:answers->_meta->>attemptNumber",
+  "meta_correct_count:answers->_meta->>correctCount",
+  "meta_total_questions:answers->_meta->>totalQuestions",
+  "meta_passed:answers->_meta->>passed",
+  "meta_mcq_score:answers->_meta->>mcqScore",
+  "meta_mcq_max_marks:answers->_meta->>mcqMaxMarks",
+  "meta_mcq_percentage:answers->_meta->>mcqPercentage",
+  "meta_mcq_correct_count:answers->_meta->>mcqCorrectCount",
+  "meta_mcq_incorrect_count:answers->_meta->>mcqIncorrectCount",
+  "meta_unanswered_mcq_count:answers->_meta->>unansweredMcqCount",
+  "meta_written_marks_awarded:answers->_meta->>writtenMarksAwarded",
+  "meta_written_max_marks:answers->_meta->>writtenMaxMarks",
+  "meta_grading_status:answers->_meta->>gradingStatus",
+  "meta_result_release_status:answers->_meta->>resultReleaseStatus",
+  "meta_final_score:answers->_meta->>finalScore",
+  "meta_final_percentage:answers->_meta->>finalPercentage",
+  "meta_final_passed:answers->_meta->>finalPassed",
+  "meta_finalized_by:answers->_meta->>finalizedBy",
+  "meta_finalized_by_name:answers->_meta->>finalizedByName",
+  "meta_finalized_at:answers->_meta->>finalizedAt",
+].join(", ");
 // Default profile columns strictly exclude face_descriptor (legacy packed Base64 photos) & photo_url
 const STUDENT_PROFILE_FULL_COLUMNS =
   "uid, email, email_verified, display_name, updated_at, role, approval_status, must_change_password, phone, phone_verified, father_name, father_phone, father_phone_verified, dob, class_id, class_name, student_code, subjects, authorized_class_ids, institute_id, created_at, last_login_at";
@@ -242,12 +289,20 @@ const clientProfileCache = createTtlDedupCache<UserProfile | null>({
   maxEntries: 200,
 });
 const examListDedupCache = createTtlDedupCache<ExamDoc[]>({
-  ttlMs: 30_000,
+  ttlMs: 45_000,
+  maxEntries: 50,
+});
+const examByIdDedupCache = createTtlDedupCache<ExamDoc | null>({
+  ttlMs: 120_000,
   maxEntries: 50,
 });
 const attemptListDedupCache = createTtlDedupCache<ExamAttempt[]>({
-  ttlMs: 30_000,
+  ttlMs: 45_000,
   maxEntries: 100,
+});
+const violationListDedupCache = createTtlDedupCache<ViolationDoc[]>({
+  ttlMs: 30_000,
+  maxEntries: 50,
 });
 
 function cloneClientProfile(profile: UserProfile | null): UserProfile | null {
@@ -272,12 +327,15 @@ export function clearClientProfileCache(uid?: string): void {
   }
   clientProfileCache.clear();
   examListDedupCache.clear();
+  examByIdDedupCache.clear();
   attemptListDedupCache.clear();
+  violationListDedupCache.clear();
   bioMemoryCache.clear();
 }
 
 export function invalidateExamListCache(): void {
   examListDedupCache.clear();
+  examByIdDedupCache.clear();
 }
 
 function readCachedBioVector(uid: string): { hit: boolean; vector: number[] | null } {
@@ -1008,6 +1066,26 @@ function parseTeacherCommand(
   };
 }
 
+function parseProjectedNumber(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
+}
+
+function parseProjectedBoolean(value: unknown): boolean | undefined {
+  if (typeof value === "boolean") return value;
+  if (value === "true") return true;
+  if (value === "false") return false;
+  return undefined;
+}
+
+function parseProjectedString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() !== "" ? value : undefined;
+}
+
 function mapAttemptRowToExamAttempt(row: AttemptRow): ExamAttempt {
   const { answers, meta } = unpackAttemptAnswers(row.answers);
   const cmd = parseTeacherCommand(row.teacher_command, row.updated_at);
@@ -1038,13 +1116,64 @@ function mapAttemptRowToExamAttempt(row: AttemptRow): ExamAttempt {
       ? "warning"
       : meta.proctoringStatus ?? "safe";
 
+  const examTitle = meta.examTitle ?? parseProjectedString(row.meta_exam_title);
+  const attemptNumberRaw =
+    meta.attemptNumber ?? parseProjectedNumber(row.meta_attempt_number);
+  const correctCount =
+    meta.correctCount ?? parseProjectedNumber(row.meta_correct_count) ?? 0;
+  const totalQuestions =
+    meta.totalQuestions ?? parseProjectedNumber(row.meta_total_questions) ?? 0;
+  const projectedPassed =
+    typeof meta.passed === "boolean"
+      ? meta.passed
+      : parseProjectedBoolean(row.meta_passed);
+  const mcqScore = meta.mcqScore ?? parseProjectedNumber(row.meta_mcq_score);
+  const mcqMaxMarks =
+    meta.mcqMaxMarks ?? parseProjectedNumber(row.meta_mcq_max_marks);
+  const mcqPercentage =
+    meta.mcqPercentage ?? parseProjectedNumber(row.meta_mcq_percentage);
+  const mcqCorrectCount =
+    meta.mcqCorrectCount ?? parseProjectedNumber(row.meta_mcq_correct_count);
+  const mcqIncorrectCount =
+    meta.mcqIncorrectCount ?? parseProjectedNumber(row.meta_mcq_incorrect_count);
+  const unansweredMcqCount =
+    meta.unansweredMcqCount ?? parseProjectedNumber(row.meta_unanswered_mcq_count);
+  const writtenMarksAwarded =
+    meta.writtenMarksAwarded ?? parseProjectedNumber(row.meta_written_marks_awarded);
+  const writtenMaxMarks =
+    meta.writtenMaxMarks ?? parseProjectedNumber(row.meta_written_max_marks);
+  const gradingStatus =
+    meta.gradingStatus ??
+    (parseProjectedString(row.meta_grading_status) as ExamAttempt["gradingStatus"]);
+  const resultReleaseStatus =
+    meta.resultReleaseStatus ??
+    (parseProjectedString(row.meta_result_release_status) as ExamAttempt["resultReleaseStatus"]);
+  const finalScore =
+    meta.finalScore !== undefined
+      ? meta.finalScore
+      : parseProjectedNumber(row.meta_final_score);
+  const finalPercentage =
+    meta.finalPercentage !== undefined
+      ? meta.finalPercentage
+      : parseProjectedNumber(row.meta_final_percentage);
+  const finalPassed =
+    meta.finalPassed !== undefined
+      ? meta.finalPassed
+      : parseProjectedBoolean(row.meta_final_passed);
+  const finalizedBy =
+    meta.finalizedBy ?? parseProjectedString(row.meta_finalized_by) ?? null;
+  const finalizedByName =
+    meta.finalizedByName ?? parseProjectedString(row.meta_finalized_by_name) ?? null;
+  const finalizedAt =
+    meta.finalizedAt ?? parseProjectedString(row.meta_finalized_at) ?? null;
+
   return {
     id: row.id,
     examId: row.exam_id,
-    examTitle: meta.examTitle,
+    examTitle,
     attemptNumber:
-      typeof meta.attemptNumber === "number" && meta.attemptNumber > 0
-        ? Math.floor(meta.attemptNumber)
+      typeof attemptNumberRaw === "number" && attemptNumberRaw > 0
+        ? Math.floor(attemptNumberRaw)
         : 1,
     studentId: row.student_uid,
     studentName: row.student_name ?? "Student",
@@ -1053,11 +1182,11 @@ function mapAttemptRowToExamAttempt(row: AttemptRow): ExamAttempt {
     status: effectiveStatus,
     answers,
     score: Number.isFinite(numericScore) ? numericScore : 0,
-    correctCount: meta.correctCount ?? 0,
-    totalQuestions: meta.totalQuestions ?? 0,
+    correctCount,
+    totalQuestions,
     passed:
-      typeof meta.passed === "boolean"
-        ? meta.passed
+      typeof projectedPassed === "boolean"
+        ? projectedPassed
         : row.answers === undefined &&
             Number.isFinite(numericScore) &&
             numericScore >= 50 &&
@@ -1086,22 +1215,22 @@ function mapAttemptRowToExamAttempt(row: AttemptRow): ExamAttempt {
     answersByOptionId: meta.answersByOptionId,
     writtenAnswers: meta.writtenAnswers,
     writtenGrades: meta.writtenGrades,
-    mcqScore: meta.mcqScore,
-    mcqMaxMarks: meta.mcqMaxMarks,
-    mcqPercentage: meta.mcqPercentage,
-    mcqCorrectCount: meta.mcqCorrectCount,
-    mcqIncorrectCount: meta.mcqIncorrectCount,
-    unansweredMcqCount: meta.unansweredMcqCount,
-    writtenMarksAwarded: meta.writtenMarksAwarded,
-    writtenMaxMarks: meta.writtenMaxMarks,
-    gradingStatus: meta.gradingStatus,
-    resultReleaseStatus: meta.resultReleaseStatus,
-    finalScore: meta.finalScore,
-    finalPercentage: meta.finalPercentage,
-    finalPassed: meta.finalPassed,
-    finalizedBy: meta.finalizedBy,
-    finalizedByName: meta.finalizedByName,
-    finalizedAt: meta.finalizedAt,
+    mcqScore,
+    mcqMaxMarks,
+    mcqPercentage,
+    mcqCorrectCount,
+    mcqIncorrectCount,
+    unansweredMcqCount,
+    writtenMarksAwarded,
+    writtenMaxMarks,
+    gradingStatus,
+    resultReleaseStatus,
+    finalScore,
+    finalPercentage,
+    finalPassed,
+    finalizedBy,
+    finalizedByName,
+    finalizedAt,
     startedAt: row.started_at ?? Date.now(),
     submittedAt: row.submitted_at ?? null,
   };
@@ -1516,33 +1645,75 @@ export async function getExamById(
   examId: string,
   options?: { skipCache?: boolean }
 ): Promise<ExamDoc | null> {
+  const cleanId = (examId || "").trim();
+  if (!cleanId) return null;
+
   if (!options?.skipCache) {
-    const cached = getCachedExam(examId);
+    const cached = getCachedExam(cleanId);
     if (cached) {
       return cached;
     }
   }
 
   try {
-    const data = await withExponentialBackoff(async () => {
-      const { data: row, error } = await supabase
-        .from("exams")
-        .select(
-          "id, title, description, duration_minutes, questions, created_by, created_at, updated_at"
-        )
-        .eq("id", examId)
-        .maybeSingle();
+    return await examByIdDedupCache.getOrLoad(
+      cleanId,
+      async () => {
+        // Prefer Cloudflare Edge-cached exam content route in browser when signed in
+        // so 100 concurrent students hit edge cache instead of Postgres!
+        if (typeof window !== "undefined") {
+          try {
+            const { getFirebaseAuth } = await import("@/lib/firebase");
+            const token = await getFirebaseAuth().currentUser?.getIdToken().catch(() => null);
+            if (token) {
+              const refreshParam = options?.skipCache ? "?refresh=1" : "";
+              const res = await fetch(
+                `/api/exams/${encodeURIComponent(cleanId)}/content${refreshParam}`,
+                {
+                  method: "GET",
+                  headers: { Authorization: `Bearer ${token}` },
+                  cache: "no-store",
+                }
+              );
+              if (res.ok) {
+                const payload = (await res.json().catch(() => ({}))) as {
+                  exam?: ExamDoc;
+                };
+                if (payload.exam && payload.exam.id === cleanId) {
+                  setCachedExam(payload.exam);
+                  return payload.exam;
+                }
+              } else if (res.status === 404) {
+                return null;
+              }
+            }
+          } catch {
+            // Fall through safely to direct Supabase query
+          }
+        }
 
-      if (error) {
-        throw error;
-      }
-      return row;
-    });
+        const data = await withExponentialBackoff(async () => {
+          const { data: row, error } = await supabase
+            .from("exams")
+            .select(
+              "id, title, description, duration_minutes, questions, created_by, created_at, updated_at"
+            )
+            .eq("id", cleanId)
+            .maybeSingle();
 
-    if (!data) return null;
-    const mapped = mapExamRowToExamDoc(data as ExamRow);
-    setCachedExam(mapped);
-    return mapped;
+          if (error) {
+            throw error;
+          }
+          return row;
+        });
+
+        if (!data) return null;
+        const mapped = mapExamRowToExamDoc(data as ExamRow);
+        setCachedExam(mapped);
+        return mapped;
+      },
+      { force: options?.skipCache === true }
+    );
   } catch (err) {
     throw formatSupabaseError(err, "loading exam");
   }
@@ -2630,8 +2801,8 @@ export async function getAttemptViolations(
 /* Real-Time Subscriptions via supabase.channel(...) (`postgres_changes`)     */
 /* -------------------------------------------------------------------------- */
 
-const WAR_ROOM_POLL_INTERVAL_MS = 45_000; // 45s War Room poll (paused when document.hidden === true)
-const ACTIVE_EXAM_COMMAND_POLL_MS = 15_000; // 15s scalar-only teacher command poll
+const WAR_ROOM_POLL_INTERVAL_MS = 45_000; // Strictly >= 45s War Room poll (paused when document.hidden === true)
+const ACTIVE_EXAM_COMMAND_POLL_MS = 30_000; // 30s scalar-only active-exam teacher command poll (paused when hidden)
 
 function createVisibilityAwareFallbackPoller(
   pollFn: () => void,
@@ -2654,57 +2825,130 @@ function createVisibilityAwareFallbackPoller(
   };
 }
 
+interface SharedPollerChannel<T> {
+  listeners: Set<{ onData: (value: T) => void; onError?: (err: Error) => void }>;
+  lastValue?: T;
+  hasValue: boolean;
+  inFlight: boolean;
+  stopTimer: () => void;
+  fetchNow: (force?: boolean) => Promise<void>;
+}
+
+const activeAttemptPollers = new Map<string, SharedPollerChannel<ExamAttempt | null>>();
+const activeWarRoomAttemptPollers = new Map<string, SharedPollerChannel<ExamAttempt[]>>();
+const activeWarRoomViolationPollers = new Map<string, SharedPollerChannel<ViolationDoc[]>>();
+
 export function subscribeAttempt(
   attemptId: string,
   onData: (attempt: ExamAttempt | null) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
-  let active = true;
-  let inFlight = false;
+  const cleanId = (attemptId || "").trim();
+  if (!cleanId) return () => {};
 
-  const fetchSingleAttempt = async () => {
-    if (!active || inFlight) return;
-    inFlight = true;
-    try {
-      const { data, error } = await supabase
-        .from("attempts")
-        .select(ATTEMPT_POLL_METADATA_COLUMNS)
-        .eq("id", attemptId)
-        .maybeSingle();
+  const listener = { onData, onError };
+  let channel = activeAttemptPollers.get(cleanId);
 
-      if (!active) return;
-      if (error) {
-        onError?.(formatSupabaseError(error, "subscribing to exam attempt"));
-        return;
-      }
-      if (!data) {
-        onData(null);
-        return;
-      }
-      onData(mapAttemptRowToExamAttempt(data as AttemptRow));
-    } catch (err) {
-      if (!active) return;
-      onError?.(formatSupabaseError(err, "subscribing to exam attempt"));
-    } finally {
-      inFlight = false;
-    }
-  };
+  if (!channel) {
+    const newChannel: SharedPollerChannel<ExamAttempt | null> = {
+      listeners: new Set(),
+      hasValue: false,
+      inFlight: false,
+      stopTimer: () => {},
+      fetchNow: async () => {
+        if (newChannel.inFlight || newChannel.listeners.size === 0) return;
+        newChannel.inFlight = true;
+        try {
+          const { data, error } = await supabase
+            .from("attempts")
+            .select(ATTEMPT_POLL_METADATA_COLUMNS)
+            .eq("id", cleanId)
+            .maybeSingle();
 
-  void fetchSingleAttempt();
+          if (newChannel.listeners.size === 0) return;
+          if (error) {
+            const formatted = formatSupabaseError(error, "subscribing to exam attempt");
+            for (const sub of newChannel.listeners) sub.onError?.(formatted);
+            return;
+          }
+          const mapped = data ? mapAttemptRowToExamAttempt(data as AttemptRow) : null;
+          newChannel.lastValue = mapped;
+          newChannel.hasValue = true;
+          for (const sub of newChannel.listeners) sub.onData(mapped);
+        } catch (err) {
+          if (newChannel.listeners.size === 0) return;
+          const formatted = formatSupabaseError(err, "subscribing to exam attempt");
+          for (const sub of newChannel.listeners) sub.onError?.(formatted);
+        } finally {
+          newChannel.inFlight = false;
+        }
+      },
+    };
+    newChannel.stopTimer = createVisibilityAwareFallbackPoller(
+      () => {
+        void newChannel.fetchNow();
+      },
+      () => false,
+      ACTIVE_EXAM_COMMAND_POLL_MS
+    );
+    activeAttemptPollers.set(cleanId, newChannel);
+    channel = newChannel;
+  }
 
-  // Pure visibility-aware REST polling (no WebSockets hitting Cloudflare Workers)
-  const stopPolling = createVisibilityAwareFallbackPoller(
-    () => {
-      if (active) void fetchSingleAttempt();
-    },
-    () => false,
-    ACTIVE_EXAM_COMMAND_POLL_MS
-  );
+  channel.listeners.add(listener);
+  if (channel.hasValue) {
+    onData(channel.lastValue ?? null);
+  } else {
+    void channel.fetchNow();
+  }
 
   return () => {
-    active = false;
-    stopPolling();
+    const ch = activeAttemptPollers.get(cleanId);
+    if (!ch) return;
+    ch.listeners.delete(listener);
+    if (ch.listeners.size === 0) {
+      ch.stopTimer();
+      activeAttemptPollers.delete(cleanId);
+    }
   };
+}
+
+async function queryAttemptRowsWithSummaryFallback(
+  filterCol: "student_uid" | "exam_id",
+  filterVal: string,
+  includeSummaryProjections: boolean
+): Promise<AttemptRow[]> {
+  const selectCols = includeSummaryProjections
+    ? ATTEMPT_LIST_SUMMARY_COLUMNS
+    : ATTEMPT_POLL_METADATA_COLUMNS;
+
+  let { data, error } = await supabase
+    .from("attempts")
+    .select(selectCols)
+    .eq(filterCol, filterVal)
+    .order("started_at", { ascending: false });
+
+  if (
+    error &&
+    includeSummaryProjections &&
+    (String(error.message ?? "").toLowerCase().includes("column") ||
+      String(error.message ?? "").toLowerCase().includes("parse") ||
+      error.code === "PGRST204" ||
+      error.code === "PGRST100")
+  ) {
+    const fallback = await supabase
+      .from("attempts")
+      .select(ATTEMPT_POLL_METADATA_COLUMNS)
+      .eq(filterCol, filterVal)
+      .order("started_at", { ascending: false });
+    data = fallback.data as typeof data;
+    error = fallback.error;
+  }
+
+  if (error) {
+    throw error;
+  }
+  return (data ?? []) as unknown as AttemptRow[];
 }
 
 export function subscribeStudentAttempts(
@@ -2715,22 +2959,18 @@ export function subscribeStudentAttempts(
 ): Unsubscribe {
   let active = true;
 
-  // Fetch once with shared 30s dedup cache; manual Refresh passes { force: true }.
+  // Fetch once with shared 45s dedup cache; manual Refresh passes { force: true }.
   void (async () => {
     try {
       const items = await attemptListDedupCache.getOrLoad(
         `student:${studentId}`,
         async () => {
-          const { data, error } = await supabase
-            .from("attempts")
-            .select(ATTEMPT_POLL_METADATA_COLUMNS)
-            .eq("student_uid", studentId)
-            .order("started_at", { ascending: false });
-
-          if (error) {
-            throw error;
-          }
-          return ((data ?? []) as AttemptRow[])
+          const rows = await queryAttemptRowsWithSummaryFallback(
+            "student_uid",
+            studentId,
+            true
+          );
+          return rows
             .map(mapAttemptRowToExamAttempt)
             .sort((a, b) => toEpochMs(b.startedAt) - toEpochMs(a.startedAt));
         },
@@ -2755,71 +2995,114 @@ export function subscribeExamAttempts(
   onError?: (err: Error) => void,
   options?: ListSubscriptionOptions
 ): Unsubscribe {
-  let active = true;
-  let inFlight = false;
+  const cleanExamId = (examId || "").trim();
+  if (!cleanExamId) return () => {};
 
-  const fetchExamAttempts = async (force: boolean) => {
-    if (!active || inFlight) return;
-    inFlight = true;
-    try {
-      const items = await attemptListDedupCache.getOrLoad(
-        `exam:${examId}`,
-        async () => {
-          const rows = await withExponentialBackoff(
-            async () => {
-              const { data, error } = await supabase
-                .from("attempts")
-                .select(ATTEMPT_POLL_METADATA_COLUMNS)
-                .eq("exam_id", examId)
-                .order("started_at", { ascending: false });
-
-              if (error) {
-                throw error;
-              }
-              return (data ?? []) as AttemptRow[];
-            },
-            {
-              shouldRetry: (err) => active && isTransientNetworkError(err),
-            }
-          );
-
-          return rows
-            .map(mapAttemptRowToExamAttempt)
-            .sort((a, b) => toEpochMs(b.startedAt) - toEpochMs(a.startedAt));
-        },
-        { force }
-      );
-
-      if (!active) return;
-      onData(items);
-    } catch (err) {
-      if (!active) return;
-      onError?.(formatSupabaseError(err, "loading exam attempts"));
-    } finally {
-      inFlight = false;
-    }
-  };
-
-  void fetchExamAttempts(options?.force === true);
-
-  const pollIntervalMs =
+  const requestedPollMs =
     typeof options?.pollIntervalMs === "number" && options.pollIntervalMs > 0
-      ? options.pollIntervalMs
+      ? Math.max(WAR_ROOM_POLL_INTERVAL_MS, options.pollIntervalMs)
       : 0;
-  const stopPolling =
-    pollIntervalMs > 0
-      ? createVisibilityAwareFallbackPoller(
-          () => {
-            if (active) void fetchExamAttempts(true);
+
+  // One-shot non-polling views (Analytics, Exam Detail, Records): fetch once with compact summary scalars + 45s dedup cache
+  if (requestedPollMs === 0) {
+    let active = true;
+    void (async () => {
+      try {
+        const items = await attemptListDedupCache.getOrLoad(
+          `exam:${cleanExamId}`,
+          async () => {
+            const rows = await withExponentialBackoff(
+              () => queryAttemptRowsWithSummaryFallback("exam_id", cleanExamId, true),
+              { shouldRetry: (err) => active && isTransientNetworkError(err) }
+            );
+            return rows
+              .map(mapAttemptRowToExamAttempt)
+              .sort((a, b) => toEpochMs(b.startedAt) - toEpochMs(a.startedAt));
           },
-          () => false,
-          pollIntervalMs
-        )
-      : () => {};
+          { force: options?.force === true }
+        );
+        if (!active) return;
+        onData(items);
+      } catch (err) {
+        if (!active) return;
+        onError?.(formatSupabaseError(err, "loading exam attempts"));
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }
+
+  // Active Live War Room polling: strictly >= 45s, visibility-aware, scalar-only, and deduplicated across components
+  const listener = { onData, onError };
+  let channel = activeWarRoomAttemptPollers.get(cleanExamId);
+
+  if (!channel) {
+    const newChannel: SharedPollerChannel<ExamAttempt[]> = {
+      listeners: new Set(),
+      hasValue: false,
+      inFlight: false,
+      stopTimer: () => {},
+      fetchNow: async (force = false) => {
+        if (newChannel.inFlight || newChannel.listeners.size === 0) return;
+        newChannel.inFlight = true;
+        try {
+          const items = await attemptListDedupCache.getOrLoad(
+            `warroom_exam:${cleanExamId}`,
+            async () => {
+              const rows = await withExponentialBackoff(
+                () => queryAttemptRowsWithSummaryFallback("exam_id", cleanExamId, false),
+                {
+                  shouldRetry: (err) =>
+                    newChannel.listeners.size > 0 && isTransientNetworkError(err),
+                }
+              );
+              return rows
+                .map(mapAttemptRowToExamAttempt)
+                .sort((a, b) => toEpochMs(b.startedAt) - toEpochMs(a.startedAt));
+            },
+            { force }
+          );
+          if (newChannel.listeners.size === 0) return;
+          newChannel.lastValue = items;
+          newChannel.hasValue = true;
+          for (const sub of newChannel.listeners) sub.onData(items);
+        } catch (err) {
+          if (newChannel.listeners.size === 0) return;
+          const formatted = formatSupabaseError(err, "loading exam attempts");
+          for (const sub of newChannel.listeners) sub.onError?.(formatted);
+        } finally {
+          newChannel.inFlight = false;
+        }
+      },
+    };
+    newChannel.stopTimer = createVisibilityAwareFallbackPoller(
+      () => {
+        void newChannel.fetchNow(true);
+      },
+      () => false,
+      requestedPollMs
+    );
+    activeWarRoomAttemptPollers.set(cleanExamId, newChannel);
+    channel = newChannel;
+  }
+
+  channel.listeners.add(listener);
+  if (channel.hasValue && !options?.force) {
+    onData(channel.lastValue ?? []);
+  } else {
+    void channel.fetchNow(options?.force === true);
+  }
 
   return () => {
-    active = false;
-    stopPolling();
+    const ch = activeWarRoomAttemptPollers.get(cleanExamId);
+    if (!ch) return;
+    ch.listeners.delete(listener);
+    if (ch.listeners.size === 0) {
+      ch.stopTimer();
+      activeWarRoomAttemptPollers.delete(cleanExamId);
+    }
   };
 }
 
@@ -2829,64 +3112,115 @@ export function subscribeExamViolations(
   onError?: (err: Error) => void,
   options?: ListSubscriptionOptions
 ): Unsubscribe {
-  let active = true;
-  let inFlight = false;
+  const cleanExamId = (examId || "").trim();
+  if (!cleanExamId) return () => {};
 
-  const fetchExamViolations = async () => {
-    if (!active || inFlight) return;
-    inFlight = true;
-    try {
-      const rows = await withExponentialBackoff(
-        async () => {
-          const { data, error } = await supabase
-            .from("violations")
-            .select(VIOLATION_METADATA_COLUMNS)
-            .eq("exam_id", examId)
-            .order("created_at", { ascending: false })
-            .limit(25);
-
-          if (error) {
-            throw error;
-          }
-          return (data ?? []) as ViolationRow[];
-        },
-        {
-          shouldRetry: (err) => active && isTransientNetworkError(err),
-        }
-      );
-
-      if (!active) return;
-      const items = rows
-        .map(mapViolationRowToViolationDoc)
-        .sort((a, b) => toEpochMs(b.timestamp) - toEpochMs(a.timestamp));
-      onData(items);
-    } catch (err) {
-      if (!active) return;
-      onError?.(formatSupabaseError(err, "loading War Room violations"));
-    } finally {
-      inFlight = false;
-    }
-  };
-
-  void fetchExamViolations();
-
-  const pollIntervalMs =
+  const requestedPollMs =
     typeof options?.pollIntervalMs === "number" && options.pollIntervalMs > 0
-      ? options.pollIntervalMs
+      ? Math.max(WAR_ROOM_POLL_INTERVAL_MS, options.pollIntervalMs)
       : 0;
-  const stopPolling =
-    pollIntervalMs > 0
-      ? createVisibilityAwareFallbackPoller(
-          () => {
-            if (active) void fetchExamViolations();
+
+  const loadViolations = async (force: boolean, isStillActive: () => boolean) =>
+    violationListDedupCache.getOrLoad(
+      `violations:${cleanExamId}`,
+      async () => {
+        const rows = await withExponentialBackoff(
+          async () => {
+            const { data, error } = await supabase
+              .from("violations")
+              .select(VIOLATION_METADATA_COLUMNS)
+              .eq("exam_id", cleanExamId)
+              .order("created_at", { ascending: false })
+              .limit(25);
+
+            if (error) {
+              throw error;
+            }
+            return (data ?? []) as ViolationRow[];
           },
-          () => false,
-          pollIntervalMs
-        )
-      : () => {};
+          {
+            shouldRetry: (err) => isStillActive() && isTransientNetworkError(err),
+          }
+        );
+
+        return rows
+          .map(mapViolationRowToViolationDoc)
+          .sort((a, b) => toEpochMs(b.timestamp) - toEpochMs(a.timestamp));
+      },
+      { force }
+    );
+
+  if (requestedPollMs === 0) {
+    let active = true;
+    void (async () => {
+      try {
+        const items = await loadViolations(options?.force === true, () => active);
+        if (!active) return;
+        onData(items);
+      } catch (err) {
+        if (!active) return;
+        onError?.(formatSupabaseError(err, "loading War Room violations"));
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }
+
+  // Active Live War Room polling: strictly >= 45s, visibility-aware, deduplicated per examId
+  const listener = { onData, onError };
+  let channel = activeWarRoomViolationPollers.get(cleanExamId);
+
+  if (!channel) {
+    const newChannel: SharedPollerChannel<ViolationDoc[]> = {
+      listeners: new Set(),
+      hasValue: false,
+      inFlight: false,
+      stopTimer: () => {},
+      fetchNow: async (force = false) => {
+        if (newChannel.inFlight || newChannel.listeners.size === 0) return;
+        newChannel.inFlight = true;
+        try {
+          const items = await loadViolations(force, () => newChannel.listeners.size > 0);
+          if (newChannel.listeners.size === 0) return;
+          newChannel.lastValue = items;
+          newChannel.hasValue = true;
+          for (const sub of newChannel.listeners) sub.onData(items);
+        } catch (err) {
+          if (newChannel.listeners.size === 0) return;
+          const formatted = formatSupabaseError(err, "loading War Room violations");
+          for (const sub of newChannel.listeners) sub.onError?.(formatted);
+        } finally {
+          newChannel.inFlight = false;
+        }
+      },
+    };
+    newChannel.stopTimer = createVisibilityAwareFallbackPoller(
+      () => {
+        void newChannel.fetchNow(true);
+      },
+      () => false,
+      requestedPollMs
+    );
+    activeWarRoomViolationPollers.set(cleanExamId, newChannel);
+    channel = newChannel;
+  }
+
+  channel.listeners.add(listener);
+  if (channel.hasValue && !options?.force) {
+    onData(channel.lastValue ?? []);
+  } else {
+    void channel.fetchNow(options?.force === true);
+  }
 
   return () => {
-    active = false;
-    stopPolling();
+    const ch = activeWarRoomViolationPollers.get(cleanExamId);
+    if (!ch) return;
+    ch.listeners.delete(listener);
+    if (ch.listeners.size === 0) {
+      ch.stopTimer();
+      activeWarRoomViolationPollers.delete(cleanExamId);
+    }
   };
 }

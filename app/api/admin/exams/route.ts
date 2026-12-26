@@ -8,6 +8,7 @@ import {
 } from "@/lib/server-auth";
 import { sanitizeForPostgres } from "@/lib/utils/sanitize-db-text";
 import { classifyExamComposition } from "@/lib/utils/exam-grading";
+import { purgeExamContentEdgeCache } from "@/lib/utils/edge-cache";
 import type { ExamDoc, ExamQuestion } from "@/types/exam";
 
 export const dynamic = "force-dynamic";
@@ -397,6 +398,8 @@ export async function POST(req: Request) {
       );
     }
 
+    await purgeExamContentEdgeCache(id).catch(() => {});
+
     try {
       await recordAuditLogServer(
         sanitizeForPostgres({
@@ -470,6 +473,8 @@ export async function DELETE(req: Request) {
         { status: delRes.status >= 400 && delRes.status < 500 ? delRes.status : 502 }
       );
     }
+
+    await purgeExamContentEdgeCache(examId).catch(() => {});
 
     try {
       await recordAuditLogServer({

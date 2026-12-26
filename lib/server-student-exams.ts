@@ -349,7 +349,11 @@ export async function fetchAuthoritativeExamById(
     try {
       const hit = await edgeCache.match(cacheReq);
       if (hit) {
-        const cachedExam = (await hit.json()) as ExamDoc;
+        const parsed = (await hit.json()) as ExamDoc | { exam?: ExamDoc };
+        const cachedExam =
+          parsed && typeof parsed === "object" && "exam" in parsed && parsed.exam
+            ? parsed.exam
+            : (parsed as ExamDoc);
         if (cachedExam && cachedExam.id === examId) {
           return cachedExam;
         }

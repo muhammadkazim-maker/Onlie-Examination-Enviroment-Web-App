@@ -173,7 +173,7 @@ export default function AdminOverviewPage() {
           logs: logData?.logs ?? cached?.logs ?? [],
         };
       },
-      { force: Boolean(cached), ttlMs: 12_000 }
+      { force: false, ttlMs: 45_000 }
     )
       .then((snap) => {
         if (!active) return;

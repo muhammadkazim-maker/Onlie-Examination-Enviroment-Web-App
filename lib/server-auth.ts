@@ -440,6 +440,10 @@ export function invalidateServerProfileCache(uid: string): void {
   serverProfileCache.delete(clean);
 }
 
+export function clearServerProfileCache(): void {
+  serverProfileCache.clear();
+}
+
 function cloneSummaryProfile(profile: UserProfile | null): UserProfile | null {
   if (!profile) return null;
   return {
@@ -545,21 +549,23 @@ export async function fetchAllServerProfiles(
 
 export async function upsertServerProfile(
   profile: Omit<UserProfile, "updatedAt">,
-  options?: { updateBiometrics?: boolean }
+  options?: { updateBiometrics?: boolean; updatePhoto?: boolean }
 ): Promise<UserProfile> {
   const nowIso = new Date().toISOString();
+  const rawPhoto = typeof profile.photoUrl === "string" ? profile.photoUrl.trim() : "";
+  // Never overwrite a real stored photo_url with our own proxy URL (/api/media/avatar/...)
+  const isProxyAvatarUrl = rawPhoto.startsWith("/api/media/avatar/");
   const clampedPhoto =
-    typeof profile.photoUrl === "string" && profile.photoUrl.trim().length <= 180_000
-      ? profile.photoUrl.trim()
+    rawPhoto && !isProxyAvatarUrl && rawPhoto.length <= 180_000
+      ? rawPhoto
       : null;
 
   const normalizedSubjects = normalizeSubjectList(profile.subjects ?? []);
   const normalizedAuthClasses = Array.from(new Set(profile.authorizedClassIds ?? []));
   const parsedDescriptor = parseFaceDescriptorVector(profile.faceDescriptor);
 
-  // Full institutional row writes dedicated columns and keeps face_descriptor strictly
-  // as the isolated 128-D vector (or leaves existing face_descriptor untouched when
-  // routine non-biometric profile fields are edited).
+  // Full institutional row writes dedicated columns and keeps face_descriptor & photo_url
+  // untouched when routine non-biometric/non-photo profile fields are edited.
   const fullRow: Record<string, unknown> = {
     uid: profile.uid,
     email: profile.email.trim().toLowerCase(),
@@ -580,10 +586,18 @@ export async function upsertServerProfile(
     subjects: normalizedSubjects,
     authorized_class_ids: normalizedAuthClasses,
     institute_id: profile.instituteId ?? null,
-    photo_url: clampedPhoto,
     updated_at: nowIso,
     last_login_at: nowIso,
   };
+
+  // ZERO DATA LOSS: only write photo_url when explicitly updating the photo or providing a non-null real photo
+  if (options?.updatePhoto === true) {
+    if (!isProxyAvatarUrl) {
+      fullRow.photo_url = clampedPhoto;
+    }
+  } else if (options?.updatePhoto !== false && clampedPhoto) {
+    fullRow.photo_url = clampedPhoto;
+  }
 
   if (options?.updateBiometrics !== false && parsedDescriptor) {
     fullRow.face_descriptor = parsedDescriptor;
@@ -599,8 +613,20 @@ export async function upsertServerProfile(
   if (!res.ok) {
     const text = await res.text().catch(() => "");
     if (res.status === 400 || text.includes("column") || text.includes("PGRST204")) {
-      const existing = parsedDescriptor ? null : await fetchServerProfile(profile.uid).catch(() => null);
+      const existing =
+        parsedDescriptor && options?.updatePhoto === true
+          ? null
+          : await fetchServerProfile(profile.uid, {
+              includeBiometrics: !parsedDescriptor,
+              includePhoto: options?.updatePhoto !== true,
+            }).catch(() => null);
       const preservedDescriptor = parsedDescriptor ?? existing?.faceDescriptor ?? null;
+      const preservedPhoto =
+        options?.updatePhoto === true
+          ? isProxyAvatarUrl
+            ? existing?.photoUrl ?? null
+            : clampedPhoto
+          : clampedPhoto ?? existing?.photoUrl ?? null;
       const packedEnvelope = {
         __packedProfile: true,
         descriptor: preservedDescriptor,
@@ -618,7 +644,7 @@ export async function upsertServerProfile(
         studentCode: profile.studentCode ?? null,
         subjects: normalizedSubjects,
         authorizedClassIds: normalizedAuthClasses,
-        photoUrl: clampedPhoto,
+        photoUrl: preservedPhoto,
         instituteId: profile.instituteId ?? null,
         createdAt:
           typeof profile.createdAt === "string" || typeof profile.createdAt === "number"

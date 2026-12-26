@@ -114,7 +114,7 @@ export function useTeacherGrandRecords(): TeacherGrandRecordsDataset {
             rawAttempts: Array.isArray(body.attempts) ? body.attempts : [],
           };
         },
-        { force, ttlMs: force ? 0 : 12_000 }
+        { force, ttlMs: force ? 0 : 45_000 }
       );
     },
     [isConfigured, profile, getIdToken]
@@ -169,8 +169,8 @@ export function useTeacherGrandRecords(): TeacherGrandRecordsDataset {
       });
     }
 
-    // Background revalidation (uses in-flight deduping and updates live state)
-    fetchRecordsSnapshot(Boolean(cached))
+    // Respect fresh SWR cache on navigation; manual Refresh passes force=true
+    fetchRecordsSnapshot(false)
       .then((snap) => {
         if (!active || !snap) return;
         applySnapshot(snap);

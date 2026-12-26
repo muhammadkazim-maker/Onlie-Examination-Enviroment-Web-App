@@ -234,7 +234,10 @@ export async function PATCH(req: Request) {
       }
     }
 
-    const updated = await upsertServerProfile(next, { updateBiometrics: false });
+    const updated = await upsertServerProfile(next, {
+      updateBiometrics: false,
+      updatePhoto: false,
+    });
 
     // Sync teacher class assignments if teacher authorizedClassIds updated
     if (Array.isArray(body.authorizedClassIds) && updated.role === "teacher") {
@@ -281,7 +284,16 @@ export async function PATCH(req: Request) {
       },
     });
 
-    return NextResponse.json({ user: updated }, { status: 200 });
+    return NextResponse.json(
+      {
+        user: {
+          ...updated,
+          faceDescriptor: null,
+          photoUrl: buildAvatarUrl(updated.uid),
+        },
+      },
+      { status: 200, headers: { "Cache-Control": "no-store, private" } }
+    );
   } catch (err) {
     const status =
       err && typeof err === "object" && "status" in err && typeof (err as { status?: unknown }).status === "number"

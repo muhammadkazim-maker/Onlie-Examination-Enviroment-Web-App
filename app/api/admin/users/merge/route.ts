@@ -12,6 +12,7 @@ import {
   upsertServerProfile,
 } from "@/lib/server-auth";
 import { pickPreferredAttempt } from "@/lib/utils/duplicate-students";
+import { purgeAvatarEdgeCache } from "@/lib/utils/edge-cache";
 import { sanitizeForPostgres } from "@/lib/utils/sanitize-db-text";
 
 export const dynamic = "force-dynamic";
@@ -359,9 +360,17 @@ export async function POST(req: Request) {
       lastLoginAt: primary.lastLoginAt ?? nowIso,
     });
 
+    const shouldBackfillPhoto =
+      !primary.photoUrl?.trim() && Boolean(duplicate.photoUrl?.trim());
+
     await upsertServerProfile(mergedPrimary, {
       updateBiometrics: shouldBackfillFace,
+      updatePhoto: shouldBackfillPhoto,
     });
+
+    if (shouldBackfillPhoto) {
+      await purgeAvatarEdgeCache(primaryUserId, new URL(req.url).origin).catch(() => {});
+    }
 
     // Preserve earliest created_at in DB when duplicate joined earlier than primary
     const primaryMs = parseTimestampMs(primary.createdAt);
