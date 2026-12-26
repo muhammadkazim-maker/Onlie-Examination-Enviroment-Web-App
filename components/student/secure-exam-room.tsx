@@ -4224,7 +4224,7 @@ export function SecureExamRoom({
           </div>
         </div>
 
-        {/* Stage 2 Lightweight Unblurred Top Grace Strip (0 strikes, auto-clears on fix, escalates after 10s uncorrected) */}
+        {/* Stage 2 Lightweight Unblurred Top Grace Strip (0 strikes, clean message only, auto-clears on fix, escalates only after 5 full minutes uncorrected) */}
         {proctoring.reminderState.stage === "TOP_BANNER_GRACE" &&
           proctoring.reminderState.bannerMessage &&
           !proctoring.isBlurred &&

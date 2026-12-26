@@ -12,9 +12,12 @@ export type ReminderStage =
 
 export const REMINDER_CONFIRM_MIN_TICKS = 3;
 export const REMINDER_CONFIRM_MIN_MS = 450;
+export const REMINDER_HEAD_TURN_CONFIRM_MIN_TICKS = 4;
+export const REMINDER_HEAD_TURN_CONFIRM_MIN_MS = 1350;
 export const REMINDER_MODAL_AUTO_DISMISS_MS = 1000;
 export const REMINDER_BANNER_CLEAR_MS = 800;
-export const REMINDER_ESCALATION_MS = 10_000;
+export const REMINDER_ESCALATION_MS = 300_000; // 5 full minutes (5 * 60 * 1000 ms)
+export const REMINDER_REBLUR_COOLDOWN_MS = 300_000; // Global 5-minute re-blur cooldown after clicking Okay
 
 export const REMINDER_MODAL_MESSAGES: Record<ReminderIssueKind, string> = {
   head_turn_moderate:
@@ -22,9 +25,9 @@ export const REMINDER_MODAL_MESSAGES: Record<ReminderIssueKind, string> = {
   edge_clip:
     "Please adjust your camera so your full face stays clearly visible inside the frame.",
   low_light:
-    "Lighting Reminder: Your face is hard to see due to low light or bright light behind you. Please move to a well-lit area so your face is clearly visible.",
+    "Lighting Reminder: Your face is hard to see due to low light or glare. Please move to a well-lit area so your face is clearly visible.",
   dark_identity:
-    "Lighting Reminder: Your face cannot be clearly verified due to low light or backlight. Please move to a well-lit area so your face is clearly visible.",
+    "Lighting Reminder: Your face cannot be clearly verified due to low light or glare. Please move to a well-lit area so your face is clearly visible.",
 };
 
 export const REMINDER_BANNER_MESSAGES: Record<ReminderIssueKind, string> = {
@@ -33,9 +36,9 @@ export const REMINDER_BANNER_MESSAGES: Record<ReminderIssueKind, string> = {
   edge_clip:
     "Reminder: Your face is still partially outside the camera edge. Please center your full face inside the frame.",
   low_light:
-    "Lighting Reminder: Your face is still hard to see due to low light or bright light behind you. Please move to a well-lit area.",
+    "Lighting Reminder: Your face is still hard to see due to low light or glare. Please move to a well-lit area.",
   dark_identity:
-    "Lighting Reminder: Your face still cannot be clearly verified due to low light or backlight. Please move to a well-lit area.",
+    "Lighting Reminder: Your face still cannot be clearly verified due to low light or glare. Please move to a well-lit area.",
 };
 
 export const REMINDER_ESCALATION_TITLE = "Condition Not Followed";
@@ -52,8 +55,11 @@ export interface ReminderStateMachineState {
   pendingIssues: ReminderIssueKind[];
   pendingTicks: number;
   pendingSincePerfMs: number | null;
+  issuePendingTicks: Partial<Record<ReminderIssueKind, number>>;
+  issuePendingSincePerfMs: Partial<Record<ReminderIssueKind, number>>;
   stableGoodSincePerfMs: number | null;
   graceStartedPerfMs: number | null;
+  blurCooldownUntilPerfMs: number | null;
 }
 
 export interface ReminderTickInput {
@@ -63,9 +69,12 @@ export interface ReminderTickInput {
   violationOverlayOpen?: boolean;
   confirmMinTicks?: number;
   confirmMinMs?: number;
+  headTurnConfirmMinTicks?: number;
+  headTurnConfirmMinMs?: number;
   modalAutoDismissMs?: number;
   bannerClearMs?: number;
   escalationMs?: number;
+  reblurCooldownMs?: number;
 }
 
 export interface ReminderTickResult {
@@ -79,6 +88,7 @@ export interface ReminderTickResult {
   bannerMessage: string;
   graceElapsedMs: number;
   escalationRemainingMs: number;
+  isReblurCooldownActive: boolean;
 }
 
 function dedupeIssues(issues: readonly ReminderIssueKind[]): ReminderIssueKind[] {
@@ -111,7 +121,6 @@ export function formatReminderModalMessage(
   if (unique.length === 1) {
     return REMINDER_MODAL_MESSAGES[unique[0]!];
   }
-  // Combine lighting variants if both present
   const hasTurn = unique.includes("head_turn_moderate");
   const hasEdge = unique.includes("edge_clip");
   const hasDarkId = unique.includes("dark_identity");
@@ -151,20 +160,25 @@ export function formatReminderBannerMessage(
     return "Reminder: You are still looking away and lighting is low. Please look straight at your screen in a well-lit area.";
   }
   if (hasEdge && hasLighting) {
-    return "Reminder: Please center your full face inside the frame and move to a well-lit area away from bright light behind you.";
+    return "Reminder: Please center your full face inside the frame and move to a well-lit area so your face is clearly visible.";
   }
   return REMINDER_BANNER_MESSAGES[unique[0]!];
 }
 
-export function createReminderStateMachine(): ReminderStateMachineState {
+export function createReminderStateMachine(
+  blurCooldownUntilPerfMs: number | null = null
+): ReminderStateMachineState {
   return {
     stage: "NORMAL",
     activeIssues: [],
     pendingIssues: [],
     pendingTicks: 0,
     pendingSincePerfMs: null,
+    issuePendingTicks: {},
+    issuePendingSincePerfMs: {},
     stableGoodSincePerfMs: null,
     graceStartedPerfMs: null,
+    blurCooldownUntilPerfMs,
   };
 }
 
@@ -184,6 +198,9 @@ function buildResult(
     state.stage === "TOP_BANNER_GRACE"
       ? Math.max(0, escalationMs - graceElapsedMs)
       : 0;
+  const isReblurCooldownActive =
+    state.blurCooldownUntilPerfMs !== null &&
+    nowPerfMs < state.blurCooldownUntilPerfMs;
 
   return {
     nextState: state,
@@ -202,16 +219,20 @@ function buildResult(
         : "",
     graceElapsedMs,
     escalationRemainingMs,
+    isReblurCooldownActive,
   };
 }
 
 /**
  * Pure, deterministic 3-stage Reminder State Machine:
- * - Never triggers on unready frames or 1–2 frame camera flickers (requires >=3 live frames & >=450ms).
- * - Stage 1 (`BLUR_MODAL`): Blurs & locks exam, pauses violation counting, auto-dismisses after ~1000ms of steady fix.
- * - Stage 2 (`TOP_BANNER_GRACE`): Entered immediately when student clicks "Okay" while still misaligned (NO instant re-blur).
- *   Shows lightweight unblurred top banner; clears after ~800ms of steady fix, OR escalates after 10,000ms continuous noncompliance.
- * - Stage 3 (`ESCALATED_BLUR_MODAL`): Re-opens blocking blur modal ("Condition Not Followed"), pauses violation counting.
+ * - Never triggers on unready frames or 1–2 frame camera flickers.
+ * - Edge-clip & unreadable-lighting issues confirm at >=3 ticks & >=450ms.
+ * - Moderate head-turn issues confirm only when sustained >=4 ticks & >=1,350ms (filters reading glances).
+ * - Stage 1 (`BLUR_MODAL`): Blurs & locks exam, pauses violation counting, auto-dismisses after ~1000ms steady fix.
+ * - Global 5-Minute Re-Blur Cooldown (`300,000ms`): Clicking "Okay" sets `blurCooldownUntilPerfMs = now + 300,000`.
+ *   Any issue that persists OR briefly clears and recurs within those 5 minutes opens ONLY Stage 2 (`TOP_BANNER_GRACE`,
+ *   lightweight unblurred top strip) — never spams Blur Modals.
+ * - Stage 3 (`ESCALATED_BLUR_MODAL`): Re-opens blocking blur modal ONLY IF continuously uncorrected for 5 full minutes (`300,000ms`).
  */
 export function evaluateReminderTick(
   state: ReminderStateMachineState,
@@ -219,6 +240,10 @@ export function evaluateReminderTick(
 ): ReminderTickResult {
   const confirmMinTicks = input.confirmMinTicks ?? REMINDER_CONFIRM_MIN_TICKS;
   const confirmMinMs = input.confirmMinMs ?? REMINDER_CONFIRM_MIN_MS;
+  const headTurnConfirmMinTicks =
+    input.headTurnConfirmMinTicks ?? REMINDER_HEAD_TURN_CONFIRM_MIN_TICKS;
+  const headTurnConfirmMinMs =
+    input.headTurnConfirmMinMs ?? REMINDER_HEAD_TURN_CONFIRM_MIN_MS;
   const modalAutoDismissMs =
     input.modalAutoDismissMs ?? REMINDER_MODAL_AUTO_DISMISS_MS;
   const bannerClearMs = input.bannerClearMs ?? REMINDER_BANNER_CLEAR_MS;
@@ -228,9 +253,20 @@ export function evaluateReminderTick(
     return buildResult(state, input.nowPerfMs, escalationMs);
   }
 
-  // If a real violation overlay is currently open, clear/reset reminder state cleanly
+  // Preserve active global 5-minute blur cooldown across resets
+  const activeCooldownUntil =
+    state.blurCooldownUntilPerfMs !== null &&
+    input.nowPerfMs < state.blurCooldownUntilPerfMs
+      ? state.blurCooldownUntilPerfMs
+      : null;
+
+  // If a real violation overlay is currently open, clear/reset reminder modal cleanly (keeping blur cooldown)
   if (input.violationOverlayOpen) {
-    return buildResult(createReminderStateMachine(), input.nowPerfMs, escalationMs);
+    return buildResult(
+      createReminderStateMachine(activeCooldownUntil),
+      input.nowPerfMs,
+      escalationMs
+    );
   }
 
   const issues = dedupeIssues(input.activeIssues);
@@ -239,39 +275,83 @@ export function evaluateReminderTick(
   if (state.stage === "NORMAL") {
     if (!hasIssues) {
       return buildResult(
-        createReminderStateMachine(),
+        createReminderStateMachine(activeCooldownUntil),
         input.nowPerfMs,
         escalationMs
       );
     }
 
-    const pendingTicks = state.pendingTicks + 1;
-    const pendingSincePerfMs =
-      state.pendingSincePerfMs !== null
-        ? state.pendingSincePerfMs
-        : input.nowPerfMs;
-    const elapsedMs = Math.max(0, input.nowPerfMs - pendingSincePerfMs);
+    const nextIssueTicks: Partial<Record<ReminderIssueKind, number>> = {};
+    const nextIssueSince: Partial<Record<ReminderIssueKind, number>> = {};
+    const confirmedIssues: ReminderIssueKind[] = [];
 
-    if (pendingTicks >= confirmMinTicks && elapsedMs >= confirmMinMs) {
+    for (const kind of issues) {
+      const prevTicks = state.issuePendingTicks[kind] ?? 0;
+      const prevSince = state.issuePendingSincePerfMs[kind];
+      const ticks = prevTicks + 1;
+      const since = prevSince !== undefined ? prevSince : input.nowPerfMs;
+      nextIssueTicks[kind] = ticks;
+      nextIssueSince[kind] = since;
+
+      const reqTicks =
+        kind === "head_turn_moderate" ? headTurnConfirmMinTicks : confirmMinTicks;
+      const reqMs =
+        kind === "head_turn_moderate" ? headTurnConfirmMinMs : confirmMinMs;
+      const elapsed = Math.max(0, input.nowPerfMs - since);
+
+      if (ticks >= reqTicks && elapsed >= reqMs) {
+        confirmedIssues.push(kind);
+      }
+    }
+
+    if (confirmedIssues.length > 0) {
+      // Global 5-minute blur cooldown active: open ONLY unblurred Stage 2 top banner (never re-blur early!)
+      if (activeCooldownUntil !== null) {
+        const next: ReminderStateMachineState = {
+          stage: "TOP_BANNER_GRACE",
+          activeIssues: confirmedIssues,
+          pendingIssues: [],
+          pendingTicks: 0,
+          pendingSincePerfMs: null,
+          issuePendingTicks: {},
+          issuePendingSincePerfMs: {},
+          stableGoodSincePerfMs: null,
+          graceStartedPerfMs: input.nowPerfMs,
+          blurCooldownUntilPerfMs: activeCooldownUntil,
+        };
+        return buildResult(next, input.nowPerfMs, escalationMs);
+      }
+
+      // No active blur cooldown -> Stage 1 Blocking Blur Modal
       const next: ReminderStateMachineState = {
         stage: "BLUR_MODAL",
-        activeIssues: issues,
+        activeIssues: confirmedIssues,
         pendingIssues: [],
         pendingTicks: 0,
         pendingSincePerfMs: null,
+        issuePendingTicks: {},
+        issuePendingSincePerfMs: {},
         stableGoodSincePerfMs: null,
         graceStartedPerfMs: null,
+        blurCooldownUntilPerfMs: null,
       };
       return buildResult(next, input.nowPerfMs, escalationMs);
     }
 
+    const earliestSince = Math.min(...Object.values(nextIssueSince));
+    const maxTicks = Math.max(...Object.values(nextIssueTicks));
     return buildResult(
       {
         ...state,
         pendingIssues: issues,
-        pendingTicks,
-        pendingSincePerfMs,
+        pendingTicks: maxTicks,
+        pendingSincePerfMs: Number.isFinite(earliestSince)
+          ? earliestSince
+          : input.nowPerfMs,
+        issuePendingTicks: nextIssueTicks,
+        issuePendingSincePerfMs: nextIssueSince,
         stableGoodSincePerfMs: null,
+        blurCooldownUntilPerfMs: activeCooldownUntil,
       },
       input.nowPerfMs,
       escalationMs
@@ -280,12 +360,12 @@ export function evaluateReminderTick(
 
   if (state.stage === "BLUR_MODAL" || state.stage === "ESCALATED_BLUR_MODAL") {
     if (hasIssues) {
-      // Keep modal open and update active issues smoothly
       return buildResult(
         {
           ...state,
           activeIssues: issues,
           stableGoodSincePerfMs: null,
+          blurCooldownUntilPerfMs: activeCooldownUntil,
         },
         input.nowPerfMs,
         escalationMs
@@ -299,7 +379,7 @@ export function evaluateReminderTick(
         : input.nowPerfMs;
     if (input.nowPerfMs - stableGoodSincePerfMs >= modalAutoDismissMs) {
       return buildResult(
-        createReminderStateMachine(),
+        createReminderStateMachine(activeCooldownUntil),
         input.nowPerfMs,
         escalationMs
       );
@@ -308,21 +388,23 @@ export function evaluateReminderTick(
       {
         ...state,
         stableGoodSincePerfMs,
+        blurCooldownUntilPerfMs: activeCooldownUntil,
       },
       input.nowPerfMs,
       escalationMs
     );
   }
 
-  // Stage 2: TOP_BANNER_GRACE (after clicking Okay, unblurred top strip)
+  // Stage 2: TOP_BANNER_GRACE (after clicking Okay OR recurring within 5-minute blur cooldown)
   if (!hasIssues) {
     const stableGoodSincePerfMs =
       state.stableGoodSincePerfMs !== null
         ? state.stableGoodSincePerfMs
         : input.nowPerfMs;
     if (input.nowPerfMs - stableGoodSincePerfMs >= bannerClearMs) {
+      // Return to NORMAL while PRESERVING global 5-minute blur cooldown so brief flickers cannot spam blur
       return buildResult(
-        createReminderStateMachine(),
+        createReminderStateMachine(activeCooldownUntil),
         input.nowPerfMs,
         escalationMs
       );
@@ -331,13 +413,14 @@ export function evaluateReminderTick(
       {
         ...state,
         stableGoodSincePerfMs,
+        blurCooldownUntilPerfMs: activeCooldownUntil,
       },
       input.nowPerfMs,
       escalationMs
     );
   }
 
-  // Still uncorrected in TOP_BANNER_GRACE -> check 10 continuous seconds escalation
+  // Still uncorrected in TOP_BANNER_GRACE -> escalate ONLY after 5 full continuous minutes (300,000ms)
   const graceStartedPerfMs =
     state.graceStartedPerfMs !== null ? state.graceStartedPerfMs : input.nowPerfMs;
   const graceElapsed = Math.max(0, input.nowPerfMs - graceStartedPerfMs);
@@ -350,8 +433,11 @@ export function evaluateReminderTick(
         pendingIssues: [],
         pendingTicks: 0,
         pendingSincePerfMs: null,
+        issuePendingTicks: {},
+        issuePendingSincePerfMs: {},
         stableGoodSincePerfMs: null,
         graceStartedPerfMs: null,
+        blurCooldownUntilPerfMs: null,
       },
       input.nowPerfMs,
       escalationMs
@@ -364,6 +450,7 @@ export function evaluateReminderTick(
       activeIssues: issues,
       stableGoodSincePerfMs: null,
       graceStartedPerfMs,
+      blurCooldownUntilPerfMs: activeCooldownUntil,
     },
     input.nowPerfMs,
     escalationMs
@@ -372,22 +459,28 @@ export function evaluateReminderTick(
 
 /**
  * Student clicked "Okay" on Stage 1 (BLUR_MODAL) or Stage 3 (ESCALATED_BLUR_MODAL):
- * - Immediately removes the blocking exam blur (never re-blurs immediately).
- * - If no active issues remain (already fixed), returns directly to NORMAL.
- * - If still misaligned/poorly lit, enters TOP_BANNER_GRACE with a fresh 10-second continuous timer.
+ * - Immediately removes the blocking exam blur and starts a global 5-minute (300,000ms) re-blur cooldown.
+ * - If no active issues remain (already fixed), returns to NORMAL while preserving the 5-minute blur cooldown.
+ * - If still misaligned/poorly lit, enters TOP_BANNER_GRACE with a fresh 5-minute (300,000ms) continuous timer.
  */
 export function acknowledgeReminderOkay(
   state: ReminderStateMachineState,
   nowPerfMs: number,
   currentIssues?: ReminderIssueKind[],
-  escalationMs = REMINDER_ESCALATION_MS
+  escalationMs = REMINDER_ESCALATION_MS,
+  reblurCooldownMs = REMINDER_REBLUR_COOLDOWN_MS
 ): ReminderTickResult {
   const effectiveIssues = dedupeIssues(
     currentIssues !== undefined ? currentIssues : state.activeIssues
   );
+  const blurCooldownUntilPerfMs = nowPerfMs + reblurCooldownMs;
 
   if (effectiveIssues.length === 0) {
-    return buildResult(createReminderStateMachine(), nowPerfMs, escalationMs);
+    return buildResult(
+      createReminderStateMachine(blurCooldownUntilPerfMs),
+      nowPerfMs,
+      escalationMs
+    );
   }
 
   const next: ReminderStateMachineState = {
@@ -396,8 +489,11 @@ export function acknowledgeReminderOkay(
     pendingIssues: [],
     pendingTicks: 0,
     pendingSincePerfMs: null,
+    issuePendingTicks: {},
+    issuePendingSincePerfMs: {},
     stableGoodSincePerfMs: null,
     graceStartedPerfMs: nowPerfMs,
+    blurCooldownUntilPerfMs,
   };
   return buildResult(next, nowPerfMs, escalationMs);
 }

@@ -1745,8 +1745,10 @@ export function useProctoring(options: UseProctoringOptions) {
         captureSnapshot
       );
 
-      // Dismiss any active non-strike reminder while the violation card is open
-      reminderMachineRef.current = createReminderStateMachine();
+      // Dismiss any active non-strike reminder while the violation card is open (preserving global 5-min blur cooldown)
+      reminderMachineRef.current = createReminderStateMachine(
+        reminderMachineRef.current.blurCooldownUntilPerfMs
+      );
       syncReminderUiState(null);
 
       const now = Date.now();
@@ -3130,7 +3132,7 @@ export function useProctoring(options: UseProctoringOptions) {
         // If the face bounding box is poorly lit or heavily backlit, NEVER issue a false
         // Unauthorized Access strike — route into the 3-Stage Lighting Reminder instead (0 strikes).
         const currentFaceLight = latestFaceLightingRef.current;
-        if (currentFaceLight && !currentFaceLight.isFaceAdequatelyLit) {
+        if (currentFaceLight && !currentFaceLight.isFaceClearlyVisible) {
           darkIdentityReminderUntilRef.current =
             (typeof performance !== "undefined"
               ? performance.now()
@@ -3378,7 +3380,7 @@ export function useProctoring(options: UseProctoringOptions) {
 
           const latestLighting = latestFaceLightingRef.current;
           const isPoorFaceLighting = Boolean(
-            latestLighting && !latestLighting.isFaceAdequatelyLit
+            latestLighting && !latestLighting.isFaceClearlyVisible
           );
 
           if (multiMatch.action === "mismatch" && canEnforce) {
@@ -4097,7 +4099,7 @@ export function useProctoring(options: UseProctoringOptions) {
               }
             );
 
-            // Evaluate 3-Stage Smart Reminder Engine (0 strikes; 450ms validated; Okay -> Top Strip -> 10s Escalation)
+            // Evaluate 3-Stage Smart Reminder Engine (0 strikes; 450ms edge/lighting, 1,350ms moderate turn; Okay -> Top Strip -> 5-min Escalation & Global Cooldown)
             const reminderIssues: ReminderIssueKind[] = [];
             if (!absenceEval.isAbsent && telemetry.faceCount === 1) {
               if (
@@ -4116,8 +4118,7 @@ export function useProctoring(options: UseProctoringOptions) {
                 reminderIssues.push("dark_identity");
               } else if (
                 faceAwareLighting &&
-                (faceAwareLighting.status === "poor_lighting" ||
-                  !faceAwareLighting.isFaceAdequatelyLit)
+                !faceAwareLighting.isFaceClearlyVisible
               ) {
                 reminderIssues.push("low_light");
               }
@@ -5365,7 +5366,9 @@ export function useProctoring(options: UseProctoringOptions) {
     identityRollingWindowRef.current = [];
     activePreWarningsRef.current = {};
     setYellowPreWarning(null);
-    reminderMachineRef.current = createReminderStateMachine();
+    reminderMachineRef.current = createReminderStateMachine(
+      reminderMachineRef.current.blurCooldownUntilPerfMs
+    );
     darkIdentityReminderUntilRef.current = 0;
     syncReminderUiState(null);
     forceImmediateIdentityCheckRef.current = true;

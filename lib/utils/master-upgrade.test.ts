@@ -27,7 +27,9 @@ import {
   REMINDER_CONFIRM_MIN_MS,
   REMINDER_ESCALATION_MS,
   REMINDER_ESCALATION_TITLE,
+  REMINDER_HEAD_TURN_CONFIRM_MIN_MS,
   REMINDER_MODAL_AUTO_DISMISS_MS,
+  REMINDER_REBLUR_COOLDOWN_MS,
 } from "../proctoring/reminder-state-machine";
 import { analyzeLiveProctoringLighting } from "./lighting-check";
 import {
@@ -60,8 +62,8 @@ function makeSyntheticRgba(
   return buf;
 }
 
-test("head-turn occlusion: strictly symmetrical Left & Right rules + hoodie/shadow guard", () => {
-  // Straight & slight natural glance (farCheekRatio > 0.28)
+test("head-turn occlusion: natural reading angles stay STRAIGHT, calibrated moderate band, strict symmetrical extreme Left/Right", () => {
+  // Straight ahead
   const straight = evaluateHeadTurnOcclusion({
     dLeft: 50,
     dRight: 50,
@@ -71,38 +73,39 @@ test("head-turn occlusion: strictly symmetrical Left & Right rules + hoodie/shad
   assert.equal(straight.state, "STRAIGHT");
   assert.equal(straight.farCheekRatio, 0.5);
 
-  const naturalGlance = evaluateHeadTurnOcclusion({
-    dLeft: 32,
-    dRight: 68,
-    smoothedYawDeg: -10,
+  // Natural laptop/mobile reading glance (15-21 deg, farCheekRatio = 0.25 > 0.23) -> STRAIGHT (0 reminder, 0 violation)
+  const readingGlance = evaluateHeadTurnOcclusion({
+    dLeft: 25,
+    dRight: 75,
+    smoothedYawDeg: -19,
     used3DMatrix: true,
   });
-  assert.equal(naturalGlance.state, "STRAIGHT");
-  assert.ok(naturalGlance.farCheekRatio > HEAD_TURN_FAR_CHEEK_STRAIGHT_MIN);
+  assert.equal(readingGlance.state, "STRAIGHT");
+  assert.ok(readingGlance.farCheekRatio > HEAD_TURN_FAR_CHEEK_STRAIGHT_MIN);
 
-  // Hoodie/shadow skew with straight 3D yaw (< 12 deg) stays STRAIGHT
+  // Hoodie/shadow skew with straight 3D yaw (< 16 deg) stays STRAIGHT
   const hoodieShadow = evaluateHeadTurnOcclusion({
     dLeft: 20,
     dRight: 80,
-    smoothedYawDeg: -8,
+    smoothedYawDeg: -12,
     used3DMatrix: true,
   });
   assert.equal(hoodieShadow.state, "STRAIGHT");
 
-  // Moderate Left & Right turn (0.14 < farCheekRatio <= 0.28) -> Reminder (0 strikes)
+  // Genuine Moderate Left & Right turn (0.14 < farCheekRatio <= 0.23, |yaw| >= 22 deg) -> Reminder (0 strikes)
   const modLeft = evaluateHeadTurnOcclusion({
-    dLeft: 21,
-    dRight: 79,
-    smoothedYawDeg: -22,
+    dLeft: 18,
+    dRight: 82,
+    smoothedYawDeg: -26,
     used3DMatrix: true,
   });
   assert.equal(modLeft.state, "MODERATE_TURN_REMINDER");
   assert.equal(modLeft.direction, "left");
 
   const modRight = evaluateHeadTurnOcclusion({
-    dLeft: 79,
-    dRight: 21,
-    smoothedYawDeg: 22,
+    dLeft: 82,
+    dRight: 18,
+    smoothedYawDeg: 26,
     used3DMatrix: true,
   });
   assert.equal(modRight.state, "MODERATE_TURN_REMINDER");
@@ -130,7 +133,7 @@ test("head-turn occlusion: strictly symmetrical Left & Right rules + hoodie/shad
   assert.ok(extRight.farCheekRatio <= HEAD_TURN_FAR_CHEEK_EXTREME_MAX);
 });
 
-test("< 500ms hard-lock: Extreme Left & Right Head Turns fire in 3 frames (~390ms) and ignore 1-frame flicker", () => {
+test("< 500ms hard-lock: Extreme Left & Right Head Turns fire in 3 frames (~270-390ms) and ignore 1-frame flicker", () => {
   const tracker = createExtremeHeadTurnTracker();
   assert.equal(HEAD_TURN_EXTREME_MIN_TICKS, 3);
   assert.ok(HEAD_TURN_EXTREME_MIN_MS < 500);
@@ -184,7 +187,6 @@ test("< 500ms hard-lock: Extreme Left & Right Head Turns fire in 3 frames (~390m
 });
 
 test("< 500ms hard-lock: >=60% Face Out of Frame & Pitch-Black Covered Camera confirm rapidly while slight chin clip never strikes", () => {
-  // Slight chin clip at bottom (~15-20% disappeared -> >40% visible) -> PARTIAL_EDGE_REMINDER, 0 strike
   const chinClip = evaluateFaceFraming(
     { minX: 0.3, minY: 0.55, maxX: 0.7, maxY: 0.995 },
     480,
@@ -193,7 +195,6 @@ test("< 500ms hard-lock: >=60% Face Out of Frame & Pitch-Black Covered Camera co
   assert.equal(chinClip.state, "PARTIAL_EDGE_REMINDER");
   assert.ok(chinClip.disappearedRatio < 0.6);
 
-  // Genuine >=60% disappeared / 0 faces confirms in < 500ms (3 rapid burst frames)
   assert.ok(FACE_OUT_OF_FRAME_RAPID_BURST_MS <= 150);
   let tracker = createFaceAbsenceTracker();
   const t1 = evaluateFaceAbsenceTick(tracker, {
@@ -227,105 +228,151 @@ test("< 500ms hard-lock: >=60% Face Out of Frame & Pitch-Black Covered Camera co
   assert.equal(covered.isCoveredLens, true);
 });
 
-test("lighting & face-box identity gate: dark/backlit face blocks unauthorized strike and triggers reminder; clear-light face is adequately lit", () => {
-  // Backlit bright ceiling + dark face box
-  const backlitRgba = makeSyntheticRgba(32, 24, (x, y) => {
-    const inFace = x >= 10 && x <= 22 && y >= 6 && y <= 18;
-    return inFace ? [40, 40, 40] : [225, 225, 225];
-  });
-  const backlit = analyzeLiveProctoringLighting(backlitRgba, 32, 24, {
-    minX: 0.31,
-    minY: 0.25,
-    maxX: 0.69,
-    maxY: 0.75,
-  });
-  assert.equal(backlit.status, "poor_lighting");
-  assert.equal(backlit.isFaceAdequatelyLit, false);
-  assert.equal(backlit.isCoveredLens, false);
+test("Clarity-First Lighting Gate: clear face in bright backlight or moderately dim room -> 0 reminder; unreadable dark/glare face -> reminder; covered lens -> violation", () => {
+  const faceBox = { minX: 0.31, minY: 0.25, maxX: 0.69, maxY: 0.75 };
 
-  // Clear well-lit face -> adequately lit (clear-light imposter enforces strictly)
-  const clearRgba = makeSyntheticRgba(32, 24, () => [145, 140, 138]);
-  const clear = analyzeLiveProctoringLighting(clearRgba, 32, 24, {
-    minX: 0.3,
-    minY: 0.2,
-    maxX: 0.7,
-    maxY: 0.8,
+  // 1. Bright ceiling bulb behind student (outer=225), but face itself IS clearly visible (luma ~85 with clear contrast) -> 0 reminder!
+  const clearFaceWithBrightBacklight = makeSyntheticRgba(32, 24, (x, y) => {
+    const inFace = x >= 10 && x <= 22 && y >= 6 && y <= 18;
+    if (!inFace) return [225, 225, 225];
+    const v = (x + y) % 2 === 0 ? 70 : 105;
+    return [v, v, v];
   });
-  assert.equal(clear.status, "good");
-  assert.equal(clear.isFaceAdequatelyLit, true);
+  const resBrightBg = analyzeLiveProctoringLighting(
+    clearFaceWithBrightBacklight,
+    32,
+    24,
+    faceBox
+  );
+  assert.equal(resBrightBg.status, "good");
+  assert.equal(resBrightBg.isFaceClearlyVisible, true);
+  assert.equal(resBrightBg.reminderMessage, null);
+
+  // 2. Moderately dim room (outer=38), but face itself IS clearly visible (luma ~64 with clear contrast) -> 0 reminder (boosted sensitivity stays active)
+  const clearFaceInModDimRoom = makeSyntheticRgba(32, 24, (x, y) => {
+    const inFace = x >= 10 && x <= 22 && y >= 6 && y <= 18;
+    if (!inFace) return [38, 38, 38];
+    const v = (x + y) % 2 === 0 ? 50 : 78;
+    return [v, v, v];
+  });
+  const resModDim = analyzeLiveProctoringLighting(
+    clearFaceInModDimRoom,
+    32,
+    24,
+    faceBox
+  );
+  assert.equal(resModDim.status, "good");
+  assert.equal(resModDim.isFaceClearlyVisible, true);
+  assert.equal(resModDim.needsBoostedSensitivity, true);
+  assert.equal(resModDim.reminderMessage, null);
+
+  // 3. Genuinely silhouetted dark face against bright backlight (face=32, outer=225) -> triggers Lighting Reminder (0 strikes)
+  const silhouettedDarkFace = makeSyntheticRgba(32, 24, (x, y) => {
+    const inFace = x >= 10 && x <= 22 && y >= 6 && y <= 18;
+    return inFace ? [32, 32, 32] : [225, 225, 225];
+  });
+  const resSilhouette = analyzeLiveProctoringLighting(
+    silhouettedDarkFace,
+    32,
+    24,
+    faceBox
+  );
+  assert.equal(resSilhouette.status, "poor_lighting");
+  assert.equal(resSilhouette.isFaceClearlyVisible, false);
+  assert.equal(resSilhouette.isCoveredLens, false);
+
+  // 4. Severely washed-out glare on face (face=250, flat contrast) -> triggers Lighting Reminder (0 strikes)
+  const washedOutGlareFace = makeSyntheticRgba(32, 24, (x, y) => {
+    const inFace = x >= 10 && x <= 22 && y >= 6 && y <= 18;
+    return inFace ? [250, 250, 250] : [120, 120, 120];
+  });
+  const resGlare = analyzeLiveProctoringLighting(
+    washedOutGlareFace,
+    32,
+    24,
+    faceBox
+  );
+  assert.equal(resGlare.status, "poor_lighting");
+  assert.equal(resGlare.isFaceClearlyVisible, false);
+  assert.equal(resGlare.isCoveredLens, false);
 });
 
-test("3-stage Reminder State Machine: validated 450ms confirm -> Blocking Blur Modal -> Okay -> Top Banner Grace -> 10s Escalation", () => {
+test("3-stage Reminder State Machine: 1,350ms moderate head-turn sustain, 5-minute (300,000ms) escalation, and global 5-minute re-blur cooldown", () => {
+  assert.equal(REMINDER_ESCALATION_MS, 300_000);
+  assert.equal(REMINDER_REBLUR_COOLDOWN_MS, 300_000);
+  assert.ok(REMINDER_HEAD_TURN_CONFIRM_MIN_MS >= 1200);
+
   let state = createReminderStateMachine();
 
-  // 1-frame flicker never opens modal
-  let res = evaluateReminderTick(state, {
-    activeIssues: ["head_turn_moderate"],
-    frameReady: true,
-    nowPerfMs: 1000,
-  });
-  state = res.nextState;
-  assert.equal(res.stage, "NORMAL");
-  assert.equal(res.isBlockingBlurActive, false);
-
-  res = evaluateReminderTick(state, {
+  // Brief moderate head-turn glance (600ms < 1,350ms) NEVER triggers a reminder
+  for (const t of [1000, 1200, 1400, 1600]) {
+    const r = evaluateReminderTick(state, {
+      activeIssues: ["head_turn_moderate"],
+      frameReady: true,
+      nowPerfMs: t,
+    });
+    state = r.nextState;
+    assert.equal(r.stage, "NORMAL");
+  }
+  // Glance returns straight -> resets cleanly
+  state = evaluateReminderTick(state, {
     activeIssues: [],
     frameReady: true,
-    nowPerfMs: 1120,
-  });
-  state = res.nextState;
-  assert.equal(res.stage, "NORMAL");
+    nowPerfMs: 1750,
+  }).nextState;
 
-  // Sustained moderate head turn (>=3 ticks & >=450ms) -> Stage 1 BLUR_MODAL
-  res = evaluateReminderTick(state, {
+  // Sustained moderate head turn (>= 4 ticks & >= 1,350ms) -> Stage 1 BLUR_MODAL
+  let res = evaluateReminderTick(state, {
     activeIssues: ["head_turn_moderate"],
     frameReady: true,
     nowPerfMs: 2000,
   });
   state = res.nextState;
   assert.equal(res.stage, "NORMAL");
-
+  for (const t of [2450, 2900]) {
+    res = evaluateReminderTick(state, {
+      activeIssues: ["head_turn_moderate"],
+      frameReady: true,
+      nowPerfMs: t,
+    });
+    state = res.nextState;
+    assert.equal(res.stage, "NORMAL");
+  }
   res = evaluateReminderTick(state, {
     activeIssues: ["head_turn_moderate"],
     frameReady: true,
-    nowPerfMs: 2220,
-  });
-  state = res.nextState;
-  assert.equal(res.stage, "NORMAL");
-
-  res = evaluateReminderTick(state, {
-    activeIssues: ["head_turn_moderate"],
-    frameReady: true,
-    nowPerfMs: 2000 + REMINDER_CONFIRM_MIN_MS + 20,
+    nowPerfMs: 2000 + REMINDER_HEAD_TURN_CONFIRM_MIN_MS,
   });
   state = res.nextState;
   assert.equal(res.stage, "BLUR_MODAL");
   assert.equal(res.isBlockingBlurActive, true);
   assert.equal(res.isViolationCountingPaused, true);
 
-  // Student clicks "Okay" while STILL misaligned -> Stage 2 TOP_BANNER_GRACE (NO immediate re-blur!)
-  const ackRes = acknowledgeReminderOkay(state, 3000, ["head_turn_moderate"]);
+  // Student clicks "Okay" at t=4,000ms -> Stage 2 TOP_BANNER_GRACE + global 5-minute blur cooldown
+  const ackRes = acknowledgeReminderOkay(state, 4000, ["head_turn_moderate"]);
   state = ackRes.nextState;
   assert.equal(ackRes.stage, "TOP_BANNER_GRACE");
   assert.equal(ackRes.isBlockingBlurActive, false);
   assert.equal(ackRes.isViolationCountingPaused, false);
-  assert.ok(ackRes.bannerMessage.length > 0);
+  assert.equal(ackRes.isReblurCooldownActive, true);
 
-  // At 5 seconds still uncorrected -> stays in TOP_BANNER_GRACE
+  // NEVER re-blurs at 10s, 60s, or 299s of continuous noncompliance!
+  for (const elapsed of [10_000, 60_000, 299_000]) {
+    res = evaluateReminderTick(state, {
+      activeIssues: ["head_turn_moderate"],
+      frameReady: true,
+      nowPerfMs: 4000 + elapsed,
+    });
+    state = res.nextState;
+    assert.equal(res.stage, "TOP_BANNER_GRACE");
+    assert.equal(res.isBlockingBlurActive, false);
+  }
+
+  // ONLY escalates to Stage 3 ESCALATED_BLUR_MODAL at >= 300,000ms (5 full minutes)!
   res = evaluateReminderTick(state, {
     activeIssues: ["head_turn_moderate"],
     frameReady: true,
-    nowPerfMs: 8000,
-  });
-  state = res.nextState;
-  assert.equal(res.stage, "TOP_BANNER_GRACE");
-  assert.equal(res.isBlockingBlurActive, false);
-
-  // At 10 continuous seconds still uncorrected -> Stage 3 ESCALATED_BLUR_MODAL
-  res = evaluateReminderTick(state, {
-    activeIssues: ["head_turn_moderate"],
-    frameReady: true,
-    nowPerfMs: 3000 + REMINDER_ESCALATION_MS,
+    nowPerfMs: 4000 + REMINDER_ESCALATION_MS,
   });
   state = res.nextState;
   assert.equal(res.stage, "ESCALATED_BLUR_MODAL");
@@ -333,42 +380,66 @@ test("3-stage Reminder State Machine: validated 450ms confirm -> Blocking Blur M
   assert.equal(res.isViolationCountingPaused, true);
   assert.equal(res.title, REMINDER_ESCALATION_TITLE);
 
-  // Fixing face steadily for >= 1000ms auto-dismisses modal cleanly back to NORMAL
+  // Auto-dismisses cleanly when fixed steadily for >= 1000ms
   res = evaluateReminderTick(state, {
     activeIssues: [],
     frameReady: true,
-    nowPerfMs: 14_000,
+    nowPerfMs: 310_000,
   });
   state = res.nextState;
   assert.equal(res.stage, "ESCALATED_BLUR_MODAL");
-
   res = evaluateReminderTick(state, {
     activeIssues: [],
     frameReady: true,
-    nowPerfMs: 14_000 + REMINDER_MODAL_AUTO_DISMISS_MS,
+    nowPerfMs: 310_000 + REMINDER_MODAL_AUTO_DISMISS_MS,
   });
   state = res.nextState;
   assert.equal(res.stage, "NORMAL");
-  assert.equal(res.isBlockingBlurActive, false);
+});
 
-  // Separate test: fixing during TOP_BANNER_GRACE clears banner after >= 800ms
-  const grace = acknowledgeReminderOkay(
-    { ...createReminderStateMachine(), stage: "BLUR_MODAL", activeIssues: ["low_light"] },
-    20_000,
-    ["low_light"]
+test("Global 5-minute blur cooldown prevents blur spam on brief flicker resets or switching reminder types", () => {
+  // Click Okay on Stage 1 Blur Modal at t = 10,000ms -> cooldown until 310,000ms
+  const ack = acknowledgeReminderOkay(
+    { ...createReminderStateMachine(), stage: "BLUR_MODAL", activeIssues: ["head_turn_moderate"] },
+    10_000,
+    ["head_turn_moderate"]
   );
-  const g1 = evaluateReminderTick(grace.nextState, {
+  let state = ack.nextState;
+  assert.equal(ack.stage, "TOP_BANNER_GRACE");
+
+  // Issue clears for 1 second -> returns to NORMAL while preserving 5-minute blur cooldown
+  state = evaluateReminderTick(state, {
     activeIssues: [],
     frameReady: true,
-    nowPerfMs: 21_000,
-  });
-  assert.equal(g1.stage, "TOP_BANNER_GRACE");
-  const g2 = evaluateReminderTick(g1.nextState, {
+    nowPerfMs: 12_000,
+  }).nextState;
+  const cleared = evaluateReminderTick(state, {
     activeIssues: [],
     frameReady: true,
-    nowPerfMs: 21_000 + REMINDER_BANNER_CLEAR_MS,
+    nowPerfMs: 12_000 + REMINDER_BANNER_CLEAR_MS + 50,
   });
-  assert.equal(g2.stage, "NORMAL");
+  state = cleared.nextState;
+  assert.equal(cleared.stage, "NORMAL");
+  assert.equal(cleared.isReblurCooldownActive, true);
+
+  // 20 seconds later, a DIFFERENT reminder type (edge_clip) confirms (>= 3 ticks & >= 450ms)
+  // Because global 5-min cooldown is active, it MUST show ONLY unblurred TOP_BANNER_GRACE (NO re-blur!)
+  for (const t of [32_000, 32_250]) {
+    state = evaluateReminderTick(state, {
+      activeIssues: ["edge_clip"],
+      frameReady: true,
+      nowPerfMs: t,
+    }).nextState;
+  }
+  const recur = evaluateReminderTick(state, {
+    activeIssues: ["edge_clip"],
+    frameReady: true,
+    nowPerfMs: 32_000 + REMINDER_CONFIRM_MIN_MS + 50,
+  });
+  state = recur.nextState;
+  assert.equal(recur.stage, "TOP_BANNER_GRACE");
+  assert.equal(recur.isBlockingBlurActive, false);
+  assert.ok(recur.bannerMessage.includes("partially outside"));
 });
 
 test("synchronous offending-frame snapshot preservation keeps exact-moment frame over late frame", () => {
@@ -386,14 +457,12 @@ test("HES Examination System Notifications: role options, preferences, single-ro
   assert.equal(ROLE_NOTIFICATION_OPTIONS.admin.length, 4);
   assert.equal(ROLE_NOTIFICATION_OPTIONS.student.length, 1);
 
-  // Strict egress-safe polling intervals
   assert.ok(NOTIFICATION_POLLING_INTERVALS_MS.admin >= 45_000);
   assert.ok(NOTIFICATION_POLLING_INTERVALS_MS.teacher >= 45_000);
   assert.ok(NOTIFICATION_POLLING_INTERVALS_MS.student >= 90_000);
   assert.ok(NOTIFICATION_POLLING_INTERVALS_MS.visibilityThrottleAdminTeacher >= 30_000);
   assert.ok(NOTIFICATION_POLLING_INTERVALS_MS.visibilityThrottleStudent >= 60_000);
 
-  // Preference normalization & opt-out suppression
   const teacherPrefs = normalizeNotificationPreferences(
     { violation_detected: false },
     "teacher"
@@ -402,7 +471,6 @@ test("HES Examination System Notifications: role options, preferences, single-ro
   assert.equal(isEventEnabledForUser("violation_detected", "teacher", teacherPrefs), false);
   assert.equal(isEventEnabledForUser("exam_published", "teacher", teacherPrefs), false);
 
-  // Single-row class broadcast reaches only students in matching class with checkbox enabled
   const classBroadcast = {
     recipientUid: "class:cls-10a",
     targetRole: "student" as const,
@@ -435,7 +503,6 @@ test("HES Examination System Notifications: role options, preferences, single-ro
     false
   );
 
-  // Click navigation href resolution
   assert.equal(
     resolveNotificationHref(
       { eventType: "violation_detected", examId: "ex-1", attemptId: "att-1", violationId: "v-1" },

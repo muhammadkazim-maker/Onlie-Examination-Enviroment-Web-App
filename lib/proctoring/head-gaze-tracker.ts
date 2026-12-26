@@ -66,11 +66,11 @@ export const HEAD_PITCH_UP_THRESHOLD_DEG = 30.0; // Relaxed UPWARD relief: smoot
 export const HEAD_PITCH_DOWN_THRESHOLD_DEG = 33.0; // Relaxed DOWNWARD relief: smoothedPitchDown >= 33° (UNTOUCHED)
 
 // Super-Strict Symmetrical Nose-to-Opposite-Cheek Occlusion Thresholds (Left & Right)
-export const HEAD_TURN_FAR_CHEEK_STRAIGHT_MIN = 0.28; // farCheekRatio > 0.28 -> STRAIGHT (0 reminder, 0 violation)
-export const HEAD_TURN_FAR_CHEEK_EXTREME_MAX = 0.14; // farCheekRatio <= 0.14 -> EXTREME_TURN_VIOLATION (opposite cheek gone)
+export const HEAD_TURN_FAR_CHEEK_STRAIGHT_MIN = 0.23; // farCheekRatio > 0.23 -> STRAIGHT/NATURAL reading (0 reminder, 0 violation)
+export const HEAD_TURN_FAR_CHEEK_EXTREME_MAX = 0.14; // farCheekRatio <= 0.14 -> EXTREME_TURN_VIOLATION (opposite cheek gone, <500ms)
 export const HEAD_TURN_EXTREME_YAW_GUARD_DEG = 20.0; // 3D yaw corroboration prevents hoodie/shadow skew
-export const HEAD_TURN_MODERATE_YAW_MIN_DEG = 14.0; // 3D yaw corroboration for moderate turn reminder
-export const HEAD_TURN_HOODIE_SAFE_YAW_DEG = 12.0; // Below 12° 3D yaw, hoodie/shadow cheek skew stays STRAIGHT
+export const HEAD_TURN_MODERATE_YAW_MIN_DEG = 22.0; // Natural 15-22° screen reading stays STRAIGHT; sustained >22° triggers reminder
+export const HEAD_TURN_HOODIE_SAFE_YAW_DEG = 16.0; // Below 16° 3D yaw, hoodie/shadow cheek skew stays STRAIGHT
 export const HEAD_TURN_EXTREME_MIN_TICKS = 3; // 3 rapid consecutive live frames
 export const HEAD_TURN_EXTREME_MIN_MS = 260; // Confirmed in ~360-450ms (< 500ms hard-lock)
 export const HEAD_TURN_EXTREME_RAPID_BURST_MS = 130; // Rapid burst cadence during active extreme head turn
@@ -825,7 +825,7 @@ export function evaluateHeadTurnOcclusion(input: {
     direction = input.smoothedYawDeg! < 0 ? "left" : "right";
   }
 
-  // Hoodie / side-shadow guard: if 3D matrix clearly reports a straight head (< 12°),
+  // Hoodie / side-shadow & natural reading guard: if 3D matrix clearly reports a straight/reading head (< 16°),
   // ignore minor cheek-edge pull unless the opposite cheek is completely occluded (<= 0.11).
   if (has3D && absYaw < HEAD_TURN_HOODIE_SAFE_YAW_DEG && farCheekRatio > 0.11) {
     return {
@@ -852,7 +852,7 @@ export function evaluateHeadTurnOcclusion(input: {
 
   if (
     farCheekRatio <= HEAD_TURN_FAR_CHEEK_STRAIGHT_MIN &&
-    (!has3D || absYaw >= HEAD_TURN_MODERATE_YAW_MIN_DEG || farCheekRatio <= 0.22)
+    (!has3D || absYaw >= HEAD_TURN_MODERATE_YAW_MIN_DEG || farCheekRatio <= 0.19)
   ) {
     return {
       state: "MODERATE_TURN_REMINDER",
