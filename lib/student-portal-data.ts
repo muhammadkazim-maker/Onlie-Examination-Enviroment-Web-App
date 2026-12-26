@@ -20,6 +20,7 @@ import {
   readLocalDevStore,
   subscribeLocalDevStore,
 } from "@/lib/teacher-portal-repo";
+import { resolvePreservedServerScores } from "@/lib/utils/attempt-score-hydration";
 import type { ExamAttempt, ExamDoc } from "@/types/exam";
 import type {
   PortalAttempt,
@@ -229,24 +230,25 @@ export function useStudentPortalData(
       if (att.studentId !== studentUid) continue;
       const exam = examMap.get(att.examId);
       if (!exam) {
+        const preserved = resolvePreservedServerScores({ attempt: att, exam: null });
         hydrated.push({
           ...att,
           answersByOptionId: att.answersByOptionId ?? {},
           writtenAnswers: att.writtenAnswers ?? {},
           writtenGrades: (att.writtenGrades ?? {}) as PortalAttempt["writtenGrades"],
-          mcqScore: att.mcqScore ?? att.score ?? 0,
-          mcqMaxMarks: att.mcqMaxMarks ?? att.totalQuestions ?? 0,
-          mcqPercentage: att.mcqPercentage ?? 0,
-          mcqCorrectCount: att.mcqCorrectCount ?? att.correctCount ?? 0,
-          mcqIncorrectCount: att.mcqIncorrectCount ?? 0,
-          unansweredMcqCount: att.unansweredMcqCount ?? 0,
-          writtenMarksAwarded: att.writtenMarksAwarded ?? 0,
-          writtenMaxMarks: att.writtenMaxMarks ?? 0,
-          gradingStatus: att.gradingStatus ?? "mcq_available",
-          resultReleaseStatus: att.resultReleaseStatus ?? "pending",
-          finalScore: att.finalScore ?? null,
-          finalPercentage: att.finalPercentage ?? null,
-          finalPassed: att.finalPassed ?? null,
+          mcqScore: preserved.mcqScore,
+          mcqMaxMarks: preserved.mcqMaxMarks,
+          mcqPercentage: preserved.mcqPercentage,
+          mcqCorrectCount: preserved.mcqCorrectCount,
+          mcqIncorrectCount: preserved.mcqIncorrectCount,
+          unansweredMcqCount: preserved.unansweredMcqCount,
+          writtenMarksAwarded: preserved.writtenMarksAwarded,
+          writtenMaxMarks: preserved.writtenMaxMarks,
+          gradingStatus: preserved.gradingStatus,
+          resultReleaseStatus: preserved.resultReleaseStatus,
+          finalScore: preserved.finalScore,
+          finalPercentage: preserved.finalPercentage,
+          finalPassed: preserved.finalPassed,
           securityEvents: [],
         });
         continue;

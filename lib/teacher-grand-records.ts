@@ -12,6 +12,7 @@ import {
   formatResilientFetchError,
   resilientFetch,
 } from "@/lib/utils/resilient-fetch";
+import { resolvePreservedServerScores } from "@/lib/utils/attempt-score-hydration";
 import {
   hydratePortalAttempt,
   mapExamDocToPortalExam,
@@ -217,8 +218,12 @@ export function useTeacherGrandRecords(): TeacherGrandRecordsDataset {
 
       // Cross-teacher sanitized exam: preserve authoritative server scores
       const savedFin = localStore.attemptFinalizations[att.id];
-      const mcqMax = att.mcqMaxMarks ?? exam?.mcqCount ?? att.totalQuestions ?? 0;
-      const writtenMax = att.writtenMaxMarks ?? 0;
+      const preserved = resolvePreservedServerScores({
+        attempt: att,
+        exam,
+        savedFin,
+        hasManualWrittenGrades: Object.keys(att.writtenGrades ?? {}).length > 0,
+      });
       return {
         ...att,
         studentCode: stu?.studentCode ?? att.studentId.slice(0, 8).toUpperCase(),
@@ -227,22 +232,19 @@ export function useTeacherGrandRecords(): TeacherGrandRecordsDataset {
         answersByOptionId: att.answersByOptionId ?? {},
         writtenAnswers: att.writtenAnswers ?? {},
         writtenGrades: (att.writtenGrades ?? {}) as PortalAttempt["writtenGrades"],
-        mcqScore: savedFin?.mcqScore ?? att.mcqScore ?? att.score ?? 0,
-        mcqMaxMarks: savedFin?.mcqMaxMarks ?? mcqMax,
-        mcqPercentage: savedFin?.mcqPercentage ?? att.mcqPercentage ?? 0,
-        mcqCorrectCount: att.mcqCorrectCount ?? att.correctCount ?? 0,
-        mcqIncorrectCount: att.mcqIncorrectCount ?? 0,
-        unansweredMcqCount: att.unansweredMcqCount ?? 0,
-        writtenMarksAwarded:
-          savedFin?.writtenMarksAwarded ?? att.writtenMarksAwarded ?? 0,
-        writtenMaxMarks: savedFin?.writtenMaxMarks ?? writtenMax,
-        gradingStatus:
-          savedFin?.gradingStatus ?? att.gradingStatus ?? "mcq_available",
-        resultReleaseStatus:
-          savedFin?.resultReleaseStatus ?? att.resultReleaseStatus ?? "pending",
-        finalScore: savedFin?.finalScore ?? att.finalScore ?? null,
-        finalPercentage: savedFin?.finalPercentage ?? att.finalPercentage ?? null,
-        finalPassed: savedFin?.finalPassed ?? att.finalPassed ?? null,
+        mcqScore: preserved.mcqScore,
+        mcqMaxMarks: preserved.mcqMaxMarks,
+        mcqPercentage: preserved.mcqPercentage,
+        mcqCorrectCount: preserved.mcqCorrectCount,
+        mcqIncorrectCount: preserved.mcqIncorrectCount,
+        unansweredMcqCount: preserved.unansweredMcqCount,
+        writtenMarksAwarded: preserved.writtenMarksAwarded,
+        writtenMaxMarks: preserved.writtenMaxMarks,
+        gradingStatus: preserved.gradingStatus,
+        resultReleaseStatus: preserved.resultReleaseStatus,
+        finalScore: preserved.finalScore,
+        finalPercentage: preserved.finalPercentage,
+        finalPassed: preserved.finalPassed,
         finalizedBy: savedFin?.finalizedBy ?? att.finalizedBy ?? null,
         finalizedByName:
           savedFin?.finalizedByName ?? att.finalizedByName ?? null,

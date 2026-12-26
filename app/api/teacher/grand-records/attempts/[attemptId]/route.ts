@@ -234,6 +234,7 @@ function mapAttemptRow(row: RawAttemptRow): ExamAttempt {
     violationLog: Array.isArray(meta.violationLog)
       ? (meta.violationLog as ExamAttempt["violationLog"])
       : [],
+    answersLoaded: row.answers !== undefined,
     terminationReason: row.termination_reason,
     startedAt: row.started_at ?? Date.now(),
     submittedAt: row.submitted_at,
@@ -308,21 +309,6 @@ export async function GET(
       ),
     ]);
 
-    if (profile.role !== "admin") {
-      const allowedClassIds = getAuthorizedClassIdsForUser(profile, classes);
-      const scopedClasses = classes.filter((c) => allowedClassIds.has(c.id));
-      const inAuthorizedClass =
-        (stuProfile?.classId && allowedClassIds.has(stuProfile.classId)) ||
-        scopedClasses.some((c) => c.studentIds.includes(studentUid));
-
-      if (!inAuthorizedClass) {
-        return NextResponse.json(
-          { error: "This student attempt falls outside your authorized class roster." },
-          { status: 403 }
-        );
-      }
-    }
-
     const examRows = examRes.ok ? ((await examRes.json()) as RawExamRow[]) : [];
     const examRow = examRows[0];
     if (!examRow) {
@@ -333,6 +319,25 @@ export async function GET(
     }
 
     const exam = mapExamRow(examRow);
+
+    if (profile.role !== "admin") {
+      const ownsExam = isExamOwnedByTeacher(exam, profile.uid);
+      if (!ownsExam) {
+        const allowedClassIds = getAuthorizedClassIdsForUser(profile, classes);
+        const scopedClasses = classes.filter((c) => allowedClassIds.has(c.id));
+        const inAuthorizedClass =
+          (stuProfile?.classId && allowedClassIds.has(stuProfile.classId)) ||
+          scopedClasses.some((c) => c.studentIds.includes(studentUid));
+
+        if (!inAuthorizedClass) {
+          return NextResponse.json(
+            { error: "This student attempt falls outside your authorized exam or class roster." },
+            { status: 403 }
+          );
+        }
+      }
+    }
+
     const attempt = mapAttemptRow(attemptRow);
     const vioRows = vioRes.ok ? ((await vioRes.json()) as RawViolationRow[]) : [];
     const violations = (Array.isArray(vioRows) ? vioRows : []).map(mapViolationRow);

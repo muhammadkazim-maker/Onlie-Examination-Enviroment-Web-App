@@ -1262,6 +1262,7 @@ function mapAttemptRowToExamAttempt(row: AttemptRow): ExamAttempt {
         ? meta.resumedFromQuestionNumber
         : null,
     violationLog: meta.violationLog ?? [],
+    answersLoaded: row.answers !== undefined,
     answersByOptionId: meta.answersByOptionId,
     writtenAnswers: meta.writtenAnswers,
     writtenGrades: meta.writtenGrades,

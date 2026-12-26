@@ -5,6 +5,7 @@ import {
   resolveSelectedOptionId,
 } from "@/lib/exam-grading";
 import { evaluateExamScheduleWindow } from "@/lib/exam-scheduling";
+import { isSlimAttemptWithoutAnswers } from "@/lib/utils/attempt-score-hydration";
 import { isExamProvenMcqOnly } from "@/lib/utils/exam-grading";
 import {
   evaluateRetakeEligibility,
@@ -1387,7 +1388,7 @@ export function computeStudentAnalytics({
       mcqIncorrect += incorrect;
       mcqUnanswered += unanswered;
       eligibleMcqExamCount += 1;
-    } else {
+    } else if (!isSlimAttemptWithoutAnswers(att)) {
       const summary = evaluateAttempt({
         questions: exam.questions,
         answersByOptionId: att.answersByOptionId,
@@ -1404,6 +1405,13 @@ export function computeStudentAnalytics({
         mcqUnanswered += summary.unansweredMcqCount ?? 0;
         eligibleMcqExamCount += 1;
       }
+    } else if (att.mcqMaxMarks > 0) {
+      const totalMcq = Math.max(mcqs.length, att.mcqMaxMarks);
+      const correct = Math.min(Math.max(0, att.correctCount ?? Math.round(att.mcqScore)), totalMcq);
+      const incorrect = Math.max(0, totalMcq - correct);
+      mcqCorrect += correct;
+      mcqIncorrect += incorrect;
+      eligibleMcqExamCount += 1;
     }
 
     // Topic breakdown uses strictly finalized attempts and explicit topic/section tags
@@ -1586,7 +1594,11 @@ export function computeExamLevelAnalytics({
       ? round1((finalized.length / submitted.length) * 100)
       : null;
 
-  // Per-question accuracy using actual submitted attempts as denominator
+  // Per-question accuracy uses ONLY submitted attempts whose full answers were loaded
+  // so slim list-summary queries never fabricate 0% accuracy from omitted answers JSONB.
+  const submittedWithAnswers = submitted.filter(
+    (att) => !isSlimAttemptWithoutAnswers(att)
+  );
   const normalizedQuestions: PortalQuestion[] = (exam.questions ?? []).map((q, idx) =>
     normalizeQuestionToPortal(q, idx)
   );
@@ -1596,7 +1608,7 @@ export function computeExamLevelAnalytics({
       if (q.type === "mcq") {
         let answeredCount = 0;
         let correctCount = 0;
-        for (const att of submitted) {
+        for (const att of submittedWithAnswers) {
           const selectedId = resolveSelectedOptionId(
             q,
             att.answersByOptionId,
@@ -1605,7 +1617,7 @@ export function computeExamLevelAnalytics({
           if (selectedId) answeredCount += 1;
           if (isMcqSelectionCorrect(q, selectedId)) correctCount += 1;
         }
-        const denom = submitted.length;
+        const denom = submittedWithAnswers.length;
         return {
           questionId: q.id,
           orderNumber: idx + 1,
@@ -1625,7 +1637,7 @@ export function computeExamLevelAnalytics({
       let gradedCount = 0;
       let pendingCount = 0;
       let marksSum = 0;
-      for (const att of submitted) {
+      for (const att of submittedWithAnswers) {
         const text = (att.writtenAnswers?.[q.id] ?? "").trim();
         if (text) answeredCount += 1;
         const wg = att.writtenGrades?.[q.id];

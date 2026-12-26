@@ -33,23 +33,28 @@ import {
 import { isExamOwnedByTeacher } from "@/lib/exam-scheduling";
 import {
   finalizeAttemptResultLocal,
+  hydratePortalAttempt,
+  loadPortalAttemptById,
   loadPortalAttemptViolations,
   loadPortalExamById,
+  mapExamDocToPortalExam,
   saveWrittenResponseGradeLocal,
-  subscribePortalExamAttempts,
 } from "@/lib/teacher-portal-repo";
 import { formatDateTime } from "@/lib/utils";
+import { resilientFetch } from "@/lib/utils/resilient-fetch";
+import type { ExamAttempt, ExamDoc, ViolationDoc } from "@/types/exam";
 import type {
   PortalAttempt,
   PortalExam,
   PortalQuestion,
   SecurityEventView,
+  StudentRecord,
 } from "@/types/teacher-portal";
 
 export default function StudentAttemptDetailsPage() {
   const params = useParams<{ examId: string; attemptId: string }>();
   const { examId, attemptId } = params;
-  const { profile, isConfigured } = useAuth();
+  const { profile, getIdToken } = useAuth();
 
   const [exam, setExam] = React.useState<PortalExam | null>(null);
   const [attempt, setAttempt] = React.useState<PortalAttempt | null>(null);
@@ -69,7 +74,60 @@ export default function StudentAttemptDetailsPage() {
   React.useEffect(() => {
     let active = true;
     (async () => {
+      setLoading(true);
+      setError(null);
       try {
+        const token = await getIdToken().catch(() => null);
+
+        // Primary path: authoritative full single-attempt API (includes full answers JSONB, exam answer keys, student roster info, and violations metadata)
+        if (token) {
+          const res = await resilientFetch(
+            `/api/teacher/grand-records/attempts/${encodeURIComponent(attemptId)}`,
+            {
+              headers: { Authorization: `Bearer ${token}` },
+              cache: "no-store",
+            }
+          );
+          if (res.ok) {
+            const body = (await res.json()) as {
+              attempt?: ExamAttempt;
+              exam?: ExamDoc;
+              student?: StudentRecord;
+              violations?: ViolationDoc[];
+            };
+            if (!active) return;
+            if (body.attempt && body.exam) {
+              const portalExam = mapExamDocToPortalExam(body.exam);
+              if (
+                profile?.uid &&
+                profile.role !== "admin" &&
+                !isExamOwnedByTeacher(portalExam, profile.uid)
+              ) {
+                setError("You do not have permission to review another teacher's exam attempt.");
+                setLoading(false);
+                return;
+              }
+              const hydrated = hydratePortalAttempt(
+                body.attempt,
+                portalExam,
+                body.violations ?? []
+              );
+              const enriched: PortalAttempt = {
+                ...hydrated,
+                studentCode: body.student?.studentCode ?? hydrated.studentCode,
+                classId: body.student?.classId ?? hydrated.classId,
+                className: body.student?.className ?? hydrated.className,
+              };
+              setExam(portalExam);
+              setAttempt(enriched);
+              setEvents(enriched.securityEvents);
+              setLoading(false);
+              return;
+            }
+          }
+        }
+
+        // Fallback path: direct full single-attempt lookup (still loads full `answers` JSONB, never slim list)
         const fetchedExam = await loadPortalExamById(examId);
         if (!active) return;
         if (!fetchedExam) {
@@ -77,15 +135,29 @@ export default function StudentAttemptDetailsPage() {
           setLoading(false);
           return;
         }
-        if (profile?.uid && !isExamOwnedByTeacher(fetchedExam, profile.uid)) {
+        if (
+          profile?.uid &&
+          profile.role !== "admin" &&
+          !isExamOwnedByTeacher(fetchedExam, profile.uid)
+        ) {
           setError("You do not have permission to review another teacher's exam attempt.");
           setLoading(false);
           return;
         }
+        const [fullAttempt, vioList] = await Promise.all([
+          loadPortalAttemptById(attemptId, fetchedExam),
+          loadPortalAttemptViolations(attemptId).catch(() => []),
+        ]);
+        if (!active) return;
         setExam(fetchedExam);
+        setAttempt(fullAttempt);
+        setEvents(
+          vioList.length > 0 ? vioList : (fullAttempt?.securityEvents ?? [])
+        );
+        setLoading(false);
       } catch (err) {
         if (active) {
-          setError(err instanceof Error ? err.message : "Failed to load exam.");
+          setError(err instanceof Error ? err.message : "Failed to load attempt.");
           setLoading(false);
         }
       }
@@ -93,39 +165,7 @@ export default function StudentAttemptDetailsPage() {
     return () => {
       active = false;
     };
-  }, [examId, profile?.uid]);
-
-  React.useEffect(() => {
-    if (!exam) return;
-    const unsub = subscribePortalExamAttempts(
-      exam,
-      isConfigured,
-      (list) => {
-        const found = list.find((a) => a.id === attemptId) ?? null;
-        setAttempt(found);
-        setLoading(false);
-      },
-      (err) => {
-        setError(err.message);
-        setLoading(false);
-      }
-    );
-    return () => unsub();
-  }, [exam, attemptId, isConfigured]);
-
-  React.useEffect(() => {
-    if (!attempt) return;
-    let active = true;
-    (async () => {
-      const list = await loadPortalAttemptViolations(attempt.id);
-      if (active) {
-        setEvents(list.length > 0 ? list : attempt.securityEvents);
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  }, [attempt?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [examId, attemptId, profile?.uid, profile?.role, getIdToken]);
 
   if (loading) {
     return (

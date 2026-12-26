@@ -3,6 +3,7 @@
 import {
   createOrUpdateExam,
   deleteExam as deleteRemoteExam,
+  getAttemptById,
   getAttemptViolations,
   getExamAttemptCount,
   getExamAttemptIds,
@@ -23,8 +24,11 @@ import {
   resolveExamOwnerTeacherName,
 } from "@/lib/exam-scheduling";
 import { generateId } from "@/lib/utils";
+import {
+  isSlimAttemptWithoutAnswers,
+  resolvePreservedServerScores,
+} from "@/lib/utils/attempt-score-hydration";
 import { sanitizeForPostgres } from "@/lib/utils/sanitize-db-text";
-import { isExamProvenMcqOnly } from "@/lib/utils/exam-grading";
 import { resolveExamRetakePolicy } from "@/lib/utils/retake-policy";
 import {
   VIOLATION_LABELS,
@@ -257,17 +261,6 @@ export function hydratePortalAttempt(
     Boolean(savedFin && savedFin.gradingStatus === "finalized") ||
     attempt.gradingStatus === "finalized";
 
-  const summary = evaluateAttempt({
-    questions: exam.questions,
-    answersByOptionId: attempt.answersByOptionId,
-    answersByIndex: attempt.answers,
-    writtenAnswers: attempt.writtenAnswers,
-    writtenGrades: savedGrades,
-    passingScorePercent: exam.passingScorePercent,
-    isExplicitlyFinalized,
-    releasePolicy: exam.resultReleasePolicy,
-  });
-
   const matchedStudent = store.students.find((s) => s.id === attempt.studentId);
   const events: SecurityEventView[] =
     violations.length > 0
@@ -292,60 +285,26 @@ export function hydratePortalAttempt(
           reviewStatus: entry.strikeNumber >= 2 ? "confirmed" : "needs_review",
         }));
 
-  // When full exam questions are omitted (egress-optimized list responses) OR answer keys
-  // are stripped (student sanitized views), preserve authoritative server scores & status
-  // instead of downgrading finalized attempts to mcq_available/pending.
+  // When full exam questions are omitted (egress-optimized list responses), OR answer keys
+  // are stripped (student sanitized views), OR attempt answers JSONB was intentionally omitted
+  // (slim list/summary queries), preserve authoritative server scores & status instead of
+  // recomputing 0/N from empty `{}` answers.
   const examHasNoLoadedQuestions = exam.questions.length === 0;
   const mcqQuestions = exam.questions.filter((q) => q.type !== "written");
   const keysStrippedForViewer =
     mcqQuestions.length > 0 &&
     mcqQuestions.every((q) => !q.correctOptionId && (q.correctOptionIndex ?? -1) < 0);
-  const preserveServerScores = examHasNoLoadedQuestions || keysStrippedForViewer;
+  const answersNotLoaded = isSlimAttemptWithoutAnswers(attempt);
+  const preserveServerScores =
+    examHasNoLoadedQuestions || keysStrippedForViewer || answersNotLoaded;
 
   if (preserveServerScores) {
-    const isCompleted = Boolean(attempt.status && attempt.status !== "in_progress");
-    const provenMcqOnly = isExamProvenMcqOnly(exam);
-    const hasManualWrittenGrades = Object.keys(savedGrades).length > 0;
-    const serverMcqScore = savedFin?.mcqScore ?? attempt.mcqScore ?? attempt.score ?? 0;
-    const serverMcqMax =
-      savedFin?.mcqMaxMarks ??
-      attempt.mcqMaxMarks ??
-      (exam.mcqCount > 0 ? exam.mcqCount : attempt.totalQuestions ?? 0);
-    const serverMcqPct =
-      savedFin?.mcqPercentage ?? attempt.mcqPercentage ?? attempt.score ?? 0;
-    const serverWrittenAwarded =
-      savedFin?.writtenMarksAwarded ?? attempt.writtenMarksAwarded ?? 0;
-    const serverWrittenMax =
-      savedFin?.writtenMaxMarks ?? attempt.writtenMaxMarks ?? exam.writtenCount ?? 0;
-    const shouldSurfaceFinalizedMcq =
-      isCompleted && provenMcqOnly && !hasManualWrittenGrades;
-
-    const resolvedGradingStatus =
-      savedFin?.gradingStatus ??
-      (attempt.gradingStatus === "finalized"
-        ? "finalized"
-        : shouldSurfaceFinalizedMcq
-          ? "finalized"
-          : attempt.gradingStatus ?? "mcq_available");
-    const resolvedReleaseStatus =
-      savedFin?.resultReleaseStatus ??
-      (resolvedGradingStatus === "finalized"
-        ? "released"
-        : attempt.resultReleaseStatus ?? "pending");
-    const resolvedFinalScore =
-      savedFin?.finalScore ??
-      attempt.finalScore ??
-      (resolvedGradingStatus === "finalized" ? serverMcqScore : null);
-    const resolvedFinalPercentage =
-      savedFin?.finalPercentage ??
-      attempt.finalPercentage ??
-      (resolvedGradingStatus === "finalized" ? serverMcqPct : null);
-    const resolvedFinalPassed =
-      savedFin?.finalPassed ??
-      attempt.finalPassed ??
-      (resolvedGradingStatus === "finalized"
-        ? serverMcqPct >= (exam.passingScorePercent ?? 50)
-        : null);
+    const preserved = resolvePreservedServerScores({
+      attempt,
+      exam,
+      savedFin,
+      hasManualWrittenGrades: Object.keys(savedGrades).length > 0,
+    });
 
     return {
       ...attempt,
@@ -355,25 +314,36 @@ export function hydratePortalAttempt(
       answersByOptionId: attempt.answersByOptionId ?? {},
       writtenAnswers: attempt.writtenAnswers ?? {},
       writtenGrades: savedGrades,
-      mcqScore: serverMcqScore,
-      mcqMaxMarks: serverMcqMax,
-      mcqPercentage: serverMcqPct,
-      mcqCorrectCount: attempt.mcqCorrectCount ?? attempt.correctCount ?? 0,
-      mcqIncorrectCount: attempt.mcqIncorrectCount ?? 0,
-      unansweredMcqCount: attempt.unansweredMcqCount ?? 0,
-      writtenMarksAwarded: serverWrittenAwarded,
-      writtenMaxMarks: serverWrittenMax,
-      gradingStatus: resolvedGradingStatus,
-      resultReleaseStatus: resolvedReleaseStatus,
-      finalScore: resolvedFinalScore,
-      finalPercentage: resolvedFinalPercentage,
-      finalPassed: resolvedFinalPassed,
+      mcqScore: preserved.mcqScore,
+      mcqMaxMarks: preserved.mcqMaxMarks,
+      mcqPercentage: preserved.mcqPercentage,
+      mcqCorrectCount: preserved.mcqCorrectCount,
+      mcqIncorrectCount: preserved.mcqIncorrectCount,
+      unansweredMcqCount: preserved.unansweredMcqCount,
+      writtenMarksAwarded: preserved.writtenMarksAwarded,
+      writtenMaxMarks: preserved.writtenMaxMarks,
+      gradingStatus: preserved.gradingStatus,
+      resultReleaseStatus: preserved.resultReleaseStatus,
+      finalScore: preserved.finalScore,
+      finalPercentage: preserved.finalPercentage,
+      finalPassed: preserved.finalPassed,
       finalizedBy: savedFin?.finalizedBy ?? attempt.finalizedBy ?? null,
       finalizedByName: savedFin?.finalizedByName ?? attempt.finalizedByName ?? null,
       finalizedAt: savedFin?.finalizedAt ?? attempt.finalizedAt ?? null,
       securityEvents: events,
     };
   }
+
+  const summary = evaluateAttempt({
+    questions: exam.questions,
+    answersByOptionId: attempt.answersByOptionId,
+    answersByIndex: attempt.answers,
+    writtenAnswers: attempt.writtenAnswers,
+    writtenGrades: savedGrades,
+    passingScorePercent: exam.passingScorePercent,
+    isExplicitlyFinalized,
+    releasePolicy: exam.resultReleasePolicy,
+  });
 
   return {
     ...attempt,
@@ -627,6 +597,19 @@ export function subscribePortalExamAttempts(
     unsubLocal();
     unsubRemote();
   };
+}
+
+/**
+ * Loads a SINGLE individual attempt WITH full `answers` JSONB for Teacher/Admin
+ * grading and answer breakdown screens (never from slim list projections).
+ */
+export async function loadPortalAttemptById(
+  attemptId: string,
+  exam: PortalExam
+): Promise<PortalAttempt | null> {
+  const fullAttempt = await getAttemptById(attemptId);
+  if (!fullAttempt) return null;
+  return hydratePortalAttempt(fullAttempt, exam, []);
 }
 
 export function subscribePortalAttemptsForExams(

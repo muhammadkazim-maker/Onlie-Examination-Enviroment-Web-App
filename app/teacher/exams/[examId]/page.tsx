@@ -12,6 +12,7 @@ import {
   Loader2,
   Lock,
   Radio,
+  RefreshCw,
   Search,
   ShieldCheck,
   Trash2,
@@ -37,6 +38,7 @@ import {
 import { partitionQuestionsTwoPhase } from "@/lib/mcq-randomizer";
 import {
   deletePortalExam,
+  hydratePortalAttempt,
   loadPortalExamById,
   subscribePortalExamAttempts,
 } from "@/lib/teacher-portal-repo";
@@ -44,6 +46,7 @@ import { formatDateTime } from "@/lib/utils";
 import { sortSchoolClasses } from "@/lib/utils/class-order";
 import { isAttemptAwaitingGrading } from "@/lib/utils/exam-grading";
 import { resilientFetch } from "@/lib/utils/resilient-fetch";
+import type { ExamAttempt } from "@/types/exam";
 import type {
   PortalAttempt,
   PortalExam,
@@ -74,6 +77,9 @@ export default function ExamDetailsPage() {
   const [attemptFilter, setAttemptFilter] = React.useState<
   "all"| "attempted"| "not_attempted"| "mcq_available"| "awaiting_grading"| "finalized">("all");
   const [attemptSort, setAttemptSort] = React.useState<"name"| "submitted"| "mcq"| "final">("submitted");
+  const [reloadTick, setReloadTick] = React.useState(0);
+  const [refreshing, setRefreshing] = React.useState(false);
+  const [summaryLoadedFromServer, setSummaryLoadedFromServer] = React.useState(false);
 
   const handleConfirmDelete = async () => {
     if (!exam || deleting) return;
@@ -108,71 +114,82 @@ export default function ExamDetailsPage() {
     let active = true;
 
     (async () => {
+      if (reloadTick > 0) setRefreshing(true);
       try {
         const token = await getIdToken();
-        const [fetched, recordsRes, classesRes] = await Promise.all([
+        const [fetched, summaryRes] = await Promise.all([
           loadPortalExamById(examId),
           token
-            ? resilientFetch("/api/teacher/grand-records", {
-                headers: { Authorization: `Bearer ${token}` },
-                cache: "no-store",
-              })
-            : Promise.resolve(null),
-          token
-            ? resilientFetch("/api/classes", {
-                headers: { Authorization: `Bearer ${token}` },
-                cache: "no-store",
-              })
+            ? resilientFetch(
+                `/api/exams/${encodeURIComponent(examId)}/attempts-summary`,
+                {
+                  headers: { Authorization: `Bearer ${token}` },
+                  cache: "no-store",
+                }
+              )
             : Promise.resolve(null),
         ]);
 
         if (!active) return;
 
-        if (classesRes?.ok) {
-          const cJson = (await classesRes.json()) as { classes?: SchoolClass[] };
-          if (Array.isArray(cJson.classes)) setClasses(cJson.classes);
-        }
-        if (recordsRes?.ok) {
-          const rJson = (await recordsRes.json()) as {
-            classes?: SchoolClass[];
-            students?: StudentRecord[];
-          };
-          if (!classesRes?.ok && Array.isArray(rJson.classes)) {
-            setClasses(rJson.classes);
-          }
-          if (Array.isArray(rJson.students)) setStudents(rJson.students);
-        }
-
         if (!fetched) {
           setError("Examination not found.");
-        } else if (profile?.uid && !isExamOwnedByTeacher(fetched, profile.uid)) {
+          return;
+        }
+        if (
+          profile?.uid &&
+          profile.role !== "admin" &&
+          !isExamOwnedByTeacher(fetched, profile.uid)
+        ) {
           setError("You do not have permission to view or manage another teacher's examination.");
+          return;
+        }
+
+        setExam(fetched);
+
+        if (summaryRes?.ok) {
+          const sJson = (await summaryRes.json()) as {
+            classes?: SchoolClass[];
+            students?: StudentRecord[];
+            attempts?: ExamAttempt[];
+          };
+          if (Array.isArray(sJson.classes)) setClasses(sJson.classes);
+          if (Array.isArray(sJson.students)) setStudents(sJson.students);
+          const hydratedAttempts = (
+            Array.isArray(sJson.attempts) ? sJson.attempts : []
+          ).map((att) => hydratePortalAttempt(att, fetched, []));
+          setAttempts(hydratedAttempts);
+          setSummaryLoadedFromServer(true);
         } else {
-          setExam(fetched);
+          setSummaryLoadedFromServer(false);
         }
       } catch (err) {
         if (active) {
           setError(err instanceof Error ? err.message : "Failed to load examination.");
         }
       } finally {
-        if (active) setLoading(false);
+        if (active) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     })();
 
     return () => {
       active = false;
     };
-  }, [examId, profile?.uid, getIdToken]);
+  }, [examId, profile?.uid, profile?.role, getIdToken, reloadTick]);
 
+  // Fallback ONLY if server summary endpoint was unavailable (e.g., local dev mode)
   React.useEffect(() => {
-    if (!exam) return;
+    if (!exam || summaryLoadedFromServer) return;
     return subscribePortalExamAttempts(
       exam,
       isConfigured,
       (list) => setAttempts(list),
       (err) => console.warn("Attempt subscription issue:", err.message)
     );
-  }, [exam, isConfigured]);
+  }, [exam, isConfigured, summaryLoadedFromServer]);
 
   const studentMap = React.useMemo(() => {
     const m = new Map<string, StudentRecord>();
@@ -337,6 +354,16 @@ export default function ExamDetailsPage() {
       ]}
       actions={
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={refreshing}
+            onClick={() => setReloadTick((n) => n + 1)}
+            className="min-h-[44px] lg:h-9 lg:min-h-0 lg:px-3 lg:text-xs"
+          >
+            <RefreshCw className={`h-4 w-4 lg:h-3.5 lg:w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+            Refresh
+          </Button>
           {canEditDraft ? (
             <Button
               variant="outline" onClick={() => setEditingDraft(true)}
@@ -577,10 +604,17 @@ export default function ExamDetailsPage() {
             <div className="space-y-3 md:hidden">
               {filteredAttempts.map((att) => {
                 const writtenTotal = exam.writtenCount;
-                const writtenGraded = Object.values(att.writtenGrades).filter(
-                  (g) => g.status === "graded").length;
+                const writtenGraded =
+                  typeof att.writtenGradedCount === "number"
+                    ? att.writtenGradedCount
+                    : Object.values(att.writtenGrades).filter(
+                        (g) => g.status === "graded"
+                      ).length;
                 const isFinal = att.gradingStatus === "finalized";
-                const eventCount = att.securityEvents.length || att.strikeCount || 0;
+                const eventCount =
+                  typeof att.violationCount === "number"
+                    ? Math.max(att.violationCount, att.strikeCount || 0)
+                    : att.securityEvents.length || att.strikeCount || 0;
                 return (
                   <Link
                     key={att.id}
@@ -692,9 +726,17 @@ export default function ExamDetailsPage() {
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 tabular-nums">
                 {filteredAttempts.map((att) => {
                   const writtenTotal = exam.writtenCount;
-                  const writtenGraded = Object.values(att.writtenGrades).filter(
-                    (g) => g.status === "graded").length;
+                  const writtenGraded =
+                    typeof att.writtenGradedCount === "number"
+                      ? att.writtenGradedCount
+                      : Object.values(att.writtenGrades).filter(
+                          (g) => g.status === "graded"
+                        ).length;
                   const isFinal = att.gradingStatus === "finalized";
+                  const eventCount =
+                    typeof att.violationCount === "number"
+                      ? Math.max(att.violationCount, att.strikeCount || 0)
+                      : att.securityEvents.length || att.strikeCount || 0;
                   return (
                     <tr
                       key={att.id}
@@ -760,7 +802,7 @@ export default function ExamDetailsPage() {
                         </div>
                       </td>
                       <td className="py-3 pl-3 text-right text-slate-600 dark:text-slate-300">
-                        {att.securityEvents.length || att.strikeCount || 0}
+                        {eventCount}
                       </td>
                     </tr>
                   );

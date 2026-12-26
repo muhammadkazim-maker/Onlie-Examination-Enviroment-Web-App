@@ -321,6 +321,7 @@ function mapAttemptRowBasic(row: RawAttemptRow): ExamAttempt {
     studentEmail: row.student_email ?? "",
     status: (row.status || "in_progress") as AttemptStatus,
     answers,
+    answersLoaded: row.answers !== undefined,
     answersByOptionId: isPlainObject(meta.answersByOptionId)
       ? (meta.answersByOptionId as Record<string, string>)
       : undefined,
@@ -486,6 +487,7 @@ export async function GET(req: Request) {
           statusStr === "auto_submitted" ||
           statusStr === "forced_submit";
         const isMissingFinal =
+          typeof att.mcqScore !== "number" ||
           att.gradingStatus !== "finalized" ||
           att.resultReleaseStatus !== "released" ||
           typeof att.finalScore !== "number" ||

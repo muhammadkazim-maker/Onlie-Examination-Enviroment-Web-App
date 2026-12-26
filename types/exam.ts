@@ -349,6 +349,12 @@ export interface ExamAttempt {
   resumedFromAttemptId?: string | null;
   resumedFromQuestionNumber?: number | null;
   violationLog?: ViolationLogEntry[];
+  /** Explicitly true when full `answers` JSONB was loaded; false on slim list/summary queries. */
+  answersLoaded?: boolean;
+  /** Compact server-side count of proctoring violations for this attempt (without snapshot blobs). */
+  violationCount?: number;
+  /** Compact server-side count of graded written questions for list views when writtenGrades is omitted. */
+  writtenGradedCount?: number;
   startedAt: unknown;
   submittedAt: unknown;
 }
