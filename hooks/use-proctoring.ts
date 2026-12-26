@@ -5191,12 +5191,12 @@ export function useProctoring(options: UseProctoringOptions) {
 
     const handleVisibilityChange = () => {
       if (document.hidden) {
-        // Immediately activate < 1ms DOM-ref Blackout Curtain while hidden (0 screenshot strikes)
         resetMetaShiftTracking(false);
+        if (isWithinStartupGrace()) return;
+        // Immediately activate < 1ms DOM-ref Blackout Curtain while hidden (0 screenshot strikes)
         blackoutHoldWhileBlurredRef.current = true;
         triggerBlackout(2000, "document_hidden");
 
-        if (isWithinStartupGrace()) return;
         clearWindowBlurTimer();
         if (tabSwitchGraceTimerRef.current === null) {
           setPreWarningCategory(
@@ -5238,6 +5238,8 @@ export function useProctoring(options: UseProctoringOptions) {
 
       // Clear held-key flags so they never stick across blur
       resetMetaShiftTracking(false);
+
+      if (isWithinStartupGrace() && !confirmedWinShiftSBlur) return;
 
       // Immediately activate < 1ms DOM-ref Blackout Curtain on any window blur / OS overlay (0 strikes for generic blur)
       blackoutHoldWhileBlurredRef.current = true;

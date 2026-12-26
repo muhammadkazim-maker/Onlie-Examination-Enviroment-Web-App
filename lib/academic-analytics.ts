@@ -227,6 +227,16 @@ export interface ExamAvailabilityView {
   scheduledEndMs: number | null;
 }
 
+export interface ExamQuestionOptionDistribution {
+  optionId: string;
+  optionIndex: number;
+  optionLabel: string;
+  optionText: string;
+  count: number;
+  percentage: number;
+  isCorrect: boolean;
+}
+
 export interface ExamQuestionAccuracyItem {
   questionId: string;
   orderNumber: number;
@@ -234,11 +244,16 @@ export interface ExamQuestionAccuracyItem {
   label: string;
   text: string;
   maxMarks: number;
+  totalSubmittedAttempts?: number;
   answeredCount: number;
+  unansweredCount?: number;
+  correctCount?: number;
+  wrongCount?: number;
   correctOrGradedCount: number;
   accuracyPercent: number | null;
   averageMarks: number | null;
   pendingCount: number;
+  optionDistribution?: ExamQuestionOptionDistribution[];
 }
 
 export interface ExamLevelAnalytics {
@@ -1560,10 +1575,12 @@ export function computeExamLevelAnalytics({
   exam,
   attempts,
   totalAssignedCount,
+  serverQuestionAnalytics,
 }: {
   exam: PortalExam;
   attempts: PortalAttempt[];
   totalAssignedCount: number;
+  serverQuestionAnalytics?: ExamQuestionAccuracyItem[] | null;
 }): ExamLevelAnalytics {
   const deduped = deduplicateAttempts(attempts).filter((a) => a.examId === exam.id);
   const inProgress = deduped.filter((a) => a.status === "in_progress");
@@ -1594,70 +1611,109 @@ export function computeExamLevelAnalytics({
       ? round1((finalized.length / submitted.length) * 100)
       : null;
 
-  // Per-question accuracy uses ONLY submitted attempts whose full answers were loaded
-  // so slim list-summary queries never fabricate 0% accuracy from omitted answers JSONB.
+  // Prefer server-computed question analytics (egress-locked, zero raw answers over wire).
+  // Fall back to client calculation ONLY when full answers were loaded on attempts.
+  const hasServerQuestions =
+    Array.isArray(serverQuestionAnalytics) && serverQuestionAnalytics.length > 0;
   const submittedWithAnswers = submitted.filter(
     (att) => !isSlimAttemptWithoutAnswers(att)
   );
   const normalizedQuestions: PortalQuestion[] = (exam.questions ?? []).map((q, idx) =>
     normalizeQuestionToPortal(q, idx)
   );
-  const questionAccuracy: ExamQuestionAccuracyItem[] = normalizedQuestions.map(
-    (q, idx) => {
-      const maxMarks = typeof q.marks === "number" && q.marks > 0 ? q.marks : 1;
-      if (q.type === "mcq") {
+  const questionAccuracy: ExamQuestionAccuracyItem[] = hasServerQuestions
+    ? serverQuestionAnalytics
+    : normalizedQuestions.map((q, idx) => {
+        const maxMarks = typeof q.marks === "number" && q.marks > 0 ? q.marks : 1;
+        if (q.type === "mcq") {
+          const options =
+            Array.isArray(q.optionObjects) && q.optionObjects.length > 0
+              ? q.optionObjects
+              : (Array.isArray(q.options) ? q.options : []).map((text, optIdx) => ({
+                  id: `${q.id}_opt_${optIdx}`,
+                  text: String(text ?? ""),
+                }));
+          const optionCounts = new Map<string, number>();
+          for (const opt of options) optionCounts.set(opt.id, 0);
+          let answeredCount = 0;
+          let correctCount = 0;
+          for (const att of submittedWithAnswers) {
+            const selectedId = resolveSelectedOptionId(
+              q,
+              att.answersByOptionId,
+              att.answers
+            );
+            if (selectedId) {
+              answeredCount += 1;
+              optionCounts.set(selectedId, (optionCounts.get(selectedId) ?? 0) + 1);
+            }
+            if (isMcqSelectionCorrect(q, selectedId)) correctCount += 1;
+          }
+          const denom = submittedWithAnswers.length;
+          return {
+            questionId: q.id,
+            orderNumber: idx + 1,
+            type: "mcq",
+            label: `Q${idx + 1}`,
+            text: q.text,
+            maxMarks,
+            totalSubmittedAttempts: denom,
+            answeredCount,
+            unansweredCount: Math.max(0, denom - answeredCount),
+            correctCount,
+            wrongCount: Math.max(0, answeredCount - correctCount),
+            correctOrGradedCount: correctCount,
+            accuracyPercent: denom > 0 ? round1((correctCount / denom) * 100) : null,
+            averageMarks: denom > 0 ? round1((correctCount * maxMarks) / denom) : null,
+            pendingCount: 0,
+            optionDistribution: options.map((opt, optIdx) => {
+              const count = optionCounts.get(opt.id) ?? 0;
+              return {
+                optionId: opt.id,
+                optionIndex: optIdx,
+                optionLabel:
+                  optIdx >= 0 && optIdx < 26
+                    ? String.fromCharCode(65 + optIdx)
+                    : `O${optIdx + 1}`,
+                optionText: opt.text,
+                count,
+                percentage: denom > 0 ? round1((count / denom) * 100) : 0,
+                isCorrect: Boolean(q.correctOptionId && opt.id === q.correctOptionId),
+              };
+            }),
+          };
+        }
+
         let answeredCount = 0;
-        let correctCount = 0;
+        let gradedCount = 0;
+        let pendingCount = 0;
+        let marksSum = 0;
         for (const att of submittedWithAnswers) {
-          const selectedId = resolveSelectedOptionId(
-            q,
-            att.answersByOptionId,
-            att.answers
-          );
-          if (selectedId) answeredCount += 1;
-          if (isMcqSelectionCorrect(q, selectedId)) correctCount += 1;
+          const text = (att.writtenAnswers?.[q.id] ?? "").trim();
+          if (text) answeredCount += 1;
+          const wg = att.writtenGrades?.[q.id];
+          if (wg && wg.status === "graded" && typeof wg.marksAwarded === "number") {
+            gradedCount += 1;
+            marksSum += wg.marksAwarded;
+          } else {
+            pendingCount += 1;
+          }
         }
         const denom = submittedWithAnswers.length;
+        const avgMarks = gradedCount > 0 ? marksSum / gradedCount : null;
         return {
           questionId: q.id,
           orderNumber: idx + 1,
-          type: "mcq",
+          type: "written",
           label: `Q${idx + 1}`,
           text: q.text,
           maxMarks,
+          totalSubmittedAttempts: denom,
           answeredCount,
-          correctOrGradedCount: correctCount,
-          accuracyPercent: denom > 0 ? round1((correctCount / denom) * 100) : null,
-          averageMarks: denom > 0 ? round1((correctCount * maxMarks) / denom) : null,
-          pendingCount: 0,
-        };
-      }
-
-      let answeredCount = 0;
-      let gradedCount = 0;
-      let pendingCount = 0;
-      let marksSum = 0;
-      for (const att of submittedWithAnswers) {
-        const text = (att.writtenAnswers?.[q.id] ?? "").trim();
-        if (text) answeredCount += 1;
-        const wg = att.writtenGrades?.[q.id];
-        if (wg && wg.status === "graded" && typeof wg.marksAwarded === "number") {
-          gradedCount += 1;
-          marksSum += wg.marksAwarded;
-        } else {
-          pendingCount += 1;
-        }
-      }
-      const avgMarks = gradedCount > 0 ? marksSum / gradedCount : null;
-      return {
-        questionId: q.id,
-        orderNumber: idx + 1,
-        type: "written",
-        label: `Q${idx + 1}`,
-        text: q.text,
-        maxMarks,
-        answeredCount,
-        correctOrGradedCount: gradedCount,
+          unansweredCount: Math.max(0, denom - answeredCount),
+          correctCount: 0,
+          wrongCount: 0,
+          correctOrGradedCount: gradedCount,
         accuracyPercent:
           avgMarks !== null && maxMarks > 0
             ? round1((avgMarks / maxMarks) * 100)

@@ -61,7 +61,7 @@ export function StudentShell({
   void _legacyNotifications;
   const pathname = usePathname();
   const router = useRouter();
-  const { profile, loading, isConfigured, signOut } = useAuth();
+  const { firebaseUser, profile, profileError, loading, isConfigured, signOut } = useAuth();
 
   const studentNotifs = useNotifications({
     uid: profile?.uid,
@@ -118,7 +118,9 @@ export function StudentShell({
   React.useEffect(() => {
     if (!loading && isConfigured) {
       if (!profile) {
-        router.replace("/");
+        if (!firebaseUser && !profileError) {
+          router.replace("/");
+        }
       } else if (profile.role === "admin") {
         router.replace("/admin");
       } else if (profile.role === "teacher") {
@@ -133,7 +135,7 @@ export function StudentShell({
         router.replace("/");
       }
     }
-  }, [loading, isConfigured, profile, router]);
+  }, [loading, isConfigured, profile, firebaseUser, profileError, router]);
 
   React.useEffect(() => {
     if (!profileOpen) return;

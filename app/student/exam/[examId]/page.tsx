@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
-import { Loader2, ArrowLeft } from "lucide-react";
+import { Loader2, ArrowLeft, RefreshCw } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
 import { PreFlightCheck } from "@/components/student/pre-flight-check";
 import { SecureExamRoom } from "@/components/student/secure-exam-room";
@@ -16,6 +16,7 @@ import {
   isStudentAssignedToExam,
 } from "@/lib/exam-availability";
 import { getExamById, startOrResumeAttempt } from "@/lib/firebase-db";
+import { evaluateExamPageAuthDecision } from "@/lib/proctoring/mobile-exam-safety";
 import { sanitizeUserError } from "@/lib/utils/safe-error-message";
 import {
   clearExamSessionState,
@@ -29,11 +30,21 @@ function StudentExamPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const isRetakeParam = searchParams.get("retake") === "1";
-  const { profile, loading: authLoading, isConfigured, getIdToken } = useAuth();
+  const {
+    firebaseUser,
+    profile,
+    profileError,
+    loading: authLoading,
+    isConfigured,
+    getIdToken,
+    refreshProfile,
+  } = useAuth();
 
   const [exam, setExam] = React.useState<ExamDoc | null>(null);
   const [attempt, setAttempt] = React.useState<ExamAttempt | null>(null);
   const forceNewAttemptRef = React.useRef<boolean>(isRetakeParam);
+  const unlockInFlightRef = React.useRef<boolean>(false);
+  const activeAttemptRef = React.useRef<boolean>(false);
   const [unlockedStream, setUnlockedStream] =
     React.useState<MediaStream | null>(null);
   const [unlockedAudioCtx, setUnlockedAudioCtx] =
@@ -47,7 +58,13 @@ function StudentExamPageContent() {
     string | null
   >(null);
   const [loading, setLoading] = React.useState(true);
+  const [retrying, setRetrying] = React.useState(false);
+  const [retryTick, setRetryTick] = React.useState(0);
   const [error, setError] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    activeAttemptRef.current = Boolean(attempt && unlockedStream);
+  }, [attempt, unlockedStream]);
 
   React.useEffect(() => {
     if (isRetakeParam) {
@@ -55,21 +72,44 @@ function StudentExamPageContent() {
     }
   }, [isRetakeParam]);
 
-  React.useEffect(() => {
-    if (!authLoading && isConfigured) {
-      if (!profile) {
-        router.replace("/");
-      } else if (profile.role === "admin") {
-        router.replace("/admin");
-      } else if (profile.role !== "student") {
-        router.replace("/teacher");
-      }
-    }
-  }, [authLoading, isConfigured, profile, router]);
+  const authDecision = React.useMemo(
+    () =>
+      evaluateExamPageAuthDecision({
+        authLoading,
+        isConfigured,
+        hasProfile: Boolean(profile),
+        profileRole: profile?.role ?? null,
+        hasFirebaseUser: Boolean(firebaseUser),
+        profileError,
+        hasActiveAttempt: Boolean(attempt && unlockedStream),
+      }),
+    [
+      authLoading,
+      isConfigured,
+      profile,
+      firebaseUser,
+      profileError,
+      attempt,
+      unlockedStream,
+    ]
+  );
 
   React.useEffect(() => {
-    if (!profile || !isConfigured) return;
+    if (authDecision.action === "redirect" && authDecision.redirectTo) {
+      router.replace(authDecision.redirectTo);
+    }
+  }, [authDecision, router]);
+
+  const profileUid = profile?.uid ?? null;
+  const profileClassId = profile?.classId ?? null;
+
+  React.useEffect(() => {
+    if (!profileUid || !isConfigured) return;
+    // Never overwrite exam state or bounce if an active exam room is already mounted
+    if (activeAttemptRef.current) return;
     let active = true;
+    setLoading(true);
+    setError(null);
 
     (async () => {
       try {
@@ -110,8 +150,8 @@ function StudentExamPageContent() {
           setError("Exam not found.");
         } else if (
           !isStudentAssignedToExam(fetched, {
-            uid: profile.uid,
-            classId: profile.classId,
+            uid: profileUid,
+            classId: profileClassId ?? undefined,
           })
         ) {
           setError("You are not assigned to this examination.");
@@ -138,14 +178,33 @@ function StudentExamPageContent() {
           setError(sanitizeUserError(err, "exam"));
         }
       } finally {
-        if (active) setLoading(false);
+        if (active) {
+          setLoading(false);
+          setRetrying(false);
+        }
       }
     })();
 
     return () => {
       active = false;
     };
-  }, [params.examId, profile, isConfigured, getIdToken]);
+  }, [params.examId, profileUid, profileClassId, isConfigured, getIdToken, retryTick]);
+
+  const handleRetryExamLoad = React.useCallback(async () => {
+    if (retrying) return;
+    setRetrying(true);
+    setError(null);
+    try {
+      if (!profile) {
+        await refreshProfile().catch(() => null);
+      }
+      setRetryTick((t) => t + 1);
+    } finally {
+      window.setTimeout(() => {
+        setRetrying(false);
+      }, 350);
+    }
+  }, [profile, refreshProfile, retrying]);
 
   const handleUnlockExam = async ({
     stream,
@@ -163,6 +222,8 @@ function StudentExamPageContent() {
     verifiedFaceSnapshot?: string | null;
   }) => {
     if (!exam || !profile) return;
+    if (unlockInFlightRef.current) return;
+    unlockInFlightRef.current = true;
     setError(null);
     try {
       const shouldForceNew = forceNewAttemptRef.current || isRetakeParam;
@@ -262,10 +323,15 @@ function StudentExamPageContent() {
       stream.getTracks().forEach((t) => t.stop());
       audioContext?.close().catch(() => {});
       setError(sanitizeUserError(err, "exam"));
+    } finally {
+      unlockInFlightRef.current = false;
     }
   };
 
-  if (authLoading || loading) {
+  if (
+    authDecision.action === "wait" ||
+    (authDecision.action === "allow" && loading)
+  ) {
     return (
       <div className="min-h-[100dvh] overflow-x-hidden flex items-center justify-center bg-slate-50 dark:bg-slate-950">
         <Loader2 className="h-8 w-8 animate-spin text-primary"/>
@@ -273,18 +339,41 @@ function StudentExamPageContent() {
     );
   }
 
-  if (error || !exam || !profile) {
+  if (authDecision.action === "recover" || error || !exam || !profile) {
+    const recoveryMessage =
+      authDecision.action === "recover"
+        ? authDecision.reason || "Unable to verify your session right now."
+        : error || "Unable to load exam right now.";
+
     return (
       <div className="min-h-[100dvh] overflow-x-hidden flex items-center justify-center bg-slate-50 px-4 dark:bg-slate-950">
         <Card className="w-full max-w-md text-center">
           <CardContent className="space-y-4 py-8">
             <p className="text-sm font-medium text-red-600 dark:text-red-400">
-              {error || "Unable to load exam."}
+              {recoveryMessage}
             </p>
-            <Button variant="outline" onClick={() => router.push("/student")}>
-              <ArrowLeft className="h-4 w-4"/>
-              Back to Student Portal
-            </Button>
+            <div className="flex flex-col justify-center gap-2.5 sm:flex-row">
+              <Button
+                type="button"
+                disabled={retrying}
+                onClick={() => void handleRetryExamLoad()}
+              >
+                {retrying ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-4 w-4" />
+                )}
+                Retry
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => router.push("/student")}
+              >
+                <ArrowLeft className="h-4 w-4" />
+                Back to Student Portal
+              </Button>
+            </div>
           </CardContent>
         </Card>
       </div>

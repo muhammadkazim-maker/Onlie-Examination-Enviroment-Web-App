@@ -11,6 +11,12 @@ import {
   needsServerScoreRecomputation,
 } from "@/lib/utils/attempt-score-hydration";
 import { classifyExamComposition, isExamProvenMcqOnly } from "@/lib/utils/exam-grading";
+import {
+  computeServerQuestionAnalytics,
+  isFinishedAttemptStatus,
+  type ServerAttemptAnswersInput,
+  type ServerQuestionAnalyticsItem,
+} from "@/lib/utils/question-analytics";
 import type { AttemptStatus, ExamAttempt, ExamDoc, ExamQuestion } from "@/types/exam";
 import type { StudentRecord, WrittenResponseGrade } from "@/types/teacher-portal";
 
@@ -369,17 +375,16 @@ export async function GET(
       Array.isArray(rawAttemptRows) ? rawAttemptRows : []
     ).map((row) => mapSummaryRow(row, violationCountByAttempt.get(row.id) ?? 0));
 
-    // Server-side legacy / missing-score recovery (strictly bounded, NEVER ships raw answers JSONB to browser!)
-    const attemptsNeedingRecovery = attempts.filter(
-      (att) =>
-        SAFE_ID_RE.test(att.id) &&
-        (needsServerScoreRecomputation(att, exam) ||
-          (typeof exam.writtenCount === "number" &&
-            exam.writtenCount > 0 &&
-            att.status !== "in_progress"))
+    // Single bounded server-side answers pass for BOTH:
+    // (1) legacy/missing-score recovery + writtenGradedCount hydration, AND
+    // (2) compact server-side `questionAnalytics` (answered count, accuracy %, option distribution).
+    // ZERO raw `answers` JSONB ever leaves this server route!
+    const finishedAttemptsForAnalytics = attempts.filter(
+      (att) => SAFE_ID_RE.test(att.id) && isFinishedAttemptStatus(att.status)
     );
+    const finishedAttemptAnswers: ServerAttemptAnswersInput[] = [];
 
-    if (attemptsNeedingRecovery.length > 0 && exam.questions.length > 0) {
+    if (finishedAttemptsForAnalytics.length > 0 && exam.questions.length > 0) {
       const portalQuestions = exam.questions.map((q, idx) =>
         normalizeQuestionToPortal(q, idx)
       );
@@ -387,8 +392,8 @@ export async function GET(
       const nowIso = new Date().toISOString();
 
       // Fetch answers in small batches of 25 strictly server-side
-      for (let offset = 0; offset < attemptsNeedingRecovery.length; offset += 25) {
-        const chunk = attemptsNeedingRecovery.slice(offset, offset + 25);
+      for (let offset = 0; offset < finishedAttemptsForAnalytics.length; offset += 25) {
+        const chunk = finishedAttemptsForAnalytics.slice(offset, offset + 25);
         const inList = chunk.map((a) => `"${a.id}"`).join(",");
         try {
           const ansRes = await serverSupabaseRest(
@@ -410,8 +415,20 @@ export async function GET(
           const backfillTasks: Promise<void>[] = [];
 
           for (const att of chunk) {
-            const fullObj = fullAnswersMap.get(att.id);
+            const fullObj = fullAnswersMap.get(att.id) ?? null;
+            finishedAttemptAnswers.push({
+              attemptId: att.id,
+              status: att.status,
+              rawAnswers: fullObj,
+            });
             if (!fullObj) continue;
+
+            const wasMissingScalarScores = needsServerScoreRecomputation(att, exam);
+            const needsWrittenCount =
+              typeof exam.writtenCount === "number" && exam.writtenCount > 0;
+            if (!wasMissingScalarScores && !needsWrittenCount) {
+              continue;
+            }
 
             const existingMeta = isPlainObject(fullObj._meta)
               ? { ...fullObj._meta }
@@ -432,7 +449,6 @@ export async function GET(
               ? (existingMeta.writtenGrades as Record<string, WrittenResponseGrade>)
               : undefined;
 
-            const wasMissingScalarScores = needsServerScoreRecomputation(att, exam);
             const summary = evaluateAttempt({
               questions: portalQuestions,
               answersByOptionId,
@@ -524,6 +540,12 @@ export async function GET(
       }
     }
 
+    const questionAnalytics: ServerQuestionAnalyticsItem[] =
+      computeServerQuestionAnalytics({
+        questions: exam.questions,
+        attemptAnswers: finishedAttemptAnswers,
+      });
+
     // Scope students returned to ONLY those assigned to or having attempted this exam (minimal payload)
     const attemptedUids = new Set(attempts.map((a) => a.studentId));
     const assignedClassSet = new Set(exam.assignedClassIds ?? []);
@@ -560,6 +582,7 @@ export async function GET(
         classes,
         students: scopedStudents,
         attempts,
+        questionAnalytics,
       },
       { status: 200, headers: { "Cache-Control": "no-store, private" } }
     );

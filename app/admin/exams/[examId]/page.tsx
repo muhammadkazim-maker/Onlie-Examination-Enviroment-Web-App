@@ -22,6 +22,7 @@ import { ExamAnalyticsPanel } from "@/components/teacher/teacher-analytics-panel
 import { AnimatedSelect } from "@/components/ui/animated-select";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import type { ExamQuestionAccuracyItem } from "@/lib/academic-analytics";
 import {
   formatDurationReadable,
   getGradingStatusLabel,
@@ -82,6 +83,9 @@ function AdminExamDetailInner() {
 
   const [exam, setExam] = React.useState<PortalExam | null>(null);
   const [attempts, setAttempts] = React.useState<PortalAttempt[]>([]);
+  const [questionAnalytics, setQuestionAnalytics] = React.useState<
+    ExamQuestionAccuracyItem[]
+  >([]);
   const [students, setStudents] = React.useState<StudentRecord[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [refreshing, setRefreshing] = React.useState(false);
@@ -141,11 +145,15 @@ function AdminExamDetailInner() {
             const sJson = (await summaryRes.json()) as {
               students?: StudentRecord[];
               attempts?: ExamAttempt[];
+              questionAnalytics?: ExamQuestionAccuracyItem[];
             };
             const stuList = Array.isArray(sJson.students) ? sJson.students : [];
             const stuMap = new Map<string, StudentRecord>();
             for (const s of stuList) stuMap.set(s.id, s);
             setStudents(stuList);
+            if (Array.isArray(sJson.questionAnalytics)) {
+              setQuestionAnalytics(sJson.questionAnalytics);
+            }
 
             const hydratedAttempts = (
               Array.isArray(sJson.attempts) ? sJson.attempts : []
@@ -726,6 +734,7 @@ function AdminExamDetailInner() {
           exam.assignedStudentIds.length,
           assignedStudentList.length
         )}
+        serverQuestionAnalytics={questionAnalytics}
       />
 
       <AdminViolationsPanel

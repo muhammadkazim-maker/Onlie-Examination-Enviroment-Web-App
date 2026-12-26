@@ -93,6 +93,13 @@ import {
   requestBrowserFullscreen,
   writeStoredFullscreenExits,
 } from "@/lib/proctoring/fullscreen";
+import {
+  applyMobileInlineVideoAttributes,
+  isWithinMobileBootGrace,
+  MOBILE_BOOT_GRACE_MS,
+  shouldIgnoreExamLifecycleEvent,
+  shouldUseMobileSecureMode,
+} from "@/lib/proctoring/mobile-exam-safety";
 import { extractProctoringQuestionContext } from "@/lib/proctoring/voice-guard-utils";
 import type { GazeTelemetry } from "@/lib/proctoring/head-gaze-tracker";
 import {
@@ -2300,6 +2307,7 @@ export function SecureExamRoom({
   React.useEffect(() => {
     const videoEl = videoRef.current;
     if (videoEl && stream) {
+      applyMobileInlineVideoAttributes(videoEl);
       if (videoEl.srcObject !== stream) {
         videoEl.srcObject = stream;
       }
@@ -2344,25 +2352,49 @@ export function SecureExamRoom({
   }, [flushLocalSnapshotNow]);
 
   // Ensure hardware turns off & pending answers flush ONLY on real page unload / genuine unmount
-  // (never during React 19 StrictMode simulated remounts or callback dependency updates)
+  // (never during React 19 StrictMode simulated remounts, iOS Safari BFCache, or 1.5s mobile boot grace)
   const isRoomMountedRef = React.useRef(true);
+  const roomMountedAtRef = React.useRef<number>(Date.now());
   const hardwareUnmountTimerRef = React.useRef<number | null>(null);
   React.useEffect(() => {
     isRoomMountedRef.current = true;
+    roomMountedAtRef.current = Date.now();
     if (hardwareUnmountTimerRef.current !== null) {
       window.clearTimeout(hardwareUnmountTimerRef.current);
       hardwareUnmountTimerRef.current = null;
     }
 
     const onBeforeUnload = () => flushLocalSnapshotNowRef.current();
-    const onPageHide = () => cleanupHardwareRef.current();
+    const onPageHide = (event: PageTransitionEvent) => {
+      if (
+        shouldIgnoreExamLifecycleEvent({
+          mountedAtMs: roomMountedAtRef.current,
+          nowMs: Date.now(),
+          isSubmitting: isSubmittingRef.current,
+          eventPersisted: event.persisted,
+          graceMs: MOBILE_BOOT_GRACE_MS,
+        })
+      ) {
+        return;
+      }
+      cleanupHardwareRef.current();
+    };
+    const onPageShow = () => {
+      const videoEl = videoRef.current;
+      if (videoEl && videoEl.srcObject && videoEl.paused) {
+        applyMobileInlineVideoAttributes(videoEl);
+        videoEl.play().catch(() => {});
+      }
+    };
     window.addEventListener("beforeunload", onBeforeUnload);
     window.addEventListener("pagehide", onPageHide);
+    window.addEventListener("pageshow", onPageShow);
 
     return () => {
       isRoomMountedRef.current = false;
       window.removeEventListener("beforeunload", onBeforeUnload);
       window.removeEventListener("pagehide", onPageHide);
+      window.removeEventListener("pageshow", onPageShow);
       hardwareUnmountTimerRef.current = window.setTimeout(() => {
         hardwareUnmountTimerRef.current = null;
         if (!isRoomMountedRef.current) {
@@ -3337,21 +3369,34 @@ export function SecureExamRoom({
       return;
     }
 
-    // Push guard history entry to trap browser/mobile Back button
-    try {
-      if (!window.history.state?.sentinelExamLock) {
-        window.history.pushState(
-          { ...(window.history.state ?? {}), sentinelExamLock: true },
-          "",
-          window.location.href
-        );
+    // Push guard history entry AFTER the 1.5s mobile permission/boot grace window
+    // so iOS Safari initial mount & permission sheets never emit a false synthetic popstate bounce.
+    const historyLockTimer = window.setTimeout(() => {
+      if (submitLockRef.current || !isRoomMountedRef.current) return;
+      try {
+        if (!window.history.state?.sentinelExamLock) {
+          window.history.pushState(
+            { ...(window.history.state ?? {}), sentinelExamLock: true },
+            "",
+            window.location.href
+          );
+        }
+      } catch {
+        // Ignore history API restrictions
       }
-    } catch {
-      // Ignore history API restrictions
-    }
+    }, MOBILE_BOOT_GRACE_MS);
 
     const onPopState = () => {
-      if (submitLockRef.current) return;
+      if (
+        submitLockRef.current ||
+        isWithinMobileBootGrace(
+          roomMountedAtRef.current,
+          Date.now(),
+          MOBILE_BOOT_GRACE_MS
+        )
+      ) {
+        return;
+      }
       try {
         window.history.pushState(
           { sentinelExamLock: true },
@@ -3371,9 +3416,19 @@ export function SecureExamRoom({
       e.returnValue = "";
     };
 
-    const onPageHideRecordExit = () => {
-      if (submitLockRef.current) return;
-      // Record persisted strike only when genuinely unloading (not during StrictMode unmount)
+    const onPageHideRecordExit = (event: PageTransitionEvent) => {
+      if (
+        shouldIgnoreExamLifecycleEvent({
+          mountedAtMs: roomMountedAtRef.current,
+          nowMs: Date.now(),
+          isSubmitting: submitLockRef.current,
+          eventPersisted: event.persisted,
+          graceMs: MOBILE_BOOT_GRACE_MS,
+        })
+      ) {
+        return;
+      }
+      // Record persisted strike only when genuinely unloading (not during StrictMode unmount or iOS boot grace)
       const evalRes = evaluateExitAttemptStrike(exitStrikesRef.current);
       const now = Date.now();
       if (now - lastExitAttemptAtRef.current >= EXIT_ATTEMPT_DEBOUNCE_MS) {
@@ -3407,6 +3462,7 @@ export function SecureExamRoom({
     document.addEventListener("click", onDocumentClickCapture, true);
 
     return () => {
+      window.clearTimeout(historyLockTimer);
       window.removeEventListener("popstate", onPopState);
       window.removeEventListener("beforeunload", onBeforeUnloadWarn);
       window.removeEventListener("pagehide", onPageHideRecordExit);
@@ -3438,10 +3494,14 @@ export function SecureExamRoom({
       return;
     }
 
-    const supported = fullscreenSupported && isFullscreenApiSupported();
+    const fsApiSupported = isFullscreenApiSupported();
+    const supported =
+      fullscreenSupported &&
+      fsApiSupported &&
+      !shouldUseMobileSecureMode({ fullscreenApiSupported: fsApiSupported });
     setFullscreenSupportedClient(supported);
     if (!supported) {
-      // Skip fullscreen enforcement cleanly on browsers without Fullscreen API (e.g., iOS Safari)
+      // Skip fullscreen enforcement cleanly on browsers using Mobile Secure Mode (e.g., iPhone Safari)
       setFullscreenGateOpen(false);
       setFullscreenWarningOpen(false);
       return;

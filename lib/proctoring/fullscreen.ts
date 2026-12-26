@@ -2,6 +2,7 @@
  * Cross-browser Fullscreen API helper & session-persisted 2-strike exit tracking
  * for SecureExamRoom and PreFlightCheck.
  */
+import { isIOSWebKitBrowser } from "@/lib/proctoring/mobile-exam-safety";
 
 export const FULLSCREEN_EXIT_MAX_STRIKES = 2;
 export const FULLSCREEN_EXIT_DEBOUNCE_MS = 600;
@@ -49,6 +50,9 @@ export function isDocumentInFullscreen(): boolean {
  */
 export function isFullscreenApiSupported(): boolean {
   if (typeof document === "undefined") return false;
+  // iPhone / iOS Safari & iOS WebKit browsers do not reliably support document-level fullscreen;
+  // cleanly report unsupported so PreFlightCheck and SecureExamRoom use Mobile Secure Mode.
+  if (isIOSWebKitBrowser()) return false;
   const doc = document as VendorDocument;
   const el = document.documentElement as VendorElement | null;
   if (!el) return false;

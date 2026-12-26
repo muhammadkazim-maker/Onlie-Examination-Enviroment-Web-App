@@ -21,6 +21,7 @@ import {
   computeCohortAnalytics,
   computeExamLevelAnalytics,
   type DateRangeKey,
+  type ExamQuestionAccuracyItem,
 } from "@/lib/academic-analytics";
 import type { PortalAttempt, PortalExam } from "@/types/teacher-portal";
 
@@ -132,10 +133,12 @@ export const ExamAnalyticsPanel = React.memo(function ExamAnalyticsPanel({
   exam,
   attempts,
   totalAssignedCount,
+  serverQuestionAnalytics,
 }: {
   exam: PortalExam;
   attempts: PortalAttempt[];
   totalAssignedCount: number;
+  serverQuestionAnalytics?: ExamQuestionAccuracyItem[] | null;
 }) {
   const analytics = React.useMemo(
     () =>
@@ -143,8 +146,9 @@ export const ExamAnalyticsPanel = React.memo(function ExamAnalyticsPanel({
         exam,
         attempts,
         totalAssignedCount,
+        serverQuestionAnalytics,
       }),
-    [exam, attempts, totalAssignedCount]
+    [exam, attempts, totalAssignedCount, serverQuestionAnalytics]
   );
 
   return (
@@ -194,14 +198,14 @@ export const ExamAnalyticsPanel = React.memo(function ExamAnalyticsPanel({
         </Card>
       </div>
 
-      {/* Question-Level Accuracy Table */}
+      {/* Question-Level Performance & Option Distribution */}
       <Card className="min-w-0">
         <CardHeader className="pb-3">
           <CardTitle className="text-sm font-bold">
-            Question-Level Performance
+            Question-Level Performance ({analytics.questionAccuracy.length})
           </CardTitle>
           <CardDescription className="text-xs">
-            MCQs report % correct over all submitted attempts; written items report average awarded marks over graded responses.
+            MCQs report answered count, accuracy %, and option selection distribution across all submitted attempts; written items report answered count and average awarded marks.
           </CardDescription>
         </CardHeader>
         <CardContent className="p-0">
@@ -214,43 +218,145 @@ export const ExamAnalyticsPanel = React.memo(function ExamAnalyticsPanel({
               <table className="w-full text-left text-xs">
                 <thead className="border-y border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-300">
                   <tr>
-                    <th className="px-4 py-2.5">Question</th>
+                    <th className="px-4 py-2.5">Question &amp; Option Distribution</th>
                     <th className="px-4 py-2.5">Type</th>
                     <th className="px-4 py-2.5 text-right">Answered</th>
+                    <th className="px-4 py-2.5 text-right">Right / Wrong</th>
                     <th className="px-4 py-2.5 text-right">Accuracy / Avg</th>
                     <th className="px-4 py-2.5 text-right">Avg Marks</th>
                     <th className="px-4 py-2.5 text-right">Pending</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 tabular-nums dark:divide-slate-800">
-                  {analytics.questionAccuracy.map((q) => (
-                    <tr
-                      key={q.questionId}
-                      className="hover:bg-slate-50/70 dark:hover:bg-slate-900/40">
-                      <td className="px-4 py-2.5 max-w-[320px]">
-                        <p className="font-semibold text-slate-900 dark:text-white truncate">
-                          {q.label}: {q.text}
-                        </p>
-                      </td>
-                      <td className="px-4 py-2.5">
-                        <Badge variant={q.type === "mcq" ? "default" : "warning"}>
-                          {q.type === "mcq" ? "MCQ" : "Written"}
-                        </Badge>
-                      </td>
-                      <td className="px-4 py-2.5 text-right text-slate-700 dark:text-slate-300">
-                        {q.answeredCount}
-                      </td>
-                      <td className="px-4 py-2.5 text-right font-semibold text-slate-900 dark:text-white">
-                        {q.accuracyPercent !== null ? `${q.accuracyPercent}%` : " — "}
-                      </td>
-                      <td className="px-4 py-2.5 text-right text-slate-600 dark:text-slate-300">
-                        {q.averageMarks !== null ? `${q.averageMarks}/${q.maxMarks}` : `—/${q.maxMarks}`}
-                      </td>
-                      <td className="px-4 py-2.5 text-right text-amber-700 dark:text-amber-400">
-                        {q.pendingCount > 0 ? q.pendingCount : " — "}
-                      </td>
-                    </tr>
-                  ))}
+                  {analytics.questionAccuracy.map((q) => {
+                    const totalSubs =
+                      typeof q.totalSubmittedAttempts === "number"
+                        ? q.totalSubmittedAttempts
+                        : null;
+                    const correctCount =
+                      typeof q.correctCount === "number"
+                        ? q.correctCount
+                        : q.type === "mcq"
+                          ? q.correctOrGradedCount
+                          : null;
+                    const wrongCount =
+                      typeof q.wrongCount === "number"
+                        ? q.wrongCount
+                        : q.type === "mcq" && correctCount !== null
+                          ? Math.max(0, q.answeredCount - correctCount)
+                          : null;
+
+                    return (
+                      <tr
+                        key={q.questionId}
+                        className="align-top hover:bg-slate-50/70 dark:hover:bg-slate-900/40"
+                      >
+                        <td className="px-4 py-3 max-w-[420px]">
+                          <p className="font-semibold text-slate-900 dark:text-white leading-snug">
+                            <span className="text-slate-500 dark:text-slate-400 mr-1.5">
+                              {q.label}.
+                            </span>
+                            {q.text}
+                          </p>
+                          {q.type === "mcq" &&
+                            Array.isArray(q.optionDistribution) &&
+                            q.optionDistribution.length > 0 && (
+                              <div className="mt-2 flex flex-wrap gap-1.5">
+                                {q.optionDistribution.map((opt) => (
+                                  <div
+                                    key={opt.optionId}
+                                    title={`${opt.optionLabel}: ${opt.optionText} (${opt.count} selected, ${opt.percentage}%)`}
+                                    className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium ${
+                                      opt.isCorrect
+                                        ? "border-emerald-300 bg-emerald-50 text-emerald-800 dark:border-emerald-800/70 dark:bg-emerald-950/40 dark:text-emerald-300"
+                                        : "border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700/70 dark:bg-slate-800/60 dark:text-slate-300"
+                                    }`}
+                                  >
+                                    <span className="font-bold">
+                                      {opt.optionLabel}
+                                      {opt.isCorrect ? "✓" : ""}
+                                    </span>
+                                    <span>
+                                      {opt.count} ({opt.percentage}%)
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                        </td>
+                        <td className="px-4 py-3">
+                          <Badge variant={q.type === "mcq" ? "default" : "warning"}>
+                            {q.type === "mcq" ? "MCQ" : "Written"}
+                          </Badge>
+                        </td>
+                        <td className="px-4 py-3 text-right text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                          <span className="font-semibold text-slate-900 dark:text-white">
+                            {totalSubs !== null && totalSubs > 0
+                              ? `${q.answeredCount}/${totalSubs}`
+                              : q.answeredCount}
+                          </span>
+                          {typeof q.unansweredCount === "number" &&
+                            q.unansweredCount > 0 && (
+                              <div className="text-[11px] text-slate-400">
+                                {q.unansweredCount} skipped
+                              </div>
+                            )}
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          {q.type === "mcq" &&
+                          correctCount !== null &&
+                          wrongCount !== null ? (
+                            <span className="inline-flex items-center gap-1.5">
+                              <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                                {correctCount}✓
+                              </span>
+                              <span className="text-slate-300 dark:text-slate-600">/</span>
+                              <span className="font-semibold text-rose-600 dark:text-rose-400">
+                                {wrongCount}✗
+                              </span>
+                            </span>
+                          ) : (
+                            <span className="text-slate-500">
+                              {q.correctOrGradedCount} graded
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          {q.accuracyPercent !== null ? (
+                            <div className="inline-flex flex-col items-end gap-1">
+                              <span className="font-semibold text-slate-900 dark:text-white">
+                                {q.accuracyPercent}%
+                              </span>
+                              <div className="h-1.5 w-14 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                                <div
+                                  className={`h-full rounded-full ${
+                                    q.accuracyPercent >= 70
+                                      ? "bg-emerald-500"
+                                      : q.accuracyPercent >= 40
+                                        ? "bg-amber-500"
+                                        : "bg-rose-500"
+                                  }`}
+                                  style={{
+                                    width: `${Math.min(100, Math.max(0, q.accuracyPercent))}%`,
+                                  }}
+                                />
+                              </div>
+                            </div>
+                          ) : (
+                            " — "
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                          {q.averageMarks !== null
+                            ? `${q.averageMarks}/${q.maxMarks}`
+                            : `—/${q.maxMarks}`}
+                        </td>
+                        <td className="px-4 py-3 text-right text-amber-700 dark:text-amber-400 whitespace-nowrap">
+                          {q.pendingCount > 0 ? q.pendingCount : " — "}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

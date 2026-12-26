@@ -65,6 +65,10 @@ import {
   requestBrowserFullscreen,
 } from "@/lib/proctoring/fullscreen";
 import {
+  applyMobileInlineVideoAttributes,
+  shouldUseMobileSecureMode,
+} from "@/lib/proctoring/mobile-exam-safety";
+import {
   createOrResumeGestureAudioContext,
   isMobileBrowser,
   requestMicrophoneStream,
@@ -161,6 +165,7 @@ export function PreFlightCheck({
   const micBarFillRef = React.useRef<HTMLDivElement | null>(null);
   const micPercentTextRef = React.useRef<HTMLSpanElement | null>(null);
   const unlockedRef = React.useRef(false);
+  const launchInFlightRef = React.useRef(false);
   const mountedRef = React.useRef(true);
   const verifiedFaceSnapshotRef = React.useRef<string | null>(null);
 
@@ -215,11 +220,17 @@ export function PreFlightCheck({
     const detectedSupport = readLiveCameraSupport();
     const detectedEnv = readClientCameraEnvironment();
     const detectedHref = typeof window !== "undefined" ? window.location.href : "";
+    const detectedMobileSecure = shouldUseMobileSecureMode({
+      fullscreenApiSupported: isFullscreenApiSupported(),
+    });
     queueMicrotask(() => {
       if (!active) return;
       setCameraSupport(detectedSupport);
       setCameraEnv(detectedEnv);
       setCurrentHref(detectedHref);
+      if (detectedMobileSecure) {
+        setFullscreenSupported(false);
+      }
     });
 
     const canRunLiveProctoring =
@@ -317,9 +328,10 @@ export function PreFlightCheck({
     };
   }, [student.faceDescriptor, student.photoUrl, student.uid]);
 
-  // Re-attach video preview whenever stream is granted
+  // Re-attach video preview whenever stream is granted (enforcing iOS inline playback)
   React.useEffect(() => {
     if (cameraGranted && videoRef.current && videoStreamRef.current) {
+      applyMobileInlineVideoAttributes(videoRef.current);
       videoRef.current.srcObject = videoStreamRef.current;
       videoRef.current.play().catch(() => {});
     }
@@ -891,8 +903,11 @@ export function PreFlightCheck({
     setError(null);
     setBusyStep(4);
     try {
-      if (!isFullscreenApiSupported()) {
-        // Browser genuinely does not support the Fullscreen API (e.g., iOS Safari)
+      const mobileSecure = shouldUseMobileSecureMode({
+        fullscreenApiSupported: isFullscreenApiSupported(),
+      });
+      if (mobileSecure) {
+        // iPhone / iOS Safari does not support document Fullscreen API -> cleanly enter Mobile Secure Mode
         setFullscreenSupported(false);
         setFullscreenReady(true);
         return;
@@ -900,6 +915,10 @@ export function PreFlightCheck({
       setFullscreenSupported(true);
       const entered = await requestBrowserFullscreen();
       if (entered) {
+        setFullscreenReady(true);
+      } else if (isMobileBrowser()) {
+        // Mobile browser rejected fullscreen request -> gracefully use Mobile Secure Mode
+        setFullscreenSupported(false);
         setFullscreenReady(true);
       } else {
         setError("Please allow fullscreen mode to continue into the exam.");
@@ -909,19 +928,24 @@ export function PreFlightCheck({
     }
   };
 
+  const effectiveFullscreenReady =
+    fullscreenReady || (faceVerified && !fullscreenSupported);
+
   const launchExam = async () => {
+    if (launchInFlightRef.current) return;
     const step1Satisfied = cameraGranted || freshFaceVerifiedRef.current;
     if (
       !step1Satisfied ||
       !micGranted ||
       !faceVerified ||
-      !fullscreenReady ||
+      !effectiveFullscreenReady ||
       !audioStreamRef.current
     ) {
       setError("Complete all 4 pre-flight security checks to unlock the exam.");
       return;
     }
 
+    launchInFlightRef.current = true;
     setError(null);
     setBusyStep(5);
     try {
@@ -965,8 +989,12 @@ export function PreFlightCheck({
         await unlockedAudioCtx.resume().catch(() => {});
       }
 
-      if (isFullscreenApiSupported() && !isDocumentInFullscreen()) {
-        await requestBrowserFullscreen();
+      if (
+        fullscreenSupported &&
+        isFullscreenApiSupported() &&
+        !isDocumentInFullscreen()
+      ) {
+        await requestBrowserFullscreen().catch(() => false);
       }
 
       const combined = new MediaStream([
@@ -976,7 +1004,7 @@ export function PreFlightCheck({
       unlockedRef.current = true;
       await onUnlock({
         stream: combined,
-        fullscreenSupported,
+        fullscreenSupported: fullscreenSupported && isFullscreenApiSupported(),
         audioContext: unlockedAudioCtx,
         baselineLocation: null,
         locationPermissionDenied: false,
@@ -986,6 +1014,7 @@ export function PreFlightCheck({
       unlockedRef.current = false;
       setError(sanitizeUserError(err, "exam"));
     } finally {
+      launchInFlightRef.current = false;
       setBusyStep(null);
     }
   };
@@ -995,7 +1024,7 @@ export function PreFlightCheck({
     Number(step1Satisfied) +
     Number(micGranted) +
     Number(faceVerified) +
-    Number(fullscreenReady);
+    Number(effectiveFullscreenReady);
 
   const needsHttpsOrChromeUpgrade =
     !cameraSupport.isSecureContext ||
@@ -1433,18 +1462,18 @@ export function PreFlightCheck({
 
           {/* Step 4 */}
           <Card
-            className={fullscreenReady ? "border-success-border" : undefined}
+            className={effectiveFullscreenReady ? "border-success-border" : undefined}
           >
             <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex min-w-0 flex-1 items-start gap-3">
                 <div
                   className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] ${
-                    fullscreenReady
+                    effectiveFullscreenReady
                       ? "bg-success-soft text-success-text"
                       : "bg-primary/10 text-primary"
                   }`}
                 >
-                  {fullscreenReady ? (
+                  {effectiveFullscreenReady ? (
                     <CheckCircle2 className="h-5 w-5" />
                   ) : (
                     <Maximize2 className="h-5 w-5" />
@@ -1452,10 +1481,14 @@ export function PreFlightCheck({
                 </div>
                 <div className="min-w-0 flex-1">
                   <p className="text-sm font-semibold text-foreground">
-                    4. Enter Mandatory Fullscreen Mode
+                    {fullscreenSupported
+                      ? "4. Enter Mandatory Fullscreen Mode"
+                      : "4. Mobile Secure Mode"}
                   </p>
                   <p className="break-words text-xs text-muted-foreground">
-                    Locks browser view and monitors tab switches or exits.
+                    {fullscreenSupported
+                      ? "Locks browser view and monitors tab switches or exits."
+                      : "iPhone & mobile browsers enter Mobile Secure Mode with live camera, audio & focus monitoring."}
                   </p>
                 </div>
               </div>
@@ -1464,20 +1497,22 @@ export function PreFlightCheck({
                   type="button"
                   size="sm"
                   className="w-full sm:w-auto"
-                  variant={fullscreenReady ? "outline" : "default"}
-                  disabled={!faceVerified || busyStep === 4 || fullscreenReady}
+                  variant={effectiveFullscreenReady ? "outline" : "default"}
+                  disabled={!faceVerified || busyStep === 4 || effectiveFullscreenReady}
                   onClick={enterFullscreen}
                 >
                   {busyStep === 4 ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : fullscreenReady ? (
+                  ) : effectiveFullscreenReady ? (
                     fullscreenSupported ? (
                       "Fullscreen On"
                     ) : (
-                      "Locked Mode"
+                      "Mobile Secure Mode"
                     )
-                  ) : (
+                  ) : fullscreenSupported ? (
                     "Go Fullscreen"
+                  ) : (
+                    "Enable Mobile Secure Mode"
                   )}
                 </Button>
               </div>

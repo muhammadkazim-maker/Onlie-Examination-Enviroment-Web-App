@@ -26,7 +26,10 @@ import { TeacherShell } from "@/components/teacher/teacher-shell";
 import { AnimatedSelect } from "@/components/ui/animated-select";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { normalizeExamRetakePolicy } from "@/lib/academic-analytics";
+import {
+  normalizeExamRetakePolicy,
+  type ExamQuestionAccuracyItem,
+} from "@/lib/academic-analytics";
 import {
   formatDurationReadable,
   getGradingStatusLabel,
@@ -62,6 +65,9 @@ export default function ExamDetailsPage() {
 
   const [exam, setExam] = React.useState<PortalExam | null>(null);
   const [attempts, setAttempts] = React.useState<PortalAttempt[]>([]);
+  const [questionAnalytics, setQuestionAnalytics] = React.useState<
+    ExamQuestionAccuracyItem[]
+  >([]);
   const [classes, setClasses] = React.useState<SchoolClass[]>([]);
   const [students, setStudents] = React.useState<StudentRecord[]>([]);
   const [loading, setLoading] = React.useState(true);
@@ -152,9 +158,13 @@ export default function ExamDetailsPage() {
             classes?: SchoolClass[];
             students?: StudentRecord[];
             attempts?: ExamAttempt[];
+            questionAnalytics?: ExamQuestionAccuracyItem[];
           };
           if (Array.isArray(sJson.classes)) setClasses(sJson.classes);
           if (Array.isArray(sJson.students)) setStudents(sJson.students);
+          if (Array.isArray(sJson.questionAnalytics)) {
+            setQuestionAnalytics(sJson.questionAnalytics);
+          }
           const hydratedAttempts = (
             Array.isArray(sJson.attempts) ? sJson.attempts : []
           ).map((att) => hydratePortalAttempt(att, fetched, []));
@@ -848,6 +858,7 @@ export default function ExamDetailsPage() {
           exam={exam}
           attempts={enrichedAttempts}
           totalAssignedCount={assignedStudentList.length}
+          serverQuestionAnalytics={questionAnalytics}
         />
       </section>
 
