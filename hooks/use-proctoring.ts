@@ -53,9 +53,28 @@ import {
   computeAverageFaceLuma,
   decideIdentityVerificationAction,
   evaluateIdentityQualityGate,
-  evaluateMultiAngleLocalMatch,
   IDENTITY_RECHECK_DELAY_MS,
 } from "@/lib/proctoring/identity-rules";
+import {
+  createMultiFaceConfirmationState,
+  MULTI_FACE_BURST_RECHECK_MS,
+  MULTI_FACE_CONFIRMATION_FRAMES,
+  stepMultiFaceConfirmation,
+  type MultiFaceConfirmationState,
+} from "@/lib/proctoring/multi-face-guard";
+import {
+  computeEuclideanDistance128,
+  createIdentityConfirmationState,
+  createSessionBaselineState,
+  evaluateIdentitySampleValidity,
+  IDENTITY_CONFIRMATION_RECHECK_MS,
+  IDENTITY_MATCH_MAX_DIST,
+  stepIdentityMismatchConfirmation,
+  updateSessionBaselineDescriptor,
+  type IdentityConfirmationState,
+  type IdentityFaceBox,
+  type SessionBaselineState,
+} from "@/lib/proctoring/identity-match-guard";
 import {
   getEnrolledPoseDescriptors,
   loadLocalEnrolledFace,
@@ -433,16 +452,12 @@ const DEFAULT_REMINDER_UI_STATE: ProctoringReminderUiState = {
 };
 
 const GAZE_STRIKE_COOLDOWN_MS = 4_500; // 4.5-second cooldown for head_pose strikes
-const MULTI_PERSON_CONSECUTIVE_TICKS = 2; // 2 consecutive valid ticks + >= 250ms -> multiple_faces strike
-const MULTI_PERSON_HOLD_MIN_MS = 250;
 const MULTI_PERSON_STRIKE_COOLDOWN_MS = 4_500; // 4.5-second cooldown for multiple_faces strikes
 const IDENTITY_CHECK_INTERVAL_MS = 500; // Fast 500ms desktop local 128-D descriptor check
 const IDENTITY_MOBILE_CHECK_INTERVAL_MS = 750; // Mobile-friendly 750ms local 128-D descriptor check
-const IDENTITY_LOCAL_RECHECK_DELAY_MS = 100; // Single rapid 100ms confirmation check on mismatch
 const IDENTITY_ENROLLMENT_FRAMES_REQUIRED = 6; // 6 clean frontal frames for local 3D geometry anomaly baseline
 const IDENTITY_STRIKE_COOLDOWN_MS = 4_500; // 4.5-second cooldown for unauthorized_person strikes (3 chances)
-const IDENTITY_MISMATCH_DISTANCE_THRESHOLD = 0.56; // Adaptive baseline tolerance for glasses/lighting shifts
-const IDENTITY_COSINE_MIN_THRESHOLD = 0.69; // Adaptive cosine threshold for warm/cool room lighting
+const IDENTITY_MISMATCH_DISTANCE_THRESHOLD = IDENTITY_MATCH_MAX_DIST; // 0.56 matched student tolerance for glasses/lighting shifts
 const IDENTITY_VERIFY_COOLDOWN_MS = 1_800; // Fast 1.8-second passive cooldown between /api/proctoring/verify-identity calls
 const IDENTITY_PRIORITY_VERIFY_COOLDOWN_MS = 600; // Fast 600ms anti-spam guard for priority swap triggers (bypasses passive cooldown)
 const IDENTITY_VERIFY_TIMEOUT_MS = 5_000; // 5000ms AbortController timeout for /api/proctoring/verify-identity
@@ -760,8 +775,9 @@ export function useProctoring(options: UseProctoringOptions) {
   const audioStrikeCountRef = React.useRef(initialAudioStrikes);
   const deviceStrikeCountRef = React.useRef(initialDeviceStrikes);
   const identityStrikeCountRef = React.useRef(initialIdentityStrikes);
-  const multiPersonConsecutiveTicksRef = React.useRef<number>(0);
-  const multiPersonStartPerfRef = React.useRef<number | null>(null);
+  const multiFaceConfirmRef = React.useRef<MultiFaceConfirmationState>(
+    createMultiFaceConfirmationState()
+  );
   const identityMismatchConsecutiveTicksRef = React.useRef<number>(0);
   const yawViolationStreakRef = React.useRef<number>(0);
   const yawViolationStartRef = React.useRef<number | null>(null);
@@ -812,8 +828,9 @@ export function useProctoring(options: UseProctoringOptions) {
     parseFaceDescriptorVector(enrolledDescriptor)
   );
   const enrolledPoseDescriptorsRef = React.useRef<number[][]>([]);
-  const localMultiAngleMismatchStreakRef = React.useRef<number>(0);
-  const localMultiAngleMismatchStartPerfRef = React.useRef<number | null>(null);
+  const identityConfirmRef = React.useRef<IdentityConfirmationState>(
+    createIdentityConfirmationState()
+  );
   const localMultiAngleRecheckTimerRef = React.useRef<number | null>(null);
   const lastMicUnavailableLogAtRef = React.useRef<number>(0);
   const lastObservedFaceCountRef = React.useRef<number>(0);
@@ -822,7 +839,10 @@ export function useProctoring(options: UseProctoringOptions) {
   const lastFaceApiFallbackMultiAtRef = React.useRef<number>(0);
   const lastIdentityVerifyDispatchPerfRef = React.useRef<number>(0);
   const sessionFaceDescriptorRef = React.useRef<number[] | null>(null);
-  const sessionFaceSamplesRef = React.useRef<number[][]>([]);
+  const sessionBaselineStateRef = React.useRef<SessionBaselineState>(
+    createSessionBaselineState()
+  );
+  const prevIdentityFaceBoxRef = React.useRef<IdentityFaceBox | null>(null);
   const faceApiCheckInFlightRef = React.useRef(false);
   const latestFaceApiMatchRef = React.useRef<{
     matched: boolean;
@@ -1095,6 +1115,11 @@ export function useProctoring(options: UseProctoringOptions) {
       pendingDevicePriorityRef.current = null;
       pendingFaceJumpVerifyRef.current = false;
       faceBoxHistoryRef.current = [];
+      prevIdentityFaceBoxRef.current = null;
+      multiFaceConfirmRef.current = createMultiFaceConfirmationState();
+      identityConfirmRef.current = createIdentityConfirmationState();
+      sessionBaselineStateRef.current = createSessionBaselineState();
+      sessionFaceDescriptorRef.current = null;
       examStartIdentityCheckDoneRef.current = false;
       faceConsecutiveErrorsRef.current = 0;
       objectConsecutiveErrorsRef.current = 0;
@@ -3279,10 +3304,7 @@ export function useProctoring(options: UseProctoringOptions) {
           if (!liveDesc || liveDesc.length !== 128) return;
 
           const postTelemetry = gazeTelemetryRef.current;
-          if (
-            postTelemetry.faceCount !== 1 ||
-            !postTelemetry.poseGate?.isFrontalForIdentity
-          ) {
+          if (postTelemetry.faceCount !== 1) {
             return;
           }
 
@@ -3291,83 +3313,116 @@ export function useProctoring(options: UseProctoringOptions) {
             enrolledFaceDescriptorRef.current.length !== 128
           ) {
             enrolledFaceDescriptorRef.current = liveDesc;
-            sessionFaceDescriptorRef.current = liveDesc;
+            sessionBaselineStateRef.current = updateSessionBaselineDescriptor(
+              sessionBaselineStateRef.current,
+              liveDesc,
+              0,
+              true
+            );
+            sessionFaceDescriptorRef.current =
+              sessionBaselineStateRef.current.descriptor ?? liveDesc;
           }
 
           const enrolledRef = enrolledFaceDescriptorRef.current;
+          const posePool =
+            enrolledPoseDescriptorsRef.current.length > 0
+              ? enrolledPoseDescriptorsRef.current
+              : [enrolledRef];
+
+          // Minimum 128-D L2 Euclidean distance across ALL enrolled pose descriptors
+          let distToRegistered = Number.POSITIVE_INFINITY;
+          for (let i = 0; i < posePool.length; i += 1) {
+            const d = computeEuclideanDistance128(liveDesc, posePool[i]);
+            if (d < distToRegistered) distToRegistered = d;
+          }
+          if (!Number.isFinite(distToRegistered)) {
+            distToRegistered = computeEuclideanDistance128(liveDesc, enrolledRef);
+          }
+
+          const latestLighting = latestFaceLightingRef.current;
+          const isFaceClearlyVisible = latestLighting
+            ? latestLighting.isFaceClearlyVisible
+            : true;
+
+          const pBox = postTelemetry.primaryFaceBox;
+          const currentFaceBox: IdentityFaceBox | null = pBox
+            ? {
+                centerX: (pBox.minX + pBox.maxX) * 0.5,
+                centerY: (pBox.minY + pBox.maxY) * 0.5,
+                width: Math.max(0.01, pBox.maxX - pBox.minX),
+                height: Math.max(0.01, pBox.maxY - pBox.minY),
+              }
+            : null;
+
+          // Layer 1: Sample Validity, Stability, Lighting & MAR Cough/Yawn/Occlusion Gate
+          const sampleValidity = evaluateIdentitySampleValidity({
+            isFaceClearlyVisible,
+            farCheekRatio: postTelemetry.farCheekRatio ?? null,
+            pitchDeg: postTelemetry.poseGate?.pitchDeg ?? null,
+            rollDeg: postTelemetry.poseGate?.rollDeg ?? null,
+            currentBox: currentFaceBox,
+            previousBox: prevIdentityFaceBoxRef.current,
+            landmarks: postTelemetry.primaryLandmarks ?? null,
+          });
+          prevIdentityFaceBoxRef.current = currentFaceBox;
+
+          // Layer 2: Poison-proof rolling session baseline (ONLY clean, frontal, well-lit, dist <= 0.50)
+          sessionBaselineStateRef.current = updateSessionBaselineDescriptor(
+            sessionBaselineStateRef.current,
+            liveDesc,
+            distToRegistered,
+            sampleValidity.valid
+          );
+          sessionFaceDescriptorRef.current =
+            sessionBaselineStateRef.current.descriptor;
+
+          const distToSession =
+            sessionBaselineStateRef.current.descriptor &&
+            sessionBaselineStateRef.current.descriptor.length === 128
+              ? computeEuclideanDistance128(
+                  liveDesc,
+                  sessionBaselineStateRef.current.descriptor
+                )
+              : null;
+
+          // Update displayed similarity % using best clean match (primary or session baseline)
           const primaryCmp = compareFaceDescriptors(
             liveDesc,
             enrolledRef,
             IDENTITY_MISMATCH_DISTANCE_THRESHOLD
           );
-
-          if (
-            primaryCmp.distance <= 0.48 &&
-            sessionFaceSamplesRef.current.length < 3
-          ) {
-            sessionFaceSamplesRef.current.push(liveDesc);
-            sessionFaceDescriptorRef.current = averageNumericVectors(
-              sessionFaceSamplesRef.current
-            );
-          }
-
           let effectiveCmp = primaryCmp;
           if (
-            sessionFaceDescriptorRef.current &&
-            sessionFaceDescriptorRef.current.length === 128
+            sessionBaselineStateRef.current.descriptor &&
+            sessionBaselineStateRef.current.descriptor.length === 128
           ) {
             const sessionCmp = compareFaceDescriptors(
               liveDesc,
-              sessionFaceDescriptorRef.current,
+              sessionBaselineStateRef.current.descriptor,
               IDENTITY_MISMATCH_DISTANCE_THRESHOLD
             );
-            if (
-              primaryCmp.distance <= 0.62 &&
-              sessionCmp.distance < primaryCmp.distance
-            ) {
-              const blendedDistance = Number(
-                (
-                  primaryCmp.distance * 0.65 +
-                  sessionCmp.distance * 0.35
-                ).toFixed(4)
-              );
-              const blendedCosine = Number(
-                (
-                  primaryCmp.cosineSimilarity * 0.65 +
-                  sessionCmp.cosineSimilarity * 0.35
-                ).toFixed(4)
-              );
-              const blendedPct = Math.max(
-                primaryCmp.similarityPercent,
-                Math.round(
-                  primaryCmp.similarityPercent * 0.6 +
-                    sessionCmp.similarityPercent * 0.4
-                )
-              );
+            if (sessionCmp.distance < primaryCmp.distance) {
               effectiveCmp = {
-                matched:
-                  blendedDistance <= IDENTITY_MISMATCH_DISTANCE_THRESHOLD &&
-                  blendedCosine >= IDENTITY_COSINE_MIN_THRESHOLD,
-                distance: blendedDistance,
-                cosineSimilarity: blendedCosine,
-                similarityPercent: blendedPct,
+                matched: sessionCmp.distance <= IDENTITY_MATCH_MAX_DIST,
+                distance: sessionCmp.distance,
+                cosineSimilarity: sessionCmp.cosineSimilarity,
+                similarityPercent: Math.max(
+                  primaryCmp.similarityPercent,
+                  sessionCmp.similarityPercent
+                ),
               };
             }
           }
-
           latestFaceApiMatchRef.current = {
             ...effectiveCmp,
-            anchorUsed: "enrolled",
+            anchorUsed:
+              distToSession !== null && distToSession < distToRegistered
+                ? "session"
+                : "enrolled",
             updatedAt: Date.now(),
           };
           publishIdentityMatchPercent(effectiveCmp.similarityPercent);
 
-          // Fast local multi-angle match against ALL enrolled pose descriptors (straight/left/right/up/down)
-          const posePool =
-            enrolledPoseDescriptorsRef.current.length > 0
-              ? enrolledPoseDescriptorsRef.current
-              : [enrolledRef];
-          const multiMatch = evaluateMultiAngleLocalMatch(liveDesc, posePool);
           const checkNowMs = Date.now();
           const checkNowPerf =
             typeof performance !== "undefined" ? performance.now() : checkNowMs;
@@ -3378,114 +3433,106 @@ export function useProctoring(options: UseProctoringOptions) {
             !hasAnyOverlayOpen() &&
             !isReminderOverlayActiveRef.current;
 
-          const latestLighting = latestFaceLightingRef.current;
-          const isPoorFaceLighting = Boolean(
-            latestLighting && !latestLighting.isFaceClearlyVisible
+          const clearLocalRecheckTimer = () => {
+            if (localMultiAngleRecheckTimerRef.current !== null) {
+              window.clearTimeout(localMultiAngleRecheckTimerRef.current);
+              localMultiAngleRecheckTimerRef.current = null;
+            }
+          };
+
+          // Layer 3: 3-Tier Decision Band + 3-Clean-Frame Confirmation (mean > 0.68)
+          const confirmStep = stepIdentityMismatchConfirmation(
+            identityConfirmRef.current,
+            {
+              nowMs: checkNowMs,
+              blockedByModal: !canEnforce,
+              sampleValidity,
+              distToRegistered,
+              distToSession,
+            }
           );
+          identityConfirmRef.current = confirmStep.state;
 
-          if (multiMatch.action === "mismatch" && canEnforce) {
-            // Smart Dark/Backlit Room Gate:
-            // When face-box luminance is dim/backlit, NEVER issue a false Unauthorized Access
-            // strike — route cleanly into the validated 3-stage Lighting Reminder (0 strikes).
-            if (isPoorFaceLighting) {
-              if (localMultiAngleRecheckTimerRef.current !== null) {
-                window.clearTimeout(localMultiAngleRecheckTimerRef.current);
-                localMultiAngleRecheckTimerRef.current = null;
-              }
-              localMultiAngleMismatchStreakRef.current = 0;
-              localMultiAngleMismatchStartPerfRef.current = null;
-              pendingBorderlineVerifyRef.current = false;
-              darkIdentityReminderUntilRef.current = checkNowPerf + 2800;
-              return;
-            }
+          if (confirmStep.action === "lighting_reminder") {
+            clearLocalRecheckTimer();
+            pendingBorderlineVerifyRef.current = false;
+            darkIdentityReminderUntilRef.current = checkNowPerf + 2800;
+            return;
+          }
 
-            if (localMultiAngleMismatchStartPerfRef.current === null) {
-              localMultiAngleMismatchStartPerfRef.current = checkNowPerf;
-            }
-            localMultiAngleMismatchStreakRef.current += 1;
-            const localElapsedMs = Math.round(
-              checkNowPerf - localMultiAngleMismatchStartPerfRef.current
+          if (confirmStep.action === "skip") {
+            clearLocalRecheckTimer();
+            return;
+          }
+
+          if (confirmStep.action === "trigger_imposter") {
+            clearLocalRecheckTimer();
+            identityConfirmRef.current = createIdentityConfirmationState();
+            pendingBorderlineVerifyRef.current = false;
+            console.debug("[IdentityGuard]", {
+              source: "smart_identity_3clean",
+              distToRegistered: Number(distToRegistered.toFixed(4)),
+              distToSession:
+                distToSession !== null ? Number(distToSession.toFixed(4)) : null,
+              meanRegDist:
+                confirmStep.meanRegisteredDistance !== null
+                  ? Number(confirmStep.meanRegisteredDistance.toFixed(4))
+                  : null,
+              meanSessionDist:
+                confirmStep.meanSessionDistance !== null
+                  ? Number(confirmStep.meanSessionDistance.toFixed(4))
+                  : null,
+              action: "strike",
+            });
+            setPreWarningCategory("gaze_away", null);
+            setPreWarningCategory("no_face", null);
+            setPreWarningCategory("face_mismatch", null);
+            setIdentityGuardStatus("mismatch");
+            void recordIdentityViolationStrikeRef.current(
+              "identity_mismatch",
+              "Unauthorized Person Detected — Candidate does not match registered student",
+              false,
+              frozenLocalIdentitySnapshot
             );
-            if (localMultiAngleMismatchStreakRef.current >= 2) {
-              if (localMultiAngleRecheckTimerRef.current !== null) {
-                window.clearTimeout(localMultiAngleRecheckTimerRef.current);
-                localMultiAngleRecheckTimerRef.current = null;
-              }
-              localMultiAngleMismatchStreakRef.current = 0;
-              localMultiAngleMismatchStartPerfRef.current = null;
-              pendingBorderlineVerifyRef.current = false;
-              console.debug("[IdentityGuard]", {
-                source: "local_multi_angle",
-                minDist: multiMatch.minDist,
-                isSamePerson: false,
-                confidence: null,
-                elapsedMs: localElapsedMs,
-                action: "strike",
-              });
-              setPreWarningCategory("gaze_away", null);
-              setPreWarningCategory("no_face", null);
-              setPreWarningCategory("face_mismatch", null);
-              setIdentityGuardStatus("mismatch");
-              void recordIdentityViolationStrikeRef.current(
-                "identity_mismatch",
-                "Unauthorized Person Detected — Candidate does not match registered student",
-                false,
-                frozenLocalIdentitySnapshot
-              );
-            } else {
-              // Schedule 1 rapid confirmation re-check 100ms later (< 500ms hard-lock for real clear-light imposter)
-              if (localMultiAngleRecheckTimerRef.current !== null) {
-                window.clearTimeout(localMultiAngleRecheckTimerRef.current);
-              }
-              localMultiAngleRecheckTimerRef.current = window.setTimeout(() => {
-                localMultiAngleRecheckTimerRef.current = null;
-                if (
-                  cancelled ||
-                  maxStrikeTriggeredRef.current ||
-                  hasAnyOverlayOpen() ||
-                  isReminderOverlayActiveRef.current
-                ) {
-                  return;
-                }
-                const liveVideo = videoRef.current;
-                if (liveVideo && liveVideo.readyState >= 2) {
-                  forceImmediateIdentityCheckRef.current = true;
-                  triggerBackgroundFaceDescriptorSync(liveVideo, Date.now());
-                }
-              }, IDENTITY_LOCAL_RECHECK_DELAY_MS);
-              console.debug("[IdentityGuard]", {
-                source: "local_multi_angle",
-                minDist: multiMatch.minDist,
-                isSamePerson: false,
-                confidence: null,
-                elapsedMs: localElapsedMs,
-                action: "streak_1_recheck_100ms",
-              });
-            }
-          } else if (multiMatch.action === "borderline" && canEnforce) {
-            if (localMultiAngleRecheckTimerRef.current !== null) {
-              window.clearTimeout(localMultiAngleRecheckTimerRef.current);
+            return;
+          }
+
+          if (confirmStep.action === "confirming" && confirmStep.shouldRapidRecheck) {
+            clearLocalRecheckTimer();
+            localMultiAngleRecheckTimerRef.current = window.setTimeout(() => {
               localMultiAngleRecheckTimerRef.current = null;
-            }
-            localMultiAngleMismatchStreakRef.current = 0;
-            localMultiAngleMismatchStartPerfRef.current = null;
-            if (isPoorFaceLighting) {
-              darkIdentityReminderUntilRef.current = checkNowPerf + 2800;
-              pendingBorderlineVerifyRef.current = false;
-            } else {
-              pendingBorderlineVerifyRef.current = true;
-            }
-          } else {
-            if (localMultiAngleRecheckTimerRef.current !== null) {
-              window.clearTimeout(localMultiAngleRecheckTimerRef.current);
-              localMultiAngleRecheckTimerRef.current = null;
-            }
-            localMultiAngleMismatchStreakRef.current = 0;
-            localMultiAngleMismatchStartPerfRef.current = null;
-            if (multiMatch.action === "match") {
-              pendingBorderlineVerifyRef.current = false;
-              darkIdentityReminderUntilRef.current = 0;
-            }
+              if (
+                cancelled ||
+                maxStrikeTriggeredRef.current ||
+                hasAnyOverlayOpen() ||
+                isReminderOverlayActiveRef.current
+              ) {
+                return;
+              }
+              const liveVideo = videoRef.current;
+              if (liveVideo && liveVideo.readyState >= 2) {
+                forceImmediateIdentityCheckRef.current = true;
+                triggerBackgroundFaceDescriptorSync(liveVideo, Date.now());
+              }
+            }, IDENTITY_CONFIRMATION_RECHECK_MS);
+            console.debug("[IdentityGuard]", {
+              source: "smart_identity_3clean",
+              distToRegistered: Number(distToRegistered.toFixed(4)),
+              distToSession:
+                distToSession !== null ? Number(distToSession.toFixed(4)) : null,
+              streak: confirmStep.state.streak,
+              action: "confirming_recheck_150ms",
+            });
+            return;
+          }
+
+          // Band 1 (`VERIFIED_SAME_STUDENT`) or Band 2 (`BORDERLINE_UNCERTAIN`) or modal reset
+          clearLocalRecheckTimer();
+          if (confirmStep.band === "VERIFIED_SAME_STUDENT") {
+            pendingBorderlineVerifyRef.current = false;
+            darkIdentityReminderUntilRef.current = 0;
+          } else if (confirmStep.action === "wait_borderline") {
+            pendingBorderlineVerifyRef.current = true;
           }
         })
         .catch(() => {
@@ -3682,11 +3729,9 @@ export function useProctoring(options: UseProctoringOptions) {
           yawDirectionRef.current = null;
           headPoseConsecutiveTicksRef.current = 0;
           headPoseHoldStartPerfRef.current = null;
-          multiPersonConsecutiveTicksRef.current = 0;
-          multiPersonStartPerfRef.current = null;
+          multiFaceConfirmRef.current = createMultiFaceConfirmationState();
           identityMismatchConsecutiveTicksRef.current = 0;
-          localMultiAngleMismatchStreakRef.current = 0;
-          localMultiAngleMismatchStartPerfRef.current = null;
+          identityConfirmRef.current = createIdentityConfirmationState();
           localIdentityAnomalyStartPerfRef.current = null;
           faceAbsenceTrackerRef.current = createFaceAbsenceTracker();
           deviceTrackerRef.current = createDeviceConsecutiveTracker();
@@ -3753,7 +3798,7 @@ export function useProctoring(options: UseProctoringOptions) {
             extremeHeadTurnTrackerRef.current.consecutiveExtremeTicks > 0 ||
             yawViolationStreakRef.current > 0 ||
             headPoseConsecutiveTicksRef.current > 0 ||
-            multiPersonConsecutiveTicksRef.current > 0);
+            multiFaceConfirmRef.current.streak > 0);
         const phoneDue =
           objectReady &&
           !isReminderOverlayActiveRef.current &&
@@ -4158,11 +4203,9 @@ export function useProctoring(options: UseProctoringOptions) {
               yawDirectionRef.current = null;
               headPoseHoldStartPerfRef.current = null;
               headPoseConsecutiveTicksRef.current = 0;
-              multiPersonConsecutiveTicksRef.current = 0;
-              multiPersonStartPerfRef.current = null;
+              multiFaceConfirmRef.current = createMultiFaceConfirmationState();
               identityMismatchConsecutiveTicksRef.current = 0;
-              localMultiAngleMismatchStreakRef.current = 0;
-              localMultiAngleMismatchStartPerfRef.current = null;
+              identityConfirmRef.current = createIdentityConfirmationState();
               localIdentityAnomalyStartPerfRef.current = null;
               violationStartTimeRef.current = null;
               activeFaceViolationModeRef.current = null;
@@ -4179,11 +4222,9 @@ export function useProctoring(options: UseProctoringOptions) {
               headPoseHoldStartPerfRef.current = null;
               headPoseConsecutiveTicksRef.current = 0;
               consecutiveOkFramesRef.current = 0;
-              multiPersonConsecutiveTicksRef.current = 0;
-              multiPersonStartPerfRef.current = null;
+              multiFaceConfirmRef.current = createMultiFaceConfirmationState();
               identityMismatchConsecutiveTicksRef.current = 0;
-              localMultiAngleMismatchStreakRef.current = 0;
-              localMultiAngleMismatchStartPerfRef.current = null;
+              identityConfirmRef.current = createIdentityConfirmationState();
               localIdentityAnomalyStartPerfRef.current = null;
               violationStartTimeRef.current = null;
               activeFaceViolationModeRef.current = null;
@@ -4218,7 +4259,7 @@ export function useProctoring(options: UseProctoringOptions) {
             }
 
             // ------------------------------------------------------------------------
-            // CHECK 1: Instant Multiple People Detection (2 consecutive ticks + >= 250ms)
+            // CHECK 1: Strict Multiple People Detection (3 consecutive genuine frames < 500ms)
             // (Skipped cleanly whenever Blocking Reminder Modal is open or frame is absent/black)
             // ------------------------------------------------------------------------
             if (reminderEval.isViolationCountingPaused || absenceEval.isAbsent) {
@@ -4227,8 +4268,7 @@ export function useProctoring(options: UseProctoringOptions) {
               // Arm Trigger 3 (Post-Multi-Person Return) for when frame returns to 1 face
               pendingPostMultiPersonVerifyRef.current = true;
               identityMismatchConsecutiveTicksRef.current = 0;
-              localMultiAngleMismatchStreakRef.current = 0;
-              localMultiAngleMismatchStartPerfRef.current = null;
+              identityConfirmRef.current = createIdentityConfirmationState();
               localIdentityAnomalyStartPerfRef.current = null;
               extremeHeadTurnTrackerRef.current =
                 createExtremeHeadTurnTracker();
@@ -4239,32 +4279,33 @@ export function useProctoring(options: UseProctoringOptions) {
               headPoseHoldStartPerfRef.current = null;
               violationStartTimeRef.current = null;
               activeFaceViolationModeRef.current = null;
+              const multiStep = stepMultiFaceConfirmation(
+                multiFaceConfirmRef.current,
+                {
+                  distinctFaceCount: telemetry.faceCount,
+                  nowMs: nowPerf,
+                  blockedByModal:
+                    !pastGrace ||
+                    inContinueCooldown ||
+                    !securitySettingsRef.current.enableMultiplePeople,
+                  requiredFrames: MULTI_FACE_CONFIRMATION_FRAMES,
+                }
+              );
+              multiFaceConfirmRef.current = multiStep.state;
               if (
                 pastGrace &&
                 !inContinueCooldown &&
                 securitySettingsRef.current.enableMultiplePeople
               ) {
-                if (multiPersonStartPerfRef.current === null) {
-                  multiPersonStartPerfRef.current = nowPerf;
-                }
-                multiPersonConsecutiveTicksRef.current += 1;
-                const holdMs = Math.round(
-                  nowPerf - multiPersonStartPerfRef.current
-                );
                 console.debug("[MultiFaceGuard]", {
                   faceCount: telemetry.rawFaceCount ?? telemetry.faceCount,
                   validCount: telemetry.faceCount,
-                  streak: multiPersonConsecutiveTicksRef.current,
-                  holdMs,
+                  streak: multiStep.state.streak,
+                  elapsedMs: Math.round(multiStep.elapsedMs),
                 });
-                if (
-                  multiPersonConsecutiveTicksRef.current >=
-                    MULTI_PERSON_CONSECUTIVE_TICKS &&
-                  holdMs >= MULTI_PERSON_HOLD_MIN_MS
-                ) {
+                if (multiStep.triggered) {
                   const frozenMultiFaceSnapshot = captureSnapshotRef.current();
-                  multiPersonConsecutiveTicksRef.current = 0;
-                  multiPersonStartPerfRef.current = null;
+                  multiFaceConfirmRef.current = createMultiFaceConfirmationState();
                   setPreWarningCategory("multiple_faces", null);
                   setIdentityGuardStatus("multiple_people");
                   void recordIdentityViolationStrikeRef.current(
@@ -4276,12 +4317,8 @@ export function useProctoring(options: UseProctoringOptions) {
                 }
               }
             } else {
-              if (
-                multiPersonConsecutiveTicksRef.current > 0 ||
-                multiPersonStartPerfRef.current !== null
-              ) {
-                multiPersonConsecutiveTicksRef.current = 0;
-                multiPersonStartPerfRef.current = null;
+              if (multiFaceConfirmRef.current.streak > 0) {
+                multiFaceConfirmRef.current = createMultiFaceConfirmationState();
                 setPreWarningCategory("multiple_faces", null);
               }
 
@@ -4795,30 +4832,35 @@ export function useProctoring(options: UseProctoringOptions) {
                 return;
               }
               const distinct = filterDistinctValidFaces(
-                rawBoxes.map((box) => ({ box }))
+                rawBoxes.map((box) => ({ box, score: box.score ?? null })),
+                {
+                  frameWidth: video.videoWidth || 640,
+                  frameHeight: video.videoHeight || 480,
+                  requireSecondaryConfidence: true,
+                }
               );
               const evalPerf =
                 typeof performance !== "undefined" ? performance.now() : Date.now();
-              if (distinct.length >= 2) {
-                if (multiPersonStartPerfRef.current === null) {
-                  multiPersonStartPerfRef.current = fallbackStartPerf;
+              const multiStep = stepMultiFaceConfirmation(
+                multiFaceConfirmRef.current,
+                {
+                  distinctFaceCount: distinct.length,
+                  nowMs: evalPerf || fallbackStartPerf,
+                  blockedByModal: isReminderOverlayActiveRef.current,
+                  requiredFrames: MULTI_FACE_CONFIRMATION_FRAMES,
                 }
-                multiPersonConsecutiveTicksRef.current += 1;
-                const holdMs = Math.round(evalPerf - multiPersonStartPerfRef.current);
+              );
+              multiFaceConfirmRef.current = multiStep.state;
+              if (distinct.length >= 2) {
                 console.debug("[MultiFaceGuard]", {
                   source: "face_api_fallback",
                   faceCount: rawBoxes.length,
                   validCount: distinct.length,
-                  streak: multiPersonConsecutiveTicksRef.current,
-                  holdMs,
+                  streak: multiStep.state.streak,
+                  elapsedMs: Math.round(multiStep.elapsedMs),
                 });
-                if (
-                  multiPersonConsecutiveTicksRef.current >=
-                    MULTI_PERSON_CONSECUTIVE_TICKS &&
-                  holdMs >= MULTI_PERSON_HOLD_MIN_MS
-                ) {
-                  multiPersonConsecutiveTicksRef.current = 0;
-                  multiPersonStartPerfRef.current = null;
+                if (multiStep.triggered) {
+                  multiFaceConfirmRef.current = createMultiFaceConfirmationState();
                   setPreWarningCategory("multiple_faces", null);
                   setIdentityGuardStatus("multiple_people");
                   void recordIdentityViolationStrikeRef.current(
@@ -4828,12 +4870,7 @@ export function useProctoring(options: UseProctoringOptions) {
                     frozenFallbackMultiSnapshot
                   );
                 }
-              } else if (
-                multiPersonConsecutiveTicksRef.current > 0 ||
-                multiPersonStartPerfRef.current !== null
-              ) {
-                multiPersonConsecutiveTicksRef.current = 0;
-                multiPersonStartPerfRef.current = null;
+              } else {
                 setPreWarningCategory("multiple_faces", null);
               }
             })
@@ -4844,12 +4881,14 @@ export function useProctoring(options: UseProctoringOptions) {
 
         const isRapidBurstPending =
           faceAbsenceTrackerRef.current.absentTicks > 0 ||
-          extremeHeadTurnTrackerRef.current.consecutiveExtremeTicks > 0;
+          extremeHeadTurnTrackerRef.current.consecutiveExtremeTicks > 0 ||
+          multiFaceConfirmRef.current.streak > 0;
         nextTickDelayMs = isRapidBurstPending
           ? Math.min(
               Math.min(
                 FACE_OUT_OF_FRAME_RAPID_BURST_MS,
-                HEAD_TURN_EXTREME_RAPID_BURST_MS
+                HEAD_TURN_EXTREME_RAPID_BURST_MS,
+                MULTI_FACE_BURST_RECHECK_MS
               ),
               Math.max(110, Math.round(stepCostMs * 1.4))
             )
@@ -5353,14 +5392,12 @@ export function useProctoring(options: UseProctoringOptions) {
     faceAbsenceTrackerRef.current = createFaceAbsenceTracker();
     faceAbsenceResumeGraceUntilRef.current = now + FACE_ABSENCE_RESUME_GRACE_MS;
     deviceTrackerRef.current = createDeviceConsecutiveTracker();
-    multiPersonConsecutiveTicksRef.current = 0;
-    multiPersonStartPerfRef.current = null;
+    multiFaceConfirmRef.current = createMultiFaceConfirmationState();
     if (localMultiAngleRecheckTimerRef.current !== null) {
       window.clearTimeout(localMultiAngleRecheckTimerRef.current);
       localMultiAngleRecheckTimerRef.current = null;
     }
-    localMultiAngleMismatchStreakRef.current = 0;
-    localMultiAngleMismatchStartPerfRef.current = null;
+    identityConfirmRef.current = createIdentityConfirmationState();
     pendingBorderlineVerifyRef.current = false;
     identityMismatchConsecutiveTicksRef.current = 0;
     identityMismatchCountRef.current = 0;
@@ -5397,10 +5434,8 @@ export function useProctoring(options: UseProctoringOptions) {
     yawDirectionRef.current = null;
     headPoseConsecutiveTicksRef.current = 0;
     headPoseHoldStartPerfRef.current = null;
-    multiPersonConsecutiveTicksRef.current = 0;
-    multiPersonStartPerfRef.current = null;
-    localMultiAngleMismatchStreakRef.current = 0;
-    localMultiAngleMismatchStartPerfRef.current = null;
+    multiFaceConfirmRef.current = createMultiFaceConfirmationState();
+    identityConfirmRef.current = createIdentityConfirmationState();
     syncReminderUiState(nextEval);
   }, [syncReminderUiState]);
 

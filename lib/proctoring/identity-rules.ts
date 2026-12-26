@@ -18,8 +18,8 @@ export const IDENTITY_IMMEDIATE_STRIKE_CONFIDENCE = 0.76;
 export const IDENTITY_BORDERLINE_MIN_CONFIDENCE = 0.65;
 export const IDENTITY_RECHECK_DELAY_MS = 100;
 
-export const IDENTITY_LOCAL_CLEAR_MISMATCH_DIST = 0.60;
-export const IDENTITY_LOCAL_BORDERLINE_MIN_DIST = 0.54;
+export const IDENTITY_LOCAL_CLEAR_MISMATCH_DIST = 0.68;
+export const IDENTITY_LOCAL_BORDERLINE_MIN_DIST = 0.56;
 
 export interface IdentityQualityInput {
   faceCount: number;

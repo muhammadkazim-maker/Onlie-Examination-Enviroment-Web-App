@@ -1134,12 +1134,12 @@ export async function verifyFaceAgainstStoredDescriptor(
 }
 
 /**
- * Fast Face-API fallback multi-face detector (`inputSize: 224`, `scoreThreshold: 0.35`)
- * used when MediaPipe FaceLandmarker is unavailable. Returns normalized bounding boxes.
+ * Fast Face-API fallback multi-face detector (`inputSize: 224`, `scoreThreshold: 0.55`)
+ * used when MediaPipe FaceLandmarker is unavailable. Returns normalized bounding boxes with detector confidence scores.
  */
 export async function detectFastFaceBoxesFallback(
   video: HTMLVideoElement
-): Promise<Array<{ minX: number; minY: number; maxX: number; maxY: number; area: number }>> {
+): Promise<Array<{ minX: number; minY: number; maxX: number; maxY: number; area: number; score?: number }>> {
   try {
     if (
       typeof document === "undefined" ||
@@ -1165,7 +1165,7 @@ export async function detectFastFaceBoxesFallback(
 
     const opts = new faceapi.TinyFaceDetectorOptions({
       inputSize: 224,
-      scoreThreshold: 0.35,
+      scoreThreshold: 0.55,
     });
     const detections = await faceapi.detectAllFaces(fastVerifyCanvas, opts);
     return detections
@@ -1176,7 +1176,8 @@ export async function detectFastFaceBoxesFallback(
         const maxX = Math.min(1, (b.x + b.width) / targetW);
         const maxY = Math.min(1, (b.y + b.height) / targetH);
         const area = Math.max(0, maxX - minX) * Math.max(0, maxY - minY);
-        return { minX, minY, maxX, maxY, area };
+        const rawScore = typeof det.score === "number" && Number.isFinite(det.score) ? det.score : undefined;
+        return { minX, minY, maxX, maxY, area, score: rawScore };
       })
       .filter((b) => b.maxX > b.minX && b.maxY > b.minY && b.area > 0);
   } catch {

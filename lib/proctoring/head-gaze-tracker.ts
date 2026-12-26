@@ -7,6 +7,11 @@ import {
   type FaceFrameBounds,
   type FaceFramingResult,
 } from "@/lib/proctoring/face-absence-guard";
+import {
+  filterGenuineDistinctFaces,
+  MULTI_FACE_MIN_PRIMARY_WIDTH_RATIO,
+  MULTI_FACE_NMS_IOU_THRESHOLD,
+} from "@/lib/proctoring/multi-face-guard";
 
 let landmarkerInstance: FaceLandmarker | null = null;
 let landmarkerPromise: Promise<FaceLandmarker> | null = null;
@@ -101,10 +106,10 @@ export const IDENTITY_GATE_MAX_PITCH_DOWN_DEG = 22.0;
 export const IDENTITY_GATE_MAX_ROLL_DEG = 18.0;
 export const IDENTITY_GATE_MAX_CENTER_MOTION = 0.055;
 
-// Multi-Person Real-Human Face Filter Constants
-export const MULTI_FACE_DUPLICATE_IOU_THRESHOLD = 0.45; // Duplicate-box IoU > 0.45 rejection
-export const MULTI_FACE_MIN_AREA_RATIO = 0.15; // Accept secondary faces >= 15% of primary face area (blocks posters/photos)
-export const MULTI_FACE_MIN_WIDTH_RATIO = 0.04; // Legacy export kept for compatibility (bypass removed in filterDistinctValidFaces)
+// Multi-Person Real-Human Face Filter Constants (aligned with multi-face-guard.ts)
+export const MULTI_FACE_DUPLICATE_IOU_THRESHOLD = MULTI_FACE_NMS_IOU_THRESHOLD; // Strict IoU >= 0.25 deduplication
+export const MULTI_FACE_MIN_AREA_RATIO = 0.25; // Legacy area export kept tighter for compatibility
+export const MULTI_FACE_MIN_WIDTH_RATIO = MULTI_FACE_MIN_PRIMARY_WIDTH_RATIO; // >= 28% of primary face width
 
 export interface HeadPoseBaseline {
   cameraYawOffsetDeg: number;
@@ -2164,62 +2169,45 @@ function computeValidatedHumanLandmarkBox(
   return candidateBox;
 }
 
-function computeLandmarkBoxIoU(a: LandmarkBox, b: LandmarkBox): number {
-  const xA = Math.max(a.minX, b.minX);
-  const yA = Math.max(a.minY, b.minY);
-  const xB = Math.min(a.maxX, b.maxX);
-  const yB = Math.min(a.maxY, b.maxY);
-  const interW = Math.max(0, xB - xA);
-  const interH = Math.max(0, yB - yA);
-  const interArea = interW * interH;
-  if (interArea <= 0) return 0;
-  const unionArea = a.area + b.area - interArea;
-  return unionArea > 0 ? interArea / unionArea : 0;
-}
-
 export interface ValidFaceCandidate {
   box: LandmarkBox;
+  score?: number | null;
+  landmarks?: NormalizedLandmark[] | null;
+}
+
+export interface FilterDistinctValidFacesOptions {
+  frameWidth?: number;
+  frameHeight?: number;
+  requireSecondaryConfidence?: boolean;
 }
 
 /**
- * Filters detected human face boxes into distinct valid faces:
- * - Rejects zero/negative-size boxes (`width > 0 && height > 0`).
- * - Accepts secondary faces strictly when area >= 15% of primary face area (blocks wall posters/photos).
- * - Rejects duplicate overlapping boxes with IoU > 0.45.
+ * Filters detected human face boxes into genuinely distinct, valid human faces
+ * via strict NMS (IoU >= 0.25), containment (>= 0.45), center-distance (< 0.55 * maxW),
+ * secondary confidence (>= 0.68), realistic aspect ratio (0.55..1.65),
+ * size (>= 48px, >= 7% frame width, >= 28% primary width), and landmark sanity.
  */
 export function filterDistinctValidFaces<T extends ValidFaceCandidate>(
-  candidates: T[]
+  candidates: T[],
+  options?: FilterDistinctValidFacesOptions
 ): T[] {
-  const valid = candidates.filter(
-    (c) =>
-      c.box.maxX > c.box.minX &&
-      c.box.maxY > c.box.minY &&
-      c.box.area > 0
-  );
-  if (valid.length === 0) return [];
-
-  const sorted = valid.slice().sort((a, b) => b.box.area - a.box.area);
-  const primary = sorted[0]!;
-  const primaryArea = Math.max(1e-5, primary.box.area);
-
-  const distinct: T[] = [primary];
-  for (let i = 1; i < sorted.length; i += 1) {
-    const candidate = sorted[i]!;
-    const meetsArea = candidate.box.area >= primaryArea * MULTI_FACE_MIN_AREA_RATIO;
-    if (!meetsArea) {
-      continue;
-    }
-    const isDuplicate = distinct.some(
-      (accepted) =>
-        computeLandmarkBoxIoU(accepted.box, candidate.box) >
-        MULTI_FACE_DUPLICATE_IOU_THRESHOLD
-    );
-    if (isDuplicate) {
-      continue;
-    }
-    distinct.push(candidate);
-  }
-  return distinct;
+  if (candidates.length === 0) return [];
+  const mapped = candidates.map((candidate) => ({
+    x: candidate.box.minX,
+    y: candidate.box.minY,
+    width: candidate.box.maxX - candidate.box.minX,
+    height: candidate.box.maxY - candidate.box.minY,
+    score: candidate.score ?? null,
+    landmarks: candidate.landmarks ?? null,
+    _original: candidate,
+  }));
+  const filtered = filterGenuineDistinctFaces(mapped, {
+    frameWidth: options?.frameWidth ?? 640,
+    frameHeight: options?.frameHeight ?? 480,
+    normalized: true,
+    requireSecondaryConfidence: options?.requireSecondaryConfidence ?? false,
+  });
+  return filtered.genuineFaces.map((item) => item._original);
 }
 
 let reusableDetectCanvas: HTMLCanvasElement | null = null;
@@ -2432,7 +2420,10 @@ export function analyzeHeadAndGaze(
   candidatesWithBox.sort((a, b) => b.box.area - a.box.area);
 
   const primary = candidatesWithBox[0]!;
-  const distinctValidFaces = filterDistinctValidFaces(candidatesWithBox);
+  const distinctValidFaces = filterDistinctValidFaces(candidatesWithBox, {
+    frameWidth: video.videoWidth || frameW,
+    frameHeight: video.videoHeight || frameH,
+  });
   const significantFaceCount = distinctValidFaces.length;
   const primaryFaceBox: FaceFrameBounds = {
     minX: primary.box.minX,
