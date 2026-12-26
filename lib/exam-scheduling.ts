@@ -232,3 +232,128 @@ export function formatRemainingCountdown(ms: number | null): string {
   if (mins > 0) return `${mins}m ${secs}s left`;
   return `${secs}s left`;
 }
+
+/**
+ * Institutional RBAC check for editing an exam:
+ * - Admin (`role === "admin"`) can view, edit, publish, unpublish, and delete ANY exam
+ *   (teacher-created or admin-created, existing or future).
+ * - Teacher (`role === "teacher"`) can edit ONLY their own exams.
+ * - Student (`role === "student"`) is strictly read-only.
+ */
+export function canUserEditExam(
+  user: Pick<UserProfile, "uid" | "role"> | null | undefined,
+  exam: Pick<ExamDoc | PortalExam, "ownerTeacherId" | "createdBy">
+): boolean {
+  if (!user || !user.uid) return false;
+  if (user.role === "admin") return true;
+  if (user.role === "teacher") {
+    return isExamOwnedByTeacher(exam, user.uid);
+  }
+  return false;
+}
+
+/**
+ * Institutional RBAC check for viewing student violations & evidence snapshots:
+ * - Admin (`role === "admin"`) has unrestricted oversight across ALL exams and violations.
+ * - Teacher (`role === "teacher"`) can view ONLY violations belonging to their own exams
+ *   or students in their authorized classes.
+ * - Student (`role === "student"`) is never allowed to view proctoring violation snapshots.
+ */
+export function canUserViewViolationsAndSnapshots(
+  user: Pick<UserProfile, "uid" | "role" | "authorizedClassIds"> | null | undefined,
+  context?: {
+    exam?: Pick<ExamDoc | PortalExam, "ownerTeacherId" | "createdBy"> | null;
+    studentClassId?: string | null;
+    classes?: SchoolClass[];
+  }
+): boolean {
+  if (!user || !user.uid) return false;
+  if (user.role === "admin") return true;
+  if (user.role !== "teacher") return false;
+  if (context?.exam && isExamOwnedByTeacher(context.exam, user.uid)) {
+    return true;
+  }
+  if (context?.studentClassId && context?.classes) {
+    const allowedClasses = getAuthorizedClassIdsForUser(user, context.classes);
+    return allowedClasses.has(context.studentClassId);
+  }
+  return false;
+}
+
+export interface AdminTeacherAttributionInput {
+  isExistingExam: boolean;
+  existingCreatedBy?: string | null;
+  existingOwnerTeacherId?: string | null;
+  existingOwnerTeacherName?: string | null;
+  existingPublishedOnBehalf?: boolean;
+  existingCreatedByAdminId?: string | null;
+  requestedOwnerTeacherId?: string | null;
+  requestedOwnerTeacherName?: string | null;
+  adminUid: string;
+}
+
+export interface AdminTeacherAttributionResult {
+  createdBy: string;
+  ownerTeacherId: string;
+  ownerTeacherName: string;
+  publishedOnBehalfOfTeacher: boolean;
+  createdByAdminId: string | null;
+  reassigned: boolean;
+}
+
+/**
+ * Resolves teacher attribution when an Admin saves or edits an exam:
+ * - Existing exams preserve their original teacher (`created_by` / `ownerTeacherId`) by default
+ *   so teachers never lose visibility of their own exams.
+ * - If Admin explicitly selects a different approved teacher, attribution cleanly reassigns.
+ * - New exams published by Admin use the selected approved teacher with delegation flags set.
+ */
+export function resolveAdminEditTeacherAttribution(
+  input: AdminTeacherAttributionInput
+): AdminTeacherAttributionResult {
+  const originalId = (
+    input.existingOwnerTeacherId?.trim() ||
+    input.existingCreatedBy?.trim() ||
+    ""
+  );
+  const originalName = input.existingOwnerTeacherName?.trim() || "Faculty Member";
+  const requestedId = input.requestedOwnerTeacherId?.trim() || "";
+  const requestedName = input.requestedOwnerTeacherName?.trim() || "";
+
+  if (input.isExistingExam) {
+    const reassigned = Boolean(requestedId && originalId && requestedId !== originalId);
+    if (reassigned) {
+      return {
+        createdBy: requestedId,
+        ownerTeacherId: requestedId,
+        ownerTeacherName: requestedName || originalName,
+        publishedOnBehalfOfTeacher: Boolean(input.existingPublishedOnBehalf),
+        createdByAdminId: input.existingCreatedByAdminId ?? null,
+        reassigned: true,
+      };
+    }
+
+    const preservedId = originalId || requestedId || input.adminUid;
+    const preservedName =
+      (originalId ? originalName : requestedName || originalName) || "Faculty Member";
+
+    return {
+      createdBy: preservedId,
+      ownerTeacherId: preservedId,
+      ownerTeacherName: preservedName,
+      publishedOnBehalfOfTeacher: Boolean(input.existingPublishedOnBehalf),
+      createdByAdminId: input.existingCreatedByAdminId ?? null,
+      reassigned: false,
+    };
+  }
+
+  const targetId = requestedId || input.adminUid;
+  return {
+    createdBy: targetId,
+    ownerTeacherId: targetId,
+    ownerTeacherName: requestedName || "Faculty Member",
+    publishedOnBehalfOfTeacher: true,
+    createdByAdminId: input.adminUid,
+    reassigned: false,
+  };
+}

@@ -473,31 +473,63 @@ export function captureSourceFrameDataUrl(
   return canvas.toDataURL("image/jpeg", quality);
 }
 
+function estimateDataUrlBytes(dataUrl: string): number {
+  const commaIdx = dataUrl.indexOf(",");
+  if (commaIdx < 0) return dataUrl.length;
+  return Math.ceil(((dataUrl.length - commaIdx - 1) * 3) / 4);
+}
+
 export function captureVideoFrameDataUrl(
   video: HTMLVideoElement,
-  maxWidth = 640,
-  quality = 0.78,
-  reusableCanvas?: HTMLCanvasElement | null
+  maxWidth = 480,
+  quality = 0.65,
+  reusableCanvas?: HTMLCanvasElement | null,
+  maxBytes?: number
 ): string {
-  return captureSourceFrameDataUrl(
+  const first = captureSourceFrameDataUrl(
     video,
-    video.videoWidth || 640,
-    video.videoHeight || 480,
+    video.videoWidth || 480,
+    video.videoHeight || 360,
     maxWidth,
     quality,
     reusableCanvas
   );
+  if (!maxBytes || !first || estimateDataUrlBytes(first) <= maxBytes) {
+    return first;
+  }
+  const fallbackQualities = [Math.min(quality - 0.12, 0.55), 0.45, 0.36];
+  let best = first;
+  for (const q of fallbackQualities) {
+    if (q <= 0.2) continue;
+    const candidate = captureSourceFrameDataUrl(
+      video,
+      video.videoWidth || 480,
+      video.videoHeight || 360,
+      maxWidth,
+      q,
+      reusableCanvas
+    );
+    if (candidate) {
+      best = candidate;
+      if (estimateDataUrlBytes(candidate) <= maxBytes) {
+        return candidate;
+      }
+    }
+  }
+  return best;
 }
 
 /**
  * Non-blocking async evidence snapshot encoder using `canvas.toBlob(..., "image/jpeg", quality)`
  * (with `toDataURL` fallback only if `toBlob` is unsupported) so JPEG compression never blocks the 60fps UI thread.
+ * When `maxBytes` is provided (e.g. 35_000), automatically steps down JPEG quality if needed to stay under cap.
  */
 export function captureVideoFrameBlobDataUrl(
   video: HTMLVideoElement,
-  maxWidth = 320,
-  quality = 0.5,
-  reusableCanvas?: HTMLCanvasElement | null
+  maxWidth = 480,
+  quality = 0.65,
+  reusableCanvas?: HTMLCanvasElement | null,
+  maxBytes = 35_000
 ): Promise<string | null> {
   return new Promise((resolve) => {
     try {
@@ -527,32 +559,49 @@ export function captureVideoFrameBlobDataUrl(
       }
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 
-      if (typeof canvas.toBlob === "function") {
-        canvas.toBlob(
-          (blob) => {
-            if (!blob) {
-              try {
-                resolve(canvas.toDataURL("image/jpeg", quality));
-              } catch {
-                resolve(null);
+      const readBlob = (blob: Blob) => {
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          resolve(typeof reader.result === "string" ? reader.result : null);
+        };
+        reader.onerror = () => {
+          resolve(null);
+        };
+        reader.readAsDataURL(blob);
+      };
+
+      const encodeAtQuality = (q: number, attemptIndex: number) => {
+        if (typeof canvas.toBlob === "function") {
+          canvas.toBlob(
+            (blob) => {
+              if (!blob) {
+                try {
+                  resolve(canvas.toDataURL("image/jpeg", q));
+                } catch {
+                  resolve(null);
+                }
+                return;
               }
-              return;
-            }
-            const reader = new FileReader();
-            reader.onloadend = () => {
-              resolve(typeof reader.result === "string" ? reader.result : null);
-            };
-            reader.onerror = () => {
-              resolve(null);
-            };
-            reader.readAsDataURL(blob);
-          },
-          "image/jpeg",
-          quality
-        );
-      } else {
-        resolve(canvas.toDataURL("image/jpeg", quality));
-      }
+              if (maxBytes > 0 && blob.size > maxBytes && attemptIndex < 2) {
+                const nextQ = attemptIndex === 0 ? Math.min(q - 0.12, 0.52) : 0.42;
+                encodeAtQuality(Math.max(0.35, nextQ), attemptIndex + 1);
+                return;
+              }
+              readBlob(blob);
+            },
+            "image/jpeg",
+            q
+          );
+        } else {
+          let dataUrl = canvas.toDataURL("image/jpeg", q);
+          if (maxBytes > 0 && estimateDataUrlBytes(dataUrl) > maxBytes) {
+            dataUrl = canvas.toDataURL("image/jpeg", Math.min(q - 0.12, 0.5));
+          }
+          resolve(dataUrl);
+        }
+      };
+
+      encodeAtQuality(quality, 0);
     } catch {
       resolve(null);
     }

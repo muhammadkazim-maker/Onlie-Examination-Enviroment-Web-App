@@ -30,7 +30,9 @@ import {
   FACE_FRAME_BLACK_LUMA_THRESHOLD,
   FACE_OUT_OF_FRAME_COOLDOWN_MS,
   FACE_OUT_OF_FRAME_MESSAGE,
+  FACE_OUT_OF_FRAME_RAPID_BURST_MS,
   FACE_OUT_OF_FRAME_TITLE,
+  isVideoFrameReadyForFaceCheck,
   type FaceAbsenceTrackerState,
 } from "@/lib/proctoring/face-absence-guard";
 import {
@@ -1487,12 +1489,13 @@ export function useProctoring(options: UseProctoringOptions) {
       if (!snapshotCanvasRef.current) {
         snapshotCanvasRef.current = document.createElement("canvas");
       }
-      // Compressed evidence snapshot: max 320px width, JPEG quality 0.55 (~10-15 KB)
+      // Crisp, lightweight evidence snapshot: max 480px width, JPEG quality 0.65, capped < 35 KB
       return captureVideoFrameDataUrl(
         videoRef.current,
-        320,
-        0.55,
-        snapshotCanvasRef.current
+        480,
+        0.65,
+        snapshotCanvasRef.current,
+        35_000
       );
     }
     return null;
@@ -1508,12 +1511,13 @@ export function useProctoring(options: UseProctoringOptions) {
       if (!snapshotCanvasRef.current) {
         snapshotCanvasRef.current = document.createElement("canvas");
       }
-      // Async canvas.toBlob evidence snapshot: max 320px width, JPEG quality 0.55 (~10-15 KB)
+      // Async canvas.toBlob evidence snapshot: max 480px width, JPEG quality 0.65, capped < 35 KB
       return captureVideoFrameBlobDataUrl(
         videoRef.current,
-        320,
-        0.55,
-        snapshotCanvasRef.current
+        480,
+        0.65,
+        snapshotCanvasRef.current,
+        35_000
       );
     }
     return null;
@@ -3509,12 +3513,7 @@ export function useProctoring(options: UseProctoringOptions) {
         if (video && video.srcObject && video.paused) {
           void video.play().catch(() => {});
         }
-        const videoReady = Boolean(
-          video &&
-            video.readyState >= 2 &&
-            video.videoWidth > 0 &&
-            video.videoHeight > 0
-        );
+        const videoReady = isVideoFrameReadyForFaceCheck(video);
 
         if (!videoReady || !video) {
           emitHealthHeartbeat(nowMs, video, false, "video_not_ready");
@@ -3563,7 +3562,8 @@ export function useProctoring(options: UseProctoringOptions) {
 
         const hasActiveFaceStreak =
           faceReady &&
-          (yawViolationStreakRef.current > 0 ||
+          (faceAbsenceTrackerRef.current.absentTicks > 0 ||
+            yawViolationStreakRef.current > 0 ||
             headPoseConsecutiveTicksRef.current > 0 ||
             multiPersonConsecutiveTicksRef.current > 0);
         const phoneDue =
@@ -3670,11 +3670,12 @@ export function useProctoring(options: UseProctoringOptions) {
                 ? computeFaceBoxFromLandmarks(telemetry.primaryLandmarks)
                 : null;
 
-            // Fast 16x16 luma check to detect covered/black cameras
-            const meanFrameLuma =
-              telemetry.faceCount === 0
-                ? 0
-                : computeFullFrameMeanLuma(video, frameLumaCanvasRef.current);
+            // Real 16x16 luma probe on every live frame to distinguish genuine covered/black cameras
+            // from normal bright frames (never fake luma=0 on a detection miss).
+            const meanFrameLuma = computeFullFrameMeanLuma(
+              video,
+              frameLumaCanvasRef.current
+            );
             const isFrameBlackOrCovered =
               typeof meanFrameLuma === "number" &&
               Number.isFinite(meanFrameLuma) &&
@@ -3888,6 +3889,8 @@ export function useProctoring(options: UseProctoringOptions) {
               {
                 faceCount: telemetry.faceCount,
                 meanFrameLuma,
+                faceBox: detectedFaceBox,
+                frameReady: videoReady,
                 nowPerfMs: nowPerf,
               }
             );
@@ -4564,10 +4567,17 @@ export function useProctoring(options: UseProctoringOptions) {
             });
         }
 
-        nextTickDelayMs = Math.max(
-          adaptiveFaceIntervalMs,
-          Math.min(220, Math.round(stepCostMs * 1.6))
-        );
+        const isAbsenceBurstPending =
+          faceAbsenceTrackerRef.current.absentTicks > 0;
+        nextTickDelayMs = isAbsenceBurstPending
+          ? Math.min(
+              FACE_OUT_OF_FRAME_RAPID_BURST_MS,
+              Math.max(110, Math.round(stepCostMs * 1.4))
+            )
+          : Math.max(
+              adaptiveFaceIntervalMs,
+              Math.min(220, Math.round(stepCostMs * 1.6))
+            );
       } catch (err) {
         console.warn("[Proctoring] unified tick error:", err);
       } finally {

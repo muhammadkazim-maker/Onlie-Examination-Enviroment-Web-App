@@ -1,5 +1,8 @@
 import { NextResponse } from "next/server";
-import { validateExamScheduleRange } from "@/lib/exam-scheduling";
+import {
+  resolveAdminEditTeacherAttribution,
+  validateExamScheduleRange,
+} from "@/lib/exam-scheduling";
 import {
   fetchServerProfile,
   recordAuditLogServer,
@@ -241,7 +244,22 @@ export async function GET(req: Request) {
   }
 }
 
-export async function POST(req: Request) {
+function extractMetaFromQuestions(rawQuestions: unknown): Record<string, unknown> {
+  if (isPlainObject(rawQuestions) && isPlainObject(rawQuestions._examMeta)) {
+    return rawQuestions._examMeta;
+  }
+  if (
+    Array.isArray(rawQuestions) &&
+    rawQuestions.length > 0 &&
+    isPlainObject(rawQuestions[0]) &&
+    isPlainObject(rawQuestions[0]._examMeta)
+  ) {
+    return rawQuestions[0]._examMeta;
+  }
+  return {};
+}
+
+async function handleSaveAdminExam(req: Request, method: "POST" | "PATCH") {
   try {
     const { profile: admin } = await requireAuthorizedProfile(req, {
       allowedRoles: ["admin"],
@@ -252,31 +270,113 @@ export async function POST(req: Request) {
     );
     const exam = (isPlainObject(body.exam) ? body.exam : body) as Record<string, unknown>;
 
-    const ownerTeacherId =
-      typeof exam.ownerTeacherId === "string" ? exam.ownerTeacherId.trim() : "";
-    if (!ownerTeacherId) {
+    const requestedId =
+      typeof exam.id === "string" && exam.id.trim() ? exam.id.trim() : "";
+
+    // Load existing row if updating so we preserve original created_at & teacher ownership
+    let existingRow: RawExamRow | null = null;
+    let existingMeta: Record<string, unknown> = {};
+    if (requestedId && /^[a-zA-Z0-9_.:@-]{1,128}$/.test(requestedId)) {
+      const existingRes = await serverSupabaseRest(
+        `exams?id=eq.${encodeURIComponent(requestedId)}&select=id,created_by,created_at,questions_meta_obj:questions->_examMeta,questions_meta_arr:questions->0->_examMeta&limit=1`,
+        { signal: AbortSignal.timeout(8_000) }
+      ).catch(() => null);
+      if (existingRes && existingRes.ok) {
+        const rows = (await existingRes.json().catch(() => [])) as RawExamRow[];
+        if (Array.isArray(rows) && rows[0]) {
+          existingRow = rows[0];
+          existingMeta = isPlainObject(rows[0].questions_meta_obj)
+            ? rows[0].questions_meta_obj
+            : isPlainObject(rows[0].questions_meta_arr)
+              ? rows[0].questions_meta_arr
+              : extractMetaFromQuestions(rows[0].questions);
+        }
+      }
+    }
+
+    const isExistingExam = Boolean(existingRow);
+    if (method === "PATCH" && !requestedId) {
       return NextResponse.json(
-        { error: "Select the responsible approved teacher for this exam." },
+        { error: "Exam ID is required to edit an existing exam." },
         { status: 400 }
       );
     }
 
-    const targetTeacher = await fetchServerProfile(ownerTeacherId, {
-      includeBiometrics: false,
-      includePhoto: false,
+    const existingOwnerId =
+      (typeof existingMeta.ownerTeacherId === "string" && existingMeta.ownerTeacherId.trim()) ||
+      existingRow?.created_by?.trim() ||
+      "";
+    const existingOwnerName =
+      (typeof existingMeta.ownerTeacherName === "string" &&
+        existingMeta.ownerTeacherName.trim()) ||
+      (typeof existingMeta.createdByName === "string" && existingMeta.createdByName.trim()) ||
+      (typeof exam.ownerTeacherName === "string" && exam.ownerTeacherName.trim()) ||
+      "";
+
+    const requestedOwnerTeacherId =
+      typeof exam.ownerTeacherId === "string" ? exam.ownerTeacherId.trim() : "";
+
+    let validatedTargetTeacher: { uid: string; name: string } | null = null;
+    const isReassigningOrNew =
+      !isExistingExam ||
+      (Boolean(requestedOwnerTeacherId) && requestedOwnerTeacherId !== existingOwnerId);
+
+    if (isReassigningOrNew) {
+      if (!requestedOwnerTeacherId) {
+        return NextResponse.json(
+          { error: "Select the responsible approved teacher for this exam." },
+          { status: 400 }
+        );
+      }
+
+      const targetTeacher = await fetchServerProfile(requestedOwnerTeacherId, {
+        includeBiometrics: false,
+        includePhoto: false,
+      });
+      if (!targetTeacher || targetTeacher.role !== "teacher") {
+        return NextResponse.json(
+          { error: "Selected teacher account does not exist." },
+          { status: 404 }
+        );
+      }
+      if ((targetTeacher.approvalStatus ?? "approved") !== "approved") {
+        return NextResponse.json(
+          { error: "Exams can only be assigned to approved teachers." },
+          { status: 400 }
+        );
+      }
+      validatedTargetTeacher = { uid: targetTeacher.uid, name: targetTeacher.name };
+    } else if (existingOwnerId && !existingOwnerName) {
+      // Backfill display name cleanly when legacy exam has created_by UID only
+      const existingProfile = await fetchServerProfile(existingOwnerId, {
+        includeBiometrics: false,
+        includePhoto: false,
+      }).catch(() => null);
+      if (existingProfile?.name) {
+        validatedTargetTeacher = {
+          uid: existingOwnerId,
+          name: existingProfile.name,
+        };
+      }
+    }
+
+    const attribution = resolveAdminEditTeacherAttribution({
+      isExistingExam,
+      existingCreatedBy: existingRow?.created_by ?? null,
+      existingOwnerTeacherId: existingOwnerId || null,
+      existingOwnerTeacherName:
+        existingOwnerName || validatedTargetTeacher?.name || null,
+      existingPublishedOnBehalf: Boolean(existingMeta.publishedOnBehalfOfTeacher),
+      existingCreatedByAdminId:
+        typeof existingMeta.createdByAdminId === "string"
+          ? existingMeta.createdByAdminId
+          : null,
+      requestedOwnerTeacherId: validatedTargetTeacher?.uid ?? requestedOwnerTeacherId,
+      requestedOwnerTeacherName:
+        validatedTargetTeacher?.name ??
+        (typeof exam.ownerTeacherName === "string" ? exam.ownerTeacherName.trim() : null),
+      adminUid: admin.uid,
     });
-    if (!targetTeacher || targetTeacher.role !== "teacher") {
-      return NextResponse.json(
-        { error: "Selected teacher account does not exist." },
-        { status: 404 }
-      );
-    }
-    if ((targetTeacher.approvalStatus ?? "approved") !== "approved") {
-      return NextResponse.json(
-        { error: "Exams can only be published on behalf of approved teachers." },
-        { status: 400 }
-      );
-    }
 
     const scheduleRange = validateExamScheduleRange({
       scheduledAt: typeof exam.scheduledAt === "string" ? exam.scheduledAt : null,
@@ -300,9 +400,11 @@ export async function POST(req: Request) {
       typeof exam.status === "string" ? exam.status : "published";
     const nowIso = new Date().toISOString();
     const id =
-      typeof exam.id === "string" && exam.id.trim()
-        ? exam.id.trim()
-        : `exam_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      requestedId ||
+      `exam_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+
+    const existingPublishedAt =
+      typeof existingMeta.publishedAt === "string" ? existingMeta.publishedAt : null;
 
     const meta = {
       status,
@@ -312,12 +414,22 @@ export async function POST(req: Request) {
       gracePeriodSec: typeof exam.gracePeriodSec === "number" ? exam.gracePeriodSec : 12,
       shuffleQuestions: Boolean(exam.shuffleQuestions ?? true),
       shuffleOptions: Boolean(exam.shuffleOptions ?? true),
-      createdByName: targetTeacher.name,
-      ownerTeacherId: targetTeacher.uid,
-      ownerTeacherName: targetTeacher.name,
-      createdByAdminId: admin.uid,
-      publishedByAdminId: status === "draft" ? null : admin.uid,
-      publishedOnBehalfOfTeacher: true,
+      createdByName: attribution.ownerTeacherName,
+      ownerTeacherId: attribution.ownerTeacherId,
+      ownerTeacherName: attribution.ownerTeacherName,
+      createdByAdminId: attribution.createdByAdminId,
+      publishedByAdminId:
+        status === "draft"
+          ? null
+          : isExistingExam
+            ? typeof existingMeta.publishedByAdminId === "string"
+              ? existingMeta.publishedByAdminId
+              : null
+            : admin.uid,
+      publishedOnBehalfOfTeacher: attribution.publishedOnBehalfOfTeacher,
+      lastEditedByAdminId: admin.uid,
+      lastEditedByAdminName: admin.name,
+      lastEditedAt: nowIso,
       subject: typeof exam.subject === "string" ? exam.subject.trim() : "",
       syllabus: typeof exam.syllabus === "string" ? exam.syllabus.trim() : "",
       assignedClassIds: Array.isArray(exam.assignedClassIds)
@@ -345,7 +457,11 @@ export async function POST(req: Request) {
         typeof exam.passingScoreVisible === "boolean" ? exam.passingScoreVisible : true,
       instructions: Array.isArray(exam.instructions) ? exam.instructions.map(String) : undefined,
       securitySettings: exam.securitySettings,
-      publishedAt: status === "draft" ? null : (exam.publishedAt ?? nowIso),
+      publishedAt:
+        status === "draft"
+          ? null
+          : existingPublishedAt ??
+            (typeof exam.publishedAt === "string" ? exam.publishedAt : nowIso),
       scheduledAt: scheduleRange.scheduledAtIso,
       scheduledEndAt: scheduleRange.scheduledEndAtIso,
       sourcePdfMeta: exam.sourcePdfMeta ?? null,
@@ -375,8 +491,8 @@ export async function POST(req: Request) {
           : 30,
       target_class_ids: targetClassIds,
       questions: packedQuestions,
-      created_by: targetTeacher.uid,
-      created_at: nowIso,
+      created_by: attribution.createdBy,
+      created_at: existingRow?.created_at ?? nowIso,
       updated_at: nowIso,
     };
 
@@ -393,7 +509,9 @@ export async function POST(req: Request) {
       const mappedStatus =
         saveRes.status >= 400 && saveRes.status < 500 ? saveRes.status : 502;
       return NextResponse.json(
-        { error: `Failed to save delegated exam (${saveRes.status}): ${txt || "Upstream database rejected the request."}` },
+        {
+          error: `Failed to save exam (${saveRes.status}): ${txt || "Upstream database rejected the request."}`,
+        },
         { status: mappedStatus }
       );
     }
@@ -406,13 +524,20 @@ export async function POST(req: Request) {
           actorUid: admin.uid,
           actorRole: admin.role,
           actorName: admin.name,
-          action: "admin_published_exam_on_behalf",
+          action: isExistingExam
+            ? "admin_edited_exam"
+            : "admin_published_exam_on_behalf",
           targetType: "exam",
           targetId: id,
-          summary: `Administrator saved/published "${title}" on behalf of ${targetTeacher.name}.`,
+          summary: isExistingExam
+            ? attribution.reassigned
+              ? `Administrator updated "${title}" and reassigned responsibility to ${attribution.ownerTeacherName}.`
+              : `Administrator updated "${title}" (original teacher ${attribution.ownerTeacherName} preserved).`
+            : `Administrator saved/published "${title}" on behalf of ${attribution.ownerTeacherName}.`,
           metadata: {
-            ownerTeacherId: targetTeacher.uid,
-            ownerTeacherName: targetTeacher.name,
+            ownerTeacherId: attribution.ownerTeacherId,
+            ownerTeacherName: attribution.ownerTeacherName,
+            reassigned: attribution.reassigned,
             status,
             scheduledAt: scheduleRange.scheduledAtIso,
             scheduledEndAt: scheduleRange.scheduledEndAtIso,
@@ -423,14 +548,27 @@ export async function POST(req: Request) {
       console.warn("[admin/exams] Non-fatal audit log write failed:", auditErr);
     }
 
-    return NextResponse.json({ id, ownerTeacherName: targetTeacher.name }, { status: 201 });
+    return NextResponse.json(
+      {
+        id,
+        ownerTeacherId: attribution.ownerTeacherId,
+        ownerTeacherName: attribution.ownerTeacherName,
+        reassigned: attribution.reassigned,
+      },
+      { status: isExistingExam ? 200 : 201 }
+    );
   } catch (err) {
     const isTimeout =
       err instanceof Error &&
-      (err.name === "TimeoutError" || err.name === "AbortError" || /timeout|aborted/i.test(err.message));
+      (err.name === "TimeoutError" ||
+        err.name === "AbortError" ||
+        /timeout|aborted/i.test(err.message));
     const status = isTimeout
       ? 504
-      : err && typeof err === "object" && "status" in err && typeof (err as { status?: unknown }).status === "number"
+      : err &&
+          typeof err === "object" &&
+          "status" in err &&
+          typeof (err as { status?: unknown }).status === "number"
         ? (err as { status: number }).status
         : 502;
     return NextResponse.json(
@@ -444,6 +582,14 @@ export async function POST(req: Request) {
       { status }
     );
   }
+}
+
+export async function POST(req: Request) {
+  return handleSaveAdminExam(req, "POST");
+}
+
+export async function PATCH(req: Request) {
+  return handleSaveAdminExam(req, "PATCH");
 }
 
 export async function DELETE(req: Request) {

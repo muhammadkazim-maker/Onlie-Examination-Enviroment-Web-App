@@ -175,14 +175,23 @@ export function ExamPublisher({
   adminDelegationMode = false,
   initialOwnerTeacherId,
   redirectBasePath = "/teacher/exams",
+  onSaved,
 }: {
   initialExam?: PortalExam | null;
   adminDelegationMode?: boolean;
   initialOwnerTeacherId?: string;
   redirectBasePath?: string;
+  onSaved?: (examId: string) => void;
 }) {
   const router = useRouter();
   const { profile, getIdToken } = useAuth();
+  const isAdminEditingExisting = Boolean(adminDelegationMode && initialExam?.id);
+  const originalOwnerTeacherId =
+    initialExam?.ownerTeacherId?.trim() || initialExam?.createdBy?.trim() || "";
+  const originalOwnerTeacherName =
+    initialExam?.ownerTeacherName?.trim() ||
+    initialExam?.createdByName?.trim() ||
+    "Original Teacher";
 
   const [step, setStep] = React.useState<1 | 2 | 3 | 4>(1);
   const [title, setTitle] = React.useState(initialExam?.title ?? "");
@@ -659,7 +668,7 @@ export function ExamPublisher({
     setSubmitError(null);
     setToastMsg(null);
 
-    if (adminDelegationMode && !ownerTeacherId.trim()) {
+    if (adminDelegationMode && !isAdminEditingExisting && !ownerTeacherId.trim()) {
       setSubmitError(
       "Select the responsible approved teacher in Step 2 (Exam Details) before saving.");
       return;
@@ -759,7 +768,7 @@ export function ExamPublisher({
         const token = await getIdToken();
         if (!token) throw new Error("Administrator session expired. Please sign in again.");
         const res = await fetch("/api/admin/exams", {
-          method: "POST",
+          method: isAdminEditingExisting ? "PATCH" : "POST",
           headers: {
           "Content-Type": "application/json",
             Authorization: `Bearer ${token}`,
@@ -768,16 +777,28 @@ export function ExamPublisher({
         });
         const body = (await res.json().catch(() => ({}))) as {
           id?: string;
+          ownerTeacherName?: string;
+          reassigned?: boolean;
           error?: string;
         };
         if (!res.ok || !body.id) {
-          throw new Error(body.error || "Failed to publish delegated exam.");
+          throw new Error(body.error || "Failed to save examination.");
         }
+        const finalOwnerLabel = body.ownerTeacherName || resolvedOwnerName;
         setToastMsg(
-          targetStatus === "published" ? `Exam published on behalf of ${resolvedOwnerName}.`
-            : `Draft saved for ${resolvedOwnerName}.`
+          isAdminEditingExisting
+            ? body.reassigned
+              ? `Exam updated and reassigned to ${finalOwnerLabel}.`
+              : `Exam updated cleanly (original teacher ${finalOwnerLabel} preserved).`
+            : targetStatus === "published"
+              ? `Exam published on behalf of ${finalOwnerLabel}.`
+              : `Draft saved for ${finalOwnerLabel}.`
         );
-        router.push(`${redirectBasePath}/${body.id}`);
+        if (onSaved) {
+          onSaved(body.id);
+        } else {
+          router.push(`${redirectBasePath}/${body.id}`);
+        }
         return;
       }
 
@@ -809,14 +830,22 @@ export function ExamPublisher({
             </div>
             <div className="min-w-0">
               <p className="text-xs font-semibold text-primary">
-                {selectedOwnerTeacher
-                  ? `Publishing on behalf of: ${selectedOwnerTeacher.name}`
-                  : "Delegated Admin Publishing"}
+                {isAdminEditingExisting
+                  ? ownerTeacherId && ownerTeacherId !== originalOwnerTeacherId && selectedOwnerTeacher
+                    ? `Reassigning teacher to: ${selectedOwnerTeacher.name}`
+                    : `Editing exam · Original teacher preserved: ${selectedOwnerTeacher?.name || originalOwnerTeacherName}`
+                  : selectedOwnerTeacher
+                    ? `Publishing on behalf of: ${selectedOwnerTeacher.name}`
+                    : "Delegated Admin Publishing"}
               </p>
               <p className="text-xs text-slate-600 dark:text-slate-300 truncate">
-                {selectedOwnerTeacher
-                  ? `${selectedOwnerTeacher.email} · Appears in this teacher's Published Exams & shows their name to students.`
-                  : "Select the responsible teacher below or in Step 2 (Exam Details)."}
+                {isAdminEditingExisting
+                  ? ownerTeacherId && ownerTeacherId !== originalOwnerTeacherId && selectedOwnerTeacher
+                    ? `Will transfer ownership from ${originalOwnerTeacherName} to ${selectedOwnerTeacher.name} when saved.`
+                    : "Teacher keeps full visibility of this exam. Optional reassignment is available in Step 2."
+                  : selectedOwnerTeacher
+                    ? `${selectedOwnerTeacher.email} · Appears in this teacher's Published Exams & shows their name to students.`
+                    : "Select the responsible teacher below or in Step 2 (Exam Details)."}
               </p>
             </div>
           </div>
@@ -827,7 +856,11 @@ export function ExamPublisher({
                 setStep(2);
               }}
               className="shrink-0">
-              {selectedOwnerTeacher ? "Change Teacher" : "Select Teacher"}
+              {isAdminEditingExisting
+                ? "Reassign Teacher"
+                : selectedOwnerTeacher
+                  ? "Change Teacher"
+                  : "Select Teacher"}
             </Button>
           )}
         </div>
@@ -1517,7 +1550,9 @@ export function ExamPublisher({
                   <div className="space-y-1.5 rounded-xl border border-primary/25 bg-primary/10 p-4 md:col-span-2">
                     <Label htmlFor="exam-owner-teacher" className="flex items-center gap-1.5 font-semibold">
                       <UserCheck className="h-4 w-4 text-primary"/>
-                      Responsible Approved Teacher *
+                      {isAdminEditingExisting
+                        ? "Responsible Teacher (Original Preserved by Default)"
+                        : "Responsible Approved Teacher *"}
                     </Label>
                     <AnimatedSelect
                       id="exam-owner-teacher"
@@ -1527,10 +1562,26 @@ export function ExamPublisher({
                       placeholder="Select responsible teacher..."
                       fullWidth
                       options={[
-                        { value: "", label: "Select responsible teacher..." },
+                        ...(isAdminEditingExisting &&
+                        originalOwnerTeacherId &&
+                        !approvedTeachers.some((t) => t.uid === originalOwnerTeacherId)
+                          ? [
+                              {
+                                value: originalOwnerTeacherId,
+                                label: `${originalOwnerTeacherName} (Original — Default)`,
+                                description: "Preserves existing exam ownership",
+                              },
+                            ]
+                          : []),
+                        ...(!isAdminEditingExisting
+                          ? [{ value: "", label: "Select responsible teacher..." }]
+                          : []),
                         ...approvedTeachers.map((t) => ({
                           value: t.uid,
-                          label: t.name,
+                          label:
+                            isAdminEditingExisting && t.uid === originalOwnerTeacherId
+                              ? `${t.name} (Original — Default)`
+                              : t.name,
                           description:
                             t.subjects && t.subjects.length > 0
                               ? `${t.email} — ${t.subjects.join(", ")}`
@@ -1539,7 +1590,9 @@ export function ExamPublisher({
                       ]}
                     />
                     <p className="text-xs text-slate-500 dark:text-slate-400">
-                      This exam will appear exclusively in the selected teacher&apos;s Published Exams portal with a &ldquo;Published by Admin&rdquo; attribution badge.
+                      {isAdminEditingExisting
+                        ? "Original teacher attribution is preserved automatically so the teacher retains visibility. Select another approved teacher only if you want to reassign this exam."
+                        : "This exam will appear exclusively in the selected teacher's Published Exams portal with a \"Published by Admin\" attribution badge."}
                     </p>
                   </div>
                 )}

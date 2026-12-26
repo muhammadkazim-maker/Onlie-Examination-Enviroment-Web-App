@@ -4,7 +4,7 @@ import { resilientFetch } from "@/lib/utils/resilient-fetch";
 
 import * as React from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import {
   ArrowLeft,
   CalendarClock,
@@ -14,6 +14,7 @@ import {
   UserCheck,
 } from "lucide-react";
 import { AdminShell } from "@/components/admin/admin-shell";
+import { AdminViolationsPanel } from "@/components/admin/admin-violations-panel";
 import { useAuth } from "@/components/providers/auth-provider";
 import { ExamPublisher } from "@/components/teacher/exam-publisher";
 import { ExamAnalyticsPanel } from "@/components/teacher/teacher-analytics-panels";
@@ -59,8 +60,10 @@ function toPortalExam(doc: ExamDoc): PortalExam {
   };
 }
 
-export default function AdminExamDetailPage() {
+function AdminExamDetailInner() {
   const params = useParams<{ examId: string }>();
+  const router = useRouter();
+  const searchParams = useSearchParams();
   const examId = params?.examId ?? "";
   const { getIdToken } = useAuth();
 
@@ -68,7 +71,9 @@ export default function AdminExamDetailPage() {
   const [attempts, setAttempts] = React.useState<PortalAttempt[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
-  const [editing, setEditing] = React.useState(false);
+  const [manualEditing, setManualEditing] = React.useState(false);
+  const [reloadTick, setReloadTick] = React.useState(0);
+  const editing = manualEditing || searchParams?.get("edit") === "1";
 
   React.useEffect(() => {
     let active = true;
@@ -121,7 +126,7 @@ export default function AdminExamDetailPage() {
     return () => {
       active = false;
     };
-  }, [examId, getIdToken]);
+  }, [examId, getIdToken, reloadTick]);
 
   if (loading) {
     return (
@@ -159,13 +164,20 @@ export default function AdminExamDetailPage() {
     return (
       <AdminShell
         title={`Edit Exam: ${exam.title}`}
-        subtitle="Update responsible teacher, schedule expiry window, or questions." breadcrumbs={[
+        subtitle="Update questions, schedule window, or security settings. Original teacher attribution is preserved by default." breadcrumbs={[
           { label: "Overview", href: "/admin"},
           { label: "Exams", href: "/admin/exams"},
           { label: exam.title },
         ]}
         actions={
-          <Button variant="outline" size="sm" onClick={() => setEditing(false)}>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setManualEditing(false);
+              router.replace(`/admin/exams/${exam.id}`);
+            }}
+          >
             Cancel Edit
           </Button>
         }
@@ -173,7 +185,13 @@ export default function AdminExamDetailPage() {
         <ExamPublisher
           initialExam={exam}
           adminDelegationMode
-          redirectBasePath="/admin/exams"/>
+          redirectBasePath="/admin/exams"
+          onSaved={() => {
+            setManualEditing(false);
+            setReloadTick((n) => n + 1);
+            router.replace(`/admin/exams/${exam.id}`);
+          }}
+        />
       </AdminShell>
     );
   }
@@ -199,7 +217,7 @@ export default function AdminExamDetailPage() {
             </Link>
           </Button>
           <Button
-            type="button" size="sm" onClick={() => setEditing(true)}
+            type="button" size="sm" onClick={() => setManualEditing(true)}
             className="bg-primary text-white hover:bg-primary-hover">
             <Edit3 className="h-4 w-4"/>
             Edit Exam / Schedule
@@ -271,6 +289,36 @@ export default function AdminExamDetailPage() {
         attempts={attempts}
         totalAssignedCount={exam.assignedStudentIds.length}
       />
+
+      <AdminViolationsPanel
+        fixedExamId={exam.id}
+        compact
+        title="Exam Violations & Evidence Snapshots"
+        subtitle={`Proctoring violations logged for "${exam.title}" (Owner: ${ownerName}). Snapshots load strictly on demand when clicked.`}
+      />
     </AdminShell>
+  );
+}
+
+export default function AdminExamDetailPage() {
+  return (
+    <React.Suspense
+      fallback={
+        <AdminShell
+          title="Loading Examination..."
+          breadcrumbs={[
+            { label: "Overview", href: "/admin" },
+            { label: "Exams", href: "/admin/exams" },
+            { label: "Inspect" },
+          ]}
+        >
+          <div className="flex items-center justify-center py-20">
+            <Loader2 className="h-8 w-8 animate-spin text-primary" />
+          </div>
+        </AdminShell>
+      }
+    >
+      <AdminExamDetailInner />
+    </React.Suspense>
   );
 }

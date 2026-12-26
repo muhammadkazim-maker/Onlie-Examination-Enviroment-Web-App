@@ -7,9 +7,11 @@ import Link from "next/link";
 import {
   ArrowRight,
   CalendarClock,
+  Edit3,
   FilePlus2,
   Loader2,
   Search,
+  ShieldAlert,
   Trash2,
   UserCheck,
 } from "lucide-react";
@@ -379,11 +381,26 @@ export default function AdminExamsPage() {
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <Button
+                      asChild
+                      size="sm"
+                      className="bg-primary text-white hover:bg-primary-hover">
+                      <Link href={`/admin/exams/${ex.id}?edit=1`}>
+                        <Edit3 className="h-3.5 w-3.5"/>
+                        Edit Exam
+                      </Link>
+                    </Button>
                     <Button asChild variant="outline" size="sm">
                       <Link href={`/admin/exams/${ex.id}`}>
-                        Inspect / Edit
+                        Inspect
                         <ArrowRight className="h-3.5 w-3.5"/>
+                      </Link>
+                    </Button>
+                    <Button asChild variant="outline" size="sm">
+                      <Link href={`/admin/violations?examId=${encodeURIComponent(ex.id)}`}>
+                        <ShieldAlert className="h-3.5 w-3.5 text-rose-500"/>
+                        Violations
                       </Link>
                     </Button>
                     <Button

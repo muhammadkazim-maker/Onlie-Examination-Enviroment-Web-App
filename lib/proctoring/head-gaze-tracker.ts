@@ -2,6 +2,7 @@ import type {
   FaceLandmarker,
   NormalizedLandmark,
 } from "@mediapipe/tasks-vision";
+import { evaluateFaceFrameVisibility } from "@/lib/proctoring/face-absence-guard";
 
 let landmarkerInstance: FaceLandmarker | null = null;
 let landmarkerPromise: Promise<FaceLandmarker> | null = null;
@@ -331,9 +332,9 @@ export async function loadHeadGazeTracker(
               numFaces: 3,
               outputFaceBlendshapes: false,
               outputFacialTransformationMatrixes: true,
-              minFaceDetectionConfidence: isIos ? 0.5 : 0.6,
-              minFacePresenceConfidence: isIos ? 0.5 : 0.6,
-              minTrackingConfidence: isIos ? 0.5 : 0.6,
+              minFaceDetectionConfidence: isIos ? 0.4 : 0.42,
+              minFacePresenceConfidence: isIos ? 0.4 : 0.42,
+              minTrackingConfidence: isIos ? 0.4 : 0.42,
             })
           ),
           timeoutMs,
@@ -1805,17 +1806,21 @@ function computeValidatedHumanLandmarkBox(
 ): LandmarkBox | null {
   if (!landmarks || landmarks.length < 400) return null;
 
-  const keyIndices = [1, 33, 263, 61, 291, 10, 152, 234, 454];
-  for (const idx of keyIndices) {
+  // Core anatomical anchors must exist and be finite.
+  // Allow natural edge tolerance when forehead/chin/cheeks approach the viewport border
+  // while the student reads downward on mobile — real framing enforcement is evaluated
+  // via visible area ratio (>= 50% visible & face center inside viewport).
+  const coreIndices = [1, 33, 263, 61, 291, 10, 152, 234, 454];
+  for (const idx of coreIndices) {
     const pt = landmarks[idx];
     if (
       !pt ||
       !Number.isFinite(pt.x) ||
       !Number.isFinite(pt.y) ||
-      pt.x < -0.05 ||
-      pt.x > 1.05 ||
-      pt.y < -0.05 ||
-      pt.y > 1.05
+      pt.x < -0.35 ||
+      pt.x > 1.35 ||
+      pt.y < -0.35 ||
+      pt.y > 1.35
     ) {
       return null;
     }
@@ -1841,8 +1846,8 @@ function computeValidatedHumanLandmarkBox(
     eyeMidY >= mouthMidY ||
     nose.y <= forehead.y ||
     nose.y >= chin.y ||
-    nose.x < minCheekX - 0.04 ||
-    nose.x > maxCheekX + 0.04
+    nose.x < minCheekX - 0.06 ||
+    nose.x > maxCheekX + 0.06
   ) {
     return null;
   }
@@ -1865,16 +1870,25 @@ function computeValidatedHumanLandmarkBox(
   const w = maxX - minX;
   const h = maxY - minY;
   const aspectRatioBox = w / Math.max(1e-4, h);
-  if (w < 0.035 || h < 0.045 || aspectRatioBox < 0.25 || aspectRatioBox > 2.6) {
+  if (w < 0.032 || h < 0.042 || aspectRatioBox < 0.25 || aspectRatioBox > 2.7) {
     return null;
   }
-  return {
+
+  const candidateBox: LandmarkBox = {
     minX,
     minY,
     maxX,
     maxY,
     area: w * h,
   };
+
+  // Enforce realistic framing bounds: face is valid if >= 50% of face box stays in frame
+  // and face center remains inside the visible frame.
+  if (!evaluateFaceFrameVisibility(candidateBox).isInFrame) {
+    return null;
+  }
+
+  return candidateBox;
 }
 
 function computeLandmarkBoxIoU(a: LandmarkBox, b: LandmarkBox): number {
@@ -1936,7 +1950,24 @@ export function filterDistinctValidFaces<T extends ValidFaceCandidate>(
 }
 
 let reusableDetectCanvas: HTMLCanvasElement | null = null;
+let reusableVerifyCanvas: HTMLCanvasElement | null = null;
 const MAX_DETECT_WIDTH_PX = 320;
+const MAX_VERIFY_WIDTH_PX = 480;
+
+let lastLandmarkerVideoTs = 0;
+
+function runLandmarkerPass(
+  landmarker: FaceLandmarker,
+  source: HTMLVideoElement | HTMLCanvasElement,
+  timestampMs: number
+) {
+  if (landmarkerRunningMode === "IMAGE") {
+    return landmarker.detect(source);
+  }
+  const safeTs = Math.max(lastLandmarkerVideoTs + 1, Math.round(timestampMs));
+  lastLandmarkerVideoTs = safeTs;
+  return landmarker.detectForVideo(source, safeTs);
+}
 
 export function analyzeHeadAndGaze(
   landmarker: FaceLandmarker,
@@ -1949,7 +1980,9 @@ export function analyzeHeadAndGaze(
   if (
     video.readyState < 2 ||
     video.videoWidth <= 0 ||
-    video.videoHeight <= 0
+    video.videoHeight <= 0 ||
+    video.paused ||
+    video.ended
   ) {
     return {
       faceCount: 0,
@@ -1995,7 +2028,53 @@ export function analyzeHeadAndGaze(
 
   const inferStart =
     typeof performance !== "undefined" ? performance.now() : Date.now();
-  const result = landmarker.detectForVideo(sourceFrame, timestampMs);
+  let result = runLandmarkerPass(landmarker, sourceFrame, timestampMs);
+
+  // Secondary higher-sensitivity verification pass ONLY when primary pass reports 0 faces:
+  // Re-checks a higher-resolution brightness/contrast-normalized frame before counting a miss,
+  // eliminating false misses from glasses, dim backlighting, or slight downward mobile reading.
+  if (
+    (!result.faceLandmarks || result.faceLandmarks.length === 0) &&
+    typeof document !== "undefined"
+  ) {
+    try {
+      const verifyScale = Math.min(1, MAX_VERIFY_WIDTH_PX / Math.max(1, video.videoWidth));
+      const verifyW = Math.max(160, Math.round(video.videoWidth * verifyScale));
+      const verifyH = Math.max(120, Math.round(video.videoHeight * verifyScale));
+      if (!reusableVerifyCanvas) {
+        reusableVerifyCanvas = document.createElement("canvas");
+      }
+      if (reusableVerifyCanvas.width !== verifyW) {
+        reusableVerifyCanvas.width = verifyW;
+      }
+      if (reusableVerifyCanvas.height !== verifyH) {
+        reusableVerifyCanvas.height = verifyH;
+      }
+      const vCtx = reusableVerifyCanvas.getContext("2d");
+      if (vCtx) {
+        vCtx.save();
+        if ("filter" in vCtx) {
+          vCtx.filter = "brightness(1.2) contrast(1.15)";
+        }
+        vCtx.drawImage(video, 0, 0, verifyW, verifyH);
+        vCtx.restore();
+        const verifyTs = timestampMs + 1;
+        const secondary = runLandmarkerPass(
+          landmarker,
+          reusableVerifyCanvas,
+          verifyTs
+        );
+        if (secondary.faceLandmarks && secondary.faceLandmarks.length > 0) {
+          result = secondary;
+          frameW = verifyW;
+          frameH = verifyH;
+        }
+      }
+    } catch {
+      // Non-fatal: keep primary pass result
+    }
+  }
+
   const inferEnd =
     typeof performance !== "undefined" ? performance.now() : Date.now();
   const inferenceDurationMs = Math.max(0, Math.round(inferEnd - inferStart));
