@@ -186,21 +186,31 @@ export const COVERED_LENS_LUMA_THRESHOLD = 15;
 export const COVERED_LENS_STDDEV_THRESHOLD = 12;
 export const DIM_ROOM_CENTER_LUMA_THRESHOLD = 48;
 export const BACKLIGHT_OUTER_LUMA_THRESHOLD = 165;
-export const BACKLIGHT_CONTRAST_DELTA_THRESHOLD = 55;
+export const BACKLIGHT_CONTRAST_DELTA_THRESHOLD = 50;
 export const BACKLIGHT_CENTER_MAX_LUMA = 115;
+export const FACE_BOX_DARK_LUMA_THRESHOLD = 58;
 
 export const LIVE_LIGHTING_REMINDER_MESSAGE =
   "Lighting Reminder: Your face is hard to see due to low light or bright light behind you. Please move to a well-lit area so your face is clearly visible.";
+
+export interface LiveLightingFaceBox {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
 
 export interface LiveProctoringLightingResult {
   status: LiveProctoringLightingStatus;
   meanLuminance: number;
   luminanceStdDev: number;
   centerLuminance: number;
+  faceLuminance: number;
   outerLuminance: number;
   isCoveredLens: boolean;
   isDimRoom: boolean;
   isBacklit: boolean;
+  isFaceAdequatelyLit: boolean;
   needsBoostedSensitivity: boolean;
   reminderMessage: string | null;
 }
@@ -209,19 +219,22 @@ const LIVE_LIGHTING_SAMPLE_W = 32;
 const LIVE_LIGHTING_SAMPLE_H = 24;
 
 /**
- * Pure live-proctoring lighting analyzer that strictly separates:
+ * Pure live-proctoring lighting analyzer evaluating BOTH the full frame and the
+ * detected face bounding box (when available) to strictly separate:
  * - `covered_lens`: pitch-black flat frame (`meanLuminance < 15` AND `luminanceStdDev < 12`)
  *   -> triggers strict Face Out of Frame / Covered Camera violation (< 500ms).
- * - `poor_lighting`: genuinely dim room (`meanLuminance` in ~15..54 or dark center face `< 48`)
- *   OR strong overhead/window backlight (bright outer/top background `>= 165` with dark center
- *   face `< 115` and contrast delta `>= 55`) -> triggers non-strike amber Lighting Reminder
+ * - `poor_lighting`: genuinely dim room (`meanLuminance < 55`, dark center `< 48`, or dark
+ *   face region `< 58`) OR strong overhead/window backlight (bright outer/top background `>= 165`
+ *   with dark face `< 115` and contrast delta `>= 50`) -> routes to Lighting Reminder (0 strikes)
  *   AND activates boosted face-detection sensitivity.
- * - `good`: normal balanced lighting -> no reminder.
+ * - `good`: clear, adequately lit face (`isFaceAdequatelyLit === true`) -> clear-light imposter
+ *   mismatches enforce strictly in < 500ms.
  */
 export function analyzeLiveProctoringLighting(
   rgba: Uint8ClampedArray | number[],
   width: number,
-  height: number
+  height: number,
+  faceBox?: LiveLightingFaceBox | null
 ): LiveProctoringLightingResult {
   if (!rgba || width <= 0 || height <= 0 || rgba.length < width * height * 4) {
     return {
@@ -229,10 +242,12 @@ export function analyzeLiveProctoringLighting(
       meanLuminance: 128,
       luminanceStdDev: 32,
       centerLuminance: 128,
+      faceLuminance: 128,
       outerLuminance: 128,
       isCoveredLens: false,
       isDimRoom: false,
       isBacklit: false,
+      isFaceAdequatelyLit: true,
       needsBoostedSensitivity: false,
       reminderMessage: null,
     };
@@ -243,17 +258,34 @@ export function analyzeLiveProctoringLighting(
   const centerMinY = height * 0.22;
   const centerMaxY = height * 0.82;
 
+  const hasValidFaceBox =
+    Boolean(faceBox) &&
+    Number.isFinite(faceBox!.minX) &&
+    Number.isFinite(faceBox!.minY) &&
+    Number.isFinite(faceBox!.maxX) &&
+    Number.isFinite(faceBox!.maxY) &&
+    faceBox!.maxX > faceBox!.minX &&
+    faceBox!.maxY > faceBox!.minY;
+
+  const faceMinX = hasValidFaceBox ? Math.max(0, faceBox!.minX) * width : centerMinX;
+  const faceMaxX = hasValidFaceBox ? Math.min(1, faceBox!.maxX) * width : centerMaxX;
+  const faceMinY = hasValidFaceBox ? Math.max(0, faceBox!.minY) * height : centerMinY;
+  const faceMaxY = hasValidFaceBox ? Math.min(1, faceBox!.maxY) * height : centerMaxY;
+
   let totalSum = 0;
   let totalSqSum = 0;
   let totalCount = 0;
   let centerSum = 0;
   let centerCount = 0;
+  let faceSum = 0;
+  let faceCount = 0;
   let outerSum = 0;
   let outerCount = 0;
 
   for (let y = 0; y < height; y += 1) {
     const rowOffset = y * width * 4;
     const inCenterY = y >= centerMinY && y <= centerMaxY;
+    const inFaceY = y >= faceMinY && y <= faceMaxY;
     const inTopBand = y < height * 0.25;
     for (let x = 0; x < width; x += 1) {
       const idx = rowOffset + x * 4;
@@ -268,6 +300,11 @@ export function analyzeLiveProctoringLighting(
       totalSum += lum;
       totalSqSum += lum * lum;
       totalCount += 1;
+
+      if (inFaceY && x >= faceMinX && x <= faceMaxX) {
+        faceSum += lum;
+        faceCount += 1;
+      }
 
       if (inCenterY && x >= centerMinX && x <= centerMaxX) {
         centerSum += lum;
@@ -285,10 +322,12 @@ export function analyzeLiveProctoringLighting(
       meanLuminance: 128,
       luminanceStdDev: 32,
       centerLuminance: 128,
+      faceLuminance: 128,
       outerLuminance: 128,
       isCoveredLens: false,
       isDimRoom: false,
       isBacklit: false,
+      isFaceAdequatelyLit: true,
       needsBoostedSensitivity: false,
       reminderMessage: null,
     };
@@ -298,22 +337,26 @@ export function analyzeLiveProctoringLighting(
   const variance = Math.max(0, totalSqSum / totalCount - meanLuminance * meanLuminance);
   const luminanceStdDev = Math.sqrt(variance);
   const centerLuminance = centerCount > 0 ? centerSum / centerCount : meanLuminance;
+  const faceLuminance = faceCount > 0 ? faceSum / faceCount : centerLuminance;
   const outerLuminance = outerCount > 0 ? outerSum / outerCount : meanLuminance;
 
   const isCoveredLens =
     meanLuminance < COVERED_LENS_LUMA_THRESHOLD &&
     luminanceStdDev < COVERED_LENS_STDDEV_THRESHOLD;
 
+  const effectiveFaceLum = hasValidFaceBox ? faceLuminance : centerLuminance;
+
   const isDimRoom =
     !isCoveredLens &&
     (meanLuminance < DARK_BRIGHTNESS_THRESHOLD ||
-      centerLuminance < DIM_ROOM_CENTER_LUMA_THRESHOLD);
+      centerLuminance < DIM_ROOM_CENTER_LUMA_THRESHOLD ||
+      (hasValidFaceBox && faceLuminance < FACE_BOX_DARK_LUMA_THRESHOLD));
 
   const isBacklit =
     !isCoveredLens &&
     outerLuminance >= BACKLIGHT_OUTER_LUMA_THRESHOLD &&
-    outerLuminance - centerLuminance >= BACKLIGHT_CONTRAST_DELTA_THRESHOLD &&
-    centerLuminance < BACKLIGHT_CENTER_MAX_LUMA;
+    outerLuminance - effectiveFaceLum >= BACKLIGHT_CONTRAST_DELTA_THRESHOLD &&
+    effectiveFaceLum < BACKLIGHT_CENTER_MAX_LUMA;
 
   const status: LiveProctoringLightingStatus = isCoveredLens
     ? "covered_lens"
@@ -326,10 +369,12 @@ export function analyzeLiveProctoringLighting(
     meanLuminance: Number(meanLuminance.toFixed(2)),
     luminanceStdDev: Number(luminanceStdDev.toFixed(2)),
     centerLuminance: Number(centerLuminance.toFixed(2)),
+    faceLuminance: Number(faceLuminance.toFixed(2)),
     outerLuminance: Number(outerLuminance.toFixed(2)),
     isCoveredLens,
     isDimRoom,
     isBacklit,
+    isFaceAdequatelyLit: status === "good",
     needsBoostedSensitivity: status === "poor_lighting",
     reminderMessage:
       status === "poor_lighting" ? LIVE_LIGHTING_REMINDER_MESSAGE : null,
@@ -338,11 +383,12 @@ export function analyzeLiveProctoringLighting(
 
 /**
  * Lightweight live-webcam lighting & covered-lens probe using a reusable 32x24 offscreen canvas.
- * Returns `null` if video frame isn't decoded yet or canvas context is unavailable.
+ * Evaluates both full frame and optional face bounding box region.
  */
 export function analyzeLiveVideoLighting(
   video: HTMLVideoElement | null | undefined,
-  reusableCanvas: HTMLCanvasElement | null
+  reusableCanvas: HTMLCanvasElement | null,
+  faceBox?: LiveLightingFaceBox | null
 ): LiveProctoringLightingResult | null {
   try {
     if (
@@ -374,7 +420,8 @@ export function analyzeLiveVideoLighting(
     return analyzeLiveProctoringLighting(
       data,
       LIVE_LIGHTING_SAMPLE_W,
-      LIVE_LIGHTING_SAMPLE_H
+      LIVE_LIGHTING_SAMPLE_H,
+      faceBox
     );
   } catch {
     return null;

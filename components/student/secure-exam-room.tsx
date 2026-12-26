@@ -43,6 +43,7 @@ import {
   type ActiveViolationCardState,
   type CategoryStrikeMap,
   type ProctoringCategoryKey,
+  type ProctoringReminderUiState,
 } from "@/hooks/use-proctoring";
 import {
   dismissTeacherWarning,
@@ -874,6 +875,107 @@ const ViolationOverlayCard = React.memo(function ViolationOverlayCard({
               Acknowledge &amp; Resume Exam
             </Button>
           )}
+        </div>
+      </div>
+    </div>
+  );
+});
+
+const BlockingReminderOverlay = React.memo(function BlockingReminderOverlay({
+  reminderState,
+  stream,
+  onOkay,
+}: {
+  reminderState: ProctoringReminderUiState;
+  stream: MediaStream | null;
+  onOkay: () => void;
+}) {
+  const miniVideoRef = React.useRef<HTMLVideoElement | null>(null);
+
+  React.useEffect(() => {
+    const el = miniVideoRef.current;
+    if (!el || !stream || !reminderState.isBlockingBlurActive) return;
+    if (el.srcObject !== stream) {
+      el.srcObject = stream;
+    }
+    void el.play().catch(() => {});
+  }, [reminderState.isBlockingBlurActive, stream]);
+
+  if (!reminderState.isBlockingBlurActive) return null;
+
+  const isEscalated = reminderState.stage === "ESCALATED_BLUR_MODAL";
+  const hasLightingOnly =
+    reminderState.activeIssues.length > 0 &&
+    reminderState.activeIssues.every(
+      (issue) => issue === "low_light" || issue === "dark_identity"
+    );
+
+  return (
+    <div
+      data-sentinel-reminder-modal="true"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="hes-reminder-modal-title"
+      className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-md select-none"
+    >
+      <div className="w-full max-w-md rounded-2xl border-2 border-amber-400/80 bg-white p-5 text-slate-900 shadow-2xl sm:p-6 dark:border-amber-500/60 dark:bg-zinc-950 dark:text-zinc-50">
+        <div className="flex flex-col items-center text-center gap-3">
+          <div
+            className={`flex h-12 w-12 items-center justify-center rounded-full ring-2 ${
+              isEscalated
+                ? "bg-amber-500/15 text-amber-600 ring-amber-500/60 dark:text-amber-400"
+                : "bg-amber-100 text-amber-600 ring-amber-300 dark:bg-amber-500/15 dark:text-amber-400 dark:ring-amber-500/40"
+            }`}
+          >
+            {isEscalated ? (
+              <AlertTriangle className="h-6 w-6" />
+            ) : hasLightingOnly ? (
+              <Sun className="h-6 w-6" />
+            ) : (
+              <Camera className="h-6 w-6" />
+            )}
+          </div>
+
+          <h2
+            id="hes-reminder-modal-title"
+            className="text-base font-extrabold tracking-tight text-slate-900 sm:text-lg dark:text-zinc-50"
+          >
+            {reminderState.title || "Camera Alignment & Lighting Reminder"}
+          </h2>
+
+          {/* Crisp UNBLURRED live mini-camera mirror so the student can immediately fix alignment/lighting */}
+          <div className="relative h-32 w-44 overflow-hidden rounded-xl border-2 border-amber-400/75 bg-black shadow-inner sm:h-36 sm:w-52">
+            <video
+              ref={miniVideoRef}
+              autoPlay
+              playsInline
+              muted
+              disablePictureInPicture
+              controlsList="nodownload nofullscreen noremoteplayback"
+              onContextMenu={(e) => e.preventDefault()}
+              className="h-full w-full -scale-x-100 object-cover"
+            />
+            <span className="absolute bottom-1.5 left-1.5 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+              Live Camera Preview
+            </span>
+          </div>
+
+          <p className="w-full rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-medium leading-relaxed text-amber-950 sm:text-sm dark:border-amber-500/30 dark:bg-amber-950/50 dark:text-amber-100">
+            {reminderState.message}
+          </p>
+
+          <p className="text-xs font-medium text-slate-600 dark:text-zinc-400">
+            No violation is being counted while this reminder is open.
+          </p>
+
+          <Button
+            type="button"
+            size="lg"
+            onClick={onOkay}
+            className="min-h-[48px] w-full bg-amber-500 text-slate-950 font-bold hover:bg-amber-400 dark:bg-amber-400 dark:text-slate-950 dark:hover:bg-amber-300 cursor-pointer"
+          >
+            Okay
+          </Button>
         </div>
       </div>
     </div>
@@ -3871,6 +3973,15 @@ export function SecureExamRoom({
         }}
       />
 
+      {/* Stage 1 & Stage 3 Non-Strike Blocking Exam-Blur Reminder Modal (unblurred live mini-preview + Okay button) */}
+      {!exitViolationCard && !proctoring.activeViolationCard && !finalResult && (
+        <BlockingReminderOverlay
+          reminderState={proctoring.reminderState}
+          stream={stream}
+          onOkay={proctoring.acknowledgeReminder}
+        />
+      )}
+
       {/* Fullscreen Restore Alert Overlay (non-strike prompt when fullscreen is exited) */}
       {!proctoring.activeViolationCard && proctoring.browserOverlay && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4">
@@ -4113,32 +4224,36 @@ export function SecureExamRoom({
           </div>
         </div>
 
-        {/* Sticky Non-Strike Framing & Lighting Reminder Bar (0 strikes, auto-dismisses when resolved) */}
-        {proctoring.proctoringReminder && !proctoring.isBlurred && !finalResult && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="border-t border-amber-300/80 bg-amber-50/95 text-amber-950 dark:border-amber-500/30 dark:bg-amber-950/90 dark:text-amber-100"
-          >
-            <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-3 py-1.5 sm:px-6 sm:py-2">
-              <div className="flex items-center gap-2 min-w-0">
-                {proctoring.proctoringReminder.kind === "lighting" ? (
-                  <Sun className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-                ) : proctoring.proctoringReminder.kind === "edge" ? (
-                  <Camera className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-                ) : (
-                  <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
-                )}
-                <p className="text-xs font-medium leading-snug sm:text-[13px]">
-                  {proctoring.proctoringReminder.message}
-                </p>
+        {/* Stage 2 Lightweight Unblurred Top Grace Strip (0 strikes, auto-clears on fix, escalates after 10s uncorrected) */}
+        {proctoring.reminderState.stage === "TOP_BANNER_GRACE" &&
+          proctoring.reminderState.bannerMessage &&
+          !proctoring.isBlurred &&
+          !finalResult && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="border-t border-amber-300/80 bg-amber-50/95 text-amber-950 dark:border-amber-500/30 dark:bg-amber-950/90 dark:text-amber-100"
+            >
+              <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-3 py-1.5 sm:px-6 sm:py-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  {proctoring.reminderState.activeIssues.includes("low_light") ||
+                  proctoring.reminderState.activeIssues.includes(
+                    "dark_identity"
+                  ) ? (
+                    <Sun className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                  ) : (
+                    <Camera className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                  )}
+                  <p className="text-xs font-medium leading-snug sm:text-[13px]">
+                    {proctoring.reminderState.bannerMessage}
+                  </p>
+                </div>
+                <span className="hidden shrink-0 text-[11px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300 sm:inline">
+                  No strike
+                </span>
               </div>
-              <span className="hidden shrink-0 text-[11px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300 sm:inline">
-                No strike
-              </span>
             </div>
-          </div>
-        )}
+          )}
       </header>
 
       {/* Immediate Microphone Permission Banner (only when SpeechRecognition needs permission) */}
@@ -4365,8 +4480,17 @@ export function SecureExamRoom({
 
       {/* Main Responsive Split Grid (cleared above fixed bottom nav bar) */}
       <main
+        aria-hidden={
+          proctoring.isBlurred || proctoring.reminderState.isBlockingBlurActive
+            ? true
+            : undefined
+        }
         className={`mx-auto grid w-full max-w-7xl flex-1 grid-cols-1 gap-6 px-3 pt-4 pb-28 sm:px-6 sm:pt-6 sm:pb-32 lg:grid-cols-12 transition-[transform,opacity,background-color,border-color] duration-200 ease-out ${
-          proctoring.isBlurred ? "blur-xl pointer-events-none select-none" : ""
+          proctoring.isBlurred
+            ? "blur-xl pointer-events-none select-none"
+            : proctoring.reminderState.isBlockingBlurActive
+              ? "blur-md pointer-events-none select-none"
+              : ""
         }`}
       >
         <section className="flex flex-col justify-between gap-4 lg:col-span-8">

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { verifyBearerRequest } from "@/lib/server-auth";
+import { fetchServerProfile, verifyBearerRequest } from "@/lib/server-auth";
+import { dispatchExamCompletedNotifications } from "@/lib/server-notifications";
 import {
   gradeAndSubmitStudentAttemptServer,
   isSupabaseServerConfigured,
@@ -131,6 +132,40 @@ export async function POST(
         ? (body.violationLog as ExamAttempt["violationLog"])
         : undefined,
     });
+
+    void (async () => {
+      try {
+        const studentProfile = await fetchServerProfile(studentUid, {
+          includeBiometrics: false,
+          includePhoto: false,
+        });
+        const awaitingGrading =
+          summary.gradingStatus === "awaiting_manual_grading" ||
+          summary.hasWrittenQuestions === true;
+        const totalMarks =
+          (typeof summary.mcqMaxMarks === "number" ? summary.mcqMaxMarks : 0) +
+          (typeof summary.writtenMaxMarks === "number"
+            ? summary.writtenMaxMarks
+            : 0);
+        await dispatchExamCompletedNotifications({
+          examId,
+          attemptId,
+          studentName: studentProfile?.name || "Student",
+          obtainedMarks:
+            typeof summary.finalScore === "number"
+              ? summary.finalScore
+              : summary.mcqScore,
+          totalMarks,
+          percentage:
+            typeof summary.finalPercentage === "number"
+              ? summary.finalPercentage
+              : summary.score,
+          awaitingGrading,
+        });
+      } catch {
+        // Non-blocking
+      }
+    })();
 
     return NextResponse.json(summary, {
       status: 200,

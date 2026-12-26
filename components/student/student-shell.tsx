@@ -6,26 +6,26 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   BarChart3,
-  Bell,
   BookOpenCheck,
   ChevronDown,
   LayoutDashboard,
   Loader2,
   LogOut,
   ScanFace,
+  Settings,
   User,
-  X,
 } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
-import { AnchoredPortalOverlay } from "@/components/shared/anchored-portal-overlay";
 import { HelpSupportButton } from "@/components/shared/help-support-button";
+import { NotificationBell } from "@/components/shared/notification-bell";
 import {
   PortalShellChrome,
   type PortalNavItem,
 } from "@/components/shared/portal-shell-chrome";
 import { SetupBanner } from "@/components/shared/setup-banner";
+import { StudentExamNotificationBar } from "@/components/shared/student-exam-notification-bar";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
-import { cn, formatDateTime } from "@/lib/utils";
+import { useNotifications } from "@/hooks/use-notifications";
 import type { PortalNotification } from "@/types/teacher-portal";
 
 export interface StudentBreadcrumbItem {
@@ -38,6 +38,7 @@ const STUDENT_NAV_ITEMS: PortalNavItem[] = [
   { href: "/student/exams", label: "Exams", shortLabel: "Exams", icon: BookOpenCheck },
   { href: "/student/records", label: "Records", shortLabel: "Records", icon: BarChart3 },
   { href: "/student/profile", label: "Profile", shortLabel: "Profile", icon: User },
+  { href: "/student/settings", label: "Settings", shortLabel: "Settings", icon: Settings },
 ];
 
 export function StudentShell({
@@ -45,7 +46,7 @@ export function StudentShell({
   subtitle,
   breadcrumbs,
   actions,
-  notifications = [],
+  notifications: _legacyNotifications = [],
   hideBottomNav = false,
   children,
 }: {
@@ -57,20 +58,25 @@ export function StudentShell({
   hideBottomNav?: boolean;
   children: React.ReactNode;
 }) {
+  void _legacyNotifications;
   const pathname = usePathname();
   const router = useRouter();
   const { profile, loading, isConfigured, signOut } = useAuth();
 
+  const studentNotifs = useNotifications({
+    uid: profile?.uid,
+    role: "student",
+    enabled: Boolean(profile?.uid),
+  });
+
   const [collapsed, setCollapsed] = React.useState(false);
   const [activeOverlay, setActiveOverlay] = React.useState<{
-    kind: "none"| "notif"| "help"| "profile"| "drawer";
+    kind: "none" | "help" | "profile" | "drawer";
     path: string;
   }>({ kind: "none", path: pathname });
-  const [dismissedIds, setDismissedIds] = React.useState<Set<string>>(() => new Set());
   const [isSigningOut, setIsSigningOut] = React.useState(false);
 
   const mobileMenuOpen = activeOverlay.kind === "drawer" && activeOverlay.path === pathname;
-  const notifOpen = activeOverlay.kind === "notif" && activeOverlay.path === pathname;
   const helpOpen = activeOverlay.kind === "help" && activeOverlay.path === pathname;
   const profileOpen = activeOverlay.kind === "profile" && activeOverlay.path === pathname;
 
@@ -80,16 +86,6 @@ export function StudentShell({
         next
           ? { kind: "drawer", path: pathname }
           : prev.kind === "drawer" ? { kind: "none", path: pathname }
-            : prev
-      ),
-    [pathname]
-  );
-  const setNotifOpen = React.useCallback(
-    (next: boolean) =>
-      setActiveOverlay((prev) =>
-        next
-          ? { kind: "notif", path: pathname }
-          : prev.kind === "notif" ? { kind: "none", path: pathname }
             : prev
       ),
     [pathname]
@@ -115,7 +111,6 @@ export function StudentShell({
     [pathname]
   );
 
-  const notifButtonRef = React.useRef<HTMLButtonElement | null>(null);
   const profileRef = React.useRef<HTMLDivElement | null>(null);
   const menuButtonRef = React.useRef<HTMLButtonElement | null>(null);
   const closeDrawerButtonRef = React.useRef<HTMLButtonElement | null>(null);
@@ -244,10 +239,6 @@ export function StudentShell({
     );
   }
 
-  const unreadCount = notifications.filter(
-    (n) => !n.read && !dismissedIds.has(n.id)
-  ).length;
-
   const isNavActive = (href: string) =>
     href === "/student" ? pathname === "/student" : pathname.startsWith(href);
 
@@ -312,87 +303,11 @@ export function StudentShell({
       }
       headerExtras={
         <>
-          <div className="relative">
-            <button
-              ref={notifButtonRef}
-              type="button" onClick={() => setNotifOpen(!notifOpen)}
-              aria-label={`Notifications${unreadCount > 0 ? ` (${unreadCount} new)` : ""}`}
-              aria-expanded={notifOpen}
-              aria-haspopup="dialog" className="relative flex h-11 w-11 min-h-[44px] min-w-[44px] sm:h-9 sm:w-9 sm:min-h-[36px] sm:min-w-[36px] items-center justify-center rounded-[10px] border border-border bg-card text-foreground hover:bg-muted transition-[transform,background-color] duration-[160ms] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer touch-manipulation">
-              <Bell className="h-4 w-4"/>
-              {unreadCount > 0 && (
-                <span className="absolute -right-1 -top-1 flex h-4.5 min-w-[18px] items-center justify-center rounded-full bg-primary px-1 text-xs font-bold leading-none text-primary-foreground tabular-nums">
-                  {unreadCount > 9 ? "9+" : unreadCount}
-                </span>
-              )}
-            </button>
-
-            <AnchoredPortalOverlay
-              open={notifOpen}
-              onClose={() => setNotifOpen(false)}
-              triggerRef={notifButtonRef}
-              align="right" ariaLabel="Notifications" desktopWidthPx={340}
-            >
-              <div className="flex shrink-0 items-center justify-between border-b border-border px-4 py-3">
-                <p className="text-sm font-semibold text-foreground">Notifications</p>
-                <div className="flex items-center gap-1.5">
-                  {unreadCount > 0 && (
-                    <button
-                      type="button" onClick={() =>
-                        setDismissedIds(new Set(notifications.map((n) => n.id)))
-                      }
-                      className="min-h-[44px] sm:min-h-[32px] rounded-[8px] px-2.5 text-xs font-semibold text-primary hover:bg-primary-soft cursor-pointer touch-manipulation">
-                      Mark seen
-                    </button>
-                  )}
-                  <button
-                    type="button" onClick={() => setNotifOpen(false)}
-                    aria-label="Close notifications" className="flex h-11 w-11 sm:h-8 sm:w-8 -mr-2 sm:-mr-1 items-center justify-center rounded-[8px] text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer touch-manipulation">
-                    <X className="h-4 w-4"/>
-                  </button>
-                </div>
-              </div>
-              <div className="flex-1 overflow-y-auto overscroll-y-contain sm:max-h-72 divide-y divide-border">
-                {notifications.length === 0 ? (
-                  <p className="px-4 py-10 text-center text-xs text-muted-foreground">
-                    No new notifications right now.
-                  </p>
-                ) : (
-                  notifications.map((n) => {
-                    const isUnread = !n.read && !dismissedIds.has(n.id);
-                    const inner = (
-                      <div
-                        className={cn(
-                        "px-4 py-3 transition-colors hover:bg-muted/60",
-                          isUnread && "bg-primary-soft/60")}
-                      >
-                        <p className="text-xs font-semibold text-foreground">
-                          {n.title}
-                        </p>
-                        <p className="mt-0.5 text-xs text-muted-foreground leading-relaxed">
-                          {n.message}
-                        </p>
-                        <p className="mt-1 text-xs text-muted-foreground tabular-nums">
-                          {formatDateTime(n.createdAt)}
-                        </p>
-                      </div>
-                    );
-                    return n.href ? (
-                      <Link
-                        key={n.id}
-                        href={n.href}
-                        onClick={() => setNotifOpen(false)}
-                        className="block">
-                        {inner}
-                      </Link>
-                    ) : (
-                      <div key={n.id}>{inner}</div>
-                    );
-                  })
-                )}
-              </div>
-            </AnchoredPortalOverlay>
-          </div>
+          <NotificationBell
+            uid={profile?.uid}
+            role="student"
+            controller={studentNotifs}
+          />
 
           <HelpSupportButton open={helpOpen} onOpenChange={(next) => setHelpOpen(next)} />
 
@@ -461,6 +376,12 @@ export function StudentShell({
         </>
       }
     >
+      {pathname === "/student" && (
+        <StudentExamNotificationBar
+          notifications={studentNotifs.notifications}
+          onMarkRead={studentNotifs.markRead}
+        />
+      )}
       {children}
     </PortalShellChrome>
   );

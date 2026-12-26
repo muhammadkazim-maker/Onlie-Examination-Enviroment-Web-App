@@ -65,6 +65,35 @@ export const HEAD_YAW_MAX_MOTION_JUMP = 0.16; // Ignore corrupted/unstable frame
 export const HEAD_PITCH_UP_THRESHOLD_DEG = 30.0; // Relaxed UPWARD relief: smoothedPitchUp >= 30° (UNTOUCHED)
 export const HEAD_PITCH_DOWN_THRESHOLD_DEG = 33.0; // Relaxed DOWNWARD relief: smoothedPitchDown >= 33° (UNTOUCHED)
 
+// Super-Strict Symmetrical Nose-to-Opposite-Cheek Occlusion Thresholds (Left & Right)
+export const HEAD_TURN_FAR_CHEEK_STRAIGHT_MIN = 0.28; // farCheekRatio > 0.28 -> STRAIGHT (0 reminder, 0 violation)
+export const HEAD_TURN_FAR_CHEEK_EXTREME_MAX = 0.14; // farCheekRatio <= 0.14 -> EXTREME_TURN_VIOLATION (opposite cheek gone)
+export const HEAD_TURN_EXTREME_YAW_GUARD_DEG = 20.0; // 3D yaw corroboration prevents hoodie/shadow skew
+export const HEAD_TURN_MODERATE_YAW_MIN_DEG = 14.0; // 3D yaw corroboration for moderate turn reminder
+export const HEAD_TURN_HOODIE_SAFE_YAW_DEG = 12.0; // Below 12° 3D yaw, hoodie/shadow cheek skew stays STRAIGHT
+export const HEAD_TURN_EXTREME_MIN_TICKS = 3; // 3 rapid consecutive live frames
+export const HEAD_TURN_EXTREME_MIN_MS = 260; // Confirmed in ~360-450ms (< 500ms hard-lock)
+export const HEAD_TURN_EXTREME_RAPID_BURST_MS = 130; // Rapid burst cadence during active extreme head turn
+
+export type HeadTurnOcclusionState =
+  | "STRAIGHT"
+  | "MODERATE_TURN_REMINDER"
+  | "EXTREME_TURN_VIOLATION";
+
+export interface HeadTurnOcclusionResult {
+  state: HeadTurnOcclusionState;
+  farCheekRatio: number;
+  direction: "left" | "right" | null;
+  dLeft: number;
+  dRight: number;
+}
+
+export interface ExtremeHeadTurnTrackerState {
+  consecutiveExtremeTicks: number;
+  extremeStartPerfMs: number | null;
+  direction: "left" | "right" | null;
+}
+
 // Clean Frontal Gate for AI Identity Verification ONLY (|yaw| <= 24°, |pitch| <= 22°, |roll| <= 18°, motion < 0.055)
 export const IDENTITY_GATE_MAX_YAW_DEG = 24.0;
 export const IDENTITY_GATE_MAX_PITCH_UP_DEG = 22.0;
@@ -160,6 +189,9 @@ export interface GazeTelemetry {
   primaryLandmarks?: NormalizedLandmark[];
   primaryFaceBox?: FaceFrameBounds;
   framing?: FaceFramingResult;
+  farCheekRatio?: number;
+  headTurnOcclusionState?: HeadTurnOcclusionState;
+  headTurnOcclusionDirection?: "left" | "right" | null;
   inferenceDurationMs?: number;
 }
 
@@ -724,6 +756,221 @@ export function computeBlendedFaceTurnRatio(
   };
 }
 
+/**
+ * Computes the symmetrical nose-to-opposite-cheek visibility ratio in aspect-corrected
+ * pixel space:
+ *   farCheekRatio = Math.min(dLeft, dRight) / Math.max(dLeft + dRight, 1)
+ * - Straight face: dLeft ≈ dRight => farCheekRatio ≈ 0.50
+ * - Extreme Left OR Right profile (opposite cheek disappears): farCheekRatio <= 0.14
+ */
+export function computeFarCheekOcclusionRatio(
+  landmarks: NormalizedLandmark[],
+  videoWidth = 640,
+  videoHeight = 480
+): {
+  dLeft: number;
+  dRight: number;
+  farCheekRatio: number;
+  direction: "left" | "right" | null;
+} {
+  const noseTip = toAspectPoint(landmarks[1], videoWidth, videoHeight);
+  const leftCheek = toAspectPoint(landmarks[234], videoWidth, videoHeight);
+  const rightCheek = toAspectPoint(landmarks[454], videoWidth, videoHeight);
+
+  if (!noseTip || !leftCheek || !rightCheek) {
+    return { dLeft: 1, dRight: 1, farCheekRatio: 0.5, direction: null };
+  }
+
+  const dLeft = dist2DAspect(noseTip, leftCheek);
+  const dRight = dist2DAspect(noseTip, rightCheek);
+  const total = Math.max(dLeft + dRight, 1);
+  const farCheekRatio = Number((Math.min(dLeft, dRight) / total).toFixed(4));
+  const direction: "left" | "right" | null =
+    Math.abs(dLeft - dRight) < 0.5 ? null : dLeft < dRight ? "left" : "right";
+
+  return {
+    dLeft: Number(dLeft.toFixed(2)),
+    dRight: Number(dRight.toFixed(2)),
+    farCheekRatio,
+    direction,
+  };
+}
+
+/**
+ * Pure symmetrical Head-Turn Occlusion classifier:
+ * - STRAIGHT: farCheekRatio > 0.28 (or 3D yaw < 12° hoodie/shadow guard) -> 0 reminder, 0 strike
+ * - MODERATE_TURN_REMINDER: 0.14 < farCheekRatio <= 0.28 -> 0 strike, enters 3-stage Reminder Engine
+ * - EXTREME_TURN_VIOLATION: farCheekRatio <= 0.14 (opposite cheek disappeared Left OR Right) -> <500ms strict strike
+ */
+export function evaluateHeadTurnOcclusion(input: {
+  dLeft: number;
+  dRight: number;
+  smoothedYawDeg?: number;
+  used3DMatrix?: boolean;
+}): HeadTurnOcclusionResult {
+  const safeLeft = Number.isFinite(input.dLeft) && input.dLeft >= 0 ? input.dLeft : 0;
+  const safeRight = Number.isFinite(input.dRight) && input.dRight >= 0 ? input.dRight : 0;
+  const total = Math.max(safeLeft + safeRight, 1);
+  const farCheekRatio = Number((Math.min(safeLeft, safeRight) / total).toFixed(4));
+  const has3D = Boolean(input.used3DMatrix) && typeof input.smoothedYawDeg === "number" && Number.isFinite(input.smoothedYawDeg);
+  const absYaw = has3D ? Math.abs(input.smoothedYawDeg!) : 0;
+
+  let direction: "left" | "right" | null =
+    Math.abs(safeLeft - safeRight) < 0.5
+      ? null
+      : safeLeft < safeRight
+        ? "left"
+        : "right";
+  if (has3D && absYaw >= HEAD_TURN_HOODIE_SAFE_YAW_DEG) {
+    direction = input.smoothedYawDeg! < 0 ? "left" : "right";
+  }
+
+  // Hoodie / side-shadow guard: if 3D matrix clearly reports a straight head (< 12°),
+  // ignore minor cheek-edge pull unless the opposite cheek is completely occluded (<= 0.11).
+  if (has3D && absYaw < HEAD_TURN_HOODIE_SAFE_YAW_DEG && farCheekRatio > 0.11) {
+    return {
+      state: "STRAIGHT",
+      farCheekRatio,
+      direction: null,
+      dLeft: safeLeft,
+      dRight: safeRight,
+    };
+  }
+
+  if (
+    farCheekRatio <= HEAD_TURN_FAR_CHEEK_EXTREME_MAX &&
+    (!has3D || absYaw >= HEAD_TURN_EXTREME_YAW_GUARD_DEG || farCheekRatio <= 0.11)
+  ) {
+    return {
+      state: "EXTREME_TURN_VIOLATION",
+      farCheekRatio,
+      direction: direction ?? "left",
+      dLeft: safeLeft,
+      dRight: safeRight,
+    };
+  }
+
+  if (
+    farCheekRatio <= HEAD_TURN_FAR_CHEEK_STRAIGHT_MIN &&
+    (!has3D || absYaw >= HEAD_TURN_MODERATE_YAW_MIN_DEG || farCheekRatio <= 0.22)
+  ) {
+    return {
+      state: "MODERATE_TURN_REMINDER",
+      farCheekRatio,
+      direction: direction ?? "left",
+      dLeft: safeLeft,
+      dRight: safeRight,
+    };
+  }
+
+  return {
+    state: "STRAIGHT",
+    farCheekRatio,
+    direction: null,
+    dLeft: safeLeft,
+    dRight: safeRight,
+  };
+}
+
+export function createExtremeHeadTurnTracker(): ExtremeHeadTurnTrackerState {
+  return {
+    consecutiveExtremeTicks: 0,
+    extremeStartPerfMs: null,
+    direction: null,
+  };
+}
+
+/**
+ * Pure < 500ms hard-lock tracker for genuine Extreme Left/Right Head Turns.
+ * Requires 3 consecutive live frames AND >= 260ms elapsed (~360-450ms total),
+ * skipping unready frames and immediately resetting on 1-frame flicker or recovery.
+ */
+export function evaluateExtremeHeadTurnTick(
+  state: ExtremeHeadTurnTrackerState,
+  input: {
+    occlusionState: HeadTurnOcclusionState;
+    direction: "left" | "right" | null;
+    frameReady: boolean;
+    nowPerfMs: number;
+    minTicks?: number;
+    minMs?: number;
+  }
+): {
+  shouldTriggerViolation: boolean;
+  isRapidBurstActive: boolean;
+  direction: "left" | "right" | null;
+  elapsedMs: number;
+  consecutiveTicks: number;
+} {
+  if (!input.frameReady) {
+    return {
+      shouldTriggerViolation: false,
+      isRapidBurstActive: state.consecutiveExtremeTicks > 0,
+      direction: state.direction,
+      elapsedMs:
+        state.extremeStartPerfMs !== null
+          ? Math.max(0, input.nowPerfMs - state.extremeStartPerfMs)
+          : 0,
+      consecutiveTicks: state.consecutiveExtremeTicks,
+    };
+  }
+
+  if (input.occlusionState !== "EXTREME_TURN_VIOLATION") {
+    state.consecutiveExtremeTicks = 0;
+    state.extremeStartPerfMs = null;
+    state.direction = null;
+    return {
+      shouldTriggerViolation: false,
+      isRapidBurstActive: false,
+      direction: null,
+      elapsedMs: 0,
+      consecutiveTicks: 0,
+    };
+  }
+
+  const nextDir = input.direction ?? state.direction ?? "left";
+  if (state.direction !== null && state.direction !== nextDir) {
+    state.consecutiveExtremeTicks = 1;
+    state.extremeStartPerfMs = input.nowPerfMs;
+    state.direction = nextDir;
+  } else {
+    state.consecutiveExtremeTicks += 1;
+    if (state.extremeStartPerfMs === null) {
+      state.extremeStartPerfMs = input.nowPerfMs;
+    }
+    state.direction = nextDir;
+  }
+
+  const minTicks = input.minTicks ?? HEAD_TURN_EXTREME_MIN_TICKS;
+  const minMs = input.minMs ?? HEAD_TURN_EXTREME_MIN_MS;
+  const elapsedMs = Math.max(0, input.nowPerfMs - state.extremeStartPerfMs);
+  const shouldTriggerViolation =
+    state.consecutiveExtremeTicks >= minTicks && elapsedMs >= minMs;
+
+  if (shouldTriggerViolation) {
+    const confirmedDir = state.direction;
+    const confirmedTicks = state.consecutiveExtremeTicks;
+    state.consecutiveExtremeTicks = 0;
+    state.extremeStartPerfMs = null;
+    state.direction = null;
+    return {
+      shouldTriggerViolation: true,
+      isRapidBurstActive: false,
+      direction: confirmedDir,
+      elapsedMs,
+      consecutiveTicks: confirmedTicks,
+    };
+  }
+
+  return {
+    shouldTriggerViolation: false,
+    isRapidBurstActive: true,
+    direction: state.direction,
+    elapsedMs,
+    consecutiveTicks: state.consecutiveExtremeTicks,
+  };
+}
+
 export function evaluateFacePoseQualityGate(
   landmarks: NormalizedLandmark[],
   videoWidth = 640,
@@ -1070,10 +1317,23 @@ export function evaluateLandmarksForFrame(
     };
   }
 
+  const farCheekMetrics = computeFarCheekOcclusionRatio(
+    landmarks,
+    videoWidth,
+    videoHeight
+  );
+  const occlusion = evaluateHeadTurnOcclusion({
+    dLeft: farCheekMetrics.dLeft,
+    dRight: farCheekMetrics.dRight,
+    smoothedYawDeg: poseGate.smoothedYaw,
+    used3DMatrix: poseGate.used3DMatrix,
+  });
+
   const cheekSpanNorm = Math.abs(rightCheek.x - leftCheek.x);
   if (cheekSpanNorm < 0.018 && !poseGate.isUnstableMotionJump) {
     const dir: HeadPoseDirection =
-      noseTip.x < (leftCheek.x + rightCheek.x) * 0.5 ? "left" : "right";
+      occlusion.direction ??
+      (noseTip.x < (leftCheek.x + rightCheek.x) * 0.5 ? "left" : "right");
     return {
       faceCount: 1,
       status: "head_turn",
@@ -1100,6 +1360,10 @@ export function evaluateLandmarksForFrame(
       used3DMatrix: poseGate.used3DMatrix,
       headPoseDirection: dir,
       poseGate,
+      framing,
+      farCheekRatio: occlusion.farCheekRatio,
+      headTurnOcclusionState: "EXTREME_TURN_VIOLATION",
+      headTurnOcclusionDirection: dir,
     };
   }
 
@@ -1108,16 +1372,12 @@ export function evaluateLandmarksForFrame(
   const roundedRatio = Number(noseRatio.toFixed(3));
   const yawOffset = Number((noseRatio - 0.5).toFixed(3));
 
-  // Strictly Mirror-Symmetric Left/Right Detection (Shadow-Immune, Zero Cheek-Mismatch Delay)
-  // - Primary Direct 3D Yaw (when facialTransformationMatrixes present):
-  //   |yawDelta| >= 11.5° in EITHER direction (Left <= -11.5°, Right >= +11.5°), ZERO cheek ratio required.
-  // - Safe Straight Zone: |yawDelta| < 9.0° -> 0 strikes.
-  // - Landmark Ratio Fallback (ONLY when 3D matrix is missing):
-  //   |turnRatioDelta| >= 0.13 in EITHER direction.
-  // - Ignore Corrupted/Unstable Frames: skip turn trigger if single-frame face-center teleport > 16%.
+  // Symmetrical Nose-to-Opposite-Cheek Occlusion Classification:
+  // - STRAIGHT (farCheekRatio > 0.28): normal, 0 reminder, 0 strike
+  // - MODERATE_TURN_REMINDER (0.14 < farCheekRatio <= 0.28): 0 strike -> 3-stage Reminder Engine
+  // - EXTREME_TURN_VIOLATION (farCheekRatio <= 0.14): opposite cheek vanished -> <500ms strict strike
   const absSmoothedYaw = Math.abs(poseGate.smoothedYaw);
   const turnRatioDelta = poseGate.turnRatioDelta ?? poseGate.cheekDelta;
-  const absRatioDelta = Math.abs(turnRatioDelta);
   const sameTurnDirection =
     poseGate.smoothedYaw !== 0 &&
     turnRatioDelta !== 0 &&
@@ -1127,18 +1387,13 @@ export function evaluateLandmarksForFrame(
   let turnedLeft = false;
   let turnedRight = false;
 
-  if (!poseGate.isUnstableMotionJump) {
-    if (poseGate.used3DMatrix) {
-      if (absSmoothedYaw >= HEAD_YAW_DIRECT_TURN_DEG) {
-        hasYawTurn = true;
-        turnedLeft = poseGate.smoothedYaw < 0;
-        turnedRight = poseGate.smoothedYaw > 0;
-      }
-    } else if (absRatioDelta >= HEAD_CHEEK_DELTA_THRESHOLD) {
-      hasYawTurn = true;
-      turnedLeft = turnRatioDelta < 0;
-      turnedRight = turnRatioDelta > 0;
-    }
+  if (
+    !poseGate.isUnstableMotionJump &&
+    occlusion.state === "EXTREME_TURN_VIOLATION"
+  ) {
+    hasYawTurn = true;
+    turnedLeft = occlusion.direction === "left";
+    turnedRight = occlusion.direction === "right";
   }
 
   // Clear UPWARD Tilt Violation: smoothedPitchUp >= 30° (UNTOUCHED)
@@ -1213,6 +1468,10 @@ export function evaluateLandmarksForFrame(
       used3DMatrix: poseGate.used3DMatrix,
       headPoseDirection,
       poseGate,
+      framing,
+      farCheekRatio: occlusion.farCheekRatio,
+      headTurnOcclusionState: occlusion.state,
+      headTurnOcclusionDirection: occlusion.direction,
     };
   }
 
@@ -1220,7 +1479,10 @@ export function evaluateLandmarksForFrame(
     faceCount: 1,
     status: "ok",
     violationCode: null,
-    reason: "Centered & attentive",
+    reason:
+      occlusion.state === "MODERATE_TURN_REMINDER"
+        ? "Slight head turn — keep facing forward"
+        : "Centered & attentive",
     noseRatio: roundedRatio,
     yawOffset,
     yawDeg: poseGate.smoothedYaw,
@@ -1243,6 +1505,10 @@ export function evaluateLandmarksForFrame(
     used3DMatrix: poseGate.used3DMatrix,
     headPoseDirection: null,
     poseGate,
+    framing,
+    farCheekRatio: occlusion.farCheekRatio,
+    headTurnOcclusionState: occlusion.state,
+    headTurnOcclusionDirection: occlusion.direction,
   };
 }
 

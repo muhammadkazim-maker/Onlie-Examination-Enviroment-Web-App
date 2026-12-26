@@ -1,39 +1,28 @@
 "use client";
 
 import * as React from "react";
-import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
-  Bell,
   BookOpenCheck,
-  CheckCheck,
   ChevronDown,
   FolderKanban,
   LayoutDashboard,
   Loader2,
   LogOut,
   Radio,
+  Settings,
   User,
   Users,
-  X,
 } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
-import { AnchoredPortalOverlay } from "@/components/shared/anchored-portal-overlay";
 import { HelpSupportButton } from "@/components/shared/help-support-button";
+import { NotificationBell } from "@/components/shared/notification-bell";
 import {
   PortalShellChrome,
   type PortalNavItem,
 } from "@/components/shared/portal-shell-chrome";
 import { SetupBanner } from "@/components/shared/setup-banner";
 import { ThemeToggle } from "@/components/ui/theme-toggle";
-import {
-  markAllNotificationsRead,
-  markNotificationRead,
-  readLocalDevStore,
-  subscribeLocalDevStore,
-} from "@/lib/teacher-portal-repo";
-import { cn, formatDateTime } from "@/lib/utils";
-import type { PortalNotification } from "@/types/teacher-portal";
 
 export interface BreadcrumbItem {
   label: string;
@@ -46,6 +35,7 @@ const NAV_ITEMS: PortalNavItem[] = [
   { href: "/teacher/students", label: "Students", shortLabel: "Students", icon: Users },
   { href: "/teacher/records", label: "Records", shortLabel: "Records", icon: FolderKanban },
   { href: "/teacher/war-room", label: "War Room", shortLabel: "War Room", icon: Radio },
+  { href: "/teacher/settings", label: "Settings", shortLabel: "Settings", icon: Settings },
 ];
 
 export function TeacherShell({
@@ -71,14 +61,12 @@ export function TeacherShell({
 
   const [collapsed, setCollapsed] = React.useState(false);
   const [activeOverlay, setActiveOverlay] = React.useState<{
-    kind: "none"| "notif"| "help"| "profile"| "drawer";
+    kind: "none" | "help" | "profile" | "drawer";
     path: string;
   }>({ kind: "none", path: pathname });
-  const [notifications, setNotifications] = React.useState<PortalNotification[]>([]);
   const [isSigningOut, setIsSigningOut] = React.useState(false);
 
   const mobileMenuOpen = activeOverlay.kind === "drawer" && activeOverlay.path === pathname;
-  const notifOpen = activeOverlay.kind === "notif" && activeOverlay.path === pathname;
   const helpOpen = activeOverlay.kind === "help" && activeOverlay.path === pathname;
   const profileOpen = activeOverlay.kind === "profile" && activeOverlay.path === pathname;
 
@@ -88,16 +76,6 @@ export function TeacherShell({
         next
           ? { kind: "drawer", path: pathname }
           : prev.kind === "drawer" ? { kind: "none", path: pathname }
-            : prev
-      ),
-    [pathname]
-  );
-  const setNotifOpen = React.useCallback(
-    (next: boolean) =>
-      setActiveOverlay((prev) =>
-        next
-          ? { kind: "notif", path: pathname }
-          : prev.kind === "notif" ? { kind: "none", path: pathname }
             : prev
       ),
     [pathname]
@@ -123,19 +101,9 @@ export function TeacherShell({
     [pathname]
   );
 
-  const notifButtonRef = React.useRef<HTMLButtonElement | null>(null);
   const profileRef = React.useRef<HTMLDivElement | null>(null);
   const menuButtonRef = React.useRef<HTMLButtonElement | null>(null);
   const closeDrawerButtonRef = React.useRef<HTMLButtonElement | null>(null);
-
-  React.useEffect(() => {
-    const sync = () => {
-      const store = readLocalDevStore();
-      setNotifications(store.notifications);
-    };
-    sync();
-    return subscribeLocalDevStore(sync);
-  }, []);
 
   React.useEffect(() => {
     if (!profileOpen) return;
@@ -265,8 +233,6 @@ export function TeacherShell({
     );
   }
 
-  const unreadCount = notifications.filter((n) => !n.read).length;
-
   const isNavActive = (href: string) =>
     href === "/teacher" ? pathname === "/teacher" : pathname.startsWith(href);
 
@@ -316,95 +282,7 @@ export function TeacherShell({
       }
       headerExtras={
         <>
-          <div className="relative">
-            <button
-              ref={notifButtonRef}
-              type="button" onClick={() => setNotifOpen(!notifOpen)}
-              aria-label={`Notifications${unreadCount > 0 ? ` (${unreadCount} unread)` : ""}`}
-              aria-expanded={notifOpen}
-              aria-haspopup="dialog" className="relative flex h-11 w-11 min-h-[44px] min-w-[44px] sm:h-9 sm:w-9 sm:min-h-[36px] sm:min-w-[36px] items-center justify-center rounded-[10px] border border-border bg-card text-foreground hover:bg-muted transition-[transform,background-color] duration-[160ms] active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer touch-manipulation">
-              <Bell className="h-4 w-4"/>
-              {unreadCount > 0 && (
-                <span className="absolute -right-1 -top-1 flex h-4.5 min-w-[18px] items-center justify-center rounded-full bg-danger px-1 text-xs font-bold leading-none text-danger-foreground tabular-nums">
-                  {unreadCount > 9 ? "9+" : unreadCount}
-                </span>
-              )}
-            </button>
-
-            <AnchoredPortalOverlay
-              open={notifOpen}
-              onClose={() => setNotifOpen(false)}
-              triggerRef={notifButtonRef}
-              align="right" ariaLabel="Notifications" desktopWidthPx={336}
-            >
-              <div className="flex shrink-0 items-center justify-between border-b border-border px-4 py-3">
-                <span className="text-sm font-semibold text-foreground">
-                  Notifications
-                </span>
-                <div className="flex items-center gap-1.5">
-                  {unreadCount > 0 && (
-                    <button
-                      type="button" onClick={() => markAllNotificationsRead()}
-                      className="inline-flex min-h-[44px] sm:min-h-[32px] items-center gap-1 rounded-[8px] px-2.5 text-xs font-semibold text-primary hover:bg-primary-soft cursor-pointer touch-manipulation">
-                      <CheckCheck className="h-3.5 w-3.5"/>
-                      Mark read
-                    </button>
-                  )}
-                  <button
-                    type="button" onClick={() => setNotifOpen(false)}
-                    aria-label="Close notifications" className="flex h-11 w-11 sm:h-8 sm:w-8 -mr-2 sm:-mr-1 items-center justify-center rounded-[8px] text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer touch-manipulation">
-                    <X className="h-4 w-4"/>
-                  </button>
-                </div>
-              </div>
-              <div className="flex-1 overflow-y-auto overscroll-y-contain sm:max-h-[22rem] divide-y divide-border">
-                {notifications.length === 0 ? (
-                  <div className="px-4 py-10 text-center text-xs text-muted-foreground">
-                    No notifications yet. Pending grading alerts and result releases will appear here.
-                  </div>
-                ) : (
-                  notifications.slice(0, 15).map((n) => (
-                    <div
-                      key={n.id}
-                      className={cn(
-                      "px-4 py-3 text-left transition-colors",
-                        !n.read && "bg-primary-soft/60")}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <p className="text-xs font-semibold text-foreground">
-                          {n.title}
-                        </p>
-                        {!n.read && (
-                          <button
-                            type="button" onClick={() => markNotificationRead(n.id)}
-                            className="shrink-0 inline-flex min-h-[44px] sm:min-h-0 items-center rounded-[6px] px-2 text-xs font-semibold text-primary hover:underline cursor-pointer touch-manipulation">
-                            Read
-                          </button>
-                        )}
-                      </div>
-                      <p className="mt-0.5 text-xs text-muted-foreground leading-relaxed break-words">
-                        {n.message}
-                      </p>
-                      <div className="mt-1.5 flex items-center justify-between gap-2 text-xs text-muted-foreground tabular-nums">
-                        <span className="truncate">{formatDateTime(n.createdAt)}</span>
-                        {n.href && (
-                          <Link
-                            href={n.href}
-                            onClick={() => {
-                              markNotificationRead(n.id);
-                              setNotifOpen(false);
-                            }}
-                            className="shrink-0 inline-flex min-h-[44px] sm:min-h-0 items-center px-2 font-semibold text-primary hover:underline touch-manipulation">
-                            Open
-                          </Link>
-                        )}
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-            </AnchoredPortalOverlay>
-          </div>
+          <NotificationBell uid={profile?.uid} role="teacher" />
 
           <HelpSupportButton open={helpOpen} onOpenChange={(next) => setHelpOpen(next)} />
 

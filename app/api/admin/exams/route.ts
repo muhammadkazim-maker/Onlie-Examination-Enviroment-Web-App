@@ -9,6 +9,7 @@ import {
   requireAuthorizedProfile,
   serverSupabaseRest,
 } from "@/lib/server-auth";
+import { dispatchExamPublishedNotifications } from "@/lib/server-notifications";
 import { sanitizeForPostgres } from "@/lib/utils/sanitize-db-text";
 import { classifyExamComposition } from "@/lib/utils/exam-grading";
 import { purgeExamContentEdgeCache } from "@/lib/utils/edge-cache";
@@ -546,6 +547,19 @@ async function handleSaveAdminExam(req: Request, method: "POST" | "PATCH") {
       );
     } catch (auditErr) {
       console.warn("[admin/exams] Non-fatal audit log write failed:", auditErr);
+    }
+
+    const wasAlreadyPublished =
+      isExistingExam && existingMeta.status === "published";
+    if (status === "published" && !wasAlreadyPublished) {
+      void dispatchExamPublishedNotifications({
+        examId: id,
+        examTitle: title,
+        durationMinutes: rowPayload.duration_minutes,
+        publisherName: attribution.ownerTeacherName || admin.name,
+        publisherRole: "admin",
+        targetClassIds,
+      }).catch(() => {});
     }
 
     return NextResponse.json(

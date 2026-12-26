@@ -22,22 +22,31 @@ import {
   type MicStreamStatus,
 } from "@/lib/proctoring/audio-monitor";
 import {
-  COMBINED_FRAMING_LIGHTING_REMINDER_MESSAGE,
   createFaceAbsenceTracker,
   evaluateFaceAbsenceTick,
   FACE_ABSENCE_RESUME_GRACE_MS,
   FACE_ABSENCE_STARTUP_GRACE_MS,
-  FACE_EDGE_REMINDER_MESSAGE,
   FACE_OUT_OF_FRAME_COOLDOWN_MS,
   FACE_OUT_OF_FRAME_MESSAGE,
   FACE_OUT_OF_FRAME_RAPID_BURST_MS,
   FACE_OUT_OF_FRAME_TITLE,
   isVideoFrameReadyForFaceCheck,
-  LIGHTING_REMINDER_MESSAGE,
   resolveViolationSnapshotDataUrl,
   type FaceAbsenceTrackerState,
 } from "@/lib/proctoring/face-absence-guard";
-import { analyzeLiveVideoLighting } from "@/lib/utils/lighting-check";
+import {
+  analyzeLiveVideoLighting,
+  type LiveProctoringLightingResult,
+} from "@/lib/utils/lighting-check";
+import {
+  acknowledgeReminderOkay,
+  createReminderStateMachine,
+  evaluateReminderTick,
+  type ReminderIssueKind,
+  type ReminderStage,
+  type ReminderStateMachineState,
+  type ReminderTickResult,
+} from "@/lib/proctoring/reminder-state-machine";
 import {
   applyIsolatedCategoryStrike,
   buildReferenceFaceStorageKey,
@@ -71,8 +80,10 @@ import {
   computeMediaPipeGeometryDescriptor,
   computeMedian,
   computeNormalized3DLandmarkAnomalyDistance,
+  createExtremeHeadTurnTracker,
   createInitialHeadPoseBaseline,
   createInitialHeadPoseEmaState,
+  evaluateExtremeHeadTurnTick,
   FACE_DESKTOP_INTERVAL_MS,
   FACE_INFERENCE_SLOW_THRESHOLD_MS,
   FACE_MOBILE_INTERVAL_MS,
@@ -82,14 +93,10 @@ import {
   getActiveHeadGazeTracker,
   HEAD_POSE_CALIBRATION_FRAMES,
   HEAD_POSE_PITCH_HOLD_MS,
-  HEAD_POSE_YAW_CLEAR_HOLD_MS,
-  HEAD_POSE_YAW_CLEAR_TICKS,
-  HEAD_POSE_YAW_SLIGHT_HOLD_MS,
-  HEAD_POSE_YAW_SLIGHT_TICKS,
-  HEAD_YAW_CLEAR_FAST_DEG,
-  HEAD_YAW_HYSTERESIS_EXIT_DEG,
+  HEAD_TURN_EXTREME_RAPID_BURST_MS,
   loadHeadGazeTracker,
   reloadHeadGazeTrackerCpuFallback,
+  type ExtremeHeadTurnTrackerState,
   type GazeTelemetry,
   type HeadPoseBaseline,
   type HeadPoseEmaState,
@@ -407,6 +414,24 @@ export interface PreWarningAlertState {
   message: string;
 }
 
+export interface ProctoringReminderUiState {
+  stage: ReminderStage;
+  isBlockingBlurActive: boolean;
+  title: string | null;
+  message: string | null;
+  bannerMessage: string | null;
+  activeIssues: ReminderIssueKind[];
+}
+
+const DEFAULT_REMINDER_UI_STATE: ProctoringReminderUiState = {
+  stage: "NORMAL",
+  isBlockingBlurActive: false,
+  title: null,
+  message: null,
+  bannerMessage: null,
+  activeIssues: [],
+};
+
 const GAZE_STRIKE_COOLDOWN_MS = 4_500; // 4.5-second cooldown for head_pose strikes
 const MULTI_PERSON_CONSECUTIVE_TICKS = 2; // 2 consecutive valid ticks + >= 250ms -> multiple_faces strike
 const MULTI_PERSON_HOLD_MIN_MS = 250;
@@ -707,7 +732,7 @@ export function useProctoring(options: UseProctoringOptions) {
     Partial<Record<PreWarningAlertState["category"], string>>
   >({});
 
-  // Non-strike amber Framing & Lighting Reminder state (0 strikes, never logs a violation)
+  // 3-Stage Smart Reminder Engine (0 strikes; pauses violations while Blocking Blur Modal is open)
   const [proctoringReminder, setProctoringReminder] = React.useState<{
     kind: "edge" | "lighting" | "combined";
     message: string;
@@ -716,12 +741,19 @@ export function useProctoring(options: UseProctoringOptions) {
     kind: "edge" | "lighting" | "combined";
     message: string;
   } | null>(null);
-  const edgeReminderStreakRef = React.useRef(0);
-  const edgeReminderClearStreakRef = React.useRef(0);
-  const edgeReminderActiveRef = React.useRef(false);
-  const lightingReminderStreakRef = React.useRef(0);
-  const lightingReminderClearStreakRef = React.useRef(0);
-  const lightingReminderActiveRef = React.useRef(false);
+  const [reminderState, setReminderState] =
+    React.useState<ProctoringReminderUiState>(DEFAULT_REMINDER_UI_STATE);
+  const reminderUiKeyRef = React.useRef<string>("NORMAL||||");
+  const reminderMachineRef = React.useRef<ReminderStateMachineState>(
+    createReminderStateMachine()
+  );
+  const isReminderOverlayActiveRef = React.useRef<boolean>(false);
+  const darkIdentityReminderUntilRef = React.useRef<number>(0);
+  const latestFaceLightingRef =
+    React.useRef<LiveProctoringLightingResult | null>(null);
+  const extremeHeadTurnTrackerRef = React.useRef<ExtremeHeadTurnTrackerState>(
+    createExtremeHeadTurnTracker()
+  );
 
   // Synchronous strike, timer & high-frequency telemetry refs
   const faceStrikeCountRef = React.useRef(initialFaceStrikes);
@@ -1128,7 +1160,73 @@ export function useProctoring(options: UseProctoringOptions) {
     );
   }, []);
 
-  // Sync audio & speech pause state only when anyOverlayOpen transitions
+  const syncReminderUiState = React.useCallback(
+    (evaluation: ReminderTickResult | null) => {
+      if (!evaluation || evaluation.stage === "NORMAL") {
+        if (evaluation) {
+          reminderMachineRef.current = evaluation.nextState;
+        }
+        isReminderOverlayActiveRef.current = false;
+        if (reminderUiKeyRef.current !== "NORMAL||||") {
+          reminderUiKeyRef.current = "NORMAL||||";
+          setReminderState(DEFAULT_REMINDER_UI_STATE);
+        }
+        if (proctoringReminderRef.current !== null) {
+          proctoringReminderRef.current = null;
+          setProctoringReminder(null);
+        }
+        return;
+      }
+
+      isReminderOverlayActiveRef.current = evaluation.isBlockingBlurActive;
+      const issuesKey = evaluation.activeIssues.join(",");
+      const nextKey = `${evaluation.stage}|${evaluation.title ?? ""}|${evaluation.message ?? ""}|${evaluation.bannerMessage ?? ""}|${issuesKey}`;
+      if (reminderUiKeyRef.current !== nextKey) {
+        reminderUiKeyRef.current = nextKey;
+        setReminderState({
+          stage: evaluation.stage,
+          isBlockingBlurActive: evaluation.isBlockingBlurActive,
+          title: evaluation.title,
+          message: evaluation.message,
+          bannerMessage: evaluation.bannerMessage,
+          activeIssues: evaluation.activeIssues,
+        });
+      }
+
+      // Mirror Stage 2 lightweight top strip into legacy proctoringReminder shape for backward compatibility
+      if (evaluation.stage === "TOP_BANNER_GRACE" && evaluation.bannerMessage) {
+        const hasLighting =
+          evaluation.activeIssues.includes("low_light") ||
+          evaluation.activeIssues.includes("dark_identity");
+        const hasFraming =
+          evaluation.activeIssues.includes("edge_clip") ||
+          evaluation.activeIssues.includes("head_turn_moderate");
+        const nextKind: "edge" | "lighting" | "combined" =
+          hasLighting && hasFraming
+            ? "combined"
+            : hasLighting
+              ? "lighting"
+              : "edge";
+        if (
+          proctoringReminderRef.current?.kind !== nextKind ||
+          proctoringReminderRef.current?.message !== evaluation.bannerMessage
+        ) {
+          const nextBanner = {
+            kind: nextKind,
+            message: evaluation.bannerMessage,
+          };
+          proctoringReminderRef.current = nextBanner;
+          setProctoringReminder(nextBanner);
+        }
+      } else if (proctoringReminderRef.current !== null) {
+        proctoringReminderRef.current = null;
+        setProctoringReminder(null);
+      }
+    },
+    []
+  );
+
+  // Sync audio & speech pause state only when anyOverlayOpen or Blocking Blur Reminder transitions
   const prevOverlayOpenRef = React.useRef(false);
   React.useEffect(() => {
     const anyOpen = Boolean(
@@ -1137,7 +1235,8 @@ export function useProctoring(options: UseProctoringOptions) {
         audioOverlay ||
         deviceOverlay ||
         identityOverlay ||
-        browserOverlay
+        browserOverlay ||
+        reminderState.isBlockingBlurActive
     );
     audioControllerRef.current?.setPaused(anyOpen);
     if (anyOpen && !prevOverlayOpenRef.current) {
@@ -1153,6 +1252,7 @@ export function useProctoring(options: UseProctoringOptions) {
     deviceOverlay,
     faceOverlay,
     identityOverlay,
+    reminderState.isBlockingBlurActive,
   ]);
 
   const syncPreWarningState = React.useCallback(() => {
@@ -1629,7 +1729,11 @@ export function useProctoring(options: UseProctoringOptions) {
       step1Code?: Step1ViolationCode;
       frozenSnapshotDataUrl?: string | null;
     }) => {
-      if (!enabled || maxStrikeTriggeredRef.current) {
+      if (
+        !enabled ||
+        maxStrikeTriggeredRef.current ||
+        isReminderOverlayActiveRef.current
+      ) {
         return;
       }
 
@@ -1641,11 +1745,9 @@ export function useProctoring(options: UseProctoringOptions) {
         captureSnapshot
       );
 
-      // Dismiss any non-strike amber reminder while the violation card is open
-      if (proctoringReminderRef.current !== null) {
-        proctoringReminderRef.current = null;
-        setProctoringReminder(null);
-      }
+      // Dismiss any active non-strike reminder while the violation card is open
+      reminderMachineRef.current = createReminderStateMachine();
+      syncReminderUiState(null);
 
       const now = Date.now();
       const prevMap = categoryStrikesRef.current;
@@ -1852,6 +1954,7 @@ export function useProctoring(options: UseProctoringOptions) {
       shutdownAllResources,
       studentId,
       studentName,
+      syncReminderUiState,
     ]
   );
 
@@ -3022,6 +3125,21 @@ export function useProctoring(options: UseProctoringOptions) {
           window.clearTimeout(identityRecheckTimerRef.current);
           identityRecheckTimerRef.current = null;
         }
+
+        // Smart Dark/Backlit Identity Gate:
+        // If the face bounding box is poorly lit or heavily backlit, NEVER issue a false
+        // Unauthorized Access strike — route into the 3-Stage Lighting Reminder instead (0 strikes).
+        const currentFaceLight = latestFaceLightingRef.current;
+        if (currentFaceLight && !currentFaceLight.isFaceAdequatelyLit) {
+          darkIdentityReminderUntilRef.current =
+            (typeof performance !== "undefined"
+              ? performance.now()
+              : Date.now()) + 2800;
+          localIdentityAnomalyStartPerfRef.current = null;
+          setPreWarningCategory("face_mismatch", null);
+          return;
+        }
+
         headPoseHoldStartPerfRef.current = null;
         headPoseConsecutiveTicksRef.current = 0;
         violationStartTimeRef.current = null;
@@ -3255,9 +3373,30 @@ export function useProctoring(options: UseProctoringOptions) {
             securitySettingsRef.current.enableUnauthorizedAccess &&
             checkNowMs - examStartedAtRef.current >= STARTUP_GRACE_MS &&
             checkNowMs >= continueCooldownUntilRef.current &&
-            !hasAnyOverlayOpen();
+            !hasAnyOverlayOpen() &&
+            !isReminderOverlayActiveRef.current;
+
+          const latestLighting = latestFaceLightingRef.current;
+          const isPoorFaceLighting = Boolean(
+            latestLighting && !latestLighting.isFaceAdequatelyLit
+          );
 
           if (multiMatch.action === "mismatch" && canEnforce) {
+            // Smart Dark/Backlit Room Gate:
+            // When face-box luminance is dim/backlit, NEVER issue a false Unauthorized Access
+            // strike — route cleanly into the validated 3-stage Lighting Reminder (0 strikes).
+            if (isPoorFaceLighting) {
+              if (localMultiAngleRecheckTimerRef.current !== null) {
+                window.clearTimeout(localMultiAngleRecheckTimerRef.current);
+                localMultiAngleRecheckTimerRef.current = null;
+              }
+              localMultiAngleMismatchStreakRef.current = 0;
+              localMultiAngleMismatchStartPerfRef.current = null;
+              pendingBorderlineVerifyRef.current = false;
+              darkIdentityReminderUntilRef.current = checkNowPerf + 2800;
+              return;
+            }
+
             if (localMultiAngleMismatchStartPerfRef.current === null) {
               localMultiAngleMismatchStartPerfRef.current = checkNowPerf;
             }
@@ -3292,7 +3431,7 @@ export function useProctoring(options: UseProctoringOptions) {
                 frozenLocalIdentitySnapshot
               );
             } else {
-              // Schedule 1 rapid confirmation re-check 100ms later (< 0.28s total swap detection)
+              // Schedule 1 rapid confirmation re-check 100ms later (< 500ms hard-lock for real clear-light imposter)
               if (localMultiAngleRecheckTimerRef.current !== null) {
                 window.clearTimeout(localMultiAngleRecheckTimerRef.current);
               }
@@ -3301,7 +3440,8 @@ export function useProctoring(options: UseProctoringOptions) {
                 if (
                   cancelled ||
                   maxStrikeTriggeredRef.current ||
-                  hasAnyOverlayOpen()
+                  hasAnyOverlayOpen() ||
+                  isReminderOverlayActiveRef.current
                 ) {
                   return;
                 }
@@ -3327,15 +3467,12 @@ export function useProctoring(options: UseProctoringOptions) {
             }
             localMultiAngleMismatchStreakRef.current = 0;
             localMultiAngleMismatchStartPerfRef.current = null;
-            pendingBorderlineVerifyRef.current = true;
-            console.debug("[IdentityGuard]", {
-              source: "local_multi_angle",
-              minDist: multiMatch.minDist,
-              isSamePerson: null,
-              confidence: null,
-              elapsedMs: 0,
-              action: "borderline_ai_verify",
-            });
+            if (isPoorFaceLighting) {
+              darkIdentityReminderUntilRef.current = checkNowPerf + 2800;
+              pendingBorderlineVerifyRef.current = false;
+            } else {
+              pendingBorderlineVerifyRef.current = true;
+            }
           } else {
             if (localMultiAngleRecheckTimerRef.current !== null) {
               window.clearTimeout(localMultiAngleRecheckTimerRef.current);
@@ -3345,6 +3482,7 @@ export function useProctoring(options: UseProctoringOptions) {
             localMultiAngleMismatchStartPerfRef.current = null;
             if (multiMatch.action === "match") {
               pendingBorderlineVerifyRef.current = false;
+              darkIdentityReminderUntilRef.current = 0;
             }
           }
         })
@@ -3610,11 +3748,13 @@ export function useProctoring(options: UseProctoringOptions) {
         const hasActiveFaceStreak =
           faceReady &&
           (faceAbsenceTrackerRef.current.absentTicks > 0 ||
+            extremeHeadTurnTrackerRef.current.consecutiveExtremeTicks > 0 ||
             yawViolationStreakRef.current > 0 ||
             headPoseConsecutiveTicksRef.current > 0 ||
             multiPersonConsecutiveTicksRef.current > 0);
         const phoneDue =
           objectReady &&
+          !isReminderOverlayActiveRef.current &&
           elapsedSinceStart >= INITIAL_EARBUD_SWEEP_DELAY_MS &&
           !inContinueCooldown &&
           nowMs - lastPhoneScanAt >= adaptivePhoneScanIntervalMs;
@@ -3932,12 +4072,23 @@ export function useProctoring(options: UseProctoringOptions) {
             const absenceCooldownPassed =
               nowMs >= faceAbsenceCooldownUntilRef.current;
 
+            const faceAwareLighting = detectedFaceBox
+              ? analyzeLiveVideoLighting(
+                  video,
+                  frameLumaCanvasRef.current,
+                  detectedFaceBox
+                ) ?? liveLighting
+              : liveLighting;
+            latestFaceLightingRef.current = faceAwareLighting ?? null;
+
             const absenceEval = evaluateFaceAbsenceTick(
               faceAbsenceTrackerRef.current,
               {
                 faceCount: telemetry.faceCount,
                 meanFrameLuma,
-                isCameraCovered: liveLighting ? liveLighting.isCoveredLens : undefined,
+                isCameraCovered: faceAwareLighting
+                  ? faceAwareLighting.isCoveredLens
+                  : undefined,
                 faceBox: detectedFaceBox,
                 frameWidth: video.videoWidth,
                 frameHeight: video.videoHeight,
@@ -3946,81 +4097,81 @@ export function useProctoring(options: UseProctoringOptions) {
               }
             );
 
-            // Non-Strike Framing & Lighting Reminder Hysteresis (0 strikes, never logs a violation)
-            const rawEdgeReminder =
-              !absenceEval.isAbsent &&
-              absenceEval.framingState === "PARTIAL_EDGE_REMINDER";
-            const rawLightingReminder = Boolean(
-              liveLighting && liveLighting.status === "poor_lighting"
-            );
-
-            if (rawEdgeReminder) {
-              edgeReminderStreakRef.current += 1;
-              edgeReminderClearStreakRef.current = 0;
-              if (edgeReminderStreakRef.current >= 2) {
-                edgeReminderActiveRef.current = true;
-              }
-            } else {
-              edgeReminderStreakRef.current = 0;
-              edgeReminderClearStreakRef.current += 1;
+            // Evaluate 3-Stage Smart Reminder Engine (0 strikes; 450ms validated; Okay -> Top Strip -> 10s Escalation)
+            const reminderIssues: ReminderIssueKind[] = [];
+            if (!absenceEval.isAbsent && telemetry.faceCount === 1) {
               if (
-                absenceEval.isAbsent ||
-                edgeReminderClearStreakRef.current >= 2
+                telemetry.headTurnOcclusionState === "MODERATE_TURN_REMINDER" &&
+                securitySettingsRef.current.enableFaceTurn
               ) {
-                edgeReminderActiveRef.current = false;
+                reminderIssues.push("head_turn_moderate");
+              }
+              if (
+                absenceEval.framingState === "PARTIAL_EDGE_REMINDER" &&
+                securitySettingsRef.current.enableInFrameFace
+              ) {
+                reminderIssues.push("edge_clip");
+              }
+              if (nowPerf <= darkIdentityReminderUntilRef.current) {
+                reminderIssues.push("dark_identity");
+              } else if (
+                faceAwareLighting &&
+                (faceAwareLighting.status === "poor_lighting" ||
+                  !faceAwareLighting.isFaceAdequatelyLit)
+              ) {
+                reminderIssues.push("low_light");
               }
             }
 
-            if (rawLightingReminder) {
-              lightingReminderStreakRef.current += 1;
-              lightingReminderClearStreakRef.current = 0;
-              if (lightingReminderStreakRef.current >= 3) {
-                lightingReminderActiveRef.current = true;
+            const suppressReminders =
+              hasAnyOverlayOpen() ||
+              maxStrikeTriggeredRef.current ||
+              !pastGrace ||
+              inContinueCooldown ||
+              absenceEval.isAbsent ||
+              telemetry.faceCount >= 2 ||
+              telemetry.headTurnOcclusionState === "EXTREME_TURN_VIOLATION";
+
+            const reminderEval = evaluateReminderTick(
+              reminderMachineRef.current,
+              {
+                activeIssues: reminderIssues,
+                frameReady: videoReady,
+                nowPerfMs: nowPerf,
+                violationOverlayOpen: suppressReminders,
               }
-            } else {
-              lightingReminderStreakRef.current = 0;
-              lightingReminderClearStreakRef.current += 1;
-              if (lightingReminderClearStreakRef.current >= 3) {
-                lightingReminderActiveRef.current = false;
-              }
-            }
+            );
+            reminderMachineRef.current = reminderEval.nextState;
+            syncReminderUiState(reminderEval);
 
-            const nextProctoringReminder: {
-              kind: "edge" | "lighting" | "combined";
-              message: string;
-            } | null =
-              hasAnyOverlayOpen() || maxStrikeTriggeredRef.current
-                ? null
-                : edgeReminderActiveRef.current &&
-                    lightingReminderActiveRef.current
-                  ? {
-                      kind: "combined",
-                      message: COMBINED_FRAMING_LIGHTING_REMINDER_MESSAGE,
-                    }
-                  : edgeReminderActiveRef.current
-                    ? {
-                        kind: "edge",
-                        message: FACE_EDGE_REMINDER_MESSAGE,
-                      }
-                    : lightingReminderActiveRef.current
-                      ? {
-                          kind: "lighting",
-                          message: LIGHTING_REMINDER_MESSAGE,
-                        }
-                      : null;
-
-            if (
-              nextProctoringReminder?.kind !==
-                proctoringReminderRef.current?.kind ||
-              nextProctoringReminder?.message !==
-                proctoringReminderRef.current?.message
-            ) {
-              proctoringReminderRef.current = nextProctoringReminder;
-              setProctoringReminder(nextProctoringReminder);
-            }
-
-            if (absenceEval.isAbsent) {
+            // STRICT VIOLATION PAUSE GATE:
+            // Whenever Stage 1 or Stage 3 Blocking Blur Reminder Modal is open,
+            // pause ALL violation counting and clear all active strike streaks so
+            // zero strikes can accrue while the student adjusts their camera/lighting.
+            if (reminderEval.isViolationCountingPaused) {
+              faceAbsenceTrackerRef.current = createFaceAbsenceTracker();
+              extremeHeadTurnTrackerRef.current =
+                createExtremeHeadTurnTracker();
+              yawViolationStreakRef.current = 0;
+              yawViolationStartRef.current = null;
+              yawDirectionRef.current = null;
+              headPoseHoldStartPerfRef.current = null;
+              headPoseConsecutiveTicksRef.current = 0;
+              multiPersonConsecutiveTicksRef.current = 0;
+              multiPersonStartPerfRef.current = null;
+              identityMismatchConsecutiveTicksRef.current = 0;
+              localMultiAngleMismatchStreakRef.current = 0;
+              localMultiAngleMismatchStartPerfRef.current = null;
+              localIdentityAnomalyStartPerfRef.current = null;
+              violationStartTimeRef.current = null;
+              activeFaceViolationModeRef.current = null;
+              setPreWarningCategory("gaze_away", null);
+              setPreWarningCategory("no_face", null);
+              setPreWarningCategory("multiple_faces", null);
+            } else if (absenceEval.isAbsent) {
               // Immediately wipe all other visual streaks so no cross-category double fire occurs
+              extremeHeadTurnTrackerRef.current =
+                createExtremeHeadTurnTracker();
               yawViolationStreakRef.current = 0;
               yawViolationStartRef.current = null;
               yawDirectionRef.current = null;
@@ -4066,10 +4217,10 @@ export function useProctoring(options: UseProctoringOptions) {
             }
 
             // ------------------------------------------------------------------------
-            // CHECK 1: Instant Multiple People Detection (2 consecutive ticks + >= 140ms)
-            // (Skipped cleanly whenever frame is absent/black so only face_out_of_frame fires)
+            // CHECK 1: Instant Multiple People Detection (2 consecutive ticks + >= 250ms)
+            // (Skipped cleanly whenever Blocking Reminder Modal is open or frame is absent/black)
             // ------------------------------------------------------------------------
-            if (absenceEval.isAbsent) {
+            if (reminderEval.isViolationCountingPaused || absenceEval.isAbsent) {
               // Skip Check 1 (multiple_people), Check 2 (unauthorized_person), and Check 3 (head_pose)
             } else if (telemetry.faceCount >= 2) {
               // Arm Trigger 3 (Post-Multi-Person Return) for when frame returns to 1 face
@@ -4078,6 +4229,8 @@ export function useProctoring(options: UseProctoringOptions) {
               localMultiAngleMismatchStreakRef.current = 0;
               localMultiAngleMismatchStartPerfRef.current = null;
               localIdentityAnomalyStartPerfRef.current = null;
+              extremeHeadTurnTrackerRef.current =
+                createExtremeHeadTurnTracker();
               yawViolationStreakRef.current = 0;
               yawViolationStartRef.current = null;
               yawDirectionRef.current = null;
@@ -4382,11 +4535,11 @@ export function useProctoring(options: UseProctoringOptions) {
               }
 
               // ----------------------------------------------------------------------
-              // CHECK 3: Ultra-Fast Slight/Clear Left/Right Yaw Guard (~0.20s - 0.30s)
-              //          - Clear Turn (|yawDelta| >= 17.0°): 2 ticks AND >= 150ms
-              //          - Slight Turn (12.0° - 16.9° dual-verified): 3 ticks AND >= 220ms
+              // CHECK 3: Super-Strict < 500ms Extreme Head Turn Hard-Lock (Left & Right)
+              //          - Opposite cheek occluded (farCheekRatio <= 0.14): 3 rapid live frames
+              //            AND >= 260ms (~360-450ms total) -> instant frozen snapshot + strike
+              //          - Moderate turns (0.14 < farCheekRatio <= 0.28): 0 strikes -> 3-stage Reminder
               //          + Untouched Relaxed Up/Down Pitch Guard (30° up / 33° down, 3 ticks + >=320ms)
-              //          + Missing Face Timer (2.0s warning -> 4.5s strike)
               // ----------------------------------------------------------------------
               if (!inContinueCooldown && pastGrace) {
                 if (telemetry.status === "head_turn") {
@@ -4400,54 +4553,44 @@ export function useProctoring(options: UseProctoringOptions) {
                     telemetry.headPoseDirection === "right";
 
                   if (isYawTurnActive) {
-                    // Ignore unstable frames blurred by extreme motion jump (> 16% frame teleport in one tick)
-                    if (!telemetry.isUnstableMotionJump) {
-                      const turnDir: "left" | "right" =
-                        telemetry.headPoseDirection === "left" ? "left" : "right";
-                      // Flipping to the opposite direction resets streak immediately
-                      if (
-                        yawDirectionRef.current !== null &&
-                        yawDirectionRef.current !== turnDir
-                      ) {
-                        yawViolationStreakRef.current = 0;
-                        yawViolationStartRef.current = null;
+                    const extremeTurnEval = evaluateExtremeHeadTurnTick(
+                      extremeHeadTurnTrackerRef.current,
+                      {
+                        occlusionState:
+                          telemetry.headTurnOcclusionState ??
+                          "EXTREME_TURN_VIOLATION",
+                        direction:
+                          telemetry.headPoseDirection === "left"
+                            ? "left"
+                            : "right",
+                        frameReady:
+                          videoReady && !telemetry.isUnstableMotionJump,
+                        nowPerfMs: nowPerf,
                       }
-                      yawDirectionRef.current = turnDir;
+                    );
+                    yawViolationStreakRef.current =
+                      extremeTurnEval.consecutiveTicks;
+                    yawViolationStartRef.current =
+                      extremeHeadTurnTrackerRef.current.extremeStartPerfMs;
+                    yawDirectionRef.current = extremeTurnEval.direction;
 
-                      if (yawViolationStartRef.current === null) {
-                        yawViolationStartRef.current = nowPerf;
-                      }
-                      yawViolationStreakRef.current += 1;
-
-                      const yawHoldElapsedMs =
-                        nowPerf - yawViolationStartRef.current;
-                      const usedDirectMatrix = telemetry.used3DMatrix !== false;
-                      const requiredYawTicks = usedDirectMatrix
-                        ? HEAD_POSE_YAW_CLEAR_TICKS
-                        : HEAD_POSE_YAW_SLIGHT_TICKS;
-                      const requiredYawHoldMs = usedDirectMatrix
-                        ? HEAD_POSE_YAW_CLEAR_HOLD_MS
-                        : HEAD_POSE_YAW_SLIGHT_HOLD_MS;
-
-                      if (
-                        yawViolationStreakRef.current >= requiredYawTicks &&
-                        yawHoldElapsedMs >= requiredYawHoldMs
-                      ) {
-                        const frozenYawSnapshot = captureSnapshotRef.current();
-                        yawViolationStartRef.current = null;
-                        yawViolationStreakRef.current = 0;
-                        yawDirectionRef.current = null;
-                        headPoseHoldStartPerfRef.current = null;
-                        headPoseConsecutiveTicksRef.current = 0;
-                        setPreWarningCategory("gaze_away", null);
-                        void recordFaceViolationStrikeRef.current(
-                          telemetry,
-                          frozenYawSnapshot
-                        );
-                      }
+                    if (extremeTurnEval.shouldTriggerViolation) {
+                      const frozenYawSnapshot = captureSnapshotRef.current();
+                      yawViolationStartRef.current = null;
+                      yawViolationStreakRef.current = 0;
+                      yawDirectionRef.current = null;
+                      headPoseHoldStartPerfRef.current = null;
+                      headPoseConsecutiveTicksRef.current = 0;
+                      setPreWarningCategory("gaze_away", null);
+                      void recordFaceViolationStrikeRef.current(
+                        telemetry,
+                        frozenYawSnapshot
+                      );
                     }
                   } else {
                     // Up/Down Pitch Guard (30° up / 33° down, 3 ticks + >=320ms — UNTOUCHED)
+                    extremeHeadTurnTrackerRef.current =
+                      createExtremeHeadTurnTracker();
                     yawViolationStreakRef.current = 0;
                     yawViolationStartRef.current = null;
                     yawDirectionRef.current = null;
@@ -4476,6 +4619,8 @@ export function useProctoring(options: UseProctoringOptions) {
                   }
                 } else if (telemetry.status === "no_face") {
                   // Handled exclusively by Check 0 (isolated face_out_of_frame 3/3 guard)
+                  extremeHeadTurnTrackerRef.current =
+                    createExtremeHeadTurnTracker();
                   yawViolationStreakRef.current = 0;
                   yawViolationStartRef.current = null;
                   yawDirectionRef.current = null;
@@ -4486,26 +4631,12 @@ export function useProctoring(options: UseProctoringOptions) {
                   activeFaceViolationModeRef.current = null;
                   setPreWarningCategory("gaze_away", null);
                 } else {
-                  // Hysteresis Anti-Jitter Guard:
-                  // - Same direction in buffer (9.5° <= |yaw| < 12.0°): HOLD existing streak without incrementing or wiping
-                  // - Straight (|yaw| < 9.5°) or flipped direction: IMMEDIATELY reset streak to 0
-                  const currentYaw =
-                    telemetry.smoothedYaw ?? telemetry.yawDeg ?? 0;
-                  const currentAbsYaw = Math.abs(currentYaw);
-                  const currentDir: "left" | "right" | null =
-                    currentYaw < 0 ? "left" : currentYaw > 0 ? "right" : null;
-                  const holdInHysteresisBuffer =
-                    yawViolationStreakRef.current > 0 &&
-                    yawDirectionRef.current !== null &&
-                    currentDir === yawDirectionRef.current &&
-                    currentAbsYaw >= HEAD_YAW_HYSTERESIS_EXIT_DEG &&
-                    currentAbsYaw < HEAD_YAW_CLEAR_FAST_DEG;
-
-                  if (!holdInHysteresisBuffer) {
-                    yawViolationStreakRef.current = 0;
-                    yawViolationStartRef.current = null;
-                    yawDirectionRef.current = null;
-                  }
+                  // Straight or Moderate Turn: immediately reset extreme head-turn tracker (anti-flicker)
+                  extremeHeadTurnTrackerRef.current =
+                    createExtremeHeadTurnTracker();
+                  yawViolationStreakRef.current = 0;
+                  yawViolationStartRef.current = null;
+                  yawDirectionRef.current = null;
                   headPoseHoldStartPerfRef.current = null;
                   headPoseConsecutiveTicksRef.current = 0;
                   consecutiveOkFramesRef.current += 1;
@@ -4520,6 +4651,8 @@ export function useProctoring(options: UseProctoringOptions) {
                   }
                 }
               } else if (inContinueCooldown || !pastGrace) {
+                extremeHeadTurnTrackerRef.current =
+                  createExtremeHeadTurnTracker();
                 yawViolationStreakRef.current = 0;
                 yawViolationStartRef.current = null;
                 yawDirectionRef.current = null;
@@ -4708,11 +4841,15 @@ export function useProctoring(options: UseProctoringOptions) {
             });
         }
 
-        const isAbsenceBurstPending =
-          faceAbsenceTrackerRef.current.absentTicks > 0;
-        nextTickDelayMs = isAbsenceBurstPending
+        const isRapidBurstPending =
+          faceAbsenceTrackerRef.current.absentTicks > 0 ||
+          extremeHeadTurnTrackerRef.current.consecutiveExtremeTicks > 0;
+        nextTickDelayMs = isRapidBurstPending
           ? Math.min(
-              FACE_OUT_OF_FRAME_RAPID_BURST_MS,
+              Math.min(
+                FACE_OUT_OF_FRAME_RAPID_BURST_MS,
+                HEAD_TURN_EXTREME_RAPID_BURST_MS
+              ),
               Math.max(110, Math.round(stepCostMs * 1.4))
             )
           : Math.max(
@@ -4767,6 +4904,7 @@ export function useProctoring(options: UseProctoringOptions) {
     publishIdentityMatchPercent,
     setPreWarningCategory,
     studentId,
+    syncReminderUiState,
     videoRef,
   ]);
 
@@ -5202,6 +5340,7 @@ export function useProctoring(options: UseProctoringOptions) {
     violationStartTimeRef.current = null;
     activeFaceViolationModeRef.current = null;
     consecutiveOkFramesRef.current = 0;
+    extremeHeadTurnTrackerRef.current = createExtremeHeadTurnTracker();
     yawViolationStreakRef.current = 0;
     yawViolationStartRef.current = null;
     yawDirectionRef.current = null;
@@ -5226,13 +5365,39 @@ export function useProctoring(options: UseProctoringOptions) {
     identityRollingWindowRef.current = [];
     activePreWarningsRef.current = {};
     setYellowPreWarning(null);
+    reminderMachineRef.current = createReminderStateMachine();
+    darkIdentityReminderUntilRef.current = 0;
+    syncReminderUiState(null);
     forceImmediateIdentityCheckRef.current = true;
     postContinueFastVerifyUntilRef.current = now + 8000;
     lastIdentityCheckAtRef.current = 0;
     continueCooldownUntilRef.current = now + CONTINUE_COOLDOWN_MS;
     speechControllerRef.current?.clearDeduplication();
     speechControllerRef.current?.resume();
-  }, []);
+  }, [syncReminderUiState]);
+
+  const acknowledgeReminder = React.useCallback(() => {
+    const nowPerf =
+      typeof performance !== "undefined" ? performance.now() : Date.now();
+    const nextEval = acknowledgeReminderOkay(
+      reminderMachineRef.current,
+      nowPerf
+    );
+    reminderMachineRef.current = nextEval.nextState;
+    // Reset stale strike streaks so clicking Okay immediately unblurs with zero phantom strikes
+    faceAbsenceTrackerRef.current = createFaceAbsenceTracker();
+    extremeHeadTurnTrackerRef.current = createExtremeHeadTurnTracker();
+    yawViolationStreakRef.current = 0;
+    yawViolationStartRef.current = null;
+    yawDirectionRef.current = null;
+    headPoseConsecutiveTicksRef.current = 0;
+    headPoseHoldStartPerfRef.current = null;
+    multiPersonConsecutiveTicksRef.current = 0;
+    multiPersonStartPerfRef.current = null;
+    localMultiAngleMismatchStreakRef.current = 0;
+    localMultiAngleMismatchStartPerfRef.current = null;
+    syncReminderUiState(nextEval);
+  }, [syncReminderUiState]);
 
   const acknowledgeViolationCard = React.useCallback(async () => {
     const currentCard = activeViolationCardRef.current;
@@ -5438,6 +5603,8 @@ export function useProctoring(options: UseProctoringOptions) {
     recentAlert,
     yellowPreWarning,
     proctoringReminder,
+    reminderState,
+    acknowledgeReminder,
     continueFromFaceViolation,
     continueFromAudioViolation,
     continueFromDeviceViolation,

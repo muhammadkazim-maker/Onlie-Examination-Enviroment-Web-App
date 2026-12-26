@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
 import { HelpSupportButton } from "@/components/shared/help-support-button";
+import { NotificationBell } from "@/components/shared/notification-bell";
 import {
   PortalShellChrome,
   type PortalNavItem,
@@ -246,6 +247,7 @@ export function AdminShell({
       }
       headerExtras={
         <>
+          <NotificationBell uid={profile?.uid} role="admin" />
           <HelpSupportButton open={helpOpen} onOpenChange={(next) => setHelpOpen(next)} />
           <ThemeToggle className="h-11 w-11 min-h-[44px] min-w-[44px] sm:h-9 sm:w-9 sm:min-h-[36px] sm:min-w-[36px] rounded-[10px] shrink-0"/>
           <div className="hidden sm:flex items-center gap-1.5 rounded-[10px] border border-border bg-muted/60 px-3 py-1.5 text-xs font-medium text-foreground shrink-0">

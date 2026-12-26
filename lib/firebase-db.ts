@@ -1,3 +1,4 @@
+import { getFirebaseAuth } from "@/lib/firebase";
 import { supabase } from "@/lib/supabase";
 import {
   getCachedExam,
@@ -1570,12 +1571,48 @@ export async function createOrUpdateExam(
         throw error;
       }
     });
+    const cachedBefore = getCachedExam(id);
+    const wasAlreadyPublished = !isNew && cachedBefore?.status === "published";
+
     invalidateCachedExam(id);
     invalidateExamListCache();
     void purgeEdgeResourceBestEffort(`/api/exams/${encodeURIComponent(id)}/content`);
+
+    if (exam.status === "published" && (isNew || !wasAlreadyPublished)) {
+      void dispatchNotificationEventBestEffort({
+        eventType: "exam_published",
+        examId: id,
+        examTitle: exam.title.trim(),
+        durationMinutes: Math.max(1, Math.round(exam.durationMinutes || 30)),
+        targetClassIds,
+      });
+    }
     return id;
   } catch (err) {
     throw formatSupabaseError(err, "saving exam");
+  }
+}
+
+async function dispatchNotificationEventBestEffort(
+  payload: Record<string, unknown>
+): Promise<void> {
+  if (typeof window === "undefined") return;
+  try {
+    const auth = getFirebaseAuth();
+    const user = auth?.currentUser;
+    if (!user) return;
+    const token = await user.getIdToken();
+    if (!token) return;
+    void fetch("/api/notifications/dispatch", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
+    }).catch(() => {});
+  } catch {
+    // Non-blocking best-effort notification trigger
   }
 }
 
@@ -2031,6 +2068,12 @@ export async function startOrResumeAttempt(params: {
       throw insertErr;
     }
 
+    void dispatchNotificationEventBestEffort({
+      eventType: "exam_started",
+      examId: exam.id,
+      attemptId,
+    });
+
     return mapAttemptRowToExamAttempt(insertRow);
   } catch (err) {
     throw formatSupabaseError(err, "starting exam attempt");
@@ -2252,6 +2295,20 @@ export async function finalizeAttempt(params: {
       if (error) {
         throw error;
       }
+    });
+
+    void dispatchNotificationEventBestEffort({
+      eventType: "exam_completed",
+      examId: params.exam.id,
+      attemptId: params.attemptId,
+      obtainedMarks: graded.mcqScore,
+      totalMarks:
+        (typeof graded.mcqMaxMarks === "number" ? graded.mcqMaxMarks : 0) +
+        (typeof graded.writtenMaxMarks === "number"
+          ? graded.writtenMaxMarks
+          : 0),
+      percentage: graded.score,
+      awaitingGrading: Boolean(graded.hasWrittenQuestions),
     });
 
     return graded;
@@ -2566,6 +2623,22 @@ export async function recordViolation(params: {
         throw attErr;
       }
     });
+
+    if (params.incrementStrike !== false) {
+      const extraStrikes =
+        typeof params.extraAttemptFields?.strikes === "number"
+          ? params.extraAttemptFields.strikes
+          : undefined;
+      void dispatchNotificationEventBestEffort({
+        eventType: "violation_detected",
+        examId: params.examId,
+        attemptId: params.attemptId,
+        violationId,
+        violationType: params.type,
+        strikeNumber: extraStrikes,
+        description: params.description,
+      });
+    }
 
     return { violationId, snapshotUrl };
   } catch (err) {
