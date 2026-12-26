@@ -25,6 +25,7 @@ import {
 import { generateId } from "@/lib/utils";
 import { sanitizeForPostgres } from "@/lib/utils/sanitize-db-text";
 import { isExamProvenMcqOnly } from "@/lib/utils/exam-grading";
+import { resolveExamRetakePolicy } from "@/lib/utils/retake-policy";
 import {
   VIOLATION_LABELS,
   type ExamAttempt,
@@ -174,26 +175,24 @@ export function mapExamDocToPortalExam(doc: ExamDoc): PortalExam {
     shuffleOptions: Boolean(doc.shuffleOptions),
     securitySettings: getSecuritySettingsFromExam(doc),
     resultReleasePolicy: doc.resultReleasePolicy ?? "mcq_immediate_final_manual",
-    allowRetake:
-      typeof doc.allowRetakes === "boolean"
-        ? doc.allowRetakes
-        : typeof doc.allowRetake === "boolean"
-          ? doc.allowRetake
-          : false,
-    allowRetakes:
-      typeof doc.allowRetakes === "boolean"
-        ? doc.allowRetakes
-        : typeof doc.allowRetake === "boolean"
-          ? doc.allowRetake
-          : false,
-    maxAttempts:
-      doc.maxAttempts === null
-        ? null
-        : typeof doc.maxAttempts === "number" && Number.isFinite(doc.maxAttempts)
-          ? Math.min(21, Math.max(1, Math.floor(doc.maxAttempts)))
-          : doc.allowRetakes === true || doc.allowRetake === true
-            ? null
-            : 1,
+    ...(() => {
+      const rp = resolveExamRetakePolicy({
+        completionRetakesAllowed: doc.completionRetakesAllowed,
+        terminationRetakesAllowed: doc.terminationRetakesAllowed,
+        resumeFromTerminatedQuestion: doc.resumeFromTerminatedQuestion,
+        allowRetake: doc.allowRetake,
+        allowRetakes: doc.allowRetakes,
+        maxAttempts: doc.maxAttempts,
+      });
+      return {
+        allowRetake: rp.allowRetakes,
+        allowRetakes: rp.allowRetakes,
+        maxAttempts: rp.maxAttempts,
+        completionRetakesAllowed: rp.completionRetakesAllowed,
+        terminationRetakesAllowed: rp.terminationRetakesAllowed,
+        resumeFromTerminatedQuestion: rp.resumeFromTerminatedQuestion,
+      };
+    })(),
     answerReviewPolicy: "scores_only",
     passingScoreVisible:
       typeof doc.passingScoreVisible === "boolean" ? doc.passingScoreVisible : true,
@@ -447,26 +446,24 @@ export async function savePortalExam(
     assignedStudentIds: payload.assignedStudentIds,
     totalMarks: payload.totalMarks,
     resultReleasePolicy: payload.resultReleasePolicy,
-    allowRetake:
-      typeof payload.allowRetakes === "boolean"
-        ? payload.allowRetakes
-        : typeof payload.allowRetake === "boolean"
-          ? payload.allowRetake
-          : false,
-    allowRetakes:
-      typeof payload.allowRetakes === "boolean"
-        ? payload.allowRetakes
-        : typeof payload.allowRetake === "boolean"
-          ? payload.allowRetake
-          : false,
-    maxAttempts:
-      payload.maxAttempts === null
-        ? null
-        : typeof payload.maxAttempts === "number" && Number.isFinite(payload.maxAttempts)
-          ? Math.min(21, Math.max(1, Math.floor(payload.maxAttempts)))
-          : payload.allowRetakes === true || payload.allowRetake === true
-            ? null
-            : 1,
+    ...(() => {
+      const rp = resolveExamRetakePolicy({
+        completionRetakesAllowed: payload.completionRetakesAllowed,
+        terminationRetakesAllowed: payload.terminationRetakesAllowed,
+        resumeFromTerminatedQuestion: payload.resumeFromTerminatedQuestion,
+        allowRetake: payload.allowRetake,
+        allowRetakes: payload.allowRetakes,
+        maxAttempts: payload.maxAttempts,
+      });
+      return {
+        allowRetake: rp.allowRetakes,
+        allowRetakes: rp.allowRetakes,
+        maxAttempts: rp.maxAttempts,
+        completionRetakesAllowed: rp.completionRetakesAllowed,
+        terminationRetakesAllowed: rp.terminationRetakesAllowed,
+        resumeFromTerminatedQuestion: rp.resumeFromTerminatedQuestion,
+      };
+    })(),
     answerReviewPolicy: payload.answerReviewPolicy ?? "scores_only",
     passingScoreVisible: payload.passingScoreVisible,
     instructions: payload.instructions,

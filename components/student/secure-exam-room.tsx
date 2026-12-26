@@ -103,6 +103,12 @@ import {
 import { formatDuration, generateId, toEpochMs } from "@/lib/utils";
 import { normalizeReadableExamText } from "@/lib/utils/shared-context";
 import {
+  evaluateRetakeEligibility,
+  formatStudentRetakeActionLabel,
+  resolveExamRetakePolicy,
+  type RetakeEligibilityResult,
+} from "@/lib/utils/retake-policy";
+import {
   clearExamSessionState,
   isAttemptTerminated,
   type AttemptStatus,
@@ -1964,12 +1970,17 @@ export function SecureExamRoom({
   const [currentIndex, setCurrentIndex] = React.useState<number>(() => {
     const rawSavedOrder =
       initialLocalBackup?.questionOrder ?? initialAttempt.questionOrder;
+    const initialServerIndex =
+      typeof initialAttempt.lastQuestionIndex === "number" &&
+      initialAttempt.lastQuestionIndex >= 0
+        ? initialAttempt.lastQuestionIndex
+        : (initialAttempt.currentQuestionIndex ?? 0);
     const candidate =
       initialLocalBackup &&
       (Object.keys(initialLocalBackup.answers).length > 0 ||
         initialLocalBackup.currentIndex > 0)
         ? initialLocalBackup.currentIndex
-        : (initialAttempt.currentQuestionIndex ?? 0);
+        : initialServerIndex;
     if (
       Array.isArray(rawSavedOrder) &&
       rawSavedOrder.length > 0 &&
@@ -1982,6 +1993,42 @@ export function SecureExamRoom({
     }
     return Math.max(0, Math.min(Math.max(0, exam.questions.length - 1), candidate));
   });
+
+  // Brief non-blocking notice when resuming directly from a previously terminated attempt
+  const resumedQuestionBannerNumber = React.useMemo(() => {
+    if (
+      initialAttempt.resumedFromAttemptId &&
+      initialAttempt.retakeReason === "termination"
+    ) {
+      if (
+        typeof initialAttempt.resumedFromQuestionNumber === "number" &&
+        initialAttempt.resumedFromQuestionNumber > 0
+      ) {
+        return initialAttempt.resumedFromQuestionNumber;
+      }
+      const idx =
+        typeof initialAttempt.lastQuestionIndex === "number" &&
+        initialAttempt.lastQuestionIndex >= 0
+          ? initialAttempt.lastQuestionIndex
+          : (initialAttempt.currentQuestionIndex ?? 0);
+      return idx + 1;
+    }
+    return null;
+  }, [
+    initialAttempt.currentQuestionIndex,
+    initialAttempt.lastQuestionIndex,
+    initialAttempt.resumedFromAttemptId,
+    initialAttempt.resumedFromQuestionNumber,
+    initialAttempt.retakeReason,
+  ]);
+  const [showResumedNotice, setShowResumedNotice] = React.useState<boolean>(
+    () => resumedQuestionBannerNumber !== null
+  );
+  React.useEffect(() => {
+    if (!showResumedNotice) return;
+    const timer = window.setTimeout(() => setShowResumedNotice(false), 8500);
+    return () => window.clearTimeout(timer);
+  }, [showResumedNotice]);
 
   const [mobilePaletteOpen, setMobilePaletteOpen] = React.useState(false);
   const [confirmSubmitOpen, setConfirmSubmitOpen] = React.useState(false);
@@ -2031,6 +2078,7 @@ export function SecureExamRoom({
     mcqMaxMarks?: number;
     mcqPercentage?: number;
     writtenCount?: number;
+    retakeEligibility?: RetakeEligibilityResult;
   } | null>(null);
 
   const answersRef = React.useRef(answers);
@@ -2481,7 +2529,17 @@ export function SecureExamRoom({
 
       try {
         // Authoritative server-side MCQ grading (zero answer keys ever reach browser)
-        let res: Awaited<ReturnType<typeof finalizeAttempt>> | null = null;
+        let res:
+          | (Awaited<ReturnType<typeof finalizeAttempt>> & {
+              retakeEligibility?: RetakeEligibilityResult;
+            })
+          | null = null;
+        const capturedLastQuestionIndex = Math.max(0, Math.floor(currentIndexRef.current));
+        const capturedRemainingSeconds =
+          typeof remainingSecRef.current === "number" &&
+          Number.isFinite(remainingSecRef.current)
+            ? Math.max(0, Math.floor(remainingSecRef.current))
+            : undefined;
         try {
           const authToken = await getFirebaseAuth()
             .currentUser?.getIdToken()
@@ -2515,11 +2573,15 @@ export function SecureExamRoom({
                 identityStrikes:
                   extra?.identityStrikes ?? strikesRef.current.identityStrikes,
                 violationLog: extra?.violationLog,
+                lastQuestionIndex: capturedLastQuestionIndex,
+                remainingSeconds: capturedRemainingSeconds,
               }),
             }
           );
           if (apiRes.ok) {
-            res = (await apiRes.json()) as Awaited<ReturnType<typeof finalizeAttempt>>;
+            res = (await apiRes.json()) as Awaited<ReturnType<typeof finalizeAttempt>> & {
+              retakeEligibility?: RetakeEligibilityResult;
+            };
           }
         } catch {
           // Fall back below when server proxy isn't configured
@@ -2543,6 +2605,8 @@ export function SecureExamRoom({
             identityStrikes:
               extra?.identityStrikes ?? strikesRef.current.identityStrikes,
             violationLog: extra?.violationLog,
+            lastQuestionIndex: capturedLastQuestionIndex,
+            remainingSeconds: capturedRemainingSeconds,
           });
         }
 
@@ -2595,6 +2659,7 @@ export function SecureExamRoom({
           terminatedCategory: extra?.terminatedCategory,
           terminatedCategoryTitle: extra?.terminatedCategoryTitle,
           violationLog: extra?.violationLog,
+          retakeEligibility: res.retakeEligibility,
           saveWarning: null,
         });
       } catch (err) {
@@ -2756,10 +2821,25 @@ export function SecureExamRoom({
     return parsed > 0 ? parsed : fallbackStartMs;
   }, [attempt.startedAt, fallbackStartMs]);
 
+  const effectiveDurationMinutes = React.useMemo(() => {
+    if (
+      attempt.resumedFromAttemptId &&
+      typeof attempt.remainingSeconds === "number" &&
+      attempt.remainingSeconds > 0
+    ) {
+      return Math.min(exam.durationMinutes, attempt.remainingSeconds / 60);
+    }
+    return exam.durationMinutes;
+  }, [attempt.remainingSeconds, attempt.resumedFromAttemptId, exam.durationMinutes]);
+
   const initialBackupRemainingSec =
     initialLocalBackup && initialLocalBackup.remainingSec > 0
       ? initialLocalBackup.remainingSec
-      : null;
+      : attempt.resumedFromAttemptId &&
+          typeof attempt.remainingSeconds === "number" &&
+          attempt.remainingSeconds > 0
+        ? attempt.remainingSeconds
+        : null;
 
   const handleTimerTickRemainingSec = React.useCallback((left: number) => {
     remainingSecRef.current = left;
@@ -3853,47 +3933,60 @@ export function SecureExamRoom({
             </Button>
 
             {(() => {
-              const usedCount =
-                typeof attempt.attemptNumber === "number" && attempt.attemptNumber > 0
-                  ? attempt.attemptNumber
-                  : 1;
-              const maxAllowed =
-                exam.maxAttempts === null && (exam.allowRetakes === true || exam.allowRetake === true)
-                  ? null
-                  : typeof exam.maxAttempts === "number" && Number.isFinite(exam.maxAttempts)
-                    ? Math.min(21, Math.max(1, Math.floor(exam.maxAttempts)))
-                    : exam.allowRetakes === true || exam.allowRetake === true
-                      ? null
-                      : 1;
-              const remaining =
-                maxAllowed === null ? Infinity : Math.max(0, maxAllowed - usedCount);
-              const canRetakeNow = remaining > 0;
+              const resolvedPolicy = resolveExamRetakePolicy(exam);
+              const fallbackEligibility = evaluateRetakeEligibility(
+                [
+                  {
+                    id: attempt.id,
+                    status: finalResult.status,
+                    attemptNumber: attempt.attemptNumber ?? 1,
+                    terminatedReason: finalResult.reason,
+                    terminationReason: finalResult.reason,
+                    retakeReason: attempt.retakeReason ?? null,
+                    startedAt: attempt.startedAt,
+                    submittedAt: Date.now(),
+                  },
+                ],
+                resolvedPolicy
+              );
+              const postEligibility =
+                finalResult.retakeEligibility ?? fallbackEligibility;
 
-              if (canRetakeNow) {
+              if (postEligibility.canRetake) {
+                const actionLabel = formatStudentRetakeActionLabel(postEligibility);
                 return (
-                  <Button
-                    size="lg"
-                    variant="outline"
-                    className="min-h-[44px] w-full"
-                    onClick={() => {
-                      clearLocalBackup(backupKey, legacyBackupKey);
-                      clearExamSessionState(exam.id, student.uid, attempt.id);
-                      if (onRetake) {
-                        onRetake();
-                      } else {
-                        router.push(`/student/exam/${exam.id}?retake=1`);
+                  <div className="space-y-2">
+                    {postEligibility.shouldResumeFromTerminated && (
+                      <p className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-center text-xs font-medium text-blue-800 dark:border-blue-900/60 dark:bg-blue-950/30 dark:text-blue-200">
+                        You can resume from Question {currentIndex + 1} with your saved answers and remaining time (fresh 0 / 3 strikes).
+                      </p>
+                    )}
+                    <Button
+                      size="lg"
+                      variant={wasTerminated ? "default" : "outline"}
+                      className={
+                        wasTerminated
+                          ? "min-h-[44px] w-full bg-amber-600 text-white hover:bg-amber-700"
+                          : "min-h-[44px] w-full"
                       }
-                    }}
-                  >
-                    {maxAllowed === null
-                      ? "Retake Exam (Unlimited Left)"
-                      : `Retake Exam (${remaining} ${remaining === 1 ? "Retake" : "Retakes"} Left)`}
-                  </Button>
+                      onClick={() => {
+                        clearLocalBackup(backupKey, legacyBackupKey);
+                        clearExamSessionState(exam.id, student.uid, attempt.id);
+                        if (onRetake) {
+                          onRetake();
+                        } else {
+                          router.push(`/student/exam/${exam.id}?retake=1`);
+                        }
+                      }}
+                    >
+                      {actionLabel}
+                    </Button>
+                  </div>
                 );
               }
               return (
                 <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-center text-xs font-medium text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
-                  Maximum attempts reached ({usedCount} of {maxAllowed ?? usedCount})
+                  {postEligibility.blockedReason || "No Retakes Remaining"}
                 </p>
               );
             })()}
@@ -4212,7 +4305,7 @@ export function SecureExamRoom({
             subscribeGazeTelemetry={proctoring.subscribeGazeTelemetry}
             subscribeIdentityMatch={proctoring.subscribeIdentityMatch}
             startedAtMs={startedAtMs}
-            durationMinutes={exam.durationMinutes}
+            durationMinutes={effectiveDurationMinutes}
             scheduledEndMs={scheduledEndMs}
             initialBackupRemainingSec={initialBackupRemainingSec}
             timerPaused={Boolean(finalResult || pendingSync)}
@@ -4223,6 +4316,30 @@ export function SecureExamRoom({
           />
           </div>
         </div>
+
+        {/* Non-blocking Resume-From-Termination Confirmation Banner */}
+        {showResumedNotice &&
+          resumedQuestionBannerNumber !== null &&
+          !finalResult && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="border-t border-blue-300/80 bg-blue-50/95 text-blue-950 dark:border-blue-500/30 dark:bg-blue-950/90 dark:text-blue-100"
+            >
+              <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-3 py-1.5 sm:px-6 sm:py-2">
+                <p className="text-xs font-medium leading-snug sm:text-[13px]">
+                  Resuming your exam from Question {resumedQuestionBannerNumber} with your previously saved answers.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setShowResumedNotice(false)}
+                  className="shrink-0 rounded-md px-2 py-0.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-100 dark:text-blue-300 dark:hover:bg-blue-900/50"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
 
         {/* Stage 2 Lightweight Unblurred Top Grace Strip (0 strikes, clean message only, auto-clears on fix, escalates only after 5 full minutes uncorrected) */}
         {proctoring.reminderState.stage === "TOP_BANNER_GRACE" &&

@@ -131,6 +131,14 @@ export async function POST(
       violationLog: Array.isArray(body.violationLog)
         ? (body.violationLog as ExamAttempt["violationLog"])
         : undefined,
+      lastQuestionIndex:
+        typeof body.lastQuestionIndex === "number" && Number.isFinite(body.lastQuestionIndex)
+          ? Math.max(0, Math.floor(body.lastQuestionIndex))
+          : undefined,
+      remainingSeconds:
+        typeof body.remainingSeconds === "number" && Number.isFinite(body.remainingSeconds)
+          ? Math.max(0, Math.floor(body.remainingSeconds))
+          : undefined,
     });
 
     void (async () => {

@@ -226,6 +226,9 @@ export interface PortalExam extends Omit<ExamDoc, "status" | "questions"> {
   allowRetake?: boolean;
   allowRetakes?: boolean;
   maxAttempts?: number | null;
+  completionRetakesAllowed?: number;
+  terminationRetakesAllowed?: number;
+  resumeFromTerminatedQuestion?: boolean;
   answerReviewPolicy?: "after_final_release" | "scores_only";
   passingScoreVisible?: boolean;
   instructions?: string[];

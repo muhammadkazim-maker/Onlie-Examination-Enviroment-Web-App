@@ -27,6 +27,7 @@ import {
   toEpochMs,
 } from "@/lib/academic-analytics";
 import { enforceTwoPhaseOnSavedOrder } from "@/lib/mcq-randomizer";
+import { formatStudentRetakeActionLabel } from "@/lib/utils/retake-policy";
 import { getExamById } from "@/lib/firebase-db";
 import { mapExamDocToPortalExam } from "@/lib/teacher-portal-repo";
 import { useStudentPortalData } from "@/lib/student-portal-data";
@@ -376,13 +377,13 @@ export default function StudentAttemptReportPage() {
                   <div className="print-hide rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-300">
                     {eligibility.canRetake ? (
                       <p className="font-medium text-primary">
-                        {eligibility.maxAttempts === null
-                          ? `Attempt ${attemptNumber} · Retakes are enabled (Unlimited attempts).`
-                          : `Attempt ${eligibility.usedAttempts} of ${eligibility.maxAttempts} used · ${eligibility.remainingAttempts} ${eligibility.remainingAttempts === 1 ? "retake" : "retakes"} remaining.`}
+                        {eligibility.shouldResumeFromTerminated
+                          ? `Attempt ${attemptNumber} · ${eligibility.attemptBadgeText}. Resuming will continue from your terminated question with saved answers.`
+                          : `Attempt ${attemptNumber} · ${eligibility.attemptBadgeText}.`}
                       </p>
-                    ) : eligibility.attemptsExhausted && eligibility.maxAttempts !== null ? (
+                    ) : eligibility.attemptsExhausted ? (
                       <p className="font-medium text-slate-600 dark:text-slate-300">
-                        Maximum attempts reached ({eligibility.usedAttempts} of {eligibility.maxAttempts}).
+                        {eligibility.blockedReason || "No Retakes Remaining."}
                       </p>
                     ) : null}
                   </div>
@@ -393,8 +394,7 @@ export default function StudentAttemptReportPage() {
                     <Button asChild className="min-h-[44px] bg-primary hover:bg-primary-hover text-white">
                       <Link href={`/student/exam/${exam.id}?retake=1`}>
                         <RotateCcw className="h-4 w-4"/>
-                        {eligibility.maxAttempts === null
-                          ? "Retake Exam (Unlimited)" : `Retake Exam (${eligibility.remainingAttempts} ${eligibility.remainingAttempts === 1 ? "Retake" : "Retakes"} Left)`}
+                        {formatStudentRetakeActionLabel(eligibility.retakeEligibility)}
                       </Link>
                     </Button>
                   )}

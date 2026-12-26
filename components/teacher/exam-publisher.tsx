@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
 import {
+  buildRetakePolicyValue,
   RetakePolicyControl,
   type RetakePolicyValue,
 } from "@/components/teacher/retake-policy-control";
@@ -226,14 +227,16 @@ export function ExamPublisher({
   const [shuffleOptions, setShuffleOptions] = React.useState(
     initialExam?.shuffleOptions ?? false
   );
-  const [retakePolicy, setRetakePolicy] = React.useState<RetakePolicyValue>(() => {
-    const p = normalizeExamRetakePolicy({
+  const [retakePolicy, setRetakePolicy] = React.useState<RetakePolicyValue>(() =>
+    buildRetakePolicyValue({
+      completionRetakesAllowed: initialExam?.completionRetakesAllowed,
+      terminationRetakesAllowed: initialExam?.terminationRetakesAllowed,
+      resumeFromTerminatedQuestion: initialExam?.resumeFromTerminatedQuestion,
       allowRetake: initialExam?.allowRetake,
       allowRetakes: initialExam?.allowRetakes,
       maxAttempts: initialExam?.maxAttempts,
-    });
-    return { allowRetakes: p.allowRetakes, maxAttempts: p.maxAttempts };
-  });
+    })
+  );
   const [securitySettings, setSecuritySettings] =
     React.useState<ExamSecuritySettings>(
       initialExam?.securitySettings ?? { ...DEFAULT_SECURITY_SETTINGS }
@@ -736,6 +739,9 @@ export function ExamPublisher({
         allowRetake: retakePolicy.allowRetakes,
         allowRetakes: retakePolicy.allowRetakes,
         maxAttempts: retakePolicy.maxAttempts,
+        completionRetakesAllowed: retakePolicy.completionRetakesAllowed,
+        terminationRetakesAllowed: retakePolicy.terminationRetakesAllowed,
+        resumeFromTerminatedQuestion: retakePolicy.resumeFromTerminatedQuestion,
         answerReviewPolicy: "scores_only",
         securitySettings,
         resultReleasePolicy: "mcq_immediate_final_manual",

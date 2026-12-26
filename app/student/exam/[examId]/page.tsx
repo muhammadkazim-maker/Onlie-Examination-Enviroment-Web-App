@@ -197,18 +197,34 @@ function StudentExamPageContent() {
           fallback?: string;
         };
         if (res.status === 403) {
-          throw new Error(body.error || "Maximum attempts reached for this exam.");
+          throw Object.assign(
+            new Error(body.error || "No retakes remaining for this examination."),
+            { isAuthoritative403: true }
+          );
         }
         if (res.ok && body.attempt) {
           createdAttempt = body.attempt;
           isResumed = Boolean(body.isResumed);
         } else if (body.fallback !== "client" && !res.ok && res.status >= 400 && res.status < 500) {
-          throw new Error(body.error || "Unable to start exam attempt.");
+          throw Object.assign(
+            new Error(body.error || "Unable to start exam attempt."),
+            { isAuthoritative403: res.status === 403 }
+          );
         }
       } catch (serverErr) {
         if (
+          serverErr &&
+          typeof serverErr === "object" &&
+          "isAuthoritative403" in serverErr &&
+          (serverErr as { isAuthoritative403?: boolean }).isAuthoritative403
+        ) {
+          throw serverErr;
+        }
+        if (
           serverErr instanceof Error &&
           (serverErr.message.includes("Maximum attempts reached") ||
+            serverErr.message.includes("retakes") ||
+            serverErr.message.includes("Retakes") ||
             serverErr.message.includes("not currently open") ||
             serverErr.message.includes("scheduled") ||
             serverErr.message.includes("expired"))
@@ -227,8 +243,8 @@ function StudentExamPageContent() {
         });
       }
 
-      // Only clear previous draft storage when starting a brand-new attempt
-      if (!isResumed && shouldForceNew) {
+      // Clear previous draft storage when starting a brand-new attempt (including a server-hydrated termination resume)
+      if (!isResumed && (shouldForceNew || Boolean(createdAttempt.resumedFromAttemptId))) {
         clearExamSessionState(exam.id, profile.uid, createdAttempt.id);
       }
 

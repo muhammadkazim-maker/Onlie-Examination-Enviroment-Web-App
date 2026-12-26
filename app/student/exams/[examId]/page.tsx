@@ -25,6 +25,7 @@ import {
   getExamAvailabilityView,
   isExamEligibleForStudent,
 } from "@/lib/academic-analytics";
+import { formatStudentRetakeActionLabel } from "@/lib/utils/retake-policy";
 import { useStudentPortalData } from "@/lib/student-portal-data";
 import { formatDateTime } from "@/lib/utils";
 
@@ -311,8 +312,13 @@ export default function StudentExamDetailsPage() {
 
                 {view.eligibility.attemptsExhausted && (
                   <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-medium text-rose-800 dark:border-rose-900/60 dark:bg-rose-950/30 dark:text-rose-200">
-                    Maximum attempts reached ({view.eligibility.usedAttempts} of{" "}
-                    {view.eligibility.maxAttempts}). No further retakes are available.
+                    {view.eligibility.blockedReason || "No retakes remaining for this examination."}
+                  </div>
+                )}
+
+                {view.eligibility.canRetake && view.eligibility.shouldResumeFromTerminated && (
+                  <div className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-xs font-medium text-blue-800 dark:border-blue-900/60 dark:bg-blue-950/30 dark:text-blue-200">
+                    Resuming after termination will restore your previously saved answers, remaining exam time, and last viewed question with fresh 0 / 3 strikes.
                   </div>
                 )}
 
@@ -362,8 +368,7 @@ export default function StudentExamDetailsPage() {
                       ) : view.eligibility.canRetake ? (
                         <>
                           <RotateCcw className="h-4 w-4"/>
-                          {view.eligibility.maxAttempts === null
-                            ? "Retake Exam (Unlimited Left)" : `Retake Exam (${view.eligibility.remainingAttempts} ${view.eligibility.remainingAttempts === 1 ? "Retake" : "Retakes"} Left)`}
+                          {formatStudentRetakeActionLabel(view.eligibility.retakeEligibility)}
                         </>
                       ) : (
                         <>

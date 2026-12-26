@@ -18,6 +18,14 @@ import {
 } from "@/lib/utils/edge-cache";
 import { classifyExamComposition, shouldAutoHealMcqAttempt } from "@/lib/utils/exam-grading";
 import { resilientFetch } from "@/lib/utils/resilient-fetch";
+import {
+  clampResumedQuestionIndex,
+  evaluateRetakeEligibility,
+  isAttemptTerminatedForRetake,
+  resolveExamRetakePolicy,
+  resolveResumedRemainingSeconds,
+  type RetakeEligibilityResult,
+} from "@/lib/utils/retake-policy";
 
 const SAFE_ID_RE = /^[a-zA-Z0-9_.-]{1,128}$/;
 
@@ -78,6 +86,9 @@ interface RawExamRow {
   created_at: string | null;
   updated_at: string | null;
   target_class_ids?: unknown;
+  completion_retakes_allowed?: number | null;
+  termination_retakes_allowed?: number | null;
+  resume_from_terminated_question?: boolean | null;
 }
 
 interface RawAttemptRow {
@@ -89,13 +100,44 @@ interface RawAttemptRow {
   status: string | null;
   strikes: number | null;
   identity_strikes: number | null;
-  answers: unknown;
+  answers?: unknown;
   score: number | string | null;
   termination_reason: string | null;
   teacher_command: string | null;
   started_at: string | null;
   submitted_at: string | null;
   updated_at: string | null;
+  retake_reason?: string | null;
+  last_question_index?: number | null;
+  remaining_seconds?: number | null;
+  resumed_from_attempt_id?: string | null;
+  // Compact scalar JSON projections from answers->_meta (ZERO heavy answers JSONB on list queries)
+  meta_attempt_number?: string | number | null;
+  meta_retake_reason?: string | null;
+  meta_last_question_index?: string | number | null;
+  meta_remaining_seconds?: string | number | null;
+  meta_resumed_from_attempt_id?: string | null;
+}
+
+function isMissingColumnPostgrestError(status: number, bodyText: string): boolean {
+  if (status !== 400) return false;
+  return (
+    bodyText.includes("42703") ||
+    bodyText.includes("PGRST204") ||
+    bodyText.includes("does not exist") ||
+    bodyText.includes("schema cache")
+  );
+}
+
+function parseOptionalInt(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return Math.floor(value);
+  }
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return Math.floor(parsed);
+  }
+  return null;
 }
 
 function unpackExamRow(row: RawExamRow): ExamDoc {
@@ -127,7 +169,25 @@ function unpackExamRow(row: RawExamRow): ExamDoc {
       } as ExamQuestion;
     });
 
-  const policy = normalizeExamRetakePolicy({
+  const resolvedRetake = resolveExamRetakePolicy({
+    completionRetakesAllowed:
+      typeof row.completion_retakes_allowed === "number"
+        ? row.completion_retakes_allowed
+        : typeof meta.completionRetakesAllowed === "number"
+          ? meta.completionRetakesAllowed
+          : undefined,
+    terminationRetakesAllowed:
+      typeof row.termination_retakes_allowed === "number"
+        ? row.termination_retakes_allowed
+        : typeof meta.terminationRetakesAllowed === "number"
+          ? meta.terminationRetakesAllowed
+          : undefined,
+    resumeFromTerminatedQuestion:
+      typeof row.resume_from_terminated_question === "boolean"
+        ? row.resume_from_terminated_question
+        : typeof meta.resumeFromTerminatedQuestion === "boolean"
+          ? meta.resumeFromTerminatedQuestion
+          : undefined,
     allowRetakes:
       typeof meta.allowRetakes === "boolean"
         ? meta.allowRetakes
@@ -141,6 +201,15 @@ function unpackExamRow(row: RawExamRow): ExamDoc {
         : typeof meta.maxAttempts === "number"
           ? meta.maxAttempts
           : undefined,
+  });
+
+  const policy = normalizeExamRetakePolicy({
+    allowRetakes: resolvedRetake.allowRetakes,
+    allowRetake: resolvedRetake.allowRetakes,
+    maxAttempts: resolvedRetake.maxAttempts,
+    completionRetakesAllowed: resolvedRetake.completionRetakesAllowed,
+    terminationRetakesAllowed: resolvedRetake.terminationRetakesAllowed,
+    resumeFromTerminatedQuestion: resolvedRetake.resumeFromTerminatedQuestion,
   });
 
   return {
@@ -170,6 +239,9 @@ function unpackExamRow(row: RawExamRow): ExamDoc {
     allowRetake: policy.allowRetakes,
     allowRetakes: policy.allowRetakes,
     maxAttempts: policy.maxAttempts,
+    completionRetakesAllowed: resolvedRetake.completionRetakesAllowed,
+    terminationRetakesAllowed: resolvedRetake.terminationRetakesAllowed,
+    resumeFromTerminatedQuestion: resolvedRetake.resumeFromTerminatedQuestion,
     answerReviewPolicy: "scores_only",
     passingScoreVisible:
       typeof meta.passingScoreVisible === "boolean" ? meta.passingScoreVisible : true,
@@ -239,14 +311,52 @@ function unpackAttemptRow(row: RawAttemptRow): {
     }
   }
 
+  const resolvedAttemptNumber =
+    typeof meta.attemptNumber === "number" && meta.attemptNumber > 0
+      ? Math.floor(meta.attemptNumber)
+      : (() => {
+          const projected = parseOptionalInt(row.meta_attempt_number);
+          return projected && projected > 0 ? projected : 1;
+        })();
+
+  const rawRetakeReason =
+    typeof row.retake_reason === "string" && row.retake_reason
+      ? row.retake_reason
+      : typeof meta.retakeReason === "string" && meta.retakeReason
+        ? meta.retakeReason
+        : typeof row.meta_retake_reason === "string" && row.meta_retake_reason
+          ? row.meta_retake_reason
+          : null;
+  const resolvedRetakeReason: ExamAttempt["retakeReason"] =
+    rawRetakeReason === "termination" || rawRetakeReason === "completion"
+      ? rawRetakeReason
+      : null;
+
+  const resolvedLastQuestionIndex =
+    parseOptionalInt(row.last_question_index) ??
+    parseOptionalInt(meta.lastQuestionIndex) ??
+    parseOptionalInt(row.meta_last_question_index) ??
+    parseOptionalInt(meta.currentQuestionIndex);
+
+  const resolvedRemainingSeconds =
+    parseOptionalInt(row.remaining_seconds) ??
+    parseOptionalInt(meta.remainingSeconds) ??
+    parseOptionalInt(row.meta_remaining_seconds);
+
+  const resolvedResumedFromAttemptId =
+    typeof row.resumed_from_attempt_id === "string" && row.resumed_from_attempt_id
+      ? row.resumed_from_attempt_id
+      : typeof meta.resumedFromAttemptId === "string" && meta.resumedFromAttemptId
+        ? meta.resumedFromAttemptId
+        : typeof row.meta_resumed_from_attempt_id === "string" && row.meta_resumed_from_attempt_id
+          ? row.meta_resumed_from_attempt_id
+          : null;
+
   const attempt: ExamAttempt = {
     id: row.id,
     examId: row.exam_id,
     examTitle: typeof meta.examTitle === "string" ? meta.examTitle : undefined,
-    attemptNumber:
-      typeof meta.attemptNumber === "number" && meta.attemptNumber > 0
-        ? Math.floor(meta.attemptNumber)
-        : 1,
+    attemptNumber: resolvedAttemptNumber,
     studentId: row.student_uid,
     studentName: row.student_name ?? "Student",
     studentEmail: row.student_email ?? "",
@@ -329,6 +439,16 @@ function unpackAttemptRow(row: RawAttemptRow): {
       : [],
     terminationReason: row.termination_reason,
     terminatedReason: row.termination_reason ?? undefined,
+    retakeReason: resolvedRetakeReason,
+    lastQuestionIndex: resolvedLastQuestionIndex,
+    remainingSeconds: resolvedRemainingSeconds,
+    resumedFromAttemptId: resolvedResumedFromAttemptId,
+    resumedFromQuestionNumber:
+      typeof meta.resumedFromQuestionNumber === "number"
+        ? meta.resumedFromQuestionNumber
+        : resolvedResumedFromAttemptId && typeof resolvedLastQuestionIndex === "number"
+          ? resolvedLastQuestionIndex + 1
+          : null,
     startedAt: row.started_at ?? Date.now(),
     submittedAt: row.submitted_at,
   };
@@ -435,7 +555,14 @@ export async function startOrResumeStudentAttemptServer(params: {
   studentEmail?: string;
   studentPhotoUrl?: string | null;
   baselineLocation?: ExamAttempt["baselineLocation"];
-}): Promise<{ attempt: ExamAttempt; isResumed: boolean; attemptNumber: number }> {
+}): Promise<{
+  attempt: ExamAttempt;
+  isResumed: boolean;
+  attemptNumber: number;
+  resumedFromTerminated?: boolean;
+  resumedFromQuestionNumber?: number | null;
+  retakeEligibility?: RetakeEligibilityResult;
+}> {
   const exam = await fetchAuthoritativeExamById(params.examId);
   if (!exam) {
     throw Object.assign(new Error("Examination not found."), { status: 404 });
@@ -480,32 +607,63 @@ export async function startOrResumeStudentAttemptServer(params: {
     });
   }
 
-  const ATTEMPT_SELECT_COLUMNS =
+  // EGRESS LOCK: Fetch ONLY lightweight scalar history columns (ZERO heavy answers JSONB on list!)
+  const ATTEMPT_HISTORY_LIGHTWEIGHT_COLUMNS = [
+    "id,exam_id,student_uid,student_name,student_email,status,strikes,identity_strikes,score,termination_reason,teacher_command,started_at,submitted_at,updated_at",
+    "meta_attempt_number:answers->_meta->>attemptNumber",
+    "meta_retake_reason:answers->_meta->>retakeReason",
+    "meta_last_question_index:answers->_meta->>lastQuestionIndex",
+    "meta_remaining_seconds:answers->_meta->>remainingSeconds",
+    "meta_resumed_from_attempt_id:answers->_meta->>resumedFromAttemptId",
+  ].join(",");
+  const ATTEMPT_HISTORY_CORE_COLUMNS =
+    "id,exam_id,student_uid,student_name,student_email,status,strikes,identity_strikes,score,termination_reason,teacher_command,started_at,submitted_at,updated_at";
+  const SINGLE_ATTEMPT_FULL_COLUMNS =
     "id,exam_id,student_uid,student_name,student_email,status,strikes,identity_strikes,answers,score,termination_reason,teacher_command,started_at,submitted_at,updated_at";
-  const attemptsRes = await supabaseRest(
-    `attempts?student_uid=eq.${encodeURIComponent(params.studentUid)}&exam_id=eq.${encodeURIComponent(params.examId)}&select=${ATTEMPT_SELECT_COLUMNS}&order=started_at.desc`
+
+  let attemptsRes = await supabaseRest(
+    `attempts?student_uid=eq.${encodeURIComponent(params.studentUid)}&exam_id=eq.${encodeURIComponent(params.examId)}&select=${ATTEMPT_HISTORY_LIGHTWEIGHT_COLUMNS}&order=started_at.desc`
   );
+  if (!attemptsRes.ok && attemptsRes.status === 400) {
+    attemptsRes = await supabaseRest(
+      `attempts?student_uid=eq.${encodeURIComponent(params.studentUid)}&exam_id=eq.${encodeURIComponent(params.examId)}&select=${ATTEMPT_HISTORY_CORE_COLUMNS}&order=started_at.desc`
+    );
+  }
   if (!attemptsRes.ok) {
     throw new Error(`Unable to verify attempt history (status ${attemptsRes.status}).`);
   }
   const rows = (await attemptsRes.json()) as RawAttemptRow[];
   const existing = (Array.isArray(rows) ? rows : []).map((r) => unpackAttemptRow(r).attempt);
 
-  const inProgress = existing.find((a) => a.status === "in_progress");
-  const completedCount = existing.filter((a) => a.status !== "in_progress").length;
+  const inProgressLight = existing.find((a) => a.status === "in_progress");
+  const finishedAttempts = existing.filter((a) => a.status !== "in_progress");
+  const completedCount = finishedAttempts.length;
 
-  // If an active attempt exists AFTER the exam expiry timestamp, auto-submit it immediately with saved answers
-  if (inProgress && scheduleEval.isExpired) {
+  const fetchSingleAttemptWithAnswers = async (attemptIdToLoad: string): Promise<ExamAttempt | null> => {
+    const singleRes = await supabaseRest(
+      `attempts?id=eq.${encodeURIComponent(attemptIdToLoad)}&student_uid=eq.${encodeURIComponent(params.studentUid)}&exam_id=eq.${encodeURIComponent(params.examId)}&select=${SINGLE_ATTEMPT_FULL_COLUMNS}&limit=1`
+    );
+    if (!singleRes.ok) return null;
+    const singleRows = (await singleRes.json()) as RawAttemptRow[];
+    if (!Array.isArray(singleRows) || !singleRows[0]) return null;
+    return unpackAttemptRow(singleRows[0]).attempt;
+  };
+
+  // If an active attempt exists AFTER the exam expiry timestamp, fetch its answers and auto-submit immediately
+  if (inProgressLight && scheduleEval.isExpired) {
+    const fullInProgress = (await fetchSingleAttemptWithAnswers(inProgressLight.id)) ?? inProgressLight;
     await gradeAndSubmitStudentAttemptServer({
-      attemptId: inProgress.id,
+      attemptId: fullInProgress.id,
       examId: exam.id,
       studentUid: params.studentUid,
-      answers: inProgress.answers ?? {},
-      answersByOptionId: inProgress.answersByOptionId,
-      writtenAnswers: inProgress.writtenAnswers,
+      answers: fullInProgress.answers ?? {},
+      answersByOptionId: fullInProgress.answersByOptionId,
+      writtenAnswers: fullInProgress.writtenAnswers,
       status: "auto_submitted",
       terminatedReason:
         "Exam expiry window reached — automatically submitted with saved answers.",
+      lastQuestionIndex: fullInProgress.currentQuestionIndex ?? 0,
+      remainingSeconds: 0,
     });
     throw Object.assign(
       new Error(
@@ -523,7 +681,8 @@ export async function startOrResumeStudentAttemptServer(params: {
   }
 
   // Always resume an existing active attempt while window is open without consuming a new attempt
-  if (inProgress) {
+  if (inProgressLight) {
+    const inProgress = (await fetchSingleAttemptWithAnswers(inProgressLight.id)) ?? inProgressLight;
     const enforcedOrder = enforceTwoPhaseOnSavedOrder(exam.questions, inProgress.questionOrder);
     const attemptNumber =
       typeof inProgress.attemptNumber === "number" && inProgress.attemptNumber > 0
@@ -537,25 +696,91 @@ export async function startOrResumeStudentAttemptServer(params: {
       },
       isResumed: true,
       attemptNumber,
+      resumedFromTerminated: Boolean(inProgress.resumedFromAttemptId),
+      resumedFromQuestionNumber: inProgress.resumedFromQuestionNumber ?? null,
     };
   }
 
-  const policy = normalizeExamRetakePolicy(exam);
-  if (policy.maxAttempts !== null && completedCount >= policy.maxAttempts) {
+  // Authoritative server-side shared-budget dual retake enforcement
+  const retakePolicy = resolveExamRetakePolicy(exam);
+  const eligibility = evaluateRetakeEligibility(finishedAttempts, retakePolicy);
+
+  if (!eligibility.isFirstAttempt && !eligibility.canRetake) {
     const err = new Error(
-      policy.maxAttempts === 1
-        ? "Maximum attempts reached (1 of 1). Retakes are not enabled for this exam."
-        : `Maximum attempts reached (${completedCount} of ${policy.maxAttempts}). No retakes remaining.`
+      eligibility.blockedReason || "No retakes remaining for this examination."
     ) as Error & { status?: number };
     err.status = 403;
     throw err;
   }
 
   const attemptNumber = completedCount + 1;
-  const layout = buildAntiPatternSessionLayout(exam.questions, {
+  let layout = buildAntiPatternSessionLayout(exam.questions, {
     shuffleQuestions: Boolean(exam.shuffleQuestions),
     shuffleOptions: Boolean(exam.shuffleOptions),
   });
+
+  let initialAnswers: Record<string, number> = {};
+  let initialAnswersByOptionId: Record<string, string> | undefined;
+  let initialWrittenAnswers: Record<string, string> | undefined;
+  let initialMarkedForReview: string[] = [];
+  let initialQuestionIndex = 0;
+  let initialRemainingSeconds: number | null = null;
+  let resumedFromAttemptId: string | null = null;
+  let resumedFromTerminated = false;
+
+  // Server-verified hydration when resuming from a terminated attempt
+  if (eligibility.shouldResumeFromTerminated && eligibility.resumeSourceAttemptId) {
+    const sourceAttempt = await fetchSingleAttemptWithAnswers(eligibility.resumeSourceAttemptId);
+    if (
+      sourceAttempt &&
+      sourceAttempt.studentId === params.studentUid &&
+      sourceAttempt.examId === exam.id &&
+      isAttemptTerminatedForRetake(sourceAttempt)
+    ) {
+      const rawOrder = sourceAttempt.questionOrder;
+      const enforcedOrder = enforceTwoPhaseOnSavedOrder(exam.questions, rawOrder);
+      let mappedIndex =
+        typeof sourceAttempt.lastQuestionIndex === "number"
+          ? sourceAttempt.lastQuestionIndex
+          : (sourceAttempt.currentQuestionIndex ?? 0);
+
+      if (
+        Array.isArray(rawOrder) &&
+        rawOrder.length > 0 &&
+        rawOrder.some((id, idx) => id !== enforcedOrder[idx])
+      ) {
+        const prevQid = rawOrder[mappedIndex];
+        if (prevQid) {
+          const newIdx = enforcedOrder.indexOf(prevQid);
+          if (newIdx >= 0) mappedIndex = newIdx;
+        }
+      }
+
+      initialQuestionIndex = clampResumedQuestionIndex(mappedIndex, enforcedOrder.length);
+      initialAnswers = { ...(sourceAttempt.answers ?? {}) };
+      initialAnswersByOptionId = sourceAttempt.answersByOptionId
+        ? { ...sourceAttempt.answersByOptionId }
+        : undefined;
+      initialWrittenAnswers = sourceAttempt.writtenAnswers
+        ? { ...sourceAttempt.writtenAnswers }
+        : undefined;
+      initialMarkedForReview = Array.isArray(sourceAttempt.markedForReview)
+        ? [...sourceAttempt.markedForReview]
+        : [];
+      layout = {
+        questionOrder: enforcedOrder,
+        optionOrders: sourceAttempt.optionOrders ?? layout.optionOrders,
+        optionOrderByQuestionId:
+          sourceAttempt.optionOrderByQuestionId ?? layout.optionOrderByQuestionId,
+      };
+      initialRemainingSeconds = resolveResumedRemainingSeconds(
+        sourceAttempt.remainingSeconds,
+        exam.durationMinutes
+      );
+      resumedFromAttemptId = sourceAttempt.id;
+      resumedFromTerminated = true;
+    }
+  }
 
   const attemptId = `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
   const nowIso = new Date().toISOString();
@@ -563,6 +788,9 @@ export async function startOrResumeStudentAttemptServer(params: {
     typeof params.studentPhotoUrl === "string" && params.studentPhotoUrl.length <= 200_000
       ? params.studentPhotoUrl
       : null;
+
+  const retakeReason = eligibility.isFirstAttempt ? null : eligibility.retakeType;
+  const resumedFromQuestionNumber = resumedFromTerminated ? initialQuestionIndex + 1 : null;
 
   const meta: Record<string, unknown> = {
     examTitle: exam.title,
@@ -576,18 +804,32 @@ export async function startOrResumeStudentAttemptServer(params: {
     deviceStrikes: 0,
     locationStrikes: 0,
     baselineLocation: params.baselineLocation ?? null,
-    currentQuestionIndex: 0,
-    markedForReview: [],
+    currentQuestionIndex: initialQuestionIndex,
+    lastQuestionIndex: initialQuestionIndex,
+    remainingSeconds: initialRemainingSeconds,
+    retakeReason,
+    resumedFromAttemptId,
+    resumedFromQuestionNumber,
+    markedForReview: initialMarkedForReview,
     questionOrder: layout.questionOrder,
     optionOrders: layout.optionOrders,
     optionOrderByQuestionId: layout.optionOrderByQuestionId,
+    ...(initialAnswersByOptionId ? { answersByOptionId: initialAnswersByOptionId } : {}),
+    ...(initialWrittenAnswers ? { writtenAnswers: initialWrittenAnswers } : {}),
     proctoringStatus: "safe",
     liveFrameDataUrl: null,
     liveFrameUpdatedAt: null,
     violationLog: [],
   };
 
-  const insertRow = {
+  const packedAnswers: Record<string, unknown> = { _meta: meta };
+  for (const [k, v] of Object.entries(initialAnswers)) {
+    if (k !== "_meta" && typeof v === "number" && Number.isFinite(v)) {
+      packedAnswers[k] = v;
+    }
+  }
+
+  const baseInsertRow = {
     id: attemptId,
     exam_id: exam.id,
     student_uid: params.studentUid,
@@ -596,7 +838,7 @@ export async function startOrResumeStudentAttemptServer(params: {
     status: "in_progress",
     strikes: 0,
     identity_strikes: 0,
-    answers: { _meta: meta },
+    answers: packedAnswers,
     score: 0,
     termination_reason: null,
     teacher_command: null,
@@ -605,19 +847,40 @@ export async function startOrResumeStudentAttemptServer(params: {
     updated_at: nowIso,
   };
 
-  const insertRes = await supabaseRest("attempts", {
+  const fullInsertRow = {
+    ...baseInsertRow,
+    retake_reason: retakeReason,
+    last_question_index: initialQuestionIndex,
+    remaining_seconds: initialRemainingSeconds,
+    resumed_from_attempt_id: resumedFromAttemptId,
+  };
+
+  let insertRes = await supabaseRest("attempts", {
     method: "POST",
     headers: { Prefer: "return=representation" },
-    body: JSON.stringify(insertRow),
+    body: JSON.stringify(fullInsertRow),
   });
+  if (!insertRes.ok) {
+    const errText = await insertRes.clone().text().catch(() => "");
+    if (isMissingColumnPostgrestError(insertRes.status, errText)) {
+      insertRes = await supabaseRest("attempts", {
+        method: "POST",
+        headers: { Prefer: "return=representation" },
+        body: JSON.stringify(baseInsertRow),
+      });
+    }
+  }
   if (!insertRes.ok) {
     throw new Error(`Unable to create attempt (status ${insertRes.status}).`);
   }
 
   return {
-    attempt: unpackAttemptRow(insertRow as unknown as RawAttemptRow).attempt,
+    attempt: unpackAttemptRow(fullInsertRow as unknown as RawAttemptRow).attempt,
     isResumed: false,
     attemptNumber,
+    resumedFromTerminated,
+    resumedFromQuestionNumber,
+    retakeEligibility: eligibility,
   };
 }
 
@@ -640,6 +903,8 @@ export async function gradeAndSubmitStudentAttemptServer(params: {
   locationStrikes?: number;
   identityStrikes?: number;
   violationLog?: ExamAttempt["violationLog"];
+  lastQuestionIndex?: number | null;
+  remainingSeconds?: number | null;
 }) {
   const attemptRes = await supabaseRest(
     `attempts?id=eq.${encodeURIComponent(params.attemptId)}&select=id,exam_id,student_uid,student_name,student_email,status,strikes,identity_strikes,answers,score,termination_reason,teacher_command,started_at,submitted_at,updated_at&limit=1`
@@ -844,6 +1109,15 @@ export async function gradeAndSubmitStudentAttemptServer(params: {
       ? { locationStrikes: params.locationStrikes }
       : {}),
     ...(Array.isArray(params.violationLog) ? { violationLog: params.violationLog } : {}),
+    ...(typeof params.lastQuestionIndex === "number" && Number.isFinite(params.lastQuestionIndex)
+      ? {
+          currentQuestionIndex: Math.max(0, Math.floor(params.lastQuestionIndex)),
+          lastQuestionIndex: Math.max(0, Math.floor(params.lastQuestionIndex)),
+        }
+      : {}),
+    ...(typeof params.remainingSeconds === "number" && Number.isFinite(params.remainingSeconds)
+      ? { remainingSeconds: Math.max(0, Math.floor(params.remainingSeconds)) }
+      : {}),
   };
 
   const packedAnswers: Record<string, unknown> = { _meta: updatedMeta };
@@ -853,7 +1127,7 @@ export async function gradeAndSubmitStudentAttemptServer(params: {
     }
   }
 
-  const updatePayload: Record<string, unknown> = {
+  const baseUpdatePayload: Record<string, unknown> = {
     answers: packedAnswers,
     status: effectiveStatus,
     score: evalSummary.hasWrittenQuestions
@@ -868,18 +1142,67 @@ export async function gradeAndSubmitStudentAttemptServer(params: {
       : {}),
   };
 
-  const patchRes = await supabaseRest(
+  const fullUpdatePayload: Record<string, unknown> = {
+    ...baseUpdatePayload,
+    ...(typeof params.lastQuestionIndex === "number" && Number.isFinite(params.lastQuestionIndex)
+      ? { last_question_index: Math.max(0, Math.floor(params.lastQuestionIndex)) }
+      : {}),
+    ...(typeof params.remainingSeconds === "number" && Number.isFinite(params.remainingSeconds)
+      ? { remaining_seconds: Math.max(0, Math.floor(params.remainingSeconds)) }
+      : {}),
+  };
+
+  let patchRes = await supabaseRest(
     `attempts?id=eq.${encodeURIComponent(params.attemptId)}`,
     {
       method: "PATCH",
-      body: JSON.stringify(updatePayload),
+      body: JSON.stringify(fullUpdatePayload),
     }
   );
+  if (!patchRes.ok) {
+    const errText = await patchRes.clone().text().catch(() => "");
+    if (isMissingColumnPostgrestError(patchRes.status, errText)) {
+      patchRes = await supabaseRest(
+        `attempts?id=eq.${encodeURIComponent(params.attemptId)}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify(baseUpdatePayload),
+        }
+      );
+    }
+  }
   if (!patchRes.ok) {
     throw new Error(`Unable to save graded attempt (status ${patchRes.status}).`);
   }
 
-  // Strictly return ONLY aggregate score summary — ZERO answer keys!
+  // Compute exact post-submission/post-termination retake eligibility using lightweight history (~200 bytes, ZERO answers JSONB)
+  let retakeEligibility: RetakeEligibilityResult | undefined;
+  try {
+    const histCols =
+      "id,exam_id,student_uid,status,termination_reason,started_at,submitted_at,meta_attempt_number:answers->_meta->>attemptNumber,meta_retake_reason:answers->_meta->>retakeReason";
+    let histRes = await supabaseRest(
+      `attempts?student_uid=eq.${encodeURIComponent(params.studentUid)}&exam_id=eq.${encodeURIComponent(params.examId)}&select=${histCols}&order=started_at.asc`
+    );
+    if (!histRes.ok && histRes.status === 400) {
+      histRes = await supabaseRest(
+        `attempts?student_uid=eq.${encodeURIComponent(params.studentUid)}&exam_id=eq.${encodeURIComponent(params.examId)}&select=id,exam_id,student_uid,status,termination_reason,started_at,submitted_at&order=started_at.asc`
+      );
+    }
+    if (histRes.ok) {
+      const histRows = (await histRes.json()) as RawAttemptRow[];
+      const finishedList = (Array.isArray(histRows) ? histRows : [])
+        .map((r) => unpackAttemptRow(r).attempt)
+        .filter((a) => a.status !== "in_progress");
+      retakeEligibility = evaluateRetakeEligibility(
+        finishedList,
+        resolveExamRetakePolicy(exam)
+      );
+    }
+  } catch {
+    // Non-blocking: UI falls back gracefully if omitted
+  }
+
+  // Strictly return ONLY aggregate score summary + retake eligibility — ZERO answer keys!
   return {
     score: evalSummary.mcqPercentage,
     correctCount: evalSummary.mcqCorrectCount,
@@ -900,5 +1223,6 @@ export async function gradeAndSubmitStudentAttemptServer(params: {
     finalScore: evalSummary.finalScore,
     finalPercentage: evalSummary.finalPercentage,
     finalPassed: evalSummary.passed,
+    retakeEligibility,
   };
 }

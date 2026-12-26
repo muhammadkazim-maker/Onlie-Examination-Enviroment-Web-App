@@ -6,6 +6,13 @@ import {
 } from "@/lib/exam-grading";
 import { evaluateExamScheduleWindow } from "@/lib/exam-scheduling";
 import { isExamProvenMcqOnly } from "@/lib/utils/exam-grading";
+import {
+  evaluateRetakeEligibility,
+  formatRetakePolicySummary,
+  formatStudentRetakeActionLabel,
+  resolveExamRetakePolicy,
+  type RetakeEligibilityResult,
+} from "@/lib/utils/retake-policy";
 import { isAttemptTerminated, type ExamAttempt, type ExamDoc } from "@/types/exam";
 import type {
   PortalAttempt,
@@ -164,6 +171,10 @@ export interface ExamRetakePolicyView {
   maxAttempts: number | null;
   /** Extra re-attempts allowed after Attempt #1: 0 = none, 1..20, null = unlimited. */
   allowedRetakes: number | null;
+  completionRetakesAllowed: number;
+  terminationRetakesAllowed: number;
+  resumeFromTerminatedQuestion: boolean;
+  overallRetakeCap: number;
   summaryText: string;
   shortBadge: string;
 }
@@ -179,6 +190,11 @@ export type StudentExamEligibilityState =
 export interface StudentExamAttemptEligibility {
   state: StudentExamEligibilityState;
   policy: ExamRetakePolicyView;
+  retakeEligibility: RetakeEligibilityResult;
+  shouldResumeFromTerminated: boolean;
+  remainingCompletionRetakes: number | null;
+  remainingTerminationRetakes: number | null;
+  blockedReason: string | null;
   usedAttempts: number;
   maxAttempts: number | null;
   remainingAttempts: number;
@@ -443,54 +459,28 @@ export function isExamEligibleForStudent(
  * older exams without allowRetakes/maxAttempts default strictly to 1 attempt (0 retakes).
  */
 export function normalizeExamRetakePolicy(
-  exam: Pick<ExamDoc | PortalExam, "allowRetake" | "allowRetakes" | "maxAttempts">
+  exam: Pick<
+    ExamDoc | PortalExam,
+    | "allowRetake"
+    | "allowRetakes"
+    | "maxAttempts"
+    | "completionRetakesAllowed"
+    | "terminationRetakesAllowed"
+    | "resumeFromTerminatedQuestion"
+  >
 ): ExamRetakePolicyView {
-  // Explicit unlimited retakes
-  if (exam.maxAttempts === null && exam.allowRetakes === true) {
-    return {
-      allowRetakes: true,
-      maxAttempts: null,
-      allowedRetakes: null,
-      summaryText: "Students can retake this exam unlimited times.",
-      shortBadge: "Unlimited Retakes",
-    };
-  }
-
-  // Explicit numeric total attempts (1..21)
-  if (typeof exam.maxAttempts === "number" && Number.isFinite(exam.maxAttempts)) {
-    const clampedTotal = Math.min(21, Math.max(1, Math.floor(exam.maxAttempts)));
-    const allow = clampedTotal > 1;
-    const retakes = clampedTotal - 1;
-    return {
-      allowRetakes: allow,
-      maxAttempts: clampedTotal,
-      allowedRetakes: retakes,
-      summaryText: !allow
-        ? "Students can take this exam 1 time (No retakes)."
-        : `Students can re-attempt ${retakes} ${retakes === 1 ? "time" : "times"} (${clampedTotal} total attempts allowed).`,
-      shortBadge: !allow
-        ? "1 Attempt Only"
-        : `Attempts Allowed: ${clampedTotal} (${retakes} ${retakes === 1 ? "Retake" : "Retakes"})`,
-    };
-  }
-
-  // Legacy allowRetake/allowRetakes boolean fallback without maxAttempts
-  if (exam.allowRetakes === true || exam.allowRetake === true) {
-    return {
-      allowRetakes: true,
-      maxAttempts: null,
-      allowedRetakes: null,
-      summaryText: "Students can retake this exam unlimited times.",
-      shortBadge: "Unlimited Retakes",
-    };
-  }
-
+  const resolved = resolveExamRetakePolicy(exam);
+  const formatted = formatRetakePolicySummary(resolved);
   return {
-    allowRetakes: false,
-    maxAttempts: 1,
-    allowedRetakes: 0,
-    summaryText: "Students can take this exam 1 time (No retakes).",
-    shortBadge: "1 Attempt Only",
+    allowRetakes: resolved.allowRetakes,
+    maxAttempts: resolved.maxAttempts,
+    allowedRetakes: resolved.legacyUnlimited ? null : resolved.overallRetakeCap,
+    completionRetakesAllowed: resolved.completionRetakesAllowed,
+    terminationRetakesAllowed: resolved.terminationRetakesAllowed,
+    resumeFromTerminatedQuestion: resolved.resumeFromTerminatedQuestion,
+    overallRetakeCap: resolved.overallRetakeCap,
+    summaryText: formatted.summaryText,
+    shortBadge: formatted.shortBadge,
   };
 }
 
@@ -508,11 +498,15 @@ export function getStudentExamAttemptEligibility(
     | "allowRetake"
     | "allowRetakes"
     | "maxAttempts"
+    | "completionRetakesAllowed"
+    | "terminationRetakesAllowed"
+    | "resumeFromTerminatedQuestion"
   >,
   studentAttempts: PortalAttempt[],
   studentUid?: string | null,
   nowMs: number = Date.now()
 ): StudentExamAttemptEligibility {
+  const resolvedPolicy = resolveExamRetakePolicy(exam);
   const policy = normalizeExamRetakePolicy(exam);
   const scheduleWin = evaluateExamScheduleWindow(exam, nowMs);
   const isUpcoming = scheduleWin.isScheduledFuture;
@@ -538,11 +532,18 @@ export function getStudentExamAttemptEligibility(
   const completedAttempts = filtered.filter((a) => a.status !== "in_progress");
   const latestCompletedAttempt = completedAttempts[0] ?? null;
 
+  const retakeEligibility = evaluateRetakeEligibility(completedAttempts, resolvedPolicy);
   const usedAttempts = completedAttempts.length;
   const maxAttempts = policy.maxAttempts;
   const remainingAttempts =
-    maxAttempts === null ? Infinity : Math.max(0, maxAttempts - usedAttempts);
-  const attemptsExhausted = maxAttempts !== null && usedAttempts >= maxAttempts;
+    retakeEligibility.remainingRetakesForCurrentState === null
+      ? Infinity
+      : retakeEligibility.isFirstAttempt
+        ? maxAttempts === null
+          ? Infinity
+          : maxAttempts
+        : retakeEligibility.remainingRetakesForCurrentState;
+  const attemptsExhausted = !retakeEligibility.isFirstAttempt && !retakeEligibility.canRetake;
   const nextAttemptNumber = usedAttempts + 1;
 
   // Always let a student resume an active in_progress attempt without consuming a new attempt
@@ -558,6 +559,11 @@ export function getStudentExamAttemptEligibility(
     return {
       state: "in_progress",
       policy,
+      retakeEligibility,
+      shouldResumeFromTerminated: Boolean(inProgressAttempt.resumedFromAttemptId),
+      remainingCompletionRetakes: retakeEligibility.remainingCompletionRetakes,
+      remainingTerminationRetakes: retakeEligibility.remainingTerminationRetakes,
+      blockedReason: null,
       usedAttempts,
       maxAttempts,
       remainingAttempts,
@@ -576,18 +582,28 @@ export function getStudentExamAttemptEligibility(
   }
 
   if (usedAttempts > 0) {
-    const canRetake = remainingAttempts > 0 && examIsOpen;
+    const canRetake = retakeEligibility.canRetake && examIsOpen;
     if (canRetake) {
+      const rem = retakeEligibility.remainingRetakesForCurrentState;
       const badge =
-        maxAttempts === null
-          ? `${usedAttempts} ${usedAttempts === 1 ? "Attempt" : "Attempts"} Used • Unlimited Retakes`
-          : `${usedAttempts} of ${maxAttempts} Attempts Used • ${remainingAttempts} ${remainingAttempts === 1 ? "Retake" : "Retakes"} Left`;
+        rem === null
+          ? retakeEligibility.shouldResumeFromTerminated
+            ? "Terminated • Resume Available"
+            : `${usedAttempts} ${usedAttempts === 1 ? "Attempt" : "Attempts"} Used • Unlimited Retakes`
+          : retakeEligibility.retakeType === "termination"
+            ? `${rem} Termination ${rem === 1 ? "Retake" : "Retakes"} Left`
+            : `${rem} ${rem === 1 ? "Retake" : "Retakes"} Left`;
       return {
         state: "retake_available",
         policy,
+        retakeEligibility,
+        shouldResumeFromTerminated: retakeEligibility.shouldResumeFromTerminated,
+        remainingCompletionRetakes: retakeEligibility.remainingCompletionRetakes,
+        remainingTerminationRetakes: retakeEligibility.remainingTerminationRetakes,
+        blockedReason: null,
         usedAttempts,
         maxAttempts,
-        remainingAttempts,
+        remainingAttempts: rem === null ? Infinity : rem,
         nextAttemptNumber,
         canStart: false,
         canContinue: false,
@@ -603,13 +619,16 @@ export function getStudentExamAttemptEligibility(
     }
 
     const badge = attemptsExhausted
-      ? maxAttempts === 1
-        ? "1 of 1 Attempt Used • Limit Reached"
-        : `${usedAttempts} of ${maxAttempts} Attempts Used • Limit Reached`
+      ? "No Retakes Remaining"
       : "Examination Closed";
     return {
       state: attemptsExhausted ? "exhausted" : "closed",
       policy,
+      retakeEligibility,
+      shouldResumeFromTerminated: false,
+      remainingCompletionRetakes: retakeEligibility.remainingCompletionRetakes,
+      remainingTerminationRetakes: retakeEligibility.remainingTerminationRetakes,
+      blockedReason: retakeEligibility.blockedReason,
       usedAttempts,
       maxAttempts,
       remainingAttempts: attemptsExhausted ? 0 : remainingAttempts,
@@ -631,6 +650,11 @@ export function getStudentExamAttemptEligibility(
     return {
       state: "upcoming",
       policy,
+      retakeEligibility,
+      shouldResumeFromTerminated: false,
+      remainingCompletionRetakes: retakeEligibility.remainingCompletionRetakes,
+      remainingTerminationRetakes: retakeEligibility.remainingTerminationRetakes,
+      blockedReason: null,
       usedAttempts: 0,
       maxAttempts,
       remainingAttempts,
@@ -652,6 +676,11 @@ export function getStudentExamAttemptEligibility(
     return {
       state: "closed",
       policy,
+      retakeEligibility,
+      shouldResumeFromTerminated: false,
+      remainingCompletionRetakes: retakeEligibility.remainingCompletionRetakes,
+      remainingTerminationRetakes: retakeEligibility.remainingTerminationRetakes,
+      blockedReason: null,
       usedAttempts: 0,
       maxAttempts,
       remainingAttempts: 0,
@@ -674,6 +703,11 @@ export function getStudentExamAttemptEligibility(
   return {
     state: "not_started",
     policy,
+    retakeEligibility,
+    shouldResumeFromTerminated: false,
+    remainingCompletionRetakes: retakeEligibility.remainingCompletionRetakes,
+    remainingTerminationRetakes: retakeEligibility.remainingTerminationRetakes,
+    blockedReason: null,
     usedAttempts: 0,
     maxAttempts,
     remainingAttempts,
@@ -695,10 +729,23 @@ export function getStudentExamAttemptEligibility(
  * Checks whether an exam allows retakes under the normalized retake policy.
  */
 export function canStudentRetakeExam(
-  exam: Pick<ExamDoc | PortalExam, "allowRetake" | "allowRetakes" | "maxAttempts">
+  exam: Pick<
+    ExamDoc | PortalExam,
+    | "allowRetake"
+    | "allowRetakes"
+    | "maxAttempts"
+    | "completionRetakesAllowed"
+    | "terminationRetakesAllowed"
+    | "resumeFromTerminatedQuestion"
+  >
 ): boolean {
   const policy = normalizeExamRetakePolicy(exam);
-  return policy.allowRetakes && (policy.maxAttempts === null || policy.maxAttempts > 1);
+  return (
+    policy.allowRetakes &&
+    (policy.maxAttempts === null ||
+      policy.completionRetakesAllowed > 0 ||
+      policy.terminationRetakesAllowed > 0)
+  );
 }
 
 /**
@@ -853,12 +900,22 @@ export function getExamAvailabilityView(
     const wasTerminated = isAttemptTerminated(latestCompleted.status, latestCompleted);
 
     if (eligibility.canRetake) {
+      const actionLabel = formatStudentRetakeActionLabel(eligibility.retakeEligibility);
+      const isTermRetake = eligibility.retakeEligibility.retakeType === "termination";
       return {
         state: "available",
-        label: finalized ? "Retake Open" : "Retake Available",
+        label: eligibility.shouldResumeFromTerminated
+          ? "Resume Available"
+          : isTermRetake
+            ? "Termination Retake"
+            : finalized
+              ? "Retake Open"
+              : "Retake Available",
         attemptLabel: eligibility.attemptBadgeText,
-        primaryActionLabel: "Retake Exam",
-        primaryActionHref: `/student/exams/${exam.id}?intent=retake`,
+        primaryActionLabel: actionLabel,
+        primaryActionHref: isTermRetake
+          ? `/student/exam/${exam.id}`
+          : `/student/exams/${exam.id}?intent=retake`,
         canStartOrContinue: true,
         canRetake: true,
         eligibility,

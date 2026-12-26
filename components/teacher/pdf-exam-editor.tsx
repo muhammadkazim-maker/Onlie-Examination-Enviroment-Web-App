@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "@/components/providers/auth-provider";
 import {
+  buildRetakePolicyValue,
   RetakePolicyControl,
   type RetakePolicyValue,
 } from "@/components/teacher/retake-policy-control";
@@ -39,7 +40,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { normalizeExamRetakePolicy } from "@/lib/academic-analytics";
 import { createOrUpdateExam } from "@/lib/firebase-db";
 import {
   deduplicateExamQuestions,
@@ -181,14 +181,16 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
   const [shuffleOptions, setShuffleOptions] = React.useState(
     initialExam?.shuffleOptions ?? true
   );
-  const [retakePolicy, setRetakePolicy] = React.useState<RetakePolicyValue>(() => {
-    const p = normalizeExamRetakePolicy({
+  const [retakePolicy, setRetakePolicy] = React.useState<RetakePolicyValue>(() =>
+    buildRetakePolicyValue({
+      completionRetakesAllowed: initialExam?.completionRetakesAllowed,
+      terminationRetakesAllowed: initialExam?.terminationRetakesAllowed,
+      resumeFromTerminatedQuestion: initialExam?.resumeFromTerminatedQuestion,
       allowRetake: initialExam?.allowRetake,
       allowRetakes: initialExam?.allowRetakes,
       maxAttempts: initialExam?.maxAttempts,
-    });
-    return { allowRetakes: p.allowRetakes, maxAttempts: p.maxAttempts };
-  });
+    })
+  );
   const [questions, setQuestions] = React.useState<ExamQuestion[]>(
     initialExam?.questions ?? []
   );
@@ -577,6 +579,9 @@ export function PdfExamEditor({ initialExam }: PdfExamEditorProps) {
       allowRetake: retakePolicy.allowRetakes,
       allowRetakes: retakePolicy.allowRetakes,
       maxAttempts: retakePolicy.maxAttempts,
+      completionRetakesAllowed: retakePolicy.completionRetakesAllowed,
+      terminationRetakesAllowed: retakePolicy.terminationRetakesAllowed,
+      resumeFromTerminatedQuestion: retakePolicy.resumeFromTerminatedQuestion,
       answerReviewPolicy: "scores_only",
       questions: questions.map((q, idx) => ({
         ...q,

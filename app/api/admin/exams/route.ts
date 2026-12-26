@@ -13,6 +13,7 @@ import { dispatchExamPublishedNotifications } from "@/lib/server-notifications";
 import { sanitizeForPostgres } from "@/lib/utils/sanitize-db-text";
 import { classifyExamComposition } from "@/lib/utils/exam-grading";
 import { purgeExamContentEdgeCache } from "@/lib/utils/edge-cache";
+import { resolveExamRetakePolicy } from "@/lib/utils/retake-policy";
 import type { ExamDoc, ExamQuestion } from "@/types/exam";
 
 export const dynamic = "force-dynamic";
@@ -33,6 +34,9 @@ interface RawExamRow {
   created_at: string | null;
   updated_at: string | null;
   target_class_ids?: unknown;
+  completion_retakes_allowed?: number | null;
+  termination_retakes_allowed?: number | null;
+  resume_from_terminated_question?: boolean | null;
 }
 
 function unpackAdminExam(
@@ -130,14 +134,44 @@ function unpackAdminExam(
       meta.resultReleasePolicy === "auto_when_complete"
         ? "auto_when_complete"
         : "mcq_immediate_final_manual",
-    allowRetake: Boolean(meta.allowRetakes ?? meta.allowRetake ?? false),
-    allowRetakes: Boolean(meta.allowRetakes ?? meta.allowRetake ?? false),
-    maxAttempts:
-      meta.maxAttempts === null
-        ? null
-        : typeof meta.maxAttempts === "number"
-          ? meta.maxAttempts
-          : 1,
+    ...(() => {
+      const retakePolicy = resolveExamRetakePolicy({
+        completionRetakesAllowed:
+          typeof row.completion_retakes_allowed === "number"
+            ? row.completion_retakes_allowed
+            : typeof meta.completionRetakesAllowed === "number"
+              ? meta.completionRetakesAllowed
+              : undefined,
+        terminationRetakesAllowed:
+          typeof row.termination_retakes_allowed === "number"
+            ? row.termination_retakes_allowed
+            : typeof meta.terminationRetakesAllowed === "number"
+              ? meta.terminationRetakesAllowed
+              : undefined,
+        resumeFromTerminatedQuestion:
+          typeof row.resume_from_terminated_question === "boolean"
+            ? row.resume_from_terminated_question
+            : typeof meta.resumeFromTerminatedQuestion === "boolean"
+              ? meta.resumeFromTerminatedQuestion
+              : undefined,
+        allowRetake: typeof meta.allowRetake === "boolean" ? meta.allowRetake : undefined,
+        allowRetakes: typeof meta.allowRetakes === "boolean" ? meta.allowRetakes : undefined,
+        maxAttempts:
+          meta.maxAttempts === null
+            ? null
+            : typeof meta.maxAttempts === "number"
+              ? meta.maxAttempts
+              : undefined,
+      });
+      return {
+        allowRetake: retakePolicy.allowRetakes,
+        allowRetakes: retakePolicy.allowRetakes,
+        maxAttempts: retakePolicy.maxAttempts,
+        completionRetakesAllowed: retakePolicy.completionRetakesAllowed,
+        terminationRetakesAllowed: retakePolicy.terminationRetakesAllowed,
+        resumeFromTerminatedQuestion: retakePolicy.resumeFromTerminatedQuestion,
+      };
+    })(),
     answerReviewPolicy: "scores_only",
     passingScoreVisible:
       typeof meta.passingScoreVisible === "boolean" ? meta.passingScoreVisible : true,
@@ -445,14 +479,38 @@ async function handleSaveAdminExam(req: Request, method: "POST" | "PATCH") {
         exam.resultReleasePolicy === "auto_when_complete"
           ? "auto_when_complete"
           : "mcq_immediate_final_manual",
-      allowRetake: Boolean(exam.allowRetakes ?? exam.allowRetake ?? false),
-      allowRetakes: Boolean(exam.allowRetakes ?? exam.allowRetake ?? false),
-      maxAttempts:
-        exam.maxAttempts === null
-          ? null
-          : typeof exam.maxAttempts === "number"
-            ? exam.maxAttempts
-            : 1,
+      ...(() => {
+        const resolvedRetake = resolveExamRetakePolicy({
+          completionRetakesAllowed:
+            typeof exam.completionRetakesAllowed === "number"
+              ? exam.completionRetakesAllowed
+              : undefined,
+          terminationRetakesAllowed:
+            typeof exam.terminationRetakesAllowed === "number"
+              ? exam.terminationRetakesAllowed
+              : undefined,
+          resumeFromTerminatedQuestion:
+            typeof exam.resumeFromTerminatedQuestion === "boolean"
+              ? exam.resumeFromTerminatedQuestion
+              : undefined,
+          allowRetake: typeof exam.allowRetake === "boolean" ? exam.allowRetake : undefined,
+          allowRetakes: typeof exam.allowRetakes === "boolean" ? exam.allowRetakes : undefined,
+          maxAttempts:
+            exam.maxAttempts === null
+              ? null
+              : typeof exam.maxAttempts === "number"
+                ? exam.maxAttempts
+                : undefined,
+        });
+        return {
+          allowRetake: resolvedRetake.allowRetakes,
+          allowRetakes: resolvedRetake.allowRetakes,
+          maxAttempts: resolvedRetake.maxAttempts,
+          completionRetakesAllowed: resolvedRetake.completionRetakesAllowed,
+          terminationRetakesAllowed: resolvedRetake.terminationRetakesAllowed,
+          resumeFromTerminatedQuestion: resolvedRetake.resumeFromTerminatedQuestion,
+        };
+      })(),
       answerReviewPolicy: "scores_only",
       passingScoreVisible:
         typeof exam.passingScoreVisible === "boolean" ? exam.passingScoreVisible : true,
@@ -482,7 +540,7 @@ async function handleSaveAdminExam(req: Request, method: "POST" | "PATCH") {
         ? exam.assignedClassIds.map(String)
         : [];
 
-    const rowPayload = {
+    const baseRowPayload = {
       id,
       title,
       description: typeof exam.description === "string" ? exam.description.trim() : "",
@@ -497,13 +555,36 @@ async function handleSaveAdminExam(req: Request, method: "POST" | "PATCH") {
       updated_at: nowIso,
     };
 
+    const rowPayload = {
+      ...baseRowPayload,
+      completion_retakes_allowed: meta.completionRetakesAllowed,
+      termination_retakes_allowed: meta.terminationRetakesAllowed,
+      resume_from_terminated_question: meta.resumeFromTerminatedQuestion,
+    };
+
     const safeRowPayload = sanitizeForPostgres(rowPayload);
 
-    const saveRes = await serverSupabaseRest("exams?on_conflict=id", {
+    let saveRes = await serverSupabaseRest("exams?on_conflict=id", {
       method: "POST",
       headers: { Prefer: "resolution=merge-duplicates,return=representation" },
       body: JSON.stringify(safeRowPayload),
     });
+
+    if (!saveRes.ok && saveRes.status === 400) {
+      const errTxt = await saveRes.clone().text().catch(() => "");
+      if (
+        errTxt.includes("42703") ||
+        errTxt.includes("PGRST204") ||
+        errTxt.includes("does not exist") ||
+        errTxt.includes("schema cache")
+      ) {
+        saveRes = await serverSupabaseRest("exams?on_conflict=id", {
+          method: "POST",
+          headers: { Prefer: "resolution=merge-duplicates,return=representation" },
+          body: JSON.stringify(sanitizeForPostgres(baseRowPayload)),
+        });
+      }
+    }
 
     if (!saveRes.ok) {
       const txt = await saveRes.text().catch(() => "");

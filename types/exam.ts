@@ -97,6 +97,12 @@ export interface ExamDoc {
   allowRetakes?: boolean;
   /** Total permitted attempts per student: 1 = no retakes, 2..21 = limited retakes, null = unlimited. */
   maxAttempts?: number | null;
+  /** Maximum retakes allowed after normal completion/submission (0..20, shared cap). */
+  completionRetakesAllowed?: number;
+  /** Maximum retakes allowed specifically after a proctoring termination (0..20, shared cap). */
+  terminationRetakesAllowed?: number;
+  /** When true, a termination retake resumes from the last viewed question with saved answers and remaining time. */
+  resumeFromTerminatedQuestion?: boolean;
   answerReviewPolicy?: "after_final_release" | "scores_only";
   passingScoreVisible?: boolean;
   instructions?: string[];
@@ -337,6 +343,11 @@ export interface ExamAttempt {
   teacherWarning?: TeacherWarning | null;
   terminatedReason?: string;
   terminationReason?: string | null;
+  retakeReason?: "completion" | "termination" | null;
+  lastQuestionIndex?: number | null;
+  remainingSeconds?: number | null;
+  resumedFromAttemptId?: string | null;
+  resumedFromQuestionNumber?: number | null;
   violationLog?: ViolationLogEntry[];
   startedAt: unknown;
   submittedAt: unknown;
