@@ -16,9 +16,9 @@ export const MULTI_FACE_MIN_PIXEL_SIZE = 48;
 export const MULTI_FACE_MIN_FRAME_WIDTH_RATIO = 0.07;
 export const MULTI_FACE_MIN_PRIMARY_WIDTH_RATIO = 0.28;
 export const MULTI_FACE_CONFIRMATION_FRAMES = 3;
-export const MULTI_FACE_CONFIRMATION_MAX_MS = 500;
-export const MULTI_FACE_BURST_RECHECK_MS = 130;
-export const MULTI_FACE_MAX_CONFIRMATION_GAP_MS = 480;
+export const MULTI_FACE_CONFIRMATION_MAX_MS = 300;
+export const MULTI_FACE_BURST_RECHECK_MS = 90;
+export const MULTI_FACE_MAX_CONFIRMATION_GAP_MS = 420;
 
 export interface MultiFaceLandmarkPoint {
   x: number;

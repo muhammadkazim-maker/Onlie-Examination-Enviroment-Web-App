@@ -37,6 +37,12 @@ function makeBaseExam(overrides: Partial<PortalExam> = {}): PortalExam {
       enableMultiplePeople: true,
       enableUnauthorizedAccess: true,
     },
+    reminderSettings: {
+      enableReminders: true,
+      lightingReminder: true,
+      headTurnReminder: true,
+      frameCenterReminder: true,
+    },
     resultReleasePolicy: "auto_when_complete",
     createdBy: "teacher_1",
     ownerTeacherId: "teacher_1",

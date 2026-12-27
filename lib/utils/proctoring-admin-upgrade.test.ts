@@ -194,7 +194,7 @@ test("face absence guard: genuine departure (0 faces or >=60% disappeared) trigg
   });
   assert.equal(t3.shouldTrigger, true);
   assert.equal(t3.absentTicks, 3);
-  assert.ok(t3.absentMs >= 260 && t3.absentMs < 500, `Expected <500ms trigger, got ${t3.absentMs}ms`);
+  assert.ok(t3.absentMs >= 180 && t3.absentMs <= 300, `Expected <=300ms trigger, got ${t3.absentMs}ms`);
 });
 
 test("live lighting check: distinguishes dim/backlit room (non-strike reminder) from flat pitch-black covered lens (strict <500ms violation)", () => {
@@ -238,7 +238,7 @@ test("live lighting check: distinguishes dim/backlit room (non-strike reminder) 
   assert.equal(dimRes.isCoveredLens, false);
   assert.equal(dimRes.isDimRoom, true);
   assert.equal(dimRes.needsBoostedSensitivity, true);
-  assert.ok(dimRes.reminderMessage?.includes("Lighting Reminder:"));
+  assert.ok(dimRes.reminderMessage?.includes("Please keep your face in the light"));
 
   // 3. Strong overhead ceiling-bulb backlight (bright outer/top ~220, dark center face ~70) -> poor_lighting
   const backlitRgba = makeSyntheticRgba(32, 24, (x, y) => {
@@ -251,7 +251,7 @@ test("live lighting check: distinguishes dim/backlit room (non-strike reminder) 
   assert.equal(backlitRes.isCoveredLens, false);
   assert.equal(backlitRes.isBacklit, true);
   assert.equal(backlitRes.needsBoostedSensitivity, true);
-  assert.ok(backlitRes.reminderMessage?.includes("Lighting Reminder:"));
+  assert.ok(backlitRes.reminderMessage?.includes("Please keep your face in the light"));
 
   // Dim/backlit room while face IS visible NEVER triggers a violation
   let backlitState = createFaceAbsenceTracker();

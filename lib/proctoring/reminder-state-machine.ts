@@ -13,41 +13,51 @@ export type ReminderStage =
 export const REMINDER_CONFIRM_MIN_TICKS = 3;
 export const REMINDER_CONFIRM_MIN_MS = 450;
 export const REMINDER_HEAD_TURN_CONFIRM_MIN_TICKS = 4;
-export const REMINDER_HEAD_TURN_CONFIRM_MIN_MS = 1350;
+export const REMINDER_HEAD_TURN_CONFIRM_MIN_MS = 1200;
 export const REMINDER_MODAL_AUTO_DISMISS_MS = 1000;
-export const REMINDER_BANNER_CLEAR_MS = 800;
+export const REMINDER_BANNER_CLEAR_MS = 1000;
 export const REMINDER_ESCALATION_MS = 300_000; // 5 full minutes (5 * 60 * 1000 ms)
-export const REMINDER_REBLUR_COOLDOWN_MS = 300_000; // Global 5-minute re-blur cooldown after clicking Okay
+export const REMINDER_VIOLATION_ESCALATION_MS = REMINDER_ESCALATION_MS;
+export const REMINDER_REBLUR_COOLDOWN_MS = 300_000; // Global 5-minute re-blur cooldown after clicking OK
 
 export const REMINDER_MODAL_MESSAGES: Record<ReminderIssueKind, string> = {
   head_turn_moderate:
-    "Please keep your face straight inside the camera and don't look anywhere else.",
+    "Please bring your face inside the camera and look straight at the camera.",
   edge_clip:
-    "Please adjust your camera so your full face stays clearly visible inside the frame.",
+    "Please keep your face in the center of the camera.",
   low_light:
-    "Lighting Reminder: Your face is hard to see due to low light or glare. Please move to a well-lit area so your face is clearly visible.",
+    "Please keep your face in the light so we can see your face clearly and so you do not receive wrong violations.",
   dark_identity:
-    "Lighting Reminder: Your face cannot be clearly verified due to low light or glare. Please move to a well-lit area so your face is clearly visible.",
+    "Please keep your face in the light so we can see your face clearly and so you do not receive wrong violations.",
 };
 
 export const REMINDER_BANNER_MESSAGES: Record<ReminderIssueKind, string> = {
   head_turn_moderate:
-    "Reminder: You are still looking away from the camera. Please look straight at your exam screen.",
+    "Reminder Not Fulfilled: Please look straight at the camera.",
   edge_clip:
-    "Reminder: Your face is still partially outside the camera edge. Please center your full face inside the frame.",
+    "Reminder Not Fulfilled: Please keep your face in the center of the camera.",
   low_light:
-    "Lighting Reminder: Your face is still hard to see due to low light or glare. Please move to a well-lit area.",
+    "Reminder Not Fulfilled: Please keep your face in clear light so we can see you clearly.",
   dark_identity:
-    "Lighting Reminder: Your face still cannot be clearly verified due to low light or glare. Please move to a well-lit area.",
+    "Reminder Not Fulfilled: Please keep your face in clear light so we can see you clearly.",
 };
 
-export const REMINDER_ESCALATION_TITLE = "Condition Not Followed";
+export const REMINDER_ESCALATION_TITLE = "Unfulfilled Reminder Violation";
 export const REMINDER_ESCALATION_MESSAGE =
-  "Condition Not Followed: You have still not followed our exam camera/lighting instructions. Please follow all exam conditions now (look straight at the screen and keep your full face clearly visible in good light), then click Okay to continue.";
+  "Condition Not Followed: You have continuously ignored the exam camera/lighting reminder for 5 full minutes. A violation strike has been recorded.";
 
 export const REMINDER_STAGE1_TITLE = "Camera Alignment & Lighting Reminder";
 export const REMINDER_PAUSED_BADGE_TEXT =
-  "No violation is being counted while this reminder is open.";
+  "No violation is being counted while this reminder is open. Fix the issue or click OK to return to your exam.";
+
+export type UnfulfilledReminderViolationKind = "lighting" | "head_turn" | "edge_clip";
+
+export interface UnfulfilledReminderViolationPayload {
+  kind: UnfulfilledReminderViolationKind;
+  category: "identity_mismatch" | "head_pose" | "face_out_of_frame";
+  reason: string;
+  issues: ReminderIssueKind[];
+}
 
 export interface ReminderStateMachineState {
   stage: ReminderStage;
@@ -88,7 +98,48 @@ export interface ReminderTickResult {
   bannerMessage: string;
   graceElapsedMs: number;
   escalationRemainingMs: number;
+  countdownLabel: string;
   isReblurCooldownActive: boolean;
+  shouldTriggerViolation: boolean;
+  violationPayload: UnfulfilledReminderViolationPayload | null;
+}
+
+export function formatReminderCountdown(remainingMs: number): string {
+  const totalSec = Math.max(0, Math.ceil(remainingMs / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+export function getUnfulfilledViolationPayload(
+  issues: readonly ReminderIssueKind[]
+): UnfulfilledReminderViolationPayload {
+  const unique = dedupeIssues(issues);
+  if (unique.includes("head_turn_moderate")) {
+    return {
+      kind: "head_turn",
+      category: "head_pose",
+      reason:
+        "Unfulfilled Head Alignment Reminder (5 min): Student continued looking away for 5 continuous minutes despite reminder.",
+      issues: unique,
+    };
+  }
+  if (unique.includes("edge_clip")) {
+    return {
+      kind: "edge_clip",
+      category: "face_out_of_frame",
+      reason:
+        "Unfulfilled Camera Centering Reminder (5 min): Face remained touching/clipped at camera frame edge for 5 continuous minutes despite reminder.",
+      issues: unique,
+    };
+  }
+  return {
+    kind: "lighting",
+    category: "identity_mismatch",
+    reason:
+      "Unfulfilled Lighting Reminder (5 min): Face remained unclear in poor lighting for 5 continuous minutes despite reminder.",
+    issues: unique,
+  };
 }
 
 function dedupeIssues(issues: readonly ReminderIssueKind[]): ReminderIssueKind[] {
@@ -151,16 +202,16 @@ export function formatReminderBannerMessage(
     unique.includes("dark_identity") || unique.includes("low_light");
 
   if (hasTurn && hasEdge && hasLighting) {
-    return "Reminder: Please look straight at your exam screen, keep your full face centered in the camera, and improve your lighting.";
+    return "Reminder Not Fulfilled: Please look straight at the camera, keep your face in the center, and keep your face in clear light.";
   }
   if (hasTurn && hasEdge) {
-    return "Reminder: Please look straight at your exam screen and keep your full face centered inside the camera frame.";
+    return "Reminder Not Fulfilled: Please look straight at the camera and keep your face in the center of the camera.";
   }
   if (hasTurn && hasLighting) {
-    return "Reminder: You are still looking away and lighting is low. Please look straight at your screen in a well-lit area.";
+    return "Reminder Not Fulfilled: Please look straight at the camera and keep your face in clear light.";
   }
   if (hasEdge && hasLighting) {
-    return "Reminder: Please center your full face inside the frame and move to a well-lit area so your face is clearly visible.";
+    return "Reminder Not Fulfilled: Please keep your face in the center of the camera and in clear light.";
   }
   return REMINDER_BANNER_MESSAGES[unique[0]!];
 }
@@ -185,7 +236,8 @@ export function createReminderStateMachine(
 function buildResult(
   state: ReminderStateMachineState,
   nowPerfMs: number,
-  escalationMs: number
+  escalationMs: number,
+  violationPayload: UnfulfilledReminderViolationPayload | null = null
 ): ReminderTickResult {
   const isBlockingBlurActive =
     state.stage === "BLUR_MODAL" || state.stage === "ESCALATED_BLUR_MODAL";
@@ -219,7 +271,13 @@ function buildResult(
         : "",
     graceElapsedMs,
     escalationRemainingMs,
+    countdownLabel:
+      state.stage === "TOP_BANNER_GRACE"
+        ? formatReminderCountdown(escalationRemainingMs)
+        : "",
     isReblurCooldownActive,
+    shouldTriggerViolation: violationPayload !== null,
+    violationPayload,
   };
 }
 
@@ -420,15 +478,21 @@ export function evaluateReminderTick(
     );
   }
 
-  // Still uncorrected in TOP_BANNER_GRACE -> escalate ONLY after 5 full continuous minutes (300,000ms)
+  // Still uncorrected in TOP_BANNER_GRACE -> fire STRICT VIOLATION after 5 full continuous minutes (300,000ms),
+  // keep compact Top Reminder Box open (no popup blur loop), and restart the single shared 5-minute timer cleanly.
   const graceStartedPerfMs =
     state.graceStartedPerfMs !== null ? state.graceStartedPerfMs : input.nowPerfMs;
   const graceElapsed = Math.max(0, input.nowPerfMs - graceStartedPerfMs);
 
   if (graceElapsed >= escalationMs) {
+    const payload = getUnfulfilledViolationPayload(issues);
+    const restartedCooldown =
+      activeCooldownUntil !== null && activeCooldownUntil > input.nowPerfMs + escalationMs
+        ? activeCooldownUntil
+        : input.nowPerfMs + escalationMs;
     return buildResult(
       {
-        stage: "ESCALATED_BLUR_MODAL",
+        stage: "TOP_BANNER_GRACE",
         activeIssues: issues,
         pendingIssues: [],
         pendingTicks: 0,
@@ -436,11 +500,12 @@ export function evaluateReminderTick(
         issuePendingTicks: {},
         issuePendingSincePerfMs: {},
         stableGoodSincePerfMs: null,
-        graceStartedPerfMs: null,
-        blurCooldownUntilPerfMs: null,
+        graceStartedPerfMs: input.nowPerfMs,
+        blurCooldownUntilPerfMs: restartedCooldown,
       },
       input.nowPerfMs,
-      escalationMs
+      escalationMs,
+      payload
     );
   }
 

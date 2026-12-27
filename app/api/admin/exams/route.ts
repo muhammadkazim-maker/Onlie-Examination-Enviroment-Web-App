@@ -179,6 +179,9 @@ function unpackAdminExam(
     securitySettings: isPlainObject(meta.securitySettings)
       ? (meta.securitySettings as unknown as ExamDoc["securitySettings"])
       : undefined,
+    reminderSettings: isPlainObject(meta.reminderSettings)
+      ? (meta.reminderSettings as unknown as ExamDoc["reminderSettings"])
+      : undefined,
     publishedAt: typeof meta.publishedAt === "string" ? meta.publishedAt : null,
     completedAt: typeof meta.completedAt === "string" ? meta.completedAt : null,
     scheduledAt: typeof meta.scheduledAt === "string" ? meta.scheduledAt : null,
@@ -516,6 +519,14 @@ async function handleSaveAdminExam(req: Request, method: "POST" | "PATCH") {
         typeof exam.passingScoreVisible === "boolean" ? exam.passingScoreVisible : true,
       instructions: Array.isArray(exam.instructions) ? exam.instructions.map(String) : undefined,
       securitySettings: exam.securitySettings,
+      reminderSettings: isPlainObject(exam.reminderSettings)
+        ? (exam.reminderSettings as unknown as ExamDoc["reminderSettings"])
+        : {
+            enableReminders: true,
+            lightingReminder: true,
+            headTurnReminder: true,
+            frameCenterReminder: true,
+          },
       publishedAt:
         status === "draft"
           ? null

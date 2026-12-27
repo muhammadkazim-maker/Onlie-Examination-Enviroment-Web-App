@@ -67,18 +67,18 @@ export const HEAD_YAW_CHEEK_COMBO_DEG = 16.5; // Alias kept equal for diagnostic
 export const HEAD_CHEEK_DELTA_THRESHOLD = 0.14; // Fallback landmark trigger ONLY when 3D matrix is unavailable
 export const HEAD_CHEEK_ASYMMETRY_THRESHOLD = HEAD_CHEEK_DELTA_THRESHOLD;
 export const HEAD_YAW_MAX_MOTION_JUMP = 0.16; // Ignore corrupted/unstable frames (single-frame face-center teleport > 16%)
-export const HEAD_PITCH_UP_THRESHOLD_DEG = 30.0; // Relaxed UPWARD relief: smoothedPitchUp >= 30° (UNTOUCHED)
-export const HEAD_PITCH_DOWN_THRESHOLD_DEG = 33.0; // Relaxed DOWNWARD relief: smoothedPitchDown >= 33° (UNTOUCHED)
+export const HEAD_PITCH_UP_THRESHOLD_DEG = 30.0; // Relaxed UPWARD relief: smoothedPitchUp >= 30°
+export const HEAD_PITCH_DOWN_THRESHOLD_DEG = 55.0; // Slight/moderate downward look immunity (reading/writing never penalized)
 
 // Super-Strict Symmetrical Nose-to-Opposite-Cheek Occlusion Thresholds (Left & Right)
-export const HEAD_TURN_FAR_CHEEK_STRAIGHT_MIN = 0.23; // farCheekRatio > 0.23 -> STRAIGHT/NATURAL reading (0 reminder, 0 violation)
-export const HEAD_TURN_FAR_CHEEK_EXTREME_MAX = 0.14; // farCheekRatio <= 0.14 -> EXTREME_TURN_VIOLATION (opposite cheek gone, <500ms)
+export const HEAD_TURN_FAR_CHEEK_STRAIGHT_MIN = 0.24; // farCheekRatio > 0.24 -> STRAIGHT/NATURAL reading (0 reminder, 0 violation)
+export const HEAD_TURN_FAR_CHEEK_EXTREME_MAX = 0.14; // farCheekRatio <= 0.14 -> EXTREME_TURN_VIOLATION (opposite cheek gone, <=300ms)
 export const HEAD_TURN_EXTREME_YAW_GUARD_DEG = 20.0; // 3D yaw corroboration prevents hoodie/shadow skew
 export const HEAD_TURN_MODERATE_YAW_MIN_DEG = 22.0; // Natural 15-22° screen reading stays STRAIGHT; sustained >22° triggers reminder
 export const HEAD_TURN_HOODIE_SAFE_YAW_DEG = 16.0; // Below 16° 3D yaw, hoodie/shadow cheek skew stays STRAIGHT
 export const HEAD_TURN_EXTREME_MIN_TICKS = 3; // 3 rapid consecutive live frames
-export const HEAD_TURN_EXTREME_MIN_MS = 260; // Confirmed in ~360-450ms (< 500ms hard-lock)
-export const HEAD_TURN_EXTREME_RAPID_BURST_MS = 130; // Rapid burst cadence during active extreme head turn
+export const HEAD_TURN_EXTREME_MIN_MS = 180; // Confirmed in ~180-270ms (strictly <= 300ms hard-lock)
+export const HEAD_TURN_EXTREME_RAPID_BURST_MS = 90; // Rapid 90ms burst cadence during active extreme head turn
 
 export type HeadTurnOcclusionState =
   | "STRAIGHT"

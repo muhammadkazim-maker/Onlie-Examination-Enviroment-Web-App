@@ -59,6 +59,7 @@ import { formatPktDateTime, parseIsoTimestampMs } from "@/lib/exam-availability"
 import {
   evaluateAttempt,
   getSecuritySettingsFromExam,
+  resolveExamReminderSettings,
   normalizeQuestionToPortal,
 } from "@/lib/exam-grading";
 import {
@@ -978,7 +979,7 @@ const BlockingReminderOverlay = React.memo(function BlockingReminderOverlay({
           </p>
 
           <p className="text-xs font-medium text-slate-600 dark:text-zinc-400">
-            No violation is being counted while this reminder is open.
+            No violation is being counted while this reminder is open. Fix the issue or click OK to return to your exam.
           </p>
 
           <Button
@@ -987,7 +988,7 @@ const BlockingReminderOverlay = React.memo(function BlockingReminderOverlay({
             onClick={onOkay}
             className="min-h-[48px] w-full bg-amber-500 text-slate-950 font-bold hover:bg-amber-400 dark:bg-amber-400 dark:text-slate-950 dark:hover:bg-amber-300 cursor-pointer"
           >
-            Okay
+            OK
           </Button>
         </div>
       </div>
@@ -3064,6 +3065,7 @@ export function SecureExamRoom({
     enrolledPhotoUrl: student.photoUrl || preFlightFaceSnapshot || null,
     activeQuestion: activeQuestionForProctoring,
     securitySettings: getSecuritySettingsFromExam(exam),
+    reminderSettings: resolveExamReminderSettings(exam),
     onNetworkUnstable: () => setNetworkUnstable(true),
     onMaxStrikesReached: ({
       reason,
@@ -4425,9 +4427,15 @@ export function SecureExamRoom({
                     {proctoring.reminderState.bannerMessage}
                   </p>
                 </div>
-                <span className="hidden shrink-0 text-[11px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300 sm:inline">
-                  No strike
-                </span>
+                <div className="flex shrink-0 items-center gap-2">
+                  <span
+                    data-sentinel-reminder-countdown="true"
+                    className="rounded-md border border-amber-400/70 bg-amber-200/80 px-2 py-0.5 text-[11px] font-bold tabular-nums text-amber-950 dark:border-amber-500/40 dark:bg-amber-500/20 dark:text-amber-200"
+                    title="Time remaining before unfulfilled reminder triggers a violation strike"
+                  >
+                    {proctoring.reminderState.countdownLabel || "05:00"}
+                  </span>
+                </div>
               </div>
             </div>
           )}

@@ -104,6 +104,12 @@ function makeExam(overrides: Partial<PortalExam> & { id: string }): PortalExam {
       enableMultiplePeople: true,
       enableUnauthorizedAccess: true,
     },
+    reminderSettings: {
+      enableReminders: true,
+      lightingReminder: true,
+      headTurnReminder: true,
+      frameCenterReminder: true,
+    },
     ...overrides,
   };
 }

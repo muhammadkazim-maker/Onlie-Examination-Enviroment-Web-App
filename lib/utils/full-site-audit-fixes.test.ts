@@ -307,6 +307,12 @@ test("computeExamLevelAnalytics restores full Question Breakdown on slim attempt
       enableMultiplePeople: true,
       enableUnauthorizedAccess: true,
     },
+    reminderSettings: {
+      enableReminders: true,
+      lightingReminder: true,
+      headTurnReminder: true,
+      frameCenterReminder: true,
+    },
     resultReleasePolicy: "mcq_immediate_final_manual",
     questions: [
       {

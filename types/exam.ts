@@ -46,6 +46,13 @@ export interface ExamSecuritySettingsDoc {
   enableUnauthorizedAccess: boolean;
 }
 
+export interface ExamReminderSettingsDoc {
+  enableReminders: boolean;
+  lightingReminder: boolean;
+  headTurnReminder: boolean;
+  frameCenterReminder: boolean;
+}
+
 export interface ExamQuestion {
   id: string;
   text: string;
@@ -107,6 +114,7 @@ export interface ExamDoc {
   passingScoreVisible?: boolean;
   instructions?: string[];
   securitySettings?: ExamSecuritySettingsDoc;
+  reminderSettings?: ExamReminderSettingsDoc;
   publishedAt?: string | null;
   completedAt?: string | null;
   scheduledAt?: string | null;

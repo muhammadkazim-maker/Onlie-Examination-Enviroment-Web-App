@@ -160,6 +160,7 @@ interface ExamMetaPayload {
   passingScoreVisible?: boolean;
   instructions?: string[];
   securitySettings?: ExamDoc["securitySettings"];
+  reminderSettings?: ExamDoc["reminderSettings"];
   publishedAt?: string | null;
   completedAt?: string | null;
   scheduledAt?: string | null;
@@ -836,6 +837,7 @@ function mapExamRowToExamDoc(row: ExamRow): ExamDoc {
       typeof meta.passingScoreVisible === "boolean" ? meta.passingScoreVisible : true,
     instructions: Array.isArray(meta.instructions) ? meta.instructions : undefined,
     securitySettings: meta.securitySettings,
+    reminderSettings: meta.reminderSettings,
     publishedAt: meta.publishedAt ?? null,
     completedAt: meta.completedAt ?? null,
     scheduledAt: meta.scheduledAt ?? null,
@@ -933,6 +935,7 @@ function packExamQuestionsJsonb(
     passingScoreVisible: exam.passingScoreVisible,
     instructions: exam.instructions,
     securitySettings: exam.securitySettings,
+    reminderSettings: exam.reminderSettings,
     publishedAt: exam.publishedAt ?? null,
     completedAt: exam.completedAt ?? null,
     scheduledAt: exam.scheduledAt ?? null,

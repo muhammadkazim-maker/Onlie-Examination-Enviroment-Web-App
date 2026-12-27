@@ -42,6 +42,7 @@ import {
   formatDurationReadable,
   makeStableOptionId,
   normalizeQuestionToPortal,
+  resolveExamReminderSettings,
   validateExamForPublish,
 } from "@/lib/exam-grading";
 import { partitionQuestionsTwoPhase } from "@/lib/mcq-randomizer";
@@ -64,6 +65,7 @@ import { sortSchoolClasses } from "@/lib/utils/class-order";
 import { sanitizeDbString, sanitizeForPostgres } from "@/lib/utils/sanitize-db-text";
 import type { UserProfile } from "@/types/exam";
 import type {
+  ExamReminderSettings,
   ExamSecuritySettings,
   PortalExam,
   PortalQuestion,
@@ -115,6 +117,31 @@ const SECURITY_OPTIONS: Array<{
     label: "Enable Unauthorized Access Detection",
     description:
     "Monitor the supported signals for prohibited access, attempts to leave the exam environment, or other configured unauthorized actions.",
+  },
+];
+
+const REMINDER_SUB_OPTIONS: Array<{
+  key: Exclude<keyof ExamReminderSettings, "enableReminders">;
+  label: string;
+  description: string;
+}> = [
+  {
+    key: "lightingReminder",
+    label: "Lighting & Face Clarity Reminder",
+    description:
+      "Remind students to stay in clear light when visibility is uncertain due to dim light, backlight, or glare.",
+  },
+  {
+    key: "headTurnReminder",
+    label: "Moderate Head-Turn Reminder",
+    description:
+      "Remind students to look straight when turning moderately (extreme profile turns still trigger immediate 0.3s violations).",
+  },
+  {
+    key: "frameCenterReminder",
+    label: "Camera Centering / Frame-Edge Reminder",
+    description:
+      "Remind students to center their face when touching any frame border (>60% out of frame still triggers immediate 0.3s violations).",
   },
 ];
 
@@ -240,6 +267,10 @@ export function ExamPublisher({
   const [securitySettings, setSecuritySettings] =
     React.useState<ExamSecuritySettings>(
       initialExam?.securitySettings ?? { ...DEFAULT_SECURITY_SETTINGS }
+    );
+  const [reminderSettings, setReminderSettings] =
+    React.useState<ExamReminderSettings>(() =>
+      resolveExamReminderSettings(initialExam)
     );
   const [questions, setQuestions] = React.useState<PortalQuestion[]>(
     initialExam?.questions ?? []
@@ -744,6 +775,7 @@ export function ExamPublisher({
         resumeFromTerminatedQuestion: retakePolicy.resumeFromTerminatedQuestion,
         answerReviewPolicy: "scores_only",
         securitySettings,
+        reminderSettings,
         resultReleasePolicy: "mcq_immediate_final_manual",
         totalMarks: totals.totalMarks,
         mcqCount: totals.mcqCount,
@@ -1969,6 +2001,100 @@ export function ExamPublisher({
                   );
                 })}
               </div>
+
+              <div className="border-t border-slate-200/80 pt-5 space-y-3 dark:border-slate-800">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    Proctoring Reminders
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Reminders give students a chance to correct posture, centering, or lighting before issuing a strike. Hard violations (extreme head turn, &gt;60% out of frame, covered lens) remain active regardless of these toggles.
+                  </p>
+                </div>
+
+                <label
+                  className={`flex items-start gap-3.5 rounded-xl border p-4 cursor-pointer transition-colors ${
+                    reminderSettings.enableReminders
+                      ? "border-primary/25 bg-primary/10"
+                      : "border-slate-200 bg-white hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/40"
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={reminderSettings.enableReminders}
+                    onChange={(e) =>
+                      setReminderSettings((prev) => ({
+                        ...prev,
+                        enableReminders: e.target.checked,
+                      }))
+                    }
+                    className="mt-1 h-4.5 w-4.5 accent-primary"
+                  />
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold text-slate-900 dark:text-white">
+                        Enable Proctoring Reminders (Violations remain active)
+                      </span>
+                      <Badge
+                        variant={
+                          reminderSettings.enableReminders ? "success" : "secondary"
+                        }
+                      >
+                        {reminderSettings.enableReminders ? "Enabled" : "Disabled"}
+                      </Badge>
+                    </div>
+                    <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                      Show students non-strike reminders before escalating to a violation after 5 continuous minutes.
+                    </p>
+                  </div>
+                </label>
+
+                <div className="grid grid-cols-1 gap-2.5 pl-0 sm:pl-6">
+                  {REMINDER_SUB_OPTIONS.map((opt) => {
+                    const masterEnabled = reminderSettings.enableReminders;
+                    const checked = reminderSettings[opt.key];
+                    const active = masterEnabled && checked;
+                    return (
+                      <label
+                        key={opt.key}
+                        className={`flex items-start gap-3 rounded-xl border p-3.5 transition-colors ${
+                          !masterEnabled
+                            ? "cursor-not-allowed border-slate-200/70 bg-slate-50/70 opacity-60 dark:border-slate-800/70 dark:bg-slate-950/60"
+                            : checked
+                              ? "cursor-pointer border-primary/20 bg-primary/5 dark:border-primary/30 dark:bg-primary/10"
+                              : "cursor-pointer border-slate-200 bg-white hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800/40"
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          disabled={!masterEnabled}
+                          checked={checked}
+                          onChange={(e) =>
+                            setReminderSettings((prev) => ({
+                              ...prev,
+                              [opt.key]: e.target.checked,
+                            }))
+                          }
+                          className="mt-0.5 h-4 w-4 accent-primary disabled:cursor-not-allowed"
+                        />
+                        <div className="space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                              {opt.label}
+                            </span>
+                            <Badge variant={active ? "success" : "secondary"}>
+                              {!masterEnabled ? "Paused" : checked ? "Enabled" : "Disabled"}
+                            </Badge>
+                          </div>
+                          <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                            {opt.description}
+                          </p>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
             </section>
           )}
 
@@ -2047,6 +2173,30 @@ export function ExamPublisher({
                         </span>
                       </div>
                     ))}
+                  </div>
+                  <p className="pt-2 text-xs font-semibold text-slate-500">Proctoring Reminders</p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+                    <div className="flex items-start justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 dark:bg-slate-950">
+                      <span className="text-slate-700 dark:text-slate-300 leading-snug">
+                        Master Reminders
+                      </span>
+                      <span className={`shrink-0 ${reminderSettings.enableReminders ? "font-semibold text-emerald-700 dark:text-emerald-400" : "font-medium text-slate-400"}`}>
+                        {reminderSettings.enableReminders ? "On" : "Off"}
+                      </span>
+                    </div>
+                    {REMINDER_SUB_OPTIONS.map((opt) => {
+                      const active = reminderSettings.enableReminders && reminderSettings[opt.key];
+                      return (
+                        <div key={opt.key} className="flex items-start justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 dark:bg-slate-950">
+                          <span className="text-slate-700 dark:text-slate-300 leading-snug">
+                            {opt.label.replace(" Reminder", "")}
+                          </span>
+                          <span className={`shrink-0 ${active ? "font-semibold text-emerald-700 dark:text-emerald-400" : "font-medium text-slate-400"}`}>
+                            {active ? "On" : "Off"}
+                          </span>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               </div>

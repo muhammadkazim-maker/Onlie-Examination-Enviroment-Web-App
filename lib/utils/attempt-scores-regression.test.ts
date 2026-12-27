@@ -58,6 +58,12 @@ function build50MarkMcqExam(overrides?: Partial<PortalExam>): PortalExam {
       enableMultiplePeople: true,
       enableUnauthorizedAccess: true,
     },
+    reminderSettings: {
+      enableReminders: true,
+      lightingReminder: true,
+      headTurnReminder: true,
+      frameCenterReminder: true,
+    },
     resultReleasePolicy: "mcq_immediate_final_manual",
     createdBy: "teacher_a",
     ownerTeacherId: "teacher_a",

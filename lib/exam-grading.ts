@@ -1,13 +1,17 @@
 import type {
   AttemptGradingSummary,
   ExamOptionItem,
+  ExamReminderSettings,
   ExamSecuritySettings,
   GradingStatus,
   PortalQuestion,
   ResultReleaseStatus,
   WrittenResponseGrade,
 } from "@/types/teacher-portal";
-import { DEFAULT_SECURITY_SETTINGS } from "@/types/teacher-portal";
+import {
+  DEFAULT_REMINDER_SETTINGS,
+  DEFAULT_SECURITY_SETTINGS,
+} from "@/types/teacher-portal";
 import type { ExamQuestion } from "@/types/exam";
 import {
   normalizeSharedContextFields,
@@ -731,6 +735,32 @@ export function getSecuritySettingsFromExam(
       typeof s.enableUnauthorizedAccess === "boolean"
         ? s.enableUnauthorizedAccess
         : true,
+  };
+}
+
+/**
+ * Pure per-exam reminder settings resolver.
+ * Guarantees 100% backward compatibility: every existing/legacy exam with missing
+ * or partial `reminderSettings` automatically defaults ALL reminders to `true` (active).
+ */
+export function resolveExamReminderSettings(
+  exam?: {
+    reminderSettings?: Partial<ExamReminderSettings> | null;
+  } | null
+): ExamReminderSettings {
+  const r = exam?.reminderSettings;
+  if (!r || typeof r !== "object") {
+    return { ...DEFAULT_REMINDER_SETTINGS };
+  }
+  return {
+    enableReminders:
+      typeof r.enableReminders === "boolean" ? r.enableReminders : true,
+    lightingReminder:
+      typeof r.lightingReminder === "boolean" ? r.lightingReminder : true,
+    headTurnReminder:
+      typeof r.headTurnReminder === "boolean" ? r.headTurnReminder : true,
+    frameCenterReminder:
+      typeof r.frameCenterReminder === "boolean" ? r.frameCenterReminder : true,
   };
 }
 

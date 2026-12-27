@@ -4,8 +4,8 @@ import {
 } from "@/lib/proctoring/speech-monitor";
 
 export const FACE_OUT_OF_FRAME_MIN_TICKS = 3;
-export const FACE_OUT_OF_FRAME_MIN_MS = 260;
-export const FACE_OUT_OF_FRAME_RAPID_BURST_MS = 130;
+export const FACE_OUT_OF_FRAME_MIN_MS = 180;
+export const FACE_OUT_OF_FRAME_RAPID_BURST_MS = 90;
 export const FACE_OUT_OF_FRAME_COOLDOWN_MS = 4500;
 export const FACE_ABSENCE_STARTUP_GRACE_MS = 1500;
 export const FACE_ABSENCE_RESUME_GRACE_MS = 800;
@@ -20,11 +20,11 @@ export const FACE_OUT_OF_FRAME_MESSAGE =
   "Your face disappeared from the camera frame. Stay clearly visible in front of the camera throughout the exam.";
 
 export const FACE_EDGE_REMINDER_MESSAGE =
-  "Reminder: Please adjust your camera so your full face stays clearly visible inside the frame.";
+  "Please keep your face in the center of the camera.";
 export const LIGHTING_REMINDER_MESSAGE =
-  "Lighting Reminder: Your face is hard to see due to low light or bright light behind you. Please move to a well-lit area so your face is clearly visible.";
+  "Please keep your face in the light so we can see your face clearly and so you do not receive wrong violations.";
 export const COMBINED_FRAMING_LIGHTING_REMINDER_MESSAGE =
-  "Reminder: Adjust your camera so your full face stays centered inside the frame, and move to a well-lit area away from bright light behind you.";
+  "Please keep your face in the center of the camera and in the light so we can see your face clearly and so you do not receive wrong violations.";
 
 export type FaceFramingState =
   | "FULLY_IN_FRAME"

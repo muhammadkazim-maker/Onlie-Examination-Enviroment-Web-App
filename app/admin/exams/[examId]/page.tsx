@@ -12,6 +12,7 @@ import {
   Loader2,
   RefreshCw,
   Search,
+  ShieldCheck,
   UserCheck,
 } from "lucide-react";
 import { AdminShell } from "@/components/admin/admin-shell";
@@ -27,6 +28,7 @@ import {
   formatDurationReadable,
   getGradingStatusLabel,
   normalizeQuestionToPortal,
+  resolveExamReminderSettings,
 } from "@/lib/exam-grading";
 import {
   evaluateExamScheduleWindow,
@@ -69,6 +71,7 @@ function toPortalExam(doc: ExamDoc): PortalExam {
       enableMultiplePeople: true,
       enableUnauthorizedAccess: true,
     },
+    reminderSettings: resolveExamReminderSettings(doc),
     resultReleasePolicy: doc.resultReleasePolicy ?? "mcq_immediate_final_manual",
     questions,
   };
@@ -430,6 +433,87 @@ function AdminExamDetailInner() {
               {attempts.length}
             </p>
           </div>
+        </div>
+
+        <div className="border-t border-slate-100 pt-4 space-y-2.5 dark:border-white/[0.08] text-xs">
+          <p className="font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+            <ShieldCheck className="h-4 w-4 text-primary" />
+            Configured Security &amp; Proctoring
+          </p>
+          {(() => {
+            const resolvedReminders = resolveExamReminderSettings(exam);
+            const securityItems = [
+              { label: "Voice Violation Detection", enabled: exam.securitySettings.enableVoiceDetection },
+              { label: "In-Frame Face Detection", enabled: exam.securitySettings.enableInFrameFace },
+              { label: "Face-Turn Detection", enabled: exam.securitySettings.enableFaceTurn },
+              { label: "Multiple People Detection", enabled: exam.securitySettings.enableMultiplePeople },
+              { label: "Unauthorized Access Detection", enabled: exam.securitySettings.enableUnauthorizedAccess },
+            ];
+            const reminderItems = [
+              { label: "Proctoring Reminders (Master)", enabled: resolvedReminders.enableReminders },
+              {
+                label: "Lighting & Face Clarity Reminder",
+                enabled: resolvedReminders.enableReminders && resolvedReminders.lightingReminder,
+              },
+              {
+                label: "Moderate Head-Turn Reminder",
+                enabled: resolvedReminders.enableReminders && resolvedReminders.headTurnReminder,
+              },
+              {
+                label: "Camera Centering Reminder",
+                enabled: resolvedReminders.enableReminders && resolvedReminders.frameCenterReminder,
+              },
+            ];
+            return (
+              <div className="space-y-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5">
+                  {securityItems.map((s) => (
+                    <div
+                      key={s.label}
+                      className="flex items-start justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 dark:bg-slate-950"
+                    >
+                      <span className="leading-snug text-slate-700 dark:text-slate-300">
+                        {s.label}
+                      </span>
+                      <span
+                        className={`shrink-0 ${
+                          s.enabled
+                            ? "font-semibold text-emerald-700 dark:text-emerald-400"
+                            : "text-slate-400"
+                        }`}
+                      >
+                        {s.enabled ? "On" : "Off"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                <p className="pt-1 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Proctoring Reminders (Auto-escalate after 5 min)
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-1.5">
+                  {reminderItems.map((r) => (
+                    <div
+                      key={r.label}
+                      className="flex items-start justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 dark:bg-slate-950"
+                    >
+                      <span className="leading-snug text-slate-700 dark:text-slate-300">
+                        {r.label}
+                      </span>
+                      <span
+                        className={`shrink-0 ${
+                          r.enabled
+                            ? "font-semibold text-emerald-700 dark:text-emerald-400"
+                            : "text-slate-400"
+                        }`}
+                      >
+                        {r.enabled ? "On" : "Off"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
         </div>
       </section>
 

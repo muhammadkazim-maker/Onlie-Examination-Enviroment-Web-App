@@ -194,8 +194,11 @@ export const FACE_BOX_LOW_CONTRAST_STDDEV_THRESHOLD = 10; // Flat/washed-out low
 export const FACE_BOX_SILHOUETTE_MAX_LUMA = 52; // Dark silhouetted face against bright backlight
 export const FACE_BOX_SILHOUETTE_DELTA = 70; // Harsh backlight contrast delta when face is silhouetted
 
+export const GLASSES_GLARE_MAX_AREA_RATIO = 0.18; // Up to 18% of face box can be small blue/white screen glare on glasses
+export const GLASSES_GLARE_LUMA_THRESHOLD = 232;
+
 export const LIVE_LIGHTING_REMINDER_MESSAGE =
-  "Lighting Reminder: Your face is hard to see due to low light or glare. Please move to a well-lit area so your face is clearly visible.";
+  "Please keep your face in the light so we can see your face clearly and so you do not receive wrong violations.";
 
 export interface LiveLightingFaceBox {
   minX: number;
@@ -289,6 +292,10 @@ export function analyzeLiveProctoringLighting(
   let faceSum = 0;
   let faceSqSum = 0;
   let faceCount = 0;
+  let faceNoGlareSum = 0;
+  let faceNoGlareSqSum = 0;
+  let faceNoGlareCount = 0;
+  let faceGlarePixels = 0;
   let outerSum = 0;
   let outerCount = 0;
 
@@ -315,6 +322,18 @@ export function analyzeLiveProctoringLighting(
         faceSum += lum;
         faceSqSum += lum * lum;
         faceCount += 1;
+
+        // Detect localized blue/white specular reflections on eyeglasses lenses
+        const isSpecularGlare =
+          lum >= GLASSES_GLARE_LUMA_THRESHOLD &&
+          (b >= r * 0.9 || (r >= 220 && g >= 220 && b >= 220));
+        if (isSpecularGlare) {
+          faceGlarePixels += 1;
+        } else {
+          faceNoGlareSum += lum;
+          faceNoGlareSqSum += lum * lum;
+          faceNoGlareCount += 1;
+        }
       }
 
       if (inCenterY && x >= centerMinX && x <= centerMaxX) {
@@ -376,22 +395,40 @@ export function analyzeLiveProctoringLighting(
   let isBacklit: boolean;
   let isFaceClearlyVisible: boolean;
 
+  const faceGlareRatio = faceCount > 0 ? faceGlarePixels / faceCount : 0;
+  // When only small specular patches (eyeglasses monitor reflection <= 18%) appear inside the face box,
+  // evaluate face clarity using the non-glare face skin pixels so glasses reflections never cause false reminders.
+  const useGlareExcludedFace =
+    faceGlareRatio > 0 &&
+    faceGlareRatio <= GLASSES_GLARE_MAX_AREA_RATIO &&
+    faceNoGlareCount > 0;
+  const effectiveFaceMean = useGlareExcludedFace
+    ? faceNoGlareSum / faceNoGlareCount
+    : faceLuminance;
+  const effectiveFaceVariance = useGlareExcludedFace
+    ? Math.max(
+        0,
+        faceNoGlareSqSum / faceNoGlareCount - effectiveFaceMean * effectiveFaceMean
+      )
+    : faceVariance;
+  const effectiveFaceStdDev = Math.sqrt(effectiveFaceVariance);
+
   if (hasValidFaceBox && faceCount > 0) {
     // CLARITY-FIRST FACE VISIBILITY GATE:
-    // If a face IS detected, NEVER trigger a lighting reminder just for background light
-    // or moderate room dimness while the face itself is clearly visible and legible.
+    // If a face IS detected, NEVER trigger a lighting reminder just for background light,
+    // moderate room dimness, or small blue/white monitor glare on eyeglasses while the face is clearly visible.
     const isFaceTooDark =
-      faceLuminance < FACE_BOX_DARK_LUMA_THRESHOLD ||
-      (faceLuminance < FACE_BOX_SILHOUETTE_MAX_LUMA &&
-        faceLuminanceStdDev < FACE_BOX_LOW_CONTRAST_STDDEV_THRESHOLD);
+      effectiveFaceMean < FACE_BOX_DARK_LUMA_THRESHOLD ||
+      (effectiveFaceMean < FACE_BOX_SILHOUETTE_MAX_LUMA &&
+        effectiveFaceStdDev < FACE_BOX_LOW_CONTRAST_STDDEV_THRESHOLD);
     const isFaceWashedOut =
-      faceLuminance > FACE_BOX_GLARE_LUMA_THRESHOLD ||
-      (faceLuminance > 225 &&
-        faceLuminanceStdDev < FACE_BOX_LOW_CONTRAST_STDDEV_THRESHOLD);
+      effectiveFaceMean > FACE_BOX_GLARE_LUMA_THRESHOLD ||
+      (effectiveFaceMean > 225 &&
+        effectiveFaceStdDev < FACE_BOX_LOW_CONTRAST_STDDEV_THRESHOLD);
     const isFaceSilhouetted =
       outerLuminance >= BACKLIGHT_OUTER_LUMA_THRESHOLD &&
-      outerLuminance - faceLuminance >= FACE_BOX_SILHOUETTE_DELTA &&
-      faceLuminance < FACE_BOX_SILHOUETTE_MAX_LUMA;
+      outerLuminance - effectiveFaceMean >= FACE_BOX_SILHOUETTE_DELTA &&
+      effectiveFaceMean < FACE_BOX_SILHOUETTE_MAX_LUMA;
 
     isDimRoom = !isCoveredLens && (isFaceTooDark || isFaceWashedOut);
     isBacklit = !isCoveredLens && isFaceSilhouetted;

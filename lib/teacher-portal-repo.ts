@@ -17,6 +17,7 @@ import {
   evaluateAttempt,
   getSecuritySettingsFromExam,
   normalizeQuestionToPortal,
+  resolveExamReminderSettings,
 } from "@/lib/exam-grading";
 import {
   isExamOwnedByTeacher,
@@ -178,6 +179,7 @@ export function mapExamDocToPortalExam(doc: ExamDoc): PortalExam {
     shuffleQuestions: Boolean(doc.shuffleQuestions),
     shuffleOptions: Boolean(doc.shuffleOptions),
     securitySettings: getSecuritySettingsFromExam(doc),
+    reminderSettings: resolveExamReminderSettings(doc),
     resultReleasePolicy: doc.resultReleasePolicy ?? "mcq_immediate_final_manual",
     ...(() => {
       const rp = resolveExamRetakePolicy({
@@ -438,6 +440,7 @@ export async function savePortalExam(
     passingScoreVisible: payload.passingScoreVisible,
     instructions: payload.instructions,
     securitySettings: payload.securitySettings,
+    reminderSettings: resolveExamReminderSettings(payload),
     publishedAt: payload.publishedAt,
     completedAt: payload.completedAt,
     scheduledAt: payload.scheduledAt,

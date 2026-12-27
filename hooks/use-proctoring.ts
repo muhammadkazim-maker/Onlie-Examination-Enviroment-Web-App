@@ -14,7 +14,9 @@ import {
   requestBrowserFullscreen,
 } from "@/lib/proctoring/fullscreen";
 import {
+  DEFAULT_REMINDER_SETTINGS,
   DEFAULT_SECURITY_SETTINGS,
+  type ExamReminderSettings,
   type ExamSecuritySettings,
 } from "@/types/teacher-portal";
 import {
@@ -419,6 +421,8 @@ interface UseProctoringOptions {
   onNetworkUnstable?: () => void;
   /** Per-exam independent security toggles (defaults to all true for legacy exams). */
   securitySettings?: Partial<ExamSecuritySettings>;
+  /** Per-exam reminder toggles (defaults to all true for legacy/existing exams). */
+  reminderSettings?: Partial<ExamReminderSettings>;
 }
 
 export interface PreWarningAlertState {
@@ -440,6 +444,8 @@ export interface ProctoringReminderUiState {
   message: string | null;
   bannerMessage: string | null;
   activeIssues: ReminderIssueKind[];
+  countdownLabel: string;
+  escalationRemainingMs: number;
 }
 
 const DEFAULT_REMINDER_UI_STATE: ProctoringReminderUiState = {
@@ -449,6 +455,8 @@ const DEFAULT_REMINDER_UI_STATE: ProctoringReminderUiState = {
   message: null,
   bannerMessage: null,
   activeIssues: [],
+  countdownLabel: "",
+  escalationRemainingMs: 0,
 };
 
 const GAZE_STRIKE_COOLDOWN_MS = 4_500; // 4.5-second cooldown for head_pose strikes
@@ -506,6 +514,7 @@ export function useProctoring(options: UseProctoringOptions) {
     onMaxStrikesReached,
     onNetworkUnstable,
     securitySettings: rawSecuritySettings,
+    reminderSettings: rawReminderSettings,
   } = options;
 
   const legacySecurity = rawSecuritySettings as
@@ -551,6 +560,33 @@ export function useProctoring(options: UseProctoringOptions) {
   React.useEffect(() => {
     securitySettingsRef.current = resolvedSecurity;
   }, [resolvedSecurity]);
+
+  const resolvedReminders: ExamReminderSettings = React.useMemo(
+    () => ({
+      enableReminders:
+        rawReminderSettings?.enableReminders ??
+        DEFAULT_REMINDER_SETTINGS.enableReminders,
+      lightingReminder:
+        rawReminderSettings?.lightingReminder ??
+        DEFAULT_REMINDER_SETTINGS.lightingReminder,
+      headTurnReminder:
+        rawReminderSettings?.headTurnReminder ??
+        DEFAULT_REMINDER_SETTINGS.headTurnReminder,
+      frameCenterReminder:
+        rawReminderSettings?.frameCenterReminder ??
+        DEFAULT_REMINDER_SETTINGS.frameCenterReminder,
+    }),
+    [
+      rawReminderSettings?.enableReminders,
+      rawReminderSettings?.lightingReminder,
+      rawReminderSettings?.headTurnReminder,
+      rawReminderSettings?.frameCenterReminder,
+    ]
+  );
+  const reminderSettingsRef = React.useRef<ExamReminderSettings>(resolvedReminders);
+  React.useEffect(() => {
+    reminderSettingsRef.current = resolvedReminders;
+  }, [resolvedReminders]);
 
   // Coarse UI status states (never updated on every video/audio frame)
   const [visionStatus, setVisionStatus] =
@@ -1205,7 +1241,7 @@ export function useProctoring(options: UseProctoringOptions) {
 
       isReminderOverlayActiveRef.current = evaluation.isBlockingBlurActive;
       const issuesKey = evaluation.activeIssues.join(",");
-      const nextKey = `${evaluation.stage}|${evaluation.title ?? ""}|${evaluation.message ?? ""}|${evaluation.bannerMessage ?? ""}|${issuesKey}`;
+      const nextKey = `${evaluation.stage}|${evaluation.title ?? ""}|${evaluation.message ?? ""}|${evaluation.bannerMessage ?? ""}|${issuesKey}|${evaluation.countdownLabel}`;
       if (reminderUiKeyRef.current !== nextKey) {
         reminderUiKeyRef.current = nextKey;
         setReminderState({
@@ -1215,6 +1251,8 @@ export function useProctoring(options: UseProctoringOptions) {
           message: evaluation.message,
           bannerMessage: evaluation.bannerMessage,
           activeIssues: evaluation.activeIssues,
+          countdownLabel: evaluation.countdownLabel,
+          escalationRemainingMs: evaluation.escalationRemainingMs,
         });
       }
 
@@ -2095,6 +2133,11 @@ export function useProctoring(options: UseProctoringOptions) {
   React.useEffect(() => {
     recordFaceOutOfFrameStrikeRef.current = recordFaceOutOfFrameStrike;
   }, [recordFaceOutOfFrameStrike]);
+
+  const commitCategoryStrikeRef = React.useRef(commitCategoryStrike);
+  React.useEffect(() => {
+    commitCategoryStrikeRef.current = commitCategoryStrike;
+  }, [commitCategoryStrike]);
 
   // Question/Option Speech Match Violation (triggers ONLY when active question/option word or phrase is spoken)
   const recordQuestionSpeechMatch = React.useCallback(
@@ -4144,32 +4187,39 @@ export function useProctoring(options: UseProctoringOptions) {
               }
             );
 
-            // Evaluate 3-Stage Smart Reminder Engine (0 strikes; 450ms edge/lighting, 1,350ms moderate turn; Okay -> Top Strip -> 5-min Escalation & Global Cooldown)
+            // Evaluate 3-Stage Smart Reminder Engine (0 strikes; 450ms edge/lighting, 1,200ms moderate turn;
+            // OK -> Top Reminder Box with shared 5:00 countdown -> Strict Violation Strike at 300,000ms)
+            const reminderCfg = reminderSettingsRef.current;
             const reminderIssues: ReminderIssueKind[] = [];
-            if (!absenceEval.isAbsent && telemetry.faceCount === 1) {
+            if (reminderCfg.enableReminders && !absenceEval.isAbsent && telemetry.faceCount === 1) {
               if (
+                reminderCfg.headTurnReminder &&
                 telemetry.headTurnOcclusionState === "MODERATE_TURN_REMINDER" &&
                 securitySettingsRef.current.enableFaceTurn
               ) {
                 reminderIssues.push("head_turn_moderate");
               }
               if (
+                reminderCfg.frameCenterReminder &&
                 absenceEval.framingState === "PARTIAL_EDGE_REMINDER" &&
                 securitySettingsRef.current.enableInFrameFace
               ) {
                 reminderIssues.push("edge_clip");
               }
-              if (nowPerf <= darkIdentityReminderUntilRef.current) {
-                reminderIssues.push("dark_identity");
-              } else if (
-                faceAwareLighting &&
-                !faceAwareLighting.isFaceClearlyVisible
-              ) {
-                reminderIssues.push("low_light");
+              if (reminderCfg.lightingReminder) {
+                if (nowPerf <= darkIdentityReminderUntilRef.current) {
+                  reminderIssues.push("dark_identity");
+                } else if (
+                  faceAwareLighting &&
+                  !faceAwareLighting.isFaceClearlyVisible
+                ) {
+                  reminderIssues.push("low_light");
+                }
               }
             }
 
             const suppressReminders =
+              !reminderCfg.enableReminders ||
               hasAnyOverlayOpen() ||
               maxStrikeTriggeredRef.current ||
               !pastGrace ||
@@ -4189,6 +4239,42 @@ export function useProctoring(options: UseProctoringOptions) {
             );
             reminderMachineRef.current = reminderEval.nextState;
             syncReminderUiState(reminderEval);
+
+            // 5-Minute Continuous Unfulfilled Reminder -> STRICT VIOLATION (STRIKE) with sync frozen-frame snapshot
+            if (
+              reminderEval.shouldTriggerViolation &&
+              reminderEval.violationPayload &&
+              !suppressReminders &&
+              !maxStrikeTriggeredRef.current
+            ) {
+              const frozenUnfulfilledSnapshot = captureSnapshotRef.current();
+              const vp = reminderEval.violationPayload;
+              const targetCat: ProctoringCategoryKey =
+                vp.kind === "head_turn"
+                  ? "head_pose"
+                  : vp.kind === "edge_clip"
+                    ? "face_out_of_frame"
+                    : "unauthorized_person";
+              const targetViolationType: ViolationType =
+                vp.kind === "head_turn"
+                  ? "gaze_away"
+                  : vp.kind === "edge_clip"
+                    ? "no_face"
+                    : "face_mismatch";
+              const targetLogLabel =
+                vp.kind === "head_turn"
+                  ? "UNFULFILLED_HEAD_TURN_REMINDER"
+                  : vp.kind === "edge_clip"
+                    ? "UNFULFILLED_CENTERING_REMINDER"
+                    : "UNFULFILLED_LIGHTING_REMINDER";
+              void commitCategoryStrikeRef.current({
+                category: targetCat,
+                violationType: targetViolationType,
+                detail: vp.reason,
+                logTypeLabel: targetLogLabel,
+                frozenSnapshotDataUrl: frozenUnfulfilledSnapshot,
+              });
+            }
 
             // STRICT VIOLATION PAUSE GATE:
             // Whenever Stage 1 or Stage 3 Blocking Blur Reminder Modal is open,
@@ -4890,7 +4976,7 @@ export function useProctoring(options: UseProctoringOptions) {
                 HEAD_TURN_EXTREME_RAPID_BURST_MS,
                 MULTI_FACE_BURST_RECHECK_MS
               ),
-              Math.max(110, Math.round(stepCostMs * 1.4))
+              Math.max(90, Math.round(stepCostMs * 1.25))
             )
           : Math.max(
               adaptiveFaceIntervalMs,

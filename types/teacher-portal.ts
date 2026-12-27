@@ -37,6 +37,20 @@ export const DEFAULT_SECURITY_SETTINGS: ExamSecuritySettings = {
   enableUnauthorizedAccess: true,
 };
 
+export interface ExamReminderSettings {
+  enableReminders: boolean;
+  lightingReminder: boolean;
+  headTurnReminder: boolean;
+  frameCenterReminder: boolean;
+}
+
+export const DEFAULT_REMINDER_SETTINGS: ExamReminderSettings = {
+  enableReminders: true,
+  lightingReminder: true,
+  headTurnReminder: true,
+  frameCenterReminder: true,
+};
+
 export type ResultReleasePolicy = "mcq_immediate_final_manual" | "auto_when_complete";
 
 export type GradingStatus =
@@ -222,6 +236,7 @@ export interface PortalExam extends Omit<ExamDoc, "status" | "questions"> {
   shuffleQuestions: boolean;
   shuffleOptions: boolean;
   securitySettings: ExamSecuritySettings;
+  reminderSettings: ExamReminderSettings;
   resultReleasePolicy: ResultReleasePolicy;
   allowRetake?: boolean;
   allowRetakes?: boolean;

@@ -368,33 +368,39 @@ test("3-stage Reminder State Machine: 1,350ms moderate head-turn sustain, 5-minu
     assert.equal(res.isBlockingBlurActive, false);
   }
 
-  // ONLY escalates to Stage 3 ESCALATED_BLUR_MODAL at >= 300,000ms (5 full minutes)!
+  // Fires STRICT VIOLATION at >= 300,000ms (5 full minutes), keeps compact TOP_BANNER_GRACE open, and restarts 5-min timer!
   res = evaluateReminderTick(state, {
     activeIssues: ["head_turn_moderate"],
     frameReady: true,
     nowPerfMs: 4000 + REMINDER_ESCALATION_MS,
   });
   state = res.nextState;
-  assert.equal(res.stage, "ESCALATED_BLUR_MODAL");
-  assert.equal(res.isBlockingBlurActive, true);
-  assert.equal(res.isViolationCountingPaused, true);
-  assert.equal(res.title, REMINDER_ESCALATION_TITLE);
+  assert.equal(res.stage, "TOP_BANNER_GRACE");
+  assert.equal(res.isBlockingBlurActive, false);
+  assert.equal(res.shouldTriggerViolation, true);
+  assert.ok(res.violationPayload !== null);
+  assert.equal(res.violationPayload.kind, "head_turn");
+  assert.equal(res.violationPayload.category, "head_pose");
+  assert.equal(res.escalationRemainingMs, REMINDER_ESCALATION_MS);
+  assert.equal(res.countdownLabel, "05:00");
 
-  // Auto-dismisses cleanly when fixed steadily for >= 1000ms
+  // Clears cleanly when fixed steadily for >= REMINDER_BANNER_CLEAR_MS
   res = evaluateReminderTick(state, {
     activeIssues: [],
     frameReady: true,
     nowPerfMs: 310_000,
   });
   state = res.nextState;
-  assert.equal(res.stage, "ESCALATED_BLUR_MODAL");
+  assert.equal(res.stage, "TOP_BANNER_GRACE");
+  assert.equal(res.shouldTriggerViolation, false);
   res = evaluateReminderTick(state, {
     activeIssues: [],
     frameReady: true,
-    nowPerfMs: 310_000 + REMINDER_MODAL_AUTO_DISMISS_MS,
+    nowPerfMs: 310_000 + REMINDER_BANNER_CLEAR_MS,
   });
   state = res.nextState;
   assert.equal(res.stage, "NORMAL");
+  assert.equal(res.shouldTriggerViolation, false);
 });
 
 test("Global 5-minute blur cooldown prevents blur spam on brief flicker resets or switching reminder types", () => {
@@ -439,7 +445,7 @@ test("Global 5-minute blur cooldown prevents blur spam on brief flicker resets o
   state = recur.nextState;
   assert.equal(recur.stage, "TOP_BANNER_GRACE");
   assert.equal(recur.isBlockingBlurActive, false);
-  assert.ok(recur.bannerMessage.includes("partially outside"));
+  assert.ok(recur.bannerMessage.includes("center of the camera"));
 });
 
 test("synchronous offending-frame snapshot preservation keeps exact-moment frame over late frame", () => {
