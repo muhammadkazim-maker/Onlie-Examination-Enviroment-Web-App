@@ -68,5 +68,10 @@ test("maintenance copy uses exact HESDT branding and helpline number with no spa
   assert.equal(MAINTENANCE_COPY.helplineLabel, "HESDT Helpline");
   assert.equal(MAINTENANCE_COPY.helplineLabel.includes("HES DT"), false);
   assert.equal(MAINTENANCE_COPY.helplineNumber, "03209761440");
+  assert.equal(MAINTENANCE_COPY.helplineTelUrl, "tel:03209761440");
+  assert.equal(
+    MAINTENANCE_COPY.helplineWhatsappUrl,
+    "https://wa.me/923209761440"
+  );
   assert.equal(MAINTENANCE_COPY.title, "System Under Maintenance");
 });

@@ -17,6 +17,8 @@ export const MAINTENANCE_COPY = {
   signature: "By HESDT",
   helplineLabel: "HESDT Helpline",
   helplineNumber: "03209761440",
+  helplineTelUrl: "tel:03209761440",
+  helplineWhatsappUrl: "https://wa.me/923209761440",
 } as const;
 
 /**
